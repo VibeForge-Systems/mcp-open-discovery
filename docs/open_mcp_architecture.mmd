@@ -1,0 +1,81 @@
+flowchart TB
+    subgraph Runtime["MCP Open Discovery 3.0 Runtime"]
+        direction TB
+        Main["src/main.ts"]
+        Server["src/server.ts\nsingle McpServer"]
+        TransportManager["src/transports/core/transport-manager.ts"]
+        Logging["runtime logging and notifications"]
+    end
+
+    subgraph Transports["Typed Transports"]
+        direction LR
+        Stdio["stdio"]
+        Http["streamable HTTP\n/, /health, /mcp"]
+        OAuth["OAuth middleware\noptional"]
+        Amqp["AMQP transport adapter"]
+        Exchange["AMQP exchange\nmcp-open-discovery-3.notifications"]
+        QueuePrefix["queue prefix\nmcp-open-discovery-3.discovery"]
+    end
+
+    subgraph PluginPlatform["Typed Plugin Platform"]
+        direction TB
+        Registry["src/plugins/plugin-registry.ts"]
+        PluginManager["src/plugins/plugin-manager.ts"]
+        Loader["src/plugins/plugin-loader.ts"]
+        PluginDb["src/plugins/db\nplugin_store.db"]
+        Builtins["plugins/src/*\ncredentials\nmarketplace\nmemory-cmdb\nnet-utils\nnmap\nprompts\nproxmox\nregistry-tools\nsnmp\nzabbix"]
+    end
+
+    subgraph Packaging["Packaging And Policy"]
+        direction TB
+        Manifest["mcp-plugin.json v2"]
+        Schema["docs/mcp-od-marketplace/specs/schemas\nmcp-plugin.schema.v2.json"]
+        Blessed["plugins/scripts/build-blessed-plugins.js"]
+        Allowlist["tools/plugins/allowlist-deps.json"]
+    end
+
+    subgraph Ops["Repo-Local Operations"]
+        direction TB
+        Dockerfile["docker/Dockerfile"]
+        Compose["docker/compose.yml"]
+        Deploy["scripts/rebuild_deploy.ps1"]
+        Tests["testing/*\nsmoke and policy suite"]
+    end
+
+    Main --> Server
+    Server --> TransportManager
+    Server --> Registry
+    Server --> Logging
+
+    TransportManager --> Stdio
+    TransportManager --> Http
+    TransportManager --> Amqp
+    Http --> OAuth
+    Amqp --> Exchange
+    Amqp --> QueuePrefix
+
+    Registry --> PluginManager
+    PluginManager --> Loader
+    PluginManager --> PluginDb
+    Registry --> Builtins
+    Builtins --> Manifest
+    Builtins --> Blessed
+    Loader --> Schema
+    Loader --> Allowlist
+
+    Compose --> Dockerfile
+    Deploy --> Compose
+    Tests --> Server
+    Tests --> PluginManager
+
+    classDef core fill:#0f766e,stroke:#115e59,stroke-width:2px,color:#ffffff
+    classDef transport fill:#0ea5e9,stroke:#0369a1,stroke-width:2px,color:#ffffff
+    classDef plugins fill:#7c3aed,stroke:#5b21b6,stroke-width:2px,color:#ffffff
+    classDef packaging fill:#ca8a04,stroke:#a16207,stroke-width:2px,color:#111827
+    classDef ops fill:#475569,stroke:#334155,stroke-width:2px,color:#ffffff
+
+    class Main,Server,TransportManager,Logging core
+    class Stdio,Http,OAuth,Amqp,Exchange,QueuePrefix transport
+    class Registry,PluginManager,Loader,PluginDb,Builtins plugins
+    class Manifest,Schema,Blessed,Allowlist packaging
+    class Dockerfile,Compose,Deploy,Tests ops
