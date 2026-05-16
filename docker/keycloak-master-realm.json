@@ -54,7 +54,7 @@
       "credentials": [
         {
           "type": "password",
-          "value": "REDACTED",
+          "value": "change_me_dev_only",
           "temporary": false
         }
       ],

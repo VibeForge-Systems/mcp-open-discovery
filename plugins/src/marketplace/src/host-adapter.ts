@@ -59,19 +59,6 @@ function normalizePluginRecord(record: UnknownRecord): PluginRecord {
   };
 }
 
-function normalizePluginSummary(record: UnknownRecord): PluginSummaryRecord {
-  return {
-    id: String(record.id ?? ''),
-    name: String(record.name ?? ''),
-    version: String(record.version ?? ''),
-    lifecycle_state: String(record.lifecycle_state ?? ''),
-    is_builtin: normalizeBoolean(record.is_builtin),
-    installed_at: String(record.installed_at ?? ''),
-    source_type: String(record.source_type ?? ''),
-    bundle_size_bytes: Number(record.bundle_size_bytes ?? 0),
-  };
-}
-
 export function getPluginDb(): {
   getPlugin(pluginId: string): PluginRecord | undefined;
   getAllPlugins(filter?: { state?: string }): PluginSummaryRecord[];

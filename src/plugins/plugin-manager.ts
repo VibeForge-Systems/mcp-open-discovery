@@ -370,7 +370,7 @@ export async function activate(pluginIdValue: string, options: PluginActivateOpt
   if (!plugin) {
     throw new Error(`Plugin not found: ${pluginIdValue}`);
   }
-  const manifest = Boolean(plugin.is_builtin)
+  const manifest = plugin.is_builtin
     ? loadBuiltinManifest(plugin.name) ?? (JSON.parse(plugin.manifest_json) as PluginManifestV2)
     : (JSON.parse(plugin.manifest_json) as PluginManifestV2);
 

@@ -49,7 +49,9 @@
     "deploy:ps": "powershell -ExecutionPolicy Bypass -File ./scripts/rebuild_deploy.ps1",
     "deploy:ps:targeted": "powershell -ExecutionPolicy Bypass -File ./scripts/rebuild_deploy.ps1 -Targeted -NoLogs",
     "deploy:ps:targeted:lab": "powershell -ExecutionPolicy Bypass -File ./scripts/rebuild_deploy.ps1 -Targeted -WithSnmp -WithZabbix -NoLogs",
-    "deploy:sh": "bash ./scripts/rebuild_redeploy.sh"
+    "deploy:sh": "bash ./scripts/rebuild_redeploy.sh",
+    "lint": "eslint src plugins/src",
+    "lint:fix": "eslint src plugins/src --fix"
   },
   "repository": {
     "type": "git",
@@ -91,6 +93,11 @@
     "zod-to-json-schema": "^3.24.6"
   },
   "devDependencies": {
-    "json-schema-to-zod": "^2.6.1"
+    "@eslint/js": "^10.0.1",
+    "@typescript-eslint/eslint-plugin": "^8.59.3",
+    "@typescript-eslint/parser": "^8.59.3",
+    "eslint": "^9.39.4",
+    "json-schema-to-zod": "^2.6.1",
+    "typescript-eslint": "^8.59.3"
   }
 }

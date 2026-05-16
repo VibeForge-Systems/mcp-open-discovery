@@ -161,7 +161,7 @@ services:
     environment:
       POSTGRES_DB: zabbix
       POSTGRES_USER: zabbix
-      POSTGRES_PASSWORD: zabbix_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_dev_only}
       POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale=C
     volumes:
       - zabbix_postgres_data:/var/lib/postgresql/data
@@ -185,7 +185,7 @@ services:
       DB_SERVER_HOST: postgres-zabbix
       POSTGRES_DB: zabbix
       POSTGRES_USER: zabbix
-      POSTGRES_PASSWORD: zabbix_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_dev_only}
       ZBX_HISTORYSTORAGETYPES: log,text
       ZBX_DEBUGLEVEL: 1
       ZBX_HOUSEKEEPINGFREQUENCY: 1
@@ -220,7 +220,7 @@ services:
       DB_SERVER_HOST: postgres-zabbix
       POSTGRES_DB: zabbix
       POSTGRES_USER: zabbix
-      POSTGRES_PASSWORD: zabbix_password
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_dev_only}
       PHP_TZ: America/New_York
     volumes:
       - zabbix_web_ssl:/etc/ssl/nginx

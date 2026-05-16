@@ -122,16 +122,16 @@ function staticSecurityScan(distDir: string, manifest: PluginManifestV2): void {
       for (const restrictedModule of RESTRICTED_MODULES) {
         const escaped = restrictedModule.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         if (!allowedModules.has(restrictedModule)) {
-          if (new RegExp(`require\\(\\s*['\"]${escaped}['\"]\\s*\\)`).test(source)) {
+          if (new RegExp(`require\\(\\s*['"]${escaped}['"]\\s*\\)`).test(source)) {
             violations.push(`${restrictedModule} import in ${relativePath}`);
           }
-          if (new RegExp(`from\\s+['\"]${escaped}['\"]`).test(source)) {
+          if (new RegExp(`from\\s+['"]${escaped}['"]`).test(source)) {
             violations.push(`${restrictedModule} import in ${relativePath}`);
           }
         }
       }
 
-      if (!allowNative && /require\(\s*['\"][^'\"]+\.node['\"]\s*\)/i.test(source)) {
+      if (!allowNative && /require\(\s*['"][^'"]+\.node['"]\s*\)/i.test(source)) {
         violations.push(`native addon (.node) require in ${relativePath} (PLUGIN_ALLOW_NATIVE=false)`);
       }
 

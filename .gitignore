@@ -53,4 +53,5 @@ vscode-mcp-config.json
 backup_current/*
 reference/*
 
- 
+# Temporary scratch files
+tmp-*.txt

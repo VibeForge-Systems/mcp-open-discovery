@@ -90,10 +90,20 @@ class ZabbixApiClient {
 }
 
 export function resolveZabbixConfig(args: UnknownRecord): ZabbixClientConfig {
+  const username = (typeof args.username === 'string' && args.username)
+    ? args.username
+    : process.env.ZABBIX_USERNAME;
+  if (!username) throw new Error('Zabbix username is required: set ZABBIX_USERNAME or pass username as an argument');
+
+  const password = (typeof args.password === 'string' && args.password)
+    ? args.password
+    : process.env.ZABBIX_PASSWORD;
+  if (!password) throw new Error('Zabbix password is required: set ZABBIX_PASSWORD or pass password as an argument');
+
   return {
     baseUrl: typeof args.baseUrl === 'string' && args.baseUrl ? args.baseUrl : process.env.ZABBIX_BASE_URL || 'http://localhost:8080',
-    username: typeof args.username === 'string' && args.username ? args.username : process.env.ZABBIX_USERNAME || 'Admin',
-    password: typeof args.password === 'string' && args.password ? args.password : process.env.ZABBIX_PASSWORD || 'zabbix',
+    username,
+    password,
   };
 }
 
