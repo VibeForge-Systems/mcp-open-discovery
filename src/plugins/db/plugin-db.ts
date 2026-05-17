@@ -48,7 +48,7 @@ export interface InsertPluginInput {
   update_pending?: 0 | 1;
 }
 
-export interface ActivePluginRecord extends Pick<PluginRecord, 'id' | 'name' | 'version' | 'manifest_json'> {}
+export type ActivePluginRecord = Pick<PluginRecord, 'id' | 'name' | 'version' | 'manifest_json'>;
 
 function ensureParentDirectory(filePath: string): void {
   const directory = path.dirname(filePath);

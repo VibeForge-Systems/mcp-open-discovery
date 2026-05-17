@@ -1,0 +1,33 @@
+# Source TypeScript (dist-ts/ is the published artifact)
+src/
+plugins/src/
+
+# Development and testing
+testing/
+tools/
+scripts/
+
+# Documentation (keep README.md via negation below)
+docs/
+CHANGELOG.md
+CONTRIBUTING.md
+CODE_OF_CONDUCT.md
+SECURITY.md
+!README.md
+
+# Docker lab
+docker/
+
+# CI and repo config
+.github/
+.env.example
+eslint.config.mjs
+tsconfig.strict.json
+
+# Temporary and build artifacts
+tmp-*.txt
+dist/
+build/
+
+# TypeScript configs for individual plugins (sources excluded above)
+plugins/src/**/tsconfig.json
