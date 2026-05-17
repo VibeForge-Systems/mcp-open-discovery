@@ -55,7 +55,10 @@ npm run lint:fix           # auto-fix lint errors
 npm run typecheck:strict   # strict type check (encouraged for new files)
 ```
 
-All CI checks must pass before a PR can be merged.
+The required CI checks (build, typecheck, lint, policy tests) must pass before a PR
+can be merged. The strict type check (`typecheck:strict`) is advisory — it runs in CI
+with `continue-on-error: true` and will not block a merge, but failures there are
+worth addressing in follow-up.
 
 ## Plugin development
 
