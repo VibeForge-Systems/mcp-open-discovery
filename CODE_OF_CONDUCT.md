@@ -6,6 +6,6 @@ as its code of conduct.
 The full text is available at:
 https://www.contributor-covenant.org/version/2/1/code_of_conduct/
 
-To report violations, contact the maintainers at the repository's
-[issue tracker](https://github.com/vibeforgesystems/mcp-open-discovery-3.0/issues)
-or via the security contact listed in [SECURITY.md](SECURITY.md).
+To report violations, contact the maintainers **privately** via the email address
+listed in [SECURITY.md](SECURITY.md). Do not open a public issue for conduct reports,
+as doing so could expose the reporter's or subject's details.
