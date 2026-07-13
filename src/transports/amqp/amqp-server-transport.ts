@@ -3,6 +3,7 @@ import type { Channel, ConsumeMessage } from 'amqplib';
 
 import type { AmqpStatus, AmqpTransportConfig } from '../../types';
 import type { JsonRpcNotification } from '../../runtime/notifications';
+import { createLogger } from '../../utils';
 import {
   detectMessageType,
   generateSessionId,
@@ -15,6 +16,8 @@ import {
   validateAmqpConfig,
   validateJsonRpc,
 } from './amqp-utils';
+
+const logger = createLogger('AMQP_TRANSPORT');
 
 type AmqpConnection = {
   createChannel(): Promise<Channel>;
@@ -33,25 +36,32 @@ export interface AmqpServerTransportOptions {
   amqpUrl: string;
   exchangeName: string;
   queuePrefix: string;
-  reconnectDelay?: number;
-  maxReconnectAttempts?: number;
-  prefetchCount?: number;
-  messageTTL?: number;
-  queueTTL?: number;
-  maxMessageSize?: number;
-  routingKeyStrategy?: RoutingKeyStrategy;
+  reconnectDelay?: number | undefined;
+  maxReconnectAttempts?: number | undefined;
+  prefetchCount?: number | undefined;
+  messageTTL?: number | undefined;
+  queueTTL?: number | undefined;
+  maxMessageSize?: number | undefined;
+  routingKeyStrategy?: RoutingKeyStrategy | undefined;
 }
 
 export class AmqpServerTransport {
   private connection: AmqpConnection | null = null;
   private channel: Channel | null = null;
-  private readonly routingInfoStore = new Map<JsonRpcId, RoutingInfo>();
+  // Routing store keyed by a globally-unique INTERNAL id (not the client-chosen JSON-RPC id,
+  // which is only unique per client and collides across concurrent clients). Each entry also
+  // remembers the client's originalId so the outbound response id can be rewritten back.
+  private readonly routingInfoStore = new Map<JsonRpcId, RoutingInfo & { originalId: JsonRpcId }>();
+  private internalIdSeq = 0;
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly maxMessageSize: number;
   private closing = false;
   private closeNotified = false;
-  private readonly connectionState: { connected: boolean; reconnectAttempts: number; lastError?: Error } = {
+  // True while connect() is intentionally tearing down the previous connection so the OLD
+  // connection's 'close'/'error' listeners do not trigger a spurious reconnect storm.
+  private reconnecting = false;
+  private readonly connectionState: { connected: boolean; reconnectAttempts: number; lastError?: Error | undefined } = {
     connected: false,
     reconnectAttempts: 0,
   };
@@ -108,7 +118,7 @@ export class AmqpServerTransport {
     }
   }
 
-  async send(message: JsonRpcMessage, options?: { relatedRequestId?: JsonRpcId }): Promise<void> {
+  async send(message: JsonRpcMessage, options?: { relatedRequestId?: JsonRpcId | null }): Promise<void> {
     if (!this.connectionState.connected || !this.channel) {
       throw new Error('Transport not connected');
     }
@@ -147,20 +157,54 @@ export class AmqpServerTransport {
     }
 
     try {
-      if (this.channel) {
-        await this.channel.close();
-        this.channel = null;
-      }
-      if (this.connection) {
-        await this.connection.close();
-        this.connection = null;
-      }
+      await this.teardownConnection();
     } finally {
       this.notifyClosed();
     }
   }
 
+  // Best-effort close of the current channel + connection, swallowing errors (a dead broker
+  // rejects close()), then null both fields. Shared by close() and connect() so there is one
+  // teardown code path. Does NOT call notifyClosed() or set closing — callers own that.
+  private async teardownConnection(): Promise<void> {
+    const channel = this.channel;
+    const connection = this.connection;
+    this.channel = null;
+    this.connection = null;
+    if (channel) {
+      try {
+        await channel.close();
+      } catch (error) {
+        logger.warn('Error closing AMQP channel during teardown', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (connection) {
+      try {
+        await connection.close();
+      } catch (error) {
+        logger.warn('Error closing AMQP connection during teardown', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  }
+
   private async connect(): Promise<void> {
+    // Close any pre-existing connection/channel before opening a new one so a reconnect does
+    // not leak the old connection (and its half-open socket) and so the broker releases the
+    // old exclusive queue before the new assertQueue runs. The reconnecting flag suppresses
+    // the old connection's close/error handlers from scheduling a spurious reconnect.
+    if (this.connection || this.channel) {
+      this.reconnecting = true;
+      try {
+        await this.teardownConnection();
+      } finally {
+        this.reconnecting = false;
+      }
+    }
+
     const connectFn = this._connectFn ?? (await import('amqplib')).connect;
     this.connection = await connectFn(this.options.amqpUrl) as AmqpConnection;
     this.connection.on('error', (error) => this.handleConnectionError(error));
@@ -195,7 +239,10 @@ export class AmqpServerTransport {
     });
 
     await this.channel.bindQueue(queueName, exchangeName, 'mcp.request.#');
-    await this.channel.bindQueue(queueName, exchangeName, 'mcp.notification.#');
+    // Bind to client-originated notifications only. Do NOT bind to the server's own outbound
+    // notification namespace (mcp.server-notification.#), or the server would consume its own
+    // notifications (self-loopback).
+    await this.channel.bindQueue(queueName, exchangeName, 'mcp.client-notification.#');
     await this.channel.consume(queueName, (message) => {
       if (message) {
         void this.handleIncomingMessage(message);
@@ -230,11 +277,17 @@ export class AmqpServerTransport {
         const correlationId = typeof message.properties.correlationId === 'string' ? message.properties.correlationId : undefined;
         const replyTo = typeof message.properties.replyTo === 'string' ? message.properties.replyTo : undefined;
         if (correlationId && replyTo) {
-          this.routingInfoStore.set(parsed.message.id, {
+          // Rewrite the client-chosen id to a globally-unique internal id BEFORE handing the
+          // message to the server, so two clients that both use id=1 do not collide in the
+          // routing store. The response path rewrites the id back to the client's original.
+          const internalId = `amqp-${this.sessionId}-${++this.internalIdSeq}`;
+          this.routingInfoStore.set(internalId, {
             correlationId,
             replyTo,
             timestamp: Date.now(),
+            originalId: parsed.message.id,
           });
+          parsed.message.id = internalId;
         }
       }
 
@@ -248,11 +301,14 @@ export class AmqpServerTransport {
     }
   }
 
-  private handleResponseMessage(message: JsonRpcMessage, options?: { relatedRequestId?: JsonRpcId }): void {
+  private handleResponseMessage(message: JsonRpcMessage, options?: { relatedRequestId?: JsonRpcId | null }): void {
     if (!this.channel) {
       throw new Error('AMQP channel not established');
     }
 
+    // The server echoes back the (internal) id it received on onmessage, via relatedRequestId
+    // or message.id. Look up routing by that internal id, then rewrite the outbound response's
+    // id back to the client's original id so the client sees the id IT sent.
     const lookupId = options?.relatedRequestId ?? message.id;
     if (lookupId === undefined || lookupId === null) {
       throw new Error('No routing info available for response without request correlation');
@@ -264,7 +320,9 @@ export class AmqpServerTransport {
     }
     this.routingInfoStore.delete(lookupId);
 
-    const content = Buffer.from(JSON.stringify(sanitizeJsonRpcMessage(message)));
+    const outboundMessage = sanitizeJsonRpcMessage(message);
+    outboundMessage.id = routingInfo.originalId;
+    const content = Buffer.from(JSON.stringify(outboundMessage));
     this.channel.sendToQueue(routingInfo.replyTo, content, {
       correlationId: routingInfo.correlationId,
       contentType: 'application/json',
@@ -273,6 +331,10 @@ export class AmqpServerTransport {
   }
 
   private handleConnectionError(error: Error): void {
+    // Ignore errors from the old connection while we are intentionally tearing it down.
+    if (this.reconnecting) {
+      return;
+    }
     this.connectionState.connected = false;
     this.connectionState.lastError = error;
     this.onerror?.(error);
@@ -282,6 +344,10 @@ export class AmqpServerTransport {
   }
 
   private handleConnectionClosed(): void {
+    // Ignore the close event fired by our own intentional teardown during reconnect.
+    if (this.reconnecting) {
+      return;
+    }
     this.connectionState.connected = false;
     if (!this.closing) {
       this.scheduleReconnect();
@@ -527,7 +593,7 @@ export class NativeAmqpRuntimeAdapter {
     this.recoveryTimer.unref?.();
   }
 
-  async start(server: McpServer, config: AmqpTransportConfig): Promise<{ mode: 'amqp'; started: boolean; details?: string; error?: string }> {
+  async start(server: McpServer, config: AmqpTransportConfig): Promise<{ mode: 'amqp'; started: boolean; details?: string | undefined; error?: string | undefined }> {
     this.server = server;
     this.config = config;
     this.stopping = false;

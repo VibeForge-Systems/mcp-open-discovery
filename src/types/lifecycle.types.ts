@@ -50,19 +50,19 @@ export interface PluginSummary {
 }
 
 export interface PluginInstallOptions {
-  actor?: string;
-  isBuiltin?: boolean;
-  autoActivate?: boolean;
-  pluginId?: string;
-  checksum?: string;
-  checksumAlgorithm?: string;
-  signature?: string;
-  publicKey?: string;
-  signatureAlgorithm?: SigningAlgorithm;
+  actor?: string | undefined;
+  isBuiltin?: boolean | undefined;
+  autoActivate?: boolean | undefined;
+  pluginId?: string | undefined;
+  checksum?: string | undefined;
+  checksumAlgorithm?: string | undefined;
+  signature?: string | undefined;
+  publicKey?: string | undefined;
+  signatureAlgorithm?: SigningAlgorithm | undefined;
 }
 
 export interface PluginActivateOptions {
-  actor?: string;
+  actor?: string | undefined;
 }
 
 export interface PluginInstallResult {
@@ -76,10 +76,10 @@ export interface PluginInstallResult {
 export interface PluginActivateResult {
   activated: boolean;
   pluginId: string;
-  toolCount?: number;
-  resourceCount?: number;
-  promptCount?: number;
-  alreadyActive?: boolean;
+  toolCount?: number | undefined;
+  resourceCount?: number | undefined;
+  promptCount?: number | undefined;
+  alreadyActive?: boolean | undefined;
 }
 
 export interface PluginDeactivateResult {

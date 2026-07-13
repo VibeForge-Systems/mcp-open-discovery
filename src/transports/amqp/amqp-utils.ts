@@ -78,7 +78,11 @@ export function getRoutingKey(
     return strategy(message, messageType);
   }
   const method = typeof message.method === 'string' ? normalizeMethodForRouting(message.method) : 'unknown';
-  return `mcp.${messageType}.${method}`;
+  // Server-originated notifications publish under a distinct 'server-notification' namespace so
+  // the server's own consumer queue (bound to mcp.request.# and mcp.client-notification.#) never
+  // receives them — preventing the server from consuming its own outbound notifications.
+  const routingType = messageType === 'notification' ? 'server-notification' : messageType;
+  return `mcp.${routingType}.${method}`;
 }
 
 export function generateSessionId(): string {
@@ -89,9 +93,9 @@ export function validateAmqpConfig(config: {
   amqpUrl: string;
   queuePrefix: string;
   exchangeName: string;
-  reconnectDelay?: number;
-  maxReconnectAttempts?: number;
-  prefetchCount?: number;
+  reconnectDelay?: number | undefined;
+  maxReconnectAttempts?: number | undefined;
+  prefetchCount?: number | undefined;
 }): string[] {
   const errors: string[] = [];
 

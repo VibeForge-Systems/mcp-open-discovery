@@ -1,33 +1,15 @@
-# Source TypeScript (dist-ts/ is the published artifact)
-src/
-plugins/src/
+# The `files` allowlist in package.json controls what ships; this excludes dev-only
+# artifacts that fall inside those included paths.
 
-# Development and testing
-testing/
-tools/
-scripts/
+# Developer/QA validation harness — not part of the runtime.
+dist-ts/src/validate-typed-plugin-manager.js
+dist-ts/src/validate-typed-plugin-manager.d.ts
+dist-ts/src/validate-typed-plugin-manager.js.map
+dist-ts/src/validate-typed-plugin-manager.d.ts.map
 
-# Documentation (keep README.md via negation below)
-docs/
-CHANGELOG.md
-CONTRIBUTING.md
-CODE_OF_CONDUCT.md
-SECURITY.md
-!README.md
+# Source maps and declaration maps are not needed by consumers.
+dist-ts/**/*.js.map
+dist-ts/**/*.d.ts.map
 
-# Docker lab
-docker/
-
-# CI and repo config
-.github/
-.env.example
-eslint.config.mjs
-tsconfig.strict.json
-
-# Temporary and build artifacts
-tmp-*.txt
-dist/
-build/
-
-# TypeScript configs for individual plugins (sources excluded above)
-plugins/src/**/tsconfig.json
+# Internal docs and test fixtures.
+docs/internal/

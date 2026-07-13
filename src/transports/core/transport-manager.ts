@@ -30,7 +30,7 @@ export interface EnvironmentInfo {
   isContainer: boolean;
   isInteractive: boolean;
   nodeEnv: string;
-  transportMode?: string;
+  transportMode?: string | undefined;
 }
 
 export interface ManagedTransports {
@@ -83,7 +83,14 @@ function buildHealthResponse(config: AppConfig, amqpStatus?: AmqpStatus): Health
     registry: getStats(),
     uptime: process.uptime(),
     timestamp: new Date().toISOString(),
-    oauth: config.oauth,
+    // Only expose non-sensitive OAuth fields. Never assign the whole config.oauth
+    // object here — it carries clientId, clientSecret, and introspectionEndpoint,
+    // which res.json() would serialize onto the unauthenticated /health response.
+    oauth: {
+      enabled: config.oauth.enabled,
+      realm: config.oauth.realm,
+      protectedEndpoints: config.oauth.protectedEndpoints,
+    },
     amqp: amqpStatus,
   };
 }
@@ -176,11 +183,35 @@ export async function startConfiguredTransports(
 }
 
 export async function stopConfiguredTransports(managed: ManagedTransports): Promise<void> {
+  // Each transport stop is best-effort: one failing stop (e.g. an AMQP close() rejecting on a
+  // dead broker) must neither throw nor skip the other stops, so a graceful shutdown still
+  // completes and exits with the intended code.
   if (managed.http) {
-    await stopStreamableHttpTransport(managed.http);
+    try {
+      await stopStreamableHttpTransport(managed.http);
+    } catch (error) {
+      logger.warn('Error stopping HTTP transport during shutdown', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  if (managed.stdioTransport) {
+    try {
+      await managed.stdioTransport.close();
+    } catch (error) {
+      logger.warn('Error closing stdio transport during shutdown', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
   if (managed.amqpRuntime?.stop) {
-    await managed.amqpRuntime.stop();
+    try {
+      await managed.amqpRuntime.stop();
+    } catch (error) {
+      logger.warn('Error stopping AMQP transport during shutdown', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
   clearManagedTransports();
 }

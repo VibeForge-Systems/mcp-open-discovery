@@ -1,0 +1,8 @@
+dist/
+dist-ts/
+plugins/**/dist/
+plugins/builtin/
+node_modules/
+coverage/
+package-lock.json
+**/*.d.ts

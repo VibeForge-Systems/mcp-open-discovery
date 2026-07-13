@@ -2,26 +2,28 @@ import type { PluginRegistryStats } from './lifecycle.types';
 
 export type AmqpRecoveryState = 'disabled' | 'idle' | 'waiting' | 'attempting' | 'stopped';
 
+// Optional fields are declared `?: T | undefined` so that under exactOptionalPropertyTypes the
+// runtime may explicitly set them to undefined (e.g. clearing nextRetryAt) as well as omit them.
 export interface AmqpRecoveryStatus {
   enabled: boolean;
   state: AmqpRecoveryState;
   retryCount: number;
-  maxRetries?: number;
-  retryIntervalMs?: number;
-  maxRetryIntervalMs?: number;
-  backoffMultiplier?: number;
-  nextRetryAt?: string;
-  lastAttemptAt?: string;
-  lastError?: string;
+  maxRetries?: number | undefined;
+  retryIntervalMs?: number | undefined;
+  maxRetryIntervalMs?: number | undefined;
+  backoffMultiplier?: number | undefined;
+  nextRetryAt?: string | undefined;
+  lastAttemptAt?: string | undefined;
+  lastError?: string | undefined;
 }
 
 export interface AmqpStatus {
   enabled: boolean;
   connected: boolean;
-  exchange?: string;
-  queuePrefix?: string;
-  error?: string;
-  recovery?: AmqpRecoveryStatus;
+  exchange?: string | undefined;
+  queuePrefix?: string | undefined;
+  error?: string | undefined;
+  recovery?: AmqpRecoveryStatus | undefined;
 }
 
 export interface HealthResponse {
@@ -35,5 +37,5 @@ export interface HealthResponse {
     realm: string;
     protectedEndpoints: string[];
   };
-  amqp?: AmqpStatus;
+  amqp?: AmqpStatus | undefined;
 }

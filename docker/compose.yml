@@ -277,13 +277,12 @@ services:
       ZBX_PASSIVE_ALLOW: "true"
       ZBX_ACTIVE_ALLOW: "true"
       ZBX_DEBUGLEVEL: 3
-    volumes:
-      - /proc:/host/proc:ro
-      - /sys:/host/sys:ro
-      - /dev:/host/dev:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    privileged: true
-    pid: host
+    # This is a lab test agent reporting synthetic metrics to zabbix-server. It does
+    # NOT monitor the Docker host, so it runs unprivileged with no host mounts. Do not
+    # add privileged/pid:host/docker.sock here — those are container-escape vectors and
+    # are unnecessary for the test topology.
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     ports:
       - "10050:10050"

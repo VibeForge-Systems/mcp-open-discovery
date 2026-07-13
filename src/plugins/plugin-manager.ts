@@ -240,14 +240,38 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
   validateInstallOverrideShape(options);
 
   if (/^https?:\/\//i.test(source)) {
-    const response = await axios.get<ArrayBuffer>(source, { responseType: 'arraybuffer' });
+    // Network sources are untrusted: bound the download size + time, and reject responses
+    // that are obviously not a plugin archive (e.g. an HTML error page) so we never parse
+    // arbitrary bytes as a plugin.
+    const maxBytes = Number.parseInt(process.env.PLUGIN_MAX_DOWNLOAD_BYTES || '', 10) || 50 * 1024 * 1024;
+    const response = await axios.get<ArrayBuffer>(source, {
+      responseType: 'arraybuffer',
+      maxContentLength: maxBytes,
+      maxBodyLength: maxBytes,
+      timeout: 30000,
+    });
+    const contentType = String(response.headers?.['content-type'] ?? '').toLowerCase();
+    const allowedTypes = ['application/zip', 'application/octet-stream', 'application/x-zip-compressed', ''];
+    if (contentType && !allowedTypes.some((type) => contentType.startsWith(type) && type !== '')) {
+      throw new Error(`Refusing plugin download with unexpected content-type: ${contentType}`);
+    }
     const bundle = Buffer.from(response.data);
+    if (bundle.byteLength > maxBytes) {
+      throw new Error(`Plugin download exceeds maximum size of ${maxBytes} bytes`);
+    }
     const payloadChecksumVerified = options.checksum
       ? verifyPayloadChecksum(bundle, options.checksum, options.checksumAlgorithm)
       : false;
-    const payloadSignatureVerified = options.signature && options.publicKey
-      ? verifyPayloadSignature(bundle, options.signature, options.publicKey, options.signatureAlgorithm ?? 'RSA-SHA256')
-      : false;
+    // Signature TRUST is established later by verifySignatures(manifest), which checks the
+    // manifest's signatures against keys in the trusted-key store (getTrustedSigningKey) and
+    // is gated by REQUIRE_SIGNATURES. A caller-supplied publicKey proves only that the caller
+    // signed their own bundle with their own key, which is not trust — so it must NEVER set
+    // payloadSignatureVerified. If a caller-supplied signature is provided we still validate its
+    // self-consistency (fail fast on a malformed signature) but do not treat it as verified.
+    if (options.signature && options.publicKey) {
+      verifyPayloadSignature(bundle, options.signature, options.publicKey, options.signatureAlgorithm ?? 'RSA-SHA256');
+    }
+    const payloadSignatureVerified = false;
     const tempFile = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'mcpod-remote-')), 'plugin.zip');
     await fs.writeFile(tempFile, bundle);
     const imported = await importPluginFromFile(tempFile);
@@ -269,7 +293,10 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
       throw new Error('Checksum and signature install overrides are supported for plugin archives, not directory installs');
     }
 
-    const imported = await importPluginFromFile(sourcePath);
+    // Built-in first-party plugins are compiled from in-repo source; their committed
+    // manifest.dist.hash is self-referential and not byte-stable across build environments,
+    // so skip that equality check for builtins. Third-party directory installs still verify.
+    const imported = await importPluginFromFile(sourcePath, { verifyDistHash: !options.isBuiltin });
     return {
       manifest: imported.manifest,
       bundle: imported.archiveData,
@@ -316,8 +343,16 @@ export async function install(source: string, options: PluginInstallOptions = {}
   }
 
   const signatureStatus = verifySignatures(manifest);
-  const requireSignatures = /^(1|true|yes|on)$/i.test(process.env.REQUIRE_SIGNATURES ?? '')
+  const envRequireSignatures = /^(1|true|yes|on)$/i.test(process.env.REQUIRE_SIGNATURES ?? '')
     || /^(1|true|yes|on)$/i.test(process.env.PLUGIN_REQUIRE_SIGNED ?? '');
+  // A network (URL) source is untrusted and fail-closed by default: it must be signature-
+  // verified against the trusted-key store unless an operator explicitly opts out. The env
+  // flags still force enforcement for ALL sources.
+  const isNetwork = artifact.sourceType === 'marketplace' && artifact.sourceUrl !== null;
+  const allowUnsignedNetwork = /^(1|true|yes|on)$/i.test(process.env.PLUGIN_ALLOW_UNSIGNED_NETWORK ?? '');
+  // Built-in first-party plugins are trusted by virtue of being compiled from in-repo source
+  // (same rationale as the dist-hash exemption); enforcement must not brick their bootstrap.
+  const requireSignatures = (envRequireSignatures || (isNetwork && !allowUnsignedNetwork)) && !options.isBuiltin;
   if (requireSignatures && !signatureStatus.verified) {
     throw new Error(`Signature verification failed for plugin ${id}: ${signatureStatus.error ?? 'No valid signature found'}`);
   }
@@ -352,7 +387,12 @@ export async function install(source: string, options: PluginInstallOptions = {}
     saveExtractionRecord(id, artifact.extractedPath, manifest.dist.hash);
   }
 
-  if (options.autoActivate) {
+  // Do not silently auto-activate remote code. For an unsigned network install (only reachable
+  // when the operator opted out of signature enforcement), require an explicit opt-in before
+  // activation; otherwise the plugin is installed but left inactive for manual review.
+  const activationBlockedForNetwork =
+    isNetwork && !signatureStatus.verified && !/^(1|true|yes|on)$/i.test(process.env.PLUGIN_ALLOW_NETWORK_AUTOACTIVATE ?? '');
+  if (options.autoActivate && !activationBlockedForNetwork) {
     await activate(id, { actor: options.actor });
   }
 
@@ -377,7 +417,9 @@ export async function activate(pluginIdValue: string, options: PluginActivateOpt
   if (plugin.lifecycle_state === 'active') {
     if (mcpServerRef && !activeRegistrations.has(pluginIdValue)) {
       const rootDir = resolvePluginRoot(pluginIdValue, manifest, Boolean(plugin.is_builtin));
-      const loadResult = await loadAndRegisterPlugin(mcpServerRef, rootDir, manifest);
+      const loadResult = await loadAndRegisterPlugin(mcpServerRef, rootDir, manifest, {
+        isBuiltin: Boolean(plugin.is_builtin),
+      });
       activeRegistrations.set(pluginIdValue, loadResult.captured);
     }
 
@@ -395,7 +437,9 @@ export async function activate(pluginIdValue: string, options: PluginActivateOpt
 
   if (mcpServerRef) {
     const rootDir = resolvePluginRoot(pluginIdValue, manifest, Boolean(plugin.is_builtin));
-    const loadResult = await loadAndRegisterPlugin(mcpServerRef, rootDir, manifest);
+    const loadResult = await loadAndRegisterPlugin(mcpServerRef, rootDir, manifest, {
+      isBuiltin: Boolean(plugin.is_builtin),
+    });
     activeRegistrations.set(pluginIdValue, loadResult.captured);
   }
   setPluginLifecycleState(pluginIdValue, 'active');

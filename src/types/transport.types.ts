@@ -43,8 +43,8 @@ export type TransportConfig =
 export interface TransportStartResult {
   mode: TransportMode;
   started: boolean;
-  details?: string;
-  error?: string;
+  details?: string | undefined;
+  error?: string | undefined;
 }
 
 export interface TransportManagerResult {

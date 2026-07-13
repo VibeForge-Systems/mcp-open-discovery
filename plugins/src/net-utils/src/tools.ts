@@ -146,7 +146,7 @@ async function executePing(input: PingInput): Promise<ToolResponse> {
 async function executeWget(input: WgetInput): Promise<ToolResponse> {
   const response = await fetch(sanitizeUrl(input.url), {
     redirect: 'follow',
-    headers: input.user_agent ? { 'user-agent': input.user_agent } : undefined,
+    ...(input.user_agent ? { headers: { 'user-agent': input.user_agent } } : {}),
     signal: AbortSignal.timeout(input.timeout * 1000),
   });
 

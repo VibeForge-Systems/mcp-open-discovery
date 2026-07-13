@@ -69,15 +69,27 @@ export function computeDistHash(distDir: string): DistHashResult {
 }
 
 export function computeDistHashFromZip(zip: AdmZip): string {
+  // Match dist/ entries whether the archive is flat (`dist/...`) or wrapped under a single
+  // top-level directory (`plugin@1.0.0/dist/...`). Without prefix-awareness a wrapped archive
+  // would match nothing, yield an empty file set, and produce the empty-set hash — silently
+  // bypassing content integrity. The relativePath is taken from the segment AFTER `dist/`.
+  const distMarker = /(?:^|\/)dist\//;
   const files = zip
     .getEntries()
-    .filter((entry) => !entry.isDirectory && entry.entryName.startsWith('dist/'))
-    .map((entry) => ({
-      relativePath: entry.entryName.slice('dist/'.length),
-      bytes: entry.header.size,
-      content: entry.getData(),
-    }))
+    .filter((entry) => !entry.isDirectory && distMarker.test(entry.entryName))
+    .map((entry) => {
+      const match = entry.entryName.match(/(?:^|\/)dist\/(.*)$/);
+      return {
+        relativePath: match?.[1] ?? entry.entryName,
+        bytes: entry.header.size,
+        content: entry.getData(),
+      };
+    })
     .sort((left, right) => left.relativePath.localeCompare(right.relativePath));
+
+  if (files.length === 0) {
+    throw new Error('Archive contains no dist/ files to hash; refusing to compute an empty-set integrity hash');
+  }
 
   return `sha256:${buildHashHex(files)}`;
 }

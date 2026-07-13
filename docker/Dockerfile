@@ -2,7 +2,7 @@ FROM node:24-alpine AS builder
 
 WORKDIR /workspace
 
-COPY package.json ./
+COPY package.json package-lock.json ./
 
 RUN set -eux; \
     apk add --no-cache --virtual .build-deps \
@@ -14,7 +14,7 @@ RUN set -eux; \
         sqlite-dev \
         linux-headers; \
     ln -sf /usr/bin/python3 /usr/bin/python || true; \
-    npm_config_build_from_source=true npm install --no-fund --no-audit
+    npm_config_build_from_source=true npm ci --no-fund --no-audit
 
 COPY tsconfig*.json ./
 COPY src/ ./src/
@@ -22,7 +22,9 @@ COPY plugins/ ./plugins/
 COPY docs/ ./docs/
 COPY tools/plugins/ ./tools/plugins/
 
-RUN npm run build:ts
+# Build the typed runtime AND the built-in plugins (plugins/src/*/dist) inside the image,
+# so the image does not depend on plugin dist/ being present in the build context.
+RUN npm run build
 
 FROM node:24-alpine
 

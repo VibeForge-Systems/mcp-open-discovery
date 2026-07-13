@@ -1,40 +1,57 @@
+// CANONICAL plugin shared response helpers. This file is the single source of truth; the
+// per-plugin plugins/src/<name>/src/shared.ts copies are generated from it by
+// plugins/scripts/sync-shared.js. Do NOT edit the per-plugin copies directly — edit this file
+// and run `node plugins/scripts/sync-shared.js`. The sync is enforced by
+// testing/test_shared_ts_sync.js. (Plugins are packaged as isolated dist bundles with their own
+// rootDir, so a runtime cross-plugin import is not viable; vendoring a byte-identical copy is.)
 import { z } from 'zod';
 
-export const ResponseFormatSchema = z.enum(['json', 'markdown']).default('markdown');
+export const ResponseFormatSchema = z
+  .enum(['json', 'markdown'])
+  .default('markdown')
+  .describe("Output format: 'markdown' for human-readable (default), 'json' for machine-readable");
 
 export type ResponseFormat = z.infer<typeof ResponseFormatSchema>;
 
-export interface ToolResponse {
-  content: Array<{
-    type: 'text';
-    text: string;
-  }>;
-  structuredContent?: unknown;
+export interface TextContent {
+  [key: string]: unknown;
+  type: 'text';
+  text: string;
+}
+
+export interface ToolResponse<T = unknown> {
+  content: TextContent[];
+  structuredContent?: T;
   isError?: boolean;
 }
 
-export function buildTextResponse(structuredContent: unknown, text: string, responseFormat: ResponseFormat): ToolResponse {
-  if (responseFormat === 'json') {
-    return {
-      content: [{ type: 'text', text: JSON.stringify(structuredContent, null, 2) }],
-      structuredContent,
-    };
-  }
-
+export function buildTextResponse<T>(data: T, markdownText: string, format: ResponseFormat): ToolResponse<T> {
   return {
-    content: [{ type: 'text', text }],
-    structuredContent,
+    content: [
+      {
+        type: 'text',
+        text: format === 'json' ? JSON.stringify(data, null, 2) : markdownText,
+      },
+    ],
+    structuredContent: data,
   };
 }
 
-export function buildErrorResponse(message: string): ToolResponse {
+export function buildJsonResponse<T>(data: T): ToolResponse<T> {
   return {
-    content: [{ type: 'text', text: `Zabbix Error: ${message}` }],
-    structuredContent: { error: message },
+    content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+    structuredContent: data,
+  };
+}
+
+export function buildErrorResponse(message: string): ToolResponse<{ error: string }> {
+  return {
     isError: true,
+    content: [{ type: 'text', text: message }],
+    structuredContent: { error: message },
   };
 }
 
 export function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : 'Unknown Zabbix error';
+  return error instanceof Error ? error.message : 'Unknown error';
 }

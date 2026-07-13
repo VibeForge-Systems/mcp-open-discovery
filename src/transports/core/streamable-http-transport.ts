@@ -1,11 +1,13 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js';
 import express, { type Express, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
 
 import type { HealthResponse, HttpTransportConfig, PluginRegistryStats, TransportStartResult } from '../../types';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
+import { createLogger } from '../../utils/logger';
 
 export interface HttpTransportRuntime {
   app: Express;
@@ -20,18 +22,13 @@ export interface StartHttpTransportOptions {
   authorizationServer?: string | null;
 }
 
+// Route all HTTP transport logging through the shared logger, which writes to STDERR.
+// STDOUT is the JSON-RPC channel for the stdio transport; a stray console.log to stdout
+// would corrupt the protocol stream.
+const logger = createLogger('HTTP');
+
 function log(level: 'debug' | 'info' | 'warn' | 'error', message: string, data?: unknown): void {
-  const rendered = data === undefined ? '' : ` ${JSON.stringify(data)}`;
-  const line = `[${new Date().toISOString()}] [${level.toUpperCase()}] [HTTP] ${message}${rendered}`;
-  if (level === 'error') {
-    console.error(line);
-    return;
-  }
-  if (level === 'warn') {
-    console.warn(line);
-    return;
-  }
-  console.log(line);
+  logger[level](message, data);
 }
 
 function defaultHealthResponse(): HealthResponse {
@@ -90,7 +87,7 @@ async function createSessionTransport(
     }
   };
 
-  await server.connect(transport);
+  await server.connect(transport as unknown as Parameters<typeof server.connect>[0]);
   return transport;
 }
 
@@ -165,47 +162,53 @@ async function handlePostRequest(
   }
 
   if (requestBody?.jsonrpc === '2.0') {
+    // Stateless one-shot POST: the transport is per-request (persistSession=false, so it is not
+    // registered in `sessions`). It MUST be closed once the response is written, or every
+    // stateless request leaks a transport, its listeners, and a server-side connection.
     const transport = await createSessionTransport(server, sessions, false);
+    try {
+      if (requestBody.method !== 'initialize') {
+        const initializeRequest = {
+          method: 'POST',
+          headers: {
+            ...request.headers,
+            accept: 'application/json, text/event-stream',
+          },
+          body: {
+            jsonrpc: '2.0',
+            id: `auto-init-${Date.now()}`,
+            method: 'initialize',
+            params: {
+              protocolVersion: LATEST_PROTOCOL_VERSION,
+              capabilities: {},
+              clientInfo: {
+                name: 'stateless-client',
+                version: '1.0.0',
+              },
+            },
+          },
+        };
 
-    if (requestBody.method !== 'initialize') {
-      const initializeRequest = {
-        method: 'POST',
+        await transport.handleRequest(
+          initializeRequest as unknown as Request,
+          createMockResponse(),
+          initializeRequest.body,
+        );
+      }
+
+      const actualRequest = {
+        ...request,
         headers: {
           ...request.headers,
           accept: 'application/json, text/event-stream',
-        },
-        body: {
-          jsonrpc: '2.0',
-          id: `auto-init-${Date.now()}`,
-          method: 'initialize',
-          params: {
-            protocolVersion: '2024-11-05',
-            capabilities: {},
-            clientInfo: {
-              name: 'stateless-client',
-              version: '1.0.0',
-            },
-          },
+          'mcp-session-id': transport.sessionId,
         },
       };
 
-      await transport.handleRequest(
-        initializeRequest as unknown as Request,
-        createMockResponse(),
-        initializeRequest.body,
-      );
+      await transport.handleRequest(actualRequest as unknown as Request, response, requestBody);
+    } finally {
+      await Promise.resolve(transport.close?.()).catch(() => undefined);
     }
-
-    const actualRequest = {
-      ...request,
-      headers: {
-        ...request.headers,
-        accept: 'application/json, text/event-stream',
-        'mcp-session-id': transport.sessionId,
-      },
-    };
-
-    await transport.handleRequest(actualRequest as Request, response, requestBody);
     return;
   }
 
@@ -333,14 +336,47 @@ export async function startStreamableHttpTransport(
   };
 }
 
-export async function stopStreamableHttpTransport(runtime: HttpTransportRuntime): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    runtime.server.close((error) => {
-      if (error) {
-        reject(error);
-        return;
-      }
-      resolve();
-    });
+export async function stopStreamableHttpTransport(
+  runtime: HttpTransportRuntime,
+  timeoutMs = 5000,
+): Promise<void> {
+  // 1. Close every per-session transport so long-lived SSE/GET connections are released.
+  await Promise.allSettled(
+    Object.values(runtime.sessions).map((transport) =>
+      Promise.resolve(transport.close?.()).catch(() => undefined),
+    ),
+  );
+  for (const sessionId of Object.keys(runtime.sessions)) {
+    delete runtime.sessions[sessionId];
+  }
+
+  // 2. Stop accepting new connections and force-drop lingering sockets so close() can complete.
+  //    http.Server.close() otherwise waits forever for keep-alive/SSE sockets to drain.
+  const closePromise = new Promise<void>((resolve) => {
+    runtime.server.close(() => resolve());
+    const serverWithClosers = runtime.server as typeof runtime.server & {
+      closeIdleConnections?: () => void;
+      closeAllConnections?: () => void;
+    };
+    serverWithClosers.closeIdleConnections?.();
+    serverWithClosers.closeAllConnections?.();
   });
+
+  // 3. Bound the wait so a stuck socket cannot hang shutdown. The timeout RESOLVES (never
+  //    rejects) so callers proceed with a warning rather than corrupting the exit path.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      log('warn', 'HTTP transport close timed out; proceeding with shutdown', { timeoutMs });
+      resolve();
+    }, timeoutMs);
+  });
+
+  try {
+    await Promise.race([closePromise, timeoutPromise]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
 }

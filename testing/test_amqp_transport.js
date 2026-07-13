@@ -105,7 +105,7 @@ async function startTransport(options = {}) {
   return { transport, channel, connection };
 }
 
-async function testResponseRoutingUsesRelatedRequestId() {
+async function testResponseRoutingRewritesIdAndAvoidsCollision() {
   const { transport, channel } = await startTransport();
   const queueName = `test.queue.requests.${transport.sessionId}`;
   const received = [];
@@ -113,36 +113,150 @@ async function testResponseRoutingUsesRelatedRequestId() {
     received.push(message);
   };
 
+  // Two concurrent clients that BOTH use JSON-RPC id=1 — the old code collided on the raw id.
   channel.deliver(
     queueName,
-    Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 42, method: 'tools/list' })),
-    { correlationId: 'corr-42', replyTo: 'reply-queue' },
+    Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })),
+    { correlationId: 'c1', replyTo: 'q1' },
+  );
+  channel.deliver(
+    queueName,
+    Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })),
+    { correlationId: 'c2', replyTo: 'q2' },
   );
 
-  assert.equal(received.length, 1, 'request should reach onmessage');
+  assert.equal(received.length, 2, 'both requests should reach onmessage');
+  // The transport rewrites the client id to a unique internal id before onmessage.
+  const internalId1 = received[0].id;
+  const internalId2 = received[1].id;
+  assert.notEqual(internalId1, internalId2, 'internal ids must be unique across concurrent clients');
 
-  await transport.send(
-    { jsonrpc: '2.0', id: 42, result: { ok: true } },
-    { relatedRequestId: 42 },
-  );
+  // Respond to each using the internal id the server saw (as the SDK echoes it back).
+  await transport.send({ jsonrpc: '2.0', id: internalId1, result: { ok: 1 } }, { relatedRequestId: internalId1 });
+  await transport.send({ jsonrpc: '2.0', id: internalId2, result: { ok: 2 } }, { relatedRequestId: internalId2 });
 
-  assert.equal(channel.sentToQueue.length, 1, 'response should be sent to reply queue');
-  assert.equal(channel.sentToQueue[0].queue, 'reply-queue');
-  assert.equal(channel.sentToQueue[0].options.correlationId, 'corr-42');
-  assert.equal(channel.sentToQueue[0].options.contentType, 'application/json');
+  assert.equal(channel.sentToQueue.length, 2, 'two responses should be sent');
+  // First response -> q1/c1, id rewritten back to the client's original id (1).
+  assert.equal(channel.sentToQueue[0].queue, 'q1');
+  assert.equal(channel.sentToQueue[0].options.correlationId, 'c1');
+  assert.equal(JSON.parse(channel.sentToQueue[0].content.toString()).id, 1, 'outbound id rewritten to original');
+  // Second response -> q2/c2 (no collision), id also rewritten back to 1.
+  assert.equal(channel.sentToQueue[1].queue, 'q2');
+  assert.equal(channel.sentToQueue[1].options.correlationId, 'c2');
+  assert.equal(JSON.parse(channel.sentToQueue[1].content.toString()).id, 1, 'second outbound id rewritten to original');
 
   await transport.close();
 }
 
-async function testNotificationRouting() {
+async function testNotificationRoutingUsesServerNamespace() {
   const { transport, channel } = await startTransport();
 
   await transport.send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
 
   assert.equal(channel.published.length, 1, 'notification should be published');
   assert.equal(channel.published[0].exchange, 'test.exchange.mcp.routing');
-  assert.equal(channel.published[0].routingKey, 'mcp.notification.notifications.tools.list_changed');
+  // Server notifications publish under the server-notification namespace, which the server's
+  // own consumer queue does NOT bind to (prevents self-loopback).
+  assert.equal(channel.published[0].routingKey, 'mcp.server-notification.notifications.tools.list_changed');
   assert.equal(channel.published[0].options.contentType, 'application/json');
+
+  await transport.close();
+}
+
+async function testServerDoesNotBindToOwnNotifications() {
+  const { transport, channel } = await startTransport();
+
+  // The consumer queue must be bound to requests and client-notifications, NEVER to the
+  // server-notification namespace it publishes to.
+  const patterns = channel.bindings.map((b) => b.pattern);
+  assert.ok(patterns.includes('mcp.request.#'), 'should bind to requests');
+  assert.ok(patterns.includes('mcp.client-notification.#'), 'should bind to client notifications');
+  assert.ok(!patterns.includes('mcp.notification.#'), 'must NOT bind to the old notification namespace');
+  assert.ok(
+    !patterns.some((p) => p.startsWith('mcp.server-notification')),
+    'must NOT bind to its own server-notification namespace',
+  );
+
+  await transport.close();
+}
+
+async function testCloseSwallowsBrokerErrors() {
+  const channel = createMockChannel();
+  channel.close = async () => {
+    throw new Error('channel already dead');
+  };
+  const connection = createMockConnection(channel);
+  connection.close = async () => {
+    throw new Error('connection already dead');
+  };
+  const transport = new AmqpServerTransport({
+    amqpUrl: 'amqp://guest:guest@localhost:5672',
+    exchangeName: 'test.exchange',
+    queuePrefix: 'test.queue',
+    messageTTL: 60_000,
+    queueTTL: 120_000,
+  });
+  transport._connectFn = async () => connection;
+  await transport.start();
+
+  let closed = 0;
+  transport.onclose = () => {
+    closed += 1;
+  };
+
+  // close() must resolve (not throw) even when channel/connection close reject, and still fire onclose.
+  await transport.close();
+  assert.equal(closed, 1, 'onclose should fire exactly once even when broker close throws');
+}
+
+async function testReconnectClosesOldConnection() {
+  const channels = [];
+  const connections = [];
+  const makeConn = () => {
+    const ch = createMockChannel();
+    let closedCount = 0;
+    const conn = createMockConnection(ch);
+    conn.close = async () => {
+      closedCount += 1;
+    };
+    Object.defineProperty(conn, 'closedCount', { get: () => closedCount });
+    channels.push(ch);
+    connections.push(conn);
+    return conn;
+  };
+
+  const transport = new AmqpServerTransport({
+    amqpUrl: 'amqp://guest:guest@localhost:5672',
+    exchangeName: 'test.exchange',
+    queuePrefix: 'test.queue',
+    messageTTL: 60_000,
+    queueTTL: 120_000,
+    reconnectDelay: 1000,
+    maxReconnectAttempts: 10,
+  });
+  transport._connectFn = async () => makeConn();
+  await transport.start();
+  assert.equal(connections.length, 1, 'one connection after start');
+
+  // Trigger a reconnect and run the scheduled timer synchronously.
+  const originalSetTimeout = global.setTimeout;
+  const scheduled = [];
+  global.setTimeout = (cb) => {
+    scheduled.push(cb);
+    return { hasRef() { return false; }, refresh() { return this; }, ref() { return this; }, unref() { return this; } };
+  };
+  try {
+    transport.handleConnectionClosed();
+  } finally {
+    global.setTimeout = originalSetTimeout;
+  }
+  assert.equal(scheduled.length, 1, 'one reconnect scheduled');
+  await scheduled[0]();
+  // The reconnect timer fires connect() fire-and-forget; let its async work settle.
+  await wait(30);
+
+  assert.equal(connections.length, 2, 'a new connection should be created on reconnect');
+  assert.equal(connections[0].closedCount, 1, 'the old connection should be closed exactly once');
 
   await transport.close();
 }
@@ -314,8 +428,11 @@ async function testPermanentCloseTriggersBackgroundRecovery() {
 }
 
 async function main() {
-  await testResponseRoutingUsesRelatedRequestId();
-  await testNotificationRouting();
+  await testResponseRoutingRewritesIdAndAvoidsCollision();
+  await testNotificationRoutingUsesServerNamespace();
+  await testServerDoesNotBindToOwnNotifications();
+  await testCloseSwallowsBrokerErrors();
+  await testReconnectClosesOldConnection();
   await testReconnectSchedulingIsDeduped();
   await testExplicitCloseNotifiesOnce();
   await testInitialStartSchedulesBackgroundRecovery();

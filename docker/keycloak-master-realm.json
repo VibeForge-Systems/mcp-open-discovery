@@ -12,7 +12,7 @@
       "credentials": [
         {
           "type": "password",
-          "value": "admin",
+          "value": "${KEYCLOAK_ADMIN_PASSWORD}",
           "temporary": false
         }
       ],
@@ -54,7 +54,7 @@
       "credentials": [
         {
           "type": "password",
-          "value": "change_me_dev_only",
+          "value": "${MCP_REALM_USER_PASSWORD}",
           "temporary": false
         }
       ],

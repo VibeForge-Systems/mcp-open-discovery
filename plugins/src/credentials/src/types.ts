@@ -76,15 +76,15 @@ export type RemoveCredentialInput = z.infer<typeof RemoveCredentialInputSchema>;
 export interface StoredCredentialEntry {
   id: string;
   type: CredentialType;
-  username?: string;
-  url?: string;
-  notes?: string;
+  username?: string | undefined;
+  url?: string | undefined;
+  notes?: string | undefined;
   createdAt: string;
-  password?: string;
-  apiKey?: string;
-  sshKey?: string;
-  oauthToken?: string;
-  certificate?: string;
+  password?: string | undefined;
+  apiKey?: string | undefined;
+  sshKey?: string | undefined;
+  oauthToken?: string | undefined;
+  certificate?: string | undefined;
 }
 
 export type CredentialStore = Record<string, StoredCredentialEntry>;
@@ -99,8 +99,8 @@ export interface AddCredentialResult {
 export interface ListedCredential {
   id: string;
   type: CredentialType;
-  username?: string;
-  url?: string;
+  username?: string | undefined;
+  url?: string | undefined;
   createdAt: string;
 }
 
@@ -121,13 +121,13 @@ export interface RotateKeyResult {
 export interface RetrievedCredential {
   id: string;
   type: CredentialType;
-  username?: string;
-  url?: string;
-  notes?: string;
+  username?: string | undefined;
+  url?: string | undefined;
+  notes?: string | undefined;
   createdAt: string;
-  password?: string;
-  apiKey?: string;
-  sshKey?: string;
-  oauthToken?: string;
-  certificate?: string;
+  password?: string | undefined;
+  apiKey?: string | undefined;
+  sshKey?: string | undefined;
+  oauthToken?: string | undefined;
+  certificate?: string | undefined;
 }

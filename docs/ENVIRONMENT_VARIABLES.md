@@ -196,6 +196,42 @@ Common examples used by the local Docker lab include:
 
 Additional Proxmox, SNMP, or other integration-specific values should be treated as deployment-local settings, not repository defaults.
 
+## Security-Sensitive Flags
+
+These control authentication, credential storage, and plugin-trust behavior. Review them before any non-local deployment.
+
+- `OAUTH_ALLOW_DEV_TOKENS` — Off by default. When `true`, any bearer token prefixed `mcp_` is accepted as a full-scope development token. NEVER enable this in an exposed or production environment (read at `src/runtime/oauth.ts`).
+- `MCP_CREDS_KEY` — Base64-encoded 32-byte master key used to encrypt the credentials and Proxmox credential stores (AES-256-GCM). If unset, a key file is generated under the data directory. Read at `plugins/src/credentials/src/store.ts`.
+- `REQUIRE_SIGNATURES` / `PLUGIN_REQUIRE_SIGNED` — Enforce that installed plugins are signed and verified against the trusted-key store. Built-in first-party plugins are exempt; third-party installs are rejected when enforcement is on and no valid trusted-key signature is present.
+- `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` — Off by default. When `true`, the `mcp_od_registry_add_signing_key` tool may insert a trusted signing key at runtime. Prefer provisioning trust anchors out of band; leave this off in production.
+- `PLUGIN_ALLOW_UNSIGNED_NETWORK` — Off by default. When `true`, plugins installed from a URL are NOT required to be signature-verified (network installs are otherwise fail-closed).
+- `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` — Off by default. When `true`, an unsigned plugin installed from a URL may be auto-activated; otherwise such installs are left inactive for manual review.
+- `PLUGIN_MAX_DOWNLOAD_BYTES` — Maximum size (bytes) accepted for a plugin downloaded from a URL. Defaults to 50 MB.
+- `VIBEFORGE_PUBLIC_KEY_PEM` — Optional PEM public key seeded into the trusted-key store at startup.
+
+## Credential & Persistence Paths
+
+- `DATA_DIR` — Base directory for runtime data (defaults to `data`). The memory-cmdb migration source and credential stores resolve under here.
+- `PLUGIN_DB_PATH` — Override path for the plugin registry SQLite database.
+- `MEMORY_DB_PATH` — Override path for the memory-cmdb SQLite database (read at `plugins/src/memory-cmdb/src/store.ts`).
+- `MEMORY_AUTO_SAVE` / `MEMORY_AUTO_SAVE_INTERVAL` — Control automatic persistence of the memory-cmdb store.
+
+## Container Auto-Detection
+
+Presence of either of these (set automatically by the runtime environment) makes the server default to `http,amqp` transports when `TRANSPORT_MODE` is unset:
+
+- `DOCKER_CONTAINER`
+- `KUBERNETES_SERVICE_HOST`
+
+## Plugin Integration Vars
+
+- `MARKETPLACE_URL` / `MARKETPLACE_TOKEN` — Optional marketplace endpoint + token for plugin-manager marketplace operations.
+- `MCP_OD_SNMP_DOCKER_SERVICE` / `COMPOSE_PROJECT_NAME` — Used by the SNMP plugin to resolve the SNMP agent Docker service in the local lab.
+- `SANDBOX_AVAILABLE` — Hint that a sandbox is available for sandbox-required plugin policy.
+- `SCHEMA_PATH` — Override path for the plugin manifest v2 JSON schema.
+
+> Reserved (declared historically but not read by the current runtime): `DEBUG_REGISTRY`, `PLUGIN_TRUSTED_KEY_IDS`. These have no effect and may be removed in a future release.
+
 ## Not Yet Carried Forward From Legacy Docs
 
 The legacy top-level repo documented additional HTTP variables such as session TTL and Origin allowlists. Those are intentionally not listed here because the extracted 3.0 typed HTTP transport does not currently parse or enforce them as first-class runtime settings.

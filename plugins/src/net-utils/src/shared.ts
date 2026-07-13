@@ -1,3 +1,9 @@
+// CANONICAL plugin shared response helpers. This file is the single source of truth; the
+// per-plugin plugins/src/<name>/src/shared.ts copies are generated from it by
+// plugins/scripts/sync-shared.js. Do NOT edit the per-plugin copies directly — edit this file
+// and run `node plugins/scripts/sync-shared.js`. The sync is enforced by
+// testing/test_shared_ts_sync.js. (Plugins are packaged as isolated dist bundles with their own
+// rootDir, so a runtime cross-plugin import is not viable; vendoring a byte-identical copy is.)
 import { z } from 'zod';
 
 export const ResponseFormatSchema = z
@@ -8,6 +14,7 @@ export const ResponseFormatSchema = z
 export type ResponseFormat = z.infer<typeof ResponseFormatSchema>;
 
 export interface TextContent {
+  [key: string]: unknown;
   type: 'text';
   text: string;
 }
@@ -18,11 +25,7 @@ export interface ToolResponse<T = unknown> {
   isError?: boolean;
 }
 
-export function buildTextResponse<T>(
-  data: T,
-  markdownText: string,
-  format: ResponseFormat,
-): ToolResponse<T> {
+export function buildTextResponse<T>(data: T, markdownText: string, format: ResponseFormat): ToolResponse<T> {
   return {
     content: [
       {
@@ -34,10 +37,21 @@ export function buildTextResponse<T>(
   };
 }
 
+export function buildJsonResponse<T>(data: T): ToolResponse<T> {
+  return {
+    content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+    structuredContent: data,
+  };
+}
+
 export function buildErrorResponse(message: string): ToolResponse<{ error: string }> {
   return {
     isError: true,
     content: [{ type: 'text', text: message }],
     structuredContent: { error: message },
   };
+}
+
+export function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Unknown error';
 }

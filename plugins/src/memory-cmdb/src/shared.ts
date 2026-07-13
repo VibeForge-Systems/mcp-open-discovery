@@ -1,3 +1,9 @@
+// CANONICAL plugin shared response helpers. This file is the single source of truth; the
+// per-plugin plugins/src/<name>/src/shared.ts copies are generated from it by
+// plugins/scripts/sync-shared.js. Do NOT edit the per-plugin copies directly — edit this file
+// and run `node plugins/scripts/sync-shared.js`. The sync is enforced by
+// testing/test_shared_ts_sync.js. (Plugins are packaged as isolated dist bundles with their own
+// rootDir, so a runtime cross-plugin import is not viable; vendoring a byte-identical copy is.)
 import { z } from 'zod';
 
 export const ResponseFormatSchema = z
@@ -44,4 +50,8 @@ export function buildErrorResponse(message: string): ToolResponse<{ error: strin
     content: [{ type: 'text', text: message }],
     structuredContent: { error: message },
   };
+}
+
+export function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Unknown error';
 }
