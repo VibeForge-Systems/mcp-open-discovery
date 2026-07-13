@@ -63,7 +63,7 @@ function extractBearerToken(authHeader?: string): string | null {
   }
 
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1] : null;
+  return match?.[1] ?? null;
 }
 
 function isValidTokenFormat(token: string | null): token is string {
@@ -138,7 +138,17 @@ async function introspectToken(config: OAuthConfig, token: string): Promise<OAut
       return null;
     }
 
-    if (process.env.NODE_ENV !== 'production' && token.startsWith('mcp_')) {
+    // Development-only token shortcut. This accepts any `mcp_`-prefixed bearer as a
+    // full-scope token, so it is DISABLED unless explicitly opted into via
+    // OAUTH_ALLOW_DEV_TOKENS=true. It must never be keyed off NODE_ENV alone, since a
+    // deployment that merely forgets to set NODE_ENV=production would otherwise expose
+    // an unauthenticated admin path. With no introspection endpoint and the flag off,
+    // introspection fails closed (returns null -> 401).
+    if (/^(1|true)$/i.test(process.env.OAUTH_ALLOW_DEV_TOKENS || '') && token.startsWith('mcp_')) {
+      logger.warn(
+        'OAUTH_ALLOW_DEV_TOKENS is enabled: accepting an unverified mcp_ development token as full-scope. ' +
+          'This MUST NOT be set in any exposed or production environment.',
+      );
       const demoToken: OAuthIntrospectionResult = {
         active: true,
         sub: 'demo-user',
@@ -181,9 +191,15 @@ export function createProtectedResourceMetadataHandler(config: OAuthConfig): Req
 
 export function createOauthMiddlewareFactory(config: OAuthConfig): (options: { requiredScope: string; skipPaths: string[]; optional?: boolean }) => RequestHandler {
   return ({ requiredScope = 'mcp:read', skipPaths = [], optional = false }) => {
+    // NOTE: this middleware is typically mounted at a sub-path (e.g. app.use('/mcp', ...)).
+    // Express strips the mount prefix, so `request.path` would be '/' for a request to the
+    // mount root. Matching skip paths against `request.path` therefore let EVERY /mcp request
+    // match the '/' skip entry and bypass auth entirely. We match against the absolute path
+    // (request.originalUrl minus query) instead, and deliberately do NOT skip '/'. The other
+    // entries (/health, /.well-known/*, /oauth-metadata) are routed outside the mount and never
+    // reach this middleware; they remain here only as defense-in-depth for a root-mounted use.
     const effectiveSkipPaths = new Set([
       '/health',
-      '/',
       '/.well-known/oauth-protected-resource',
       '/oauth-metadata',
       '/.well-known/oauth-authorization-server',
@@ -191,7 +207,8 @@ export function createOauthMiddlewareFactory(config: OAuthConfig): (options: { r
     ]);
 
     return async (request, response, next) => {
-      if (effectiveSkipPaths.has(request.path)) {
+      const absolutePath = request.originalUrl.split('?')[0] ?? request.originalUrl;
+      if (effectiveSkipPaths.has(absolutePath)) {
         next();
         return;
       }

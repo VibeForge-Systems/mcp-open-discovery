@@ -365,14 +365,30 @@ function createCaptureProxy(server: McpServer, captured: CapturedRegistrations):
 }
 
 function resolvePluginEntry(rootDir: string, manifest: PluginManifestV2): string {
-  const entryPath = path.join(rootDir, manifest.entry);
+  // The integrity hash only covers <rootDir>/dist. The manifest.entry must therefore
+  // resolve to a file INSIDE dist/, or a caller could point entry at ../../evil.js (or an
+  // absolute path) and load code that was never covered by the verified hash. Enforce
+  // containment within dist/ and reject traversal/absolute entries.
+  if (path.isAbsolute(manifest.entry)) {
+    throw new Error(`Plugin entry must be a relative path, got absolute: ${manifest.entry}`);
+  }
+
+  const distDir = path.resolve(rootDir, 'dist');
+  const entryPath = path.resolve(rootDir, manifest.entry);
+  const containmentPrefix = distDir + path.sep;
+  if (entryPath !== distDir && !entryPath.startsWith(containmentPrefix)) {
+    throw new Error(
+      `Plugin entry escapes the hash-verified dist/ directory: ${manifest.entry} (resolved ${entryPath})`,
+    );
+  }
+
   if (!fs.existsSync(entryPath)) {
     throw new Error(`Plugin entry not found: ${entryPath}`);
   }
   return entryPath;
 }
 
-function validatePluginRoot(rootDir: string, manifest: PluginManifestV2): void {
+function validatePluginRoot(rootDir: string, manifest: PluginManifestV2, verifyHash = true): void {
   if (manifest.manifestVersion !== '2') {
     throw new Error(`Unsupported manifest version for ${manifest.name}: ${manifest.manifestVersion}`);
   }
@@ -382,7 +398,11 @@ function validatePluginRoot(rootDir: string, manifest: PluginManifestV2): void {
     throw new Error(`dist directory missing for plugin ${manifest.name}`);
   }
 
-  if (!verifyDistHash(distDir, manifest.dist.hash)) {
+  // The dist.hash equality check is only meaningful for distributed third-party plugins.
+  // Built-in plugins are compiled from in-repo source at build time, so their committed hash
+  // is self-referential and not byte-stable across build environments — skip it for builtins.
+  // The entry-path containment guard, dependency policy, and static scan always run.
+  if (verifyHash && !verifyDistHash(distDir, manifest.dist.hash)) {
     throw new Error(`dist hash mismatch for plugin ${manifest.name}`);
   }
 
@@ -416,7 +436,17 @@ async function forwardCapturedRegistrations(server: McpServer, captured: Capture
 
   for (const tool of captured.tools) {
     if (typeof server.registerTool === 'function') {
-      server.registerTool(tool.name, tool.config as never, tool.handler as never);
+      // The plugin tool-definition shapes are structurally compatible with the SDK's
+      // registerTool at runtime but don't line up with its generic overloads. Use the
+      // sanctioned unknown-bridge cast (narrower and more honest than `as never`) so a future
+      // SDK signature change surfaces here instead of being silently swallowed.
+      type RegisterToolConfig = Parameters<McpServer['registerTool']>[1];
+      type RegisterToolHandler = Parameters<McpServer['registerTool']>[2];
+      server.registerTool(
+        tool.name,
+        tool.config as unknown as RegisterToolConfig,
+        tool.handler as unknown as RegisterToolHandler,
+      );
     } else if (typeof extendedServer.tool === 'function') {
       extendedServer.tool(tool.name, tool.config, tool.handler);
     }
@@ -448,8 +478,9 @@ export async function loadAndRegisterPlugin(
   server: McpServer,
   rootDir: string,
   manifest: PluginManifestV2,
+  options: { isBuiltin?: boolean } = {},
 ): Promise<PluginLoadResult> {
-  validatePluginRoot(rootDir, manifest);
+  validatePluginRoot(rootDir, manifest, !options.isBuiltin);
   const entryPath = resolvePluginEntry(rootDir, manifest);
   const moduleExports = await importPluginModule(entryPath);
   const createPlugin = extractCreatePlugin(moduleExports);

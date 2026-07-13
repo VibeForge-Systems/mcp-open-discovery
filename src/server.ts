@@ -58,8 +58,27 @@ function serverLog(level: 'debug' | 'info' | 'warn' | 'error', message: string, 
   void logAndNotify('info', message, context);
 }
 
+// Parse a numeric env var, falling back to the default when the value is missing OR malformed.
+// The plain `parseInt(process.env.X || 'default')` pattern only covers empty/undefined, not a
+// set-but-non-numeric value like 'abc', which would otherwise propagate NaN into config.
+function parseIntEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === '') {
+    return fallback;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function parseFloatEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === '') {
+    return fallback;
+  }
+  const parsed = Number.parseFloat(raw);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
 export function createAppConfig(): AppConfig {
-  const port = Number.parseInt(process.env.HTTP_PORT || process.env.PORT || '6270', 10);
+  const port = parseIntEnv(process.env.HTTP_PORT || process.env.PORT, 6270);
 
   return {
     nodeEnv: process.env.NODE_ENV || 'development',
@@ -83,7 +102,7 @@ export function createAppConfig(): AppConfig {
       clientId: process.env.OAUTH_CLIENT_ID || null,
       clientSecret: process.env.OAUTH_CLIENT_SECRET || null,
       resourceServerUri: process.env.OAUTH_RESOURCE_SERVER_URI || `http://localhost:${port}`,
-      tokenCacheTtl: Number.parseInt(process.env.OAUTH_TOKEN_CACHE_TTL || '300', 10),
+      tokenCacheTtl: parseIntEnv(process.env.OAUTH_TOKEN_CACHE_TTL, 300),
       requireHttps: process.env.NODE_ENV === 'production',
     },
     amqp: {
@@ -91,27 +110,25 @@ export function createAppConfig(): AppConfig {
       url: process.env.AMQP_URL || 'amqp://guest:guest@localhost:5672',
       exchange: process.env.AMQP_EXCHANGE || 'mcp-open-discovery-3.notifications',
       queuePrefix: process.env.AMQP_QUEUE_PREFIX || 'mcp-open-discovery-3.discovery',
-      prefetch: Number.parseInt(process.env.AMQP_PREFETCH_COUNT || '1', 10),
-      reconnectDelay: Number.parseInt(process.env.AMQP_RECONNECT_DELAY || '5000', 10),
-      maxReconnectAttempts: Number.parseInt(process.env.AMQP_MAX_RETRY_ATTEMPTS || '10', 10),
-      messageTTL: Number.parseInt(process.env.AMQP_MESSAGE_TTL || '3600000', 10),
-      queueTTL: Number.parseInt(process.env.AMQP_QUEUE_TTL || '7200000', 10),
+      prefetch: parseIntEnv(process.env.AMQP_PREFETCH_COUNT, 1),
+      reconnectDelay: parseIntEnv(process.env.AMQP_RECONNECT_DELAY, 5000),
+      maxReconnectAttempts: parseIntEnv(process.env.AMQP_MAX_RETRY_ATTEMPTS, 10),
+      messageTTL: parseIntEnv(process.env.AMQP_MESSAGE_TTL, 3600000),
+      queueTTL: parseIntEnv(process.env.AMQP_QUEUE_TTL, 7200000),
       autoRecoveryEnabled: process.env.AMQP_AUTO_RECOVERY !== 'false',
-      recoveryRetryInterval: Number.parseInt(
-        process.env.AMQP_RECOVERY_RETRY_INTERVAL || process.env.AMQP_RETRY_INTERVAL || '30000',
-        10,
+      recoveryRetryInterval: parseIntEnv(
+        process.env.AMQP_RECOVERY_RETRY_INTERVAL || process.env.AMQP_RETRY_INTERVAL,
+        30000,
       ),
-      recoveryMaxRetries: Number.parseInt(
-        process.env.AMQP_RECOVERY_MAX_RETRIES || '-1',
-        10,
-      ),
+      // -1 is a valid sentinel meaning "infinite retries" — do not clamp it.
+      recoveryMaxRetries: parseIntEnv(process.env.AMQP_RECOVERY_MAX_RETRIES, -1),
       recoveryBackoffMultiplier:
         process.env.AMQP_EXPONENTIAL_BACKOFF === 'false'
           ? 1
-          : Number.parseFloat(process.env.AMQP_RECOVERY_BACKOFF_MULTIPLIER || '1.5'),
-      recoveryMaxRetryInterval: Number.parseInt(
-        process.env.AMQP_RECOVERY_MAX_RETRY_INTERVAL || process.env.AMQP_MAX_RETRY_INTERVAL || '300000',
-        10,
+          : parseFloatEnv(process.env.AMQP_RECOVERY_BACKOFF_MULTIPLIER, 1.5),
+      recoveryMaxRetryInterval: parseIntEnv(
+        process.env.AMQP_RECOVERY_MAX_RETRY_INTERVAL || process.env.AMQP_MAX_RETRY_INTERVAL,
+        300000,
       ),
     },
   };
@@ -206,7 +223,25 @@ export function installProcessHandlers(): void {
   const shutdown = async (signal: string, exitCode = 0): Promise<void> => {
     try {
       serverLog('info', 'Received shutdown signal', { signal });
-      await stopServer();
+      // Bound the stop so a hung transport cannot block SIGTERM shutdown forever. The timeout
+      // RESOLVES (does not reject), so we still exit with the intended code. Transport stops
+      // are already best-effort, so reaching the catch below should be reserved for unexpected
+      // fatal errors, which correctly exit non-zero.
+      const SHUTDOWN_TIMEOUT_MS = 10000;
+      let shutdownTimer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<void>((resolve) => {
+        shutdownTimer = setTimeout(() => {
+          serverLog('warn', 'Graceful shutdown timed out; exiting anyway', { signal });
+          resolve();
+        }, SHUTDOWN_TIMEOUT_MS);
+      });
+      try {
+        await Promise.race([stopServer(), timeout]);
+      } finally {
+        if (shutdownTimer) {
+          clearTimeout(shutdownTimer);
+        }
+      }
       process.exit(exitCode);
     } catch (error) {
       serverLog('error', 'Error during graceful shutdown', {

@@ -2,14 +2,14 @@
 
 MCP Open Discovery 3.0 Server is the VibeForge Systems TypeScript-first release of MCP Open Discovery: a standalone Model Context Protocol server, typed plugin runtime, and multi-transport discovery platform built for real operational workflows.
 
-VibeForge Systems will publish this repository as the canonical home for the 3.0 server.
+This repository is the canonical home for the 3.0 server.
 
 - Website: https://vibeforgesystems.com/
-- Planned source repository: https://github.com/vibeforgesystems/mcp-open-discovery-3.0
+- Source repository: https://github.com/vibeforgesystems/mcp-open-discovery-3.0
 
 ## Why 3.0
 
-Version 3.0 is the point where MCP Open Discovery stops being a mixed migration workspace and becomes a clean standalone product surface.
+Version 3.0 is the clean, standalone product surface for MCP Open Discovery.
 
 The focus is straightforward:
 
@@ -78,7 +78,7 @@ Useful alternatives:
 
 ## Testing And Validation
 
-The default 3.0 test surface stays intentionally focused while extraction cleanup finishes.
+The default 3.0 test surface is intentionally focused on transport and policy behavior.
 
 Default suite:
 
@@ -141,9 +141,6 @@ The repo-local docs are the source of truth for 3.0.
 - [Transport Architecture](docs/TRANSPORT_ARCHITECTURE.md)
 - [Plugin Authoring](docs/PLUGIN_AUTHORING.md)
 - [Architecture Diagram Source](docs/open_mcp_architecture.mmd)
-- [Extraction Checklist](docs/REPO_EXTRACTION_CHECKLIST.md)
-- [Testing Migration Decision](docs/TESTING_MIGRATION_DECISION.md)
-- [Legacy Asset Curation](docs/LEGACY_ASSET_CURATION.md)
 
 ## Positioning
 
@@ -152,15 +149,10 @@ MCP Open Discovery 3.0 Server is not meant to be a thin example wrapper around t
 - infrastructure discovery workflows
 - governed plugin distribution and activation
 - transport-flexible MCP deployment
-- local lab validation before wider publication or rollout
+- local lab validation
 
-## Release Direction
+## Contributing & Security
 
-The remaining work is mostly refinement, not architectural extraction.
-
-Current priorities are:
-
-- finishing naming and metadata cleanup across the extracted runtime
-- continuing to reduce compatibility shims where typed-only paths are already authoritative
-- keeping docs aligned to real behavior in the standalone repo
-- tightening the publish-ready surface for the VibeForge Systems release
+- Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+- Release history: see [CHANGELOG.md](CHANGELOG.md).
+- Security disclosures: see [SECURITY.md](SECURITY.md).

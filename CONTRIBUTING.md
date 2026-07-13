@@ -1,91 +1,47 @@
 # Contributing to MCP Open Discovery 3.0
 
-Thank you for your interest in contributing! This document covers prerequisites,
-development setup, testing, and the PR workflow.
+Thanks for your interest in contributing. This document covers how to build, test, and
+propose changes.
 
-## Prerequisites
+## Development setup
 
-- **Node.js >= 23** — the runtime version required by this project
-- **Docker + Docker Compose** — required for AMQP, OAuth, SNMP, and Zabbix lab tests
-- **npm** — package manager (comes with Node.js)
-
-## Getting started
+Requirements: Node.js >= 23.
 
 ```bash
-git clone https://github.com/vibeforgesystems/mcp-open-discovery-3.0.git
-cd mcp-open-discovery-3.0
 npm install
-cp .env.example .env       # fill in credentials as needed
-npm run build:ts           # compile TypeScript
-npm run typecheck          # verify no type errors
+npm run build        # compiles the typed runtime AND the built-in plugins
+npm run typecheck    # type-only check
+npm test             # transport smoke + OAuth enforcement + typed policy suites
 ```
 
-## Running the server
+`npm run build` runs both `build:ts` (the `src/` runtime into `dist-ts/`) and
+`build:plugins` (each package under `plugins/src/*` into its own `dist/`). The server
+loads built-in plugins from `plugins/src/*/dist`, so a build must produce those before
+the server will start.
 
-```bash
-npm start                  # HTTP + AMQP (reads .env)
-npm run start:http         # HTTP only
-npm run start:stdio        # stdio transport
-```
+## Making changes
 
-## Running tests
+- Match the existing TypeScript style and structure. Run `npm run lint` before submitting
+  if lint tooling is configured.
+- Keep runtime configuration driven by environment variables (see
+  `docs/ENVIRONMENT_VARIABLES.md`); do not hardcode secrets or hostnames.
+- Add or update tests under `testing/` for behavior changes. Security-relevant changes
+  (auth, plugin integrity, transports) must include a regression test.
+- Update the relevant docs under `docs/` when behavior changes.
 
-```bash
-npm test                   # build + smoke tests + policy tests
-npm run test:smoke         # health, transport, AMQP, recovery
-npm run test:policy        # typed policy enforcement
-npm run test:sdk           # SDK compatibility
-npm run validate:typed-plugin-manager   # validate all built-in plugins
-```
+## Pull requests
 
-Lab tests that require external services (Zabbix, RabbitMQ) need the Docker profiles running first:
+1. Fork and create a feature branch.
+2. Ensure `npm run build`, `npm run typecheck`, and `npm test` pass.
+3. Describe the change and its motivation; link any related issue.
+4. Do not commit build output (`dist-ts/`, `plugins/src/*/dist/`), `.env`, or `data/`.
 
-```bash
-npm run docker:up:lab      # starts amqp + oauth + snmp + zabbix profiles
-```
+## Security
 
-## Code style
+Do not report security vulnerabilities through public issues or pull requests. See
+[SECURITY.md](SECURITY.md) for the private disclosure process.
 
-This project uses **ESLint** with `@typescript-eslint` and **TypeScript strict mode** for
-new code.
+## License
 
-```bash
-npm run lint               # check for lint errors
-npm run lint:fix           # auto-fix lint errors
-npm run typecheck:strict   # strict type check (encouraged for new files)
-```
-
-The required CI checks (build, typecheck, lint, policy tests) must pass before a PR
-can be merged. The strict type check (`typecheck:strict`) is advisory — it runs in CI
-with `continue-on-error: true` and will not block a merge, but failures there are
-worth addressing in follow-up.
-
-## Plugin development
-
-See [`docs/PLUGIN_AUTHORING.md`](docs/PLUGIN_AUTHORING.md) for a complete guide to
-authoring typed plugins. Each plugin lives under `plugins/src/<name>/` with its own
-`package.json` and `tsconfig.json`.
-
-## Branch and commit conventions
-
-- Branch names: `feat/<short-description>`, `fix/<short-description>`, `docs/<topic>`
-- Commit messages: imperative mood, present tense ("Add", "Fix", "Remove")
-- Keep commits focused — one logical change per commit
-
-## Submitting a pull request
-
-1. Fork the repo and create a branch off `main`
-2. Make your changes and add/update tests as appropriate
-3. Ensure `npm test`, `npm run typecheck`, and `npm run lint` all pass
-4. Open a PR with a clear description of what and why
-5. A maintainer will review; address any feedback and push updates to the same branch
-
-## Reporting issues
-
-Use the [GitHub issue tracker](https://github.com/vibeforgesystems/mcp-open-discovery-3.0/issues).
-Include the Node.js version, OS, transport mode, and steps to reproduce.
-
-## Security vulnerabilities
-
-Please do **not** open a public issue for security vulnerabilities. Review
-[SECURITY.md](SECURITY.md) for the responsible disclosure process.
+By contributing, you agree that your contributions are licensed under the project's
+[MPL-2.0](LICENSE) license.

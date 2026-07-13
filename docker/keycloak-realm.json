@@ -11,7 +11,7 @@
       "credentials": [
         {
           "type": "password",
-          "value": "change_me_dev_only",
+          "value": "${MCP_REALM_USER_PASSWORD}",
           "temporary": false
         }
       ],
@@ -27,15 +27,12 @@
       "description": "VibeForge Systems resource server for MCP Open Discovery 3.0",
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
-      "secret": "change_me",
+      "secret": "${MCP_OAUTH_CLIENT_SECRET}",
       "redirectUris": [
-        "http://localhost:3000/*",
-        "http://localhost:6270/*",
-        "https://oauth.pstmn.io/v1/callback",
-        "https://<instance>.service-now.com/oauth_redirect.do*"
+        "http://localhost:6270/*"
       ],
       "webOrigins": [
-        "*"
+        "http://localhost:6270"
       ],
       "standardFlowEnabled": true,
       "implicitFlowEnabled": false,

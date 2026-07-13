@@ -236,13 +236,27 @@ export function mergeMemoryValue(key: string, value: CiValue): MemoryMutationRes
   };
 }
 
+// Build a matcher from a caller-supplied wildcard pattern. Only '*' is a wildcard (matches any
+// sequence); every other character is treated as a literal. All regex metacharacters are escaped
+// first, so a caller cannot inject regex (ReDoS / catastrophic backtracking / semantic injection).
+// The match stays unanchored (partial match) to preserve the existing 'host' -> 'ci:host:1' behavior.
+function globToMatcher(pattern: string): (key: string) => boolean {
+  if (pattern.length > 512) {
+    throw new Error('pattern too long (max 512 chars)');
+  }
+  const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const translated = escaped.replace(/\\\*/g, '.*');
+  const regex = new RegExp(translated);
+  return (key: string): boolean => regex.test(key);
+}
+
 export function queryMemory(pattern?: string): MemoryQueryResult {
   const state = ensureInitialized();
   const matches: Record<string, CiValue> = {};
-  const matcher = pattern ? new RegExp(pattern.replace(/\*/g, '.*')) : null;
+  const matcher = pattern ? globToMatcher(pattern) : null;
 
   for (const [key, value] of Object.entries(state.ciMemory)) {
-    if (!matcher || matcher.test(key)) {
+    if (!matcher || matcher(key)) {
       matches[key] = value;
     }
   }
@@ -313,10 +327,25 @@ export function saveMemory(): MemorySaveResult {
 
 export function migrateMemoryFromFilesystem(oldDataPath?: string): MemoryMigrateResult {
   const state = ensureInitialized();
-  const sourcePath = oldDataPath || path.join(process.cwd(), 'data', 'memory_data.json');
+  // Confine the source to the app data directory: a caller-supplied oldDataPath must resolve
+  // INSIDE the data dir, or an MCP caller could read any file the process can (e.g. /etc/passwd,
+  // app secrets). Reject absolute paths and '..' escapes.
+  const base = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
+  const candidate = path.resolve(base, oldDataPath ?? 'memory_data.json');
+  const rel = path.relative(base, candidate);
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error('oldDataPath must resolve within the data directory');
+  }
+  const sourcePath = candidate;
 
   if (!fs.existsSync(sourcePath)) {
     throw new Error(`File not found: ${sourcePath}`);
+  }
+
+  // Bound the read so a huge file cannot exhaust memory.
+  const maxBytes = 50 * 1024 * 1024;
+  if (fs.statSync(sourcePath).size > maxBytes) {
+    throw new Error(`Migration source exceeds maximum size of ${maxBytes} bytes`);
   }
 
   const rawData = JSON.parse(fs.readFileSync(sourcePath, 'utf8')) as Record<string, CiValue>;

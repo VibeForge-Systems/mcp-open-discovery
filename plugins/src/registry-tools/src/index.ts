@@ -172,10 +172,22 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_registry_add_signing_key',
-    description: 'Add an enterprise signing key to trust for plugin signature verification.',
+    description:
+      'Add an enterprise signing key to trust for plugin signature verification. ' +
+      'Disabled by default: this is a trust-anchor operation and is only permitted when the ' +
+      'operator sets MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true. Prefer provisioning trust anchors ' +
+      'out of band (env/CLI/file).',
     inputSchema: SigningKeyInputShape,
     annotations: WriteAnnotations,
     handler: async ({ algorithm, enterprise_id, key_id, owner, public_key_pem }) => {
+      // A caller who can add a trusted key can sign a malicious plugin and defeat signature
+      // enforcement. Refuse unless an operator has explicitly opted in out of band.
+      if (!/^(1|true)$/i.test(process.env.MCP_ALLOW_RUNTIME_TRUST_ANCHOR || '')) {
+        return buildErrorResponse(
+          'Adding a trusted signing key at runtime is disabled. Set MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true ' +
+            'to permit it, or provision trust anchors out of band.',
+        );
+      }
       try {
         getPluginDb().insertTrustedKey({
           id: key_id,
@@ -204,7 +216,7 @@ export async function createPlugin(server: McpServer): Promise<void> {
         inputSchema: tool.inputSchema,
         annotations: tool.annotations,
       },
-      tool.handler as never,
+      tool.handler as unknown as Parameters<typeof server.registerTool>[2],
     );
   }
 }

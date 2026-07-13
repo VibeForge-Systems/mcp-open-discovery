@@ -53,5 +53,22 @@ vscode-mcp-config.json
 backup_current/*
 reference/*
 
+# Internal roadmap / planning docs — not for the public tree
+docs/EDGE_RUNTIME_PLAN.md
+docs/CONTROL_PLANE_PLAN.md
+docs/REUSABLE_MCP_EDGE_LIBRARY_PLAN.md
+docs/AMQPCONNECTORFORMCPEDGE_PACKAGE_SPEC.md
+docs/AMQPCONNECTORFORMCPEDGE_STARTER_TYPESCRIPT.md
+docs/mcp-od-deployment-architecture.drawio
+docs/*.drawio.bkp
+docs/.$*.drawio.bkp
+
+ 
+# Compiled TypeScript output
+dist-ts/
+
+# Claude Code worktrees/local state
+.claude/
+
 # Temporary scratch files
 tmp-*.txt

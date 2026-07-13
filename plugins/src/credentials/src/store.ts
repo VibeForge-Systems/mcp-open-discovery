@@ -33,35 +33,59 @@ function getCredsKey(): Buffer {
   if (!fs.existsSync(CREDS_KEY_PATH)) {
     ensureDataDir();
     const key = crypto.randomBytes(32);
-    fs.writeFileSync(CREDS_KEY_PATH, key);
+    // 0600: only the owner may read the key file (no-op on Windows, harmless).
+    fs.writeFileSync(CREDS_KEY_PATH, key, { mode: 0o600 });
     return key;
   }
 
   return fs.readFileSync(CREDS_KEY_PATH);
 }
 
-function encrypt(text: string): string {
-  const key = getCredsKey();
-  const iv = crypto.randomBytes(16);
-  const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
+// AES-256-GCM (authenticated) with a version prefix so ciphertext tampering is detected.
+// Format: gcm:<iv_b64>:<authTag_b64>:<ciphertext_b64>. Base64 contains no ':', so split is safe.
+function encryptWith(text: string, key: Buffer): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   let encrypted = cipher.update(text, 'utf8', 'base64');
   encrypted += cipher.final('base64');
-  return `${iv.toString('base64')}:${encrypted}`;
+  const authTag = cipher.getAuthTag();
+  return `gcm:${iv.toString('base64')}:${authTag.toString('base64')}:${encrypted}`;
 }
 
-function decrypt(data: string): string {
-  const key = getCredsKey();
-  const parts = data.split(':');
-  if (parts.length < 2) {
-    throw new Error('Invalid encrypted data format');
+function encrypt(text: string): string {
+  return encryptWith(text, getCredsKey());
+}
+
+function decryptWith(data: string, key: Buffer): string {
+  // New authenticated format.
+  if (data.startsWith('gcm:')) {
+    const [, ivB64, tagB64, ciphertext] = data.split(':');
+    if (!ivB64 || !tagB64 || ciphertext === undefined) {
+      throw new Error('Invalid encrypted data format');
+    }
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
+    let plain = decipher.update(ciphertext, 'base64', 'utf8');
+    plain += decipher.final('utf8'); // throws if the auth tag does not verify (tamper detected)
+    return plain;
   }
 
+  // Legacy AES-256-CBC format (iv_b64:ciphertext_b64) — read for back-compat; values are
+  // re-encrypted as GCM on the next write/rotate. No re-entry required.
+  const parts = data.split(':');
+  if (parts.length < 2 || parts[0] === undefined) {
+    throw new Error('Invalid encrypted data format');
+  }
   const iv = Buffer.from(parts[0], 'base64');
   const encrypted = parts.slice(1).join(':');
   const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
   let plain = decipher.update(encrypted, 'base64', 'utf8');
   plain += decipher.final('utf8');
   return plain;
+}
+
+function decrypt(data: string): string {
+  return decryptWith(data, getCredsKey());
 }
 
 function loadCredsStore(): CredentialStore {
@@ -78,7 +102,13 @@ function loadCredsStore(): CredentialStore {
 
 function saveCredsStore(store: CredentialStore): void {
   ensureDataDir();
-  fs.writeFileSync(CREDS_STORE_PATH, JSON.stringify(store, null, 2));
+  fs.writeFileSync(CREDS_STORE_PATH, JSON.stringify(store, null, 2), { mode: 0o600 });
+  // mode only applies on create; enforce 0600 on an existing file too (no-op on Windows).
+  try {
+    fs.chmodSync(CREDS_STORE_PATH, 0o600);
+  } catch {
+    // best-effort; chmod is unsupported/irrelevant on some platforms
+  }
 }
 
 function auditLog(action: string, id: string, type: CredentialType | 'system'): void {
@@ -205,22 +235,19 @@ export function rotateKey(): RotateKeyResult {
         continue;
       }
 
-      const parts = value.split(':');
-      const iv = Buffer.from(parts[0], 'base64');
-      const encrypted = parts.slice(1).join(':');
-      const decipher = crypto.createDecipheriv('aes-256-cbc', oldKey, iv);
-      let plain = decipher.update(encrypted, 'base64', 'utf8');
-      plain += decipher.final('utf8');
-
-      const nextIv = crypto.randomBytes(16);
-      const cipher = crypto.createCipheriv('aes-256-cbc', newKey, nextIv);
-      let nextEncrypted = cipher.update(plain, 'utf8', 'base64');
-      nextEncrypted += cipher.final('base64');
-      credential[field] = `${nextIv.toString('base64')}:${nextEncrypted}`;
+      // Decrypt with the OLD key (auto-detects legacy CBC vs GCM) and re-encrypt with the NEW
+      // key as GCM — this also migrates any remaining legacy CBC values to the authenticated format.
+      const plain = decryptWith(value, oldKey);
+      credential[field] = encryptWith(plain, newKey);
     }
   }
 
-  fs.writeFileSync(CREDS_KEY_PATH, newKey);
+  fs.writeFileSync(CREDS_KEY_PATH, newKey, { mode: 0o600 });
+  try {
+    fs.chmodSync(CREDS_KEY_PATH, 0o600);
+  } catch {
+    // best-effort
+  }
   saveCredsStore(store);
   auditLog('rotate', 'ALL', 'system');
   return {

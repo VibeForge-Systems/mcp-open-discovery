@@ -30,7 +30,7 @@ export class MarketplaceClient {
   constructor(config: MarketplaceClientConfig) {
     this.http = axios.create({
       baseURL: normalizeBaseUrl(config.baseUrl),
-      headers: config.token ? { Authorization: `Bearer ${config.token}` } : undefined,
+      ...(config.token ? { headers: { Authorization: `Bearer ${config.token}` } } : {}),
     });
   }
 

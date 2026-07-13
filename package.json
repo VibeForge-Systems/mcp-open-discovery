@@ -3,20 +3,37 @@
   "version": "3.0.0-alpha.1",
   "description": "VibeForge Systems MCP Open Discovery 3.0 Server: TypeScript-first runtime, typed plugins, and multi-transport operations",
   "main": "dist-ts/src/index.js",
+  "files": [
+    "dist-ts/",
+    "plugins/src/",
+    "docs/mcp-od-marketplace/specs/schemas/",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "SECURITY.md",
+    "CHANGELOG.md"
+  ],
   "scripts": {
-    "build": "npm run build:ts",
+    "build": "npm run build:ts && npm run build:plugins",
     "build:ts": "npx tsc -p tsconfig.json",
+    "build:plugins": "npm run build:plugin:credentials && npm run build:plugin:marketplace && npm run build:plugin:memory-cmdb && npm run build:plugin:net-utils && npm run build:plugin:nmap && npm run build:plugin:proxmox && npm run build:plugin:prompts && npm run build:plugin:registry-tools && npm run build:plugin:snmp && npm run build:plugin:zabbix",
     "typecheck": "npx tsc -p tsconfig.json --noEmit",
     "typecheck:strict": "npx tsc -p tsconfig.strict.json --noEmit",
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "start": "npm run build:ts && node dist-ts/src/main.js",
     "start:typed": "npm run start",
     "start:stdio": "npm run build:ts && node -e \"process.env.TRANSPORT_MODE='stdio'; require('./dist-ts/src/main.js')\"",
     "start:http": "npm run build:ts && node -e \"process.env.TRANSPORT_MODE='http'; process.env.HTTP_PORT=process.env.HTTP_PORT || '6270'; require('./dist-ts/src/main.js')\"",
     "start:amqp": "npm run build:ts && node -e \"process.env.TRANSPORT_MODE='http,amqp'; process.env.HTTP_PORT=process.env.HTTP_PORT || '6270'; require('./dist-ts/src/main.js')\"",
     "test": "npm run build:ts && npm run test:smoke && npm run test:policy",
-    "test:smoke": "node testing/test_health_func.js && node testing/test_transport_manager.js && node testing/test_transport_integration.js && node testing/test_amqp_transport.js && node testing/test_amqp_health_recovery.js",
+    "test:smoke": "node testing/test_health_func.js && node testing/test_oauth_enforcement.js && node testing/test_oauth_scope_enforcement.js && node testing/test_config_env_parsing.js && node testing/test_transport_manager.js && node testing/test_transport_integration.js && node testing/test_amqp_transport.js && node testing/test_amqp_health_recovery.js",
+    "test:ci": "npm run build && node testing/test_health_func.js && node testing/test_oauth_enforcement.js && node testing/test_config_env_parsing.js && node testing/test_transport_manager.js && node testing/test_transport_integration.js && npm run test:policy",
     "test:sdk": "node testing/test_sdk_server.js",
-    "test:policy": "npm run build:ts && node testing/test_typed_policy_enforcements.js",
+    "test:policy": "npm run build:ts && npm run build:plugins && node testing/test_typed_policy_enforcements.js && node testing/test_integrity_dist_hash.js && node testing/test_plugin_security.js && node testing/test_plugin_tool_handlers.js && node testing/test_signature_verifier.js && node testing/test_env_docs_parity.js && node testing/test_shared_ts_sync.js",
+    "sync:shared": "node plugins/scripts/sync-shared.js",
     "validate:typed-plugin-manager": "npm run build:ts && node dist-ts/src/validate-typed-plugin-manager.js",
     "validate:typed-plugin:net-utils": "npm run build:ts && node dist-ts/src/validate-typed-plugin-manager.js net-utils",
     "validate:typed-plugin:credentials": "npm run build:ts && node dist-ts/src/validate-typed-plugin-manager.js credentials",
@@ -49,9 +66,7 @@
     "deploy:ps": "powershell -ExecutionPolicy Bypass -File ./scripts/rebuild_deploy.ps1",
     "deploy:ps:targeted": "powershell -ExecutionPolicy Bypass -File ./scripts/rebuild_deploy.ps1 -Targeted -NoLogs",
     "deploy:ps:targeted:lab": "powershell -ExecutionPolicy Bypass -File ./scripts/rebuild_deploy.ps1 -Targeted -WithSnmp -WithZabbix -NoLogs",
-    "deploy:sh": "bash ./scripts/rebuild_redeploy.sh",
-    "lint": "eslint src plugins/src",
-    "lint:fix": "eslint src plugins/src --fix"
+    "deploy:sh": "bash ./scripts/rebuild_redeploy.sh"
   },
   "repository": {
     "type": "git",
@@ -75,7 +90,6 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.12.1",
-    "@types/amqplib": "^0.10.7",
     "adm-zip": "^0.5.10",
     "ajv": "^8.17.1",
     "amqplib": "^0.10.8",
@@ -93,11 +107,17 @@
     "zod-to-json-schema": "^3.24.6"
   },
   "devDependencies": {
-    "@eslint/js": "^9.0.0",
-    "@typescript-eslint/eslint-plugin": "^8.59.3",
-    "@typescript-eslint/parser": "^8.59.3",
-    "eslint": "^9.39.4",
+    "@eslint/js": "^9.39.5",
+    "@types/adm-zip": "^0.5.8",
+    "@types/amqplib": "^0.10.7",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.0.0",
+    "eslint": "^9.39.5",
+    "eslint-config-prettier": "^9.1.2",
     "json-schema-to-zod": "^2.6.1",
-    "typescript-eslint": "^8.59.3"
+    "prettier": "^3.9.5",
+    "typescript": "~5.5.4",
+    "typescript-eslint": "^8.63.0"
   }
 }

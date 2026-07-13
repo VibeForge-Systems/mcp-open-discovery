@@ -1,38 +1,40 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [3.0.0-alpha.1] - 2026-05-16
+### Security
+- OAuth HTTP enforcement fixes: the middleware is no longer bypassed on `/mcp`, the
+  unauthenticated `/health` endpoint no longer exposes OAuth client credentials, and the
+  `mcp_` development-token shortcut is disabled unless `OAUTH_ALLOW_DEV_TOKENS=true`.
+- Plugin integrity hardening: `manifest.entry` must resolve inside the hash-verified
+  `dist/` directory, runtime signing-key insertion is no longer exposed as an MCP tool by
+  default (gated behind `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`), and zip dist-hash computation is
+  prefix-aware and rejects an empty file set instead of returning the empty-set hash.
+- Removed committed secrets and weak defaults from the Docker realm/compose files and
+  `.env.example`; the privileged Zabbix lab agent no longer mounts the Docker socket or runs
+  with `privileged`/`pid: host`.
 
-### Added
-- TypeScript-first runtime with strict type safety across all transports and plugin interfaces
-- Typed plugin platform with schema-validated manifests (mcp-plugin.schema.v2)
-- Multi-transport architecture: stdio, HTTP (Streamable HTTP), and AMQP
-- OAuth 2.0 middleware for HTTP transport (Keycloak-ready, provider-agnostic)
-- 10 built-in typed plugins: credentials, marketplace, memory-cmdb, net-utils, nmap, prompts,
-  proxmox, registry-tools, snmp, zabbix
-- Encrypted credentials store (`tools/credentials_manager.js`)
-- Docker Compose lab profiles: amqp, oauth, snmp, zabbix
-- Health endpoint (`GET /health`) with per-transport status
-- Plugin policy enforcement (capabilities, integrity, SBOM, signatures)
-- Smoke, transport integration, and policy enforcement test suites
-- Comprehensive environment variable documentation (`docs/ENVIRONMENT_VARIABLES.md`)
-- Plugin authoring guide (`docs/PLUGIN_AUTHORING.md`)
-- Transport architecture documentation (`docs/TRANSPORT_ARCHITECTURE.md`)
+### Fixed
+- A clean clone now builds the built-in plugins (`npm run build` runs `build:plugins`), so
+  the server no longer fails to start on missing plugin `dist/`.
 
 ### Changed
-- Full rewrite from JavaScript to TypeScript (ES2022 target, CommonJS modules)
-- Plugin loader migrated to typed manifest validation via Zod + AJV
+- `typescript` and `@types/node` are now declared devDependencies (previously resolved only
+  transitively). Added `@types/express`, `@types/better-sqlite3`, `@types/adm-zip`.
+- Strict TypeScript (`typecheck:strict`, with `exactOptionalPropertyTypes` +
+  `noUncheckedIndexedAccess`) now passes with zero errors and is a blocking CI gate.
 
-### Security
-- Credentials never stored in plaintext; encryption key loaded from env var or mounted key file
-- `.env` and `data/` excluded from version control via `.gitignore`
-- Docker lab files parameterized via environment variables; no production credentials committed
+### Added
+- ESLint + Prettier, a GitHub Actions CI workflow, issue/PR templates, and expanded test
+  coverage (plugin tool-handler validation, OAuth scope enforcement, signature verifier,
+  env-var doc parity, plugin shared-module sync).
 
-[Unreleased]: https://github.com/vibeforgesystems/mcp-open-discovery-3.0/compare/v3.0.0-alpha.1...HEAD
-[3.0.0-alpha.1]: https://github.com/vibeforgesystems/mcp-open-discovery-3.0/releases/tag/v3.0.0-alpha.1
+## [3.0.0-alpha.1]
+
+- Initial public alpha of the TypeScript-first MCP Open Discovery 3.0 server: typed runtime,
+  typed built-in plugins, and stdio/HTTP/AMQP transports.

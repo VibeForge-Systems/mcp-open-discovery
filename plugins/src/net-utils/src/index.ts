@@ -107,9 +107,9 @@ export async function createPlugin(server: McpServer): Promise<void> {
       {
         description: tool.description,
         inputSchema: tool.inputSchema,
-        annotations: tool.annotations,
+        ...(tool.annotations ? { annotations: tool.annotations } : {}),
       },
-      tool.handler as never,
+      tool.handler as unknown as Parameters<typeof server.registerTool>[2],
     );
   }
 }

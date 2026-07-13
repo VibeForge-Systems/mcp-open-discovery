@@ -1,0 +1,606 @@
+# MCP Open Discovery 3.0 — Public Launch Readiness Audit
+
+_Forensic architectural + code audit for public GitHub release. Method: ultracode multi-agent workflow — 6 subsystem maps, 10 parallel dimension auditors (99 candidate findings), 3-lens adversarial verification per finding (survives if <2 of 3 refute), main-loop synthesis. Baseline: single-commit repo HEAD 2243070, v3.0.0-alpha.1._
+
+## Verdict
+
+**Not launch-ready as-is.** 9 P0 blockers and 20 launch-blocking issues, including exploitable auth bypasses (OAuth skipped on /mcp, /health leaks the client secret, a dev-token admin backdoor), plugin-integrity bypasses, committed secrets, and a clean-clone build that crashes the server on start. None are architecturally fatal — the typed runtime + plugin model is sound; these are finishable defects. Full remediation plan tracked in Recall project 01KXA6HV5GTHW3Z4V140RMNV7B.
+
+## Summary
+
+| Severity | Count |
+|---|---|
+| P0-blocker | 9 |
+| P1-high | 37 |
+| P2-medium | 33 |
+| P3-low | 15 |
+
+5 findings were adversarially **refuted** (not real): lockfile-manifest-out-of-sync, docker-strips-plugin-dist, readme-quickstart-typecheck-breaks, amqp-enabled-default-no-broker, activate-alreadyactive-loads-but-cap-scan-only-on-active.
+
+## Findings
+
+
+### P0-blocker
+
+#### `builtin-plugin-dist-missing-clean-build` — Built-in plugins have no dist/ after a clean clone + documented build, so the server crashes on startup
+- **Category:** build-release | **Launch-blocking:** yes
+- **Location:** `package.json:8`
+- **Impact:** A user who follows README/QUICK_REFERENCE (`npm install` then `npm run build:ts` / `npm start`) gets a server that crashes at boot because the ten built-in plugins can't load. The core value proposition (built-in discovery tools) is entirely unavailable from the documented build path. This is the single most launch-breaking build gap.
+- **Fix:** Add an aggregate `build:plugins` script that runs all ten `build:plugin:*` (or a loop over `plugins/src/*/tsconfig.json`), make `build` run it (e.g. `build: npm run build:ts && npm run build:plugins`), and document it. Alternatively change the loader/manifests to load built-ins from the `dist-ts/plugins/src/<name>/src/` output the main build already produces. Verify end-to-end that `git clean -fdx && npm install && npm run build && npm start` boots with all plugins active.
+
+#### `typescript-undeclared-toolchain` — TypeScript compiler undeclared in manifest; every build/test/typecheck script depends on it transitively
+- **Category:** dependency-supply-chain | **Launch-blocking:** yes
+- **Location:** `package.json:8`
+- **Impact:** `npx tsc` resolves only because typescript is hoisted through unrelated packages. Any dedupe/version change to mcp-types or @duplojs/zod-to-typescript silently changes or removes the compiler; a future `npm i typescript@x` conflict or removal of json-schema-to-zod breaks all builds. The pinned 5.5.4 is dictated by a third party, not the project — the project cannot control its own compiler version. First-run `npm install && npm run typecheck` (README Quick Start) is at the mercy of hoisting.
+- **Fix:** Add `typescript` (pin the intended version, e.g. `"typescript": "5.5.4"` or a supported ^5.x) to devDependencies and regenerate the lockfile so it is a first-class, self-controlled dependency.
+
+#### `quickref-untracked-plan-links` — QUICK_REFERENCE.md links three untracked internal roadmap docs (uncommitted edit) that expose a personal GitHub account and unpublished packages
+- **Category:** docs-accuracy | **Launch-blocking:** yes
+- **Location:** `docs/QUICK_REFERENCE.md:74`
+- **Impact:** A public README-linked doc either ships broken links or leaks the org's private edge/control-plane roadmap tied to a personal `nagual69` GitHub identity and non-existent published packages — undermining the 'VibeForge Systems' branding and enterprise-quality claim at launch.
+- **Fix:** Do not commit the Architecture Plans section. Revert the uncommitted docs/QUICK_REFERENCE.md:74-78 edit, and keep EDGE_RUNTIME_PLAN.md / CONTROL_PLANE_PLAN.md / REUSABLE_MCP_EDGE_LIBRARY_PLAN.md out of the public tree (add to .gitignore or move to a private planning repo). If any public roadmap is desired, rewrite it under the vibeforgesystems org with no personal-account references.
+
+#### `security-md-stale-broken-refs` — SECURITY.md is a stale internal go-public checklist with broken file references and no working disclosure channel
+- **Category:** docs-accuracy | **Launch-blocking:** yes
+- **Location:** `SECURITY.md:6`
+- **Impact:** GitHub surfaces SECURITY.md as the security policy. Publishing this file gives no real reporting path, references nonexistent files (reads as abandoned), states a false safe-default claim, and publicly implies the repo has leaked credentials — all damaging to an enterprise launch.
+- **Fix:** Replace SECURITY.md wholesale with a real vulnerability-disclosure policy: supported versions, a private reporting channel (security email or GitHub private advisory URL), and expected response SLA. Remove the internal checklist, broken file refs, and the false ZABBIX_PASSWORD placeholder claim.
+
+#### `add-signing-key-self-trust-anchor` — Any MCP caller can inject a trusted signing key, defeating signature enforcement entirely
+- **Category:** security | **Launch-blocking:** yes
+- **Location:** `plugins/src/registry-tools/src/index.ts:178`
+- **Impact:** The signed-plugin trust model is fully bypassable. Even with REQUIRE_SIGNATURES=true (the only fail-closed posture), an attacker who can call this tool adds their own public key, signs their own malicious plugin's dist.hash with the matching private key, and passes `verifySignatures`. Signature enforcement provides zero assurance because the trust anchor is caller-controllable. Arbitrary remote code load follows via install/update from URL.
+- **Fix:** Remove `mcp_od_registry_add_signing_key` from the MCP-exposed tool surface, or gate it behind an out-of-band admin authorization that is not reachable by ordinary MCP clients (e.g. a signed bootstrap key, a config-file-only trust store, or an env-provisioned key list). Trust anchors must never be mutable through the same channel that consumes them.
+
+#### `entry-path-escapes-hash-coverage` — manifest.entry has no containment check and can point outside the hash-verified dist/ directory
+- **Category:** security | **Launch-blocking:** yes
+- **Location:** `src/plugins/plugin-loader.ts:368`
+- **Impact:** A manifest declaring `entry: "../evil.js"` (or any path outside dist/) executes an un-hashed, un-scanned, un-signed file while presenting a benign, correctly-hashed dist/. Because extraction of a zip can place arbitrary files outside dist/ (zip entries are extracted wholesale via AdmZip.extractAllTo, local-import.ts:71) and those files are not hash-covered, an attacker ships a signed/valid dist/ and an out-of-tree entry containing the real payload. All integrity, static-scan, and signature guarantees are bypassed.
+- **Fix:** After resolving entryPath, assert it is contained within the plugin root AND within dist/ (e.g. `path.resolve(entryPath).startsWith(path.resolve(rootDir,'dist')+path.sep)`), reject `..` segments in manifest.entry, and require the entry file to be one of the hash-covered dist files.
+
+#### `oauth-bypass-mcp-mount` — OAuth middleware is fully bypassed on /mcp due to mount-prefix stripping
+- **Category:** security | **Launch-blocking:** yes
+- **Location:** `src/runtime/oauth.ts:194`
+- **Impact:** With OAUTH_ENABLED=true the entire MCP tool/resource surface (including plugin install-from-URL, credential retrieval, network scanning) is reachable unauthenticated. OAuth provides zero protection for its only intended endpoint. Anyone deploying with OAuth on believes they are protected but are not.
+- **Fix:** Do not put '/' in the skip set (it collides with the stripped mount path). Either mount the middleware at app root and match absolute paths, or drop '/' and '/health' etc. from effectiveSkipPaths since those routes are outside the mcpPath mount. Add a regression test that a tokenless POST /mcp returns 401 when OAUTH_ENABLED=true.
+
+#### `health-leaks-oauth-client-secret` — Unauthenticated /health endpoint leaks OAuth clientId and clientSecret
+- **Category:** security | **Launch-blocking:** yes
+- **Location:** `src/transports/core/transport-manager.ts:86`
+- **Impact:** Any unauthenticated caller of GET /health retrieves the OAuth resource-server client secret and introspection endpoint, enabling token introspection abuse / impersonation of the resource server against the auth server.
+- **Fix:** Build the health payload with an explicit allowlist of non-sensitive fields (e.g. `{ enabled: config.oauth.enabled, realm: config.oauth.realm }`), never spread or assign the whole config.oauth object. Also scrub getTransportStatus (transport-manager.ts:198).
+
+#### `oauth-dev-token-backdoor` — mcp_ dev-token backdoor accepts any token as full-scope admin when NODE_ENV != production
+- **Category:** security | **Launch-blocking:** yes
+- **Location:** `src/runtime/oauth.ts:141`
+- **Impact:** Trivial authentication bypass: a caller sends any token prefixed 'mcp_' and receives full mcp:read/mcp:tools/mcp:resources access. Combined with easy misconfiguration (introspection endpoint is optional/commented in .env.example), this is a wide-open admin path.
+- **Fix:** Remove the dev-token branch entirely, or gate it behind an explicit opt-in env flag (e.g. OAUTH_ALLOW_DEV_TOKENS=true) that is off by default and loudly warns; never key security behavior off NODE_ENV alone. Fail closed (401) when OAuth is enabled but no introspection endpoint is configured.
+
+
+### P1-high
+
+#### `no-files-allowlist-junk-ships-on-publish` — No files allowlist / .npmignore: npm publish would ship .env.example, internal docs, testing, and committed dist-ts
+- **Category:** build-release | **Launch-blocking:** no
+- **Location:** `package.json:5`
+- **Impact:** If this is ever `npm publish`ed (repository/homepage/bugs fields at package.json:54-70 suggest a public package), it ships a bloated tarball plus internal-only material. Even if publish isn't intended imminently, the absence of `private: true` means an accidental `npm publish` leaks internal docs and the `.env.example` credential-shaped values. Ambiguous packaging intent for a launch.
+- **Fix:** Decide publish intent. If not a registry package, add `"private": true`. If it is, add a `files` allowlist (e.g. `["dist-ts/", "plugins/", "docs/mcp-od-marketplace/specs/schemas/", "README.md", "LICENSE", "NOTICE"]`), add `types`, and add a `prepublishOnly` build so the shipped `dist-ts` is freshly built rather than the committed copy.
+
+#### `committed-dist-ts-304-files` — 304-file dist-ts/ build output is committed and not gitignored -> stale-artifact and diff-noise risk
+- **Category:** build-release | **Launch-blocking:** no
+- **Location:** `.gitignore:29`
+- **Impact:** Repo bloat and a correctness footgun: reviewers/users may run the stale committed `dist-ts` rather than a fresh build, and PRs carry hundreds of generated-file diffs that obscure real changes. Contradicts the repo's own REPO_EXTRACTION_CHECKLIST guidance to rebuild rather than commit dist-ts. Standard practice for a public TS repo is to gitignore build output.
+- **Fix:** Add `dist-ts/` to .gitignore, `git rm -r --cached dist-ts`, and ensure the documented flow builds it (build script + Docker builder already do). Keep the committed copy only if there is a deliberate reason (e.g. zero-build consumers), and if so document it and add a CI check that the committed output matches a fresh build.
+
+#### `no-ci-workflows` — No CI whatsoever (.github/ absent) for an enterprise-quality public launch
+- **Category:** build-release | **Launch-blocking:** no
+- **Location:** `package.json:16`
+- **Impact:** A public 'enterprise quality' repo with zero CI means the clean-clone build breakage (findings above) and any future regressions land unnoticed; external contributors get no PR validation. The build gaps in this audit would have been caught by a single `npm install && npm run build && npm test` CI job on a clean runner.
+- **Fix:** Add a `.github/workflows/ci.yml` that on push/PR does `npm ci`, `npm run build`, `npm run build:plugins` (once it exists), `npm run typecheck:strict`, and `npm test` on a clean matrix (Node 24), plus a Docker build job. This alone surfaces the two P0 build gaps.
+
+#### `no-linter-formatter-config` — No linter or formatter configured for an 'enterprise quality' TypeScript codebase
+- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Location:** `package.json:6`
+- **Impact:** An enterprise-quality public repo with no linting has no automated guard against unused vars, unsafe patterns, floating promises, or style drift. Contributors have no `npm run lint`. Combined with the non-strict core tsconfig (strict:false) and no CI, nothing enforces code hygiene. This is the single biggest code-quality gap for a public launch that claims enterprise quality.
+- **Fix:** Add eslint (with @typescript-eslint, and ideally eslint-plugin-import + no-floating-promises via typed linting) and prettier as devDependencies, commit an eslint.config.js + .prettierrc, add `lint`/`format:check` npm scripts, and gate them in CI. Enforce `no-explicit-any`/`no-restricted-syntax` for the cast patterns noted below.
+
+#### `http-transport-console-stdout-logging` — HTTP transport logs to stdout via console.log, corrupting the stdio JSON-RPC stream
+- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Location:** `src/transports/core/streamable-http-transport.ts:34`
+- **Impact:** Inconsistent logging pattern with a real correctness hazard: when stdio and http transports run together, HTTP info/debug lines emitted to stdout interleave with and corrupt the stdio MCP protocol stream, breaking stdio clients. Also fragments the logging story an enterprise reviewer expects to be uniform.
+- **Fix:** Delete the local log() in streamable-http-transport.ts and use `createLogger('HTTP')` from src/utils/logger.ts (which is stderr-only). Same for the raw console.warn calls in src/plugins/plugin-loader.ts:202,267 — route them through the shared logger.
+
+#### `zip-dist-hash-empty-on-wrapped-archive` — computeDistHashFromZip returns the empty-set hash for archives with a top-level directory prefix, bypassing integrity
+- **Category:** correctness | **Launch-blocking:** yes
+- **Location:** `src/plugins/integrity/hash-utils.ts:74`
+- **Impact:** The zip-level integrity gate is defeated for any archive that wraps its contents in a top-level folder — a normal, common zip layout. An attacker declares dist.hash = the empty-set sha256 and ships arbitrary code under `<root>/dist/`; local-import accepts it. (A second dist-hash check runs at activate time over the extracted dir and would catch content mismatch there, but the install path stores the bundle and the two checks are silently inconsistent, and any code path that trusts the local-import result alone is exposed.)
+- **Fix:** Make computeDistHashFromZip aware of the rootPrefix (hash entries under `${rootPrefix}/dist/`), or normalize the archive to a canonical no-prefix layout before hashing. Additionally, treat an empty hashed-file set as an error rather than producing the empty-string digest.
+
+#### `parseint-nan-unguarded-config` — All numeric env config uses Number.parseInt/parseFloat with no NaN guard, silently producing NaN config values
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/server.ts:62`
+- **Impact:** A malformed numeric env var (typo, empty-after-trim, non-numeric) yields NaN which propagates silently. port=NaN passed to app.listen (streamable-http-transport.ts:319) causes Node to bind an OS-assigned random port (listen(NaN) coerces to 0) so the server comes up on an unpredictable port and the hardcoded healthcheck on 6270 fails. amqp.reconnectDelay=NaN passes validateAmqpConfig (the `< 1000` check is false for NaN, amqp-utils.ts:113) then setTimeout(fn, NaN) fires immediately, producing a tight reconnect loop. recoveryBackoffMultiplier=NaN makes recoveryDelay NaN -> setTimeout(NaN) busy-loop recovery.
+- **Fix:** Add a parseIntOr(envValue, default) helper that rejects NaN and falls back to the documented default (and clamps port to 1-65535). Apply to every numeric env field in createAppConfig. Have validateAmqpConfig also reject NaN (Number.isFinite checks) instead of only `< threshold` comparisons.
+
+#### `amqp-connection-leak-on-reconnect` — AMQP reconnect creates a new connection without closing the old one; leaks connections and self-deadlocks on the exclusive queue
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/transports/amqp/amqp-server-transport.ts:313`
+- **Impact:** On a channel error where the old connection survives, the new connect() calls assertQueue for the identically-named exclusive queue which the still-alive old connection owns -> RESOURCE_LOCKED (406) -> connect() throws -> caught at 317 -> scheduleReconnect again, looping while orphaning the previous amqplib connection object each attempt (unbounded fd/socket + broker-side connection leak until maxReconnectAttempts, default 10, then the transport gives up).
+- **Fix:** In connect() (or before scheduleReconnect fires), best-effort close the existing this.channel/this.connection (with try/catch) before creating new ones. Consider regenerating sessionId per reconnect so the exclusive queue name differs, or use a non-exclusive queue.
+
+#### `amqp-notification-self-loopback` — Server consumes its own outbound notifications: queue bound to mcp.notification.# while server publishes mcp.notification.* to the same exchange
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/transports/amqp/amqp-server-transport.ts:198`
+- **Impact:** Every server-initiated notification (e.g. notifications/tools/list_changed from plugin activate/deactivate, and every log notification via logAndNotify -> sendViaAmqp) is delivered back to the server as an inbound message the McpServer must parse/route. Best case wasted round-trips; realistically the server processes notification frames it never should receive, and multiple server instances on one exchange cross-consume each other's notifications and requests. Notification volume is proportional to log traffic, so this scales with activity.
+- **Fix:** Do not bind the consumer queue to mcp.notification.# on the outbound exchange; server-originated notifications should be published to a separate exchange/routing space that the server's own request queue does not subscribe to, or exclude self-published messages (e.g. by a producer id header check on consume).
+
+#### `amqp-routing-store-id-collision` — AMQP routing-info store keyed by raw JSON-RPC id collides across concurrent clients, misrouting responses
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/transports/amqp/amqp-server-transport.ts:233`
+- **Impact:** Under concurrent AMQP clients using overlapping request ids, the second request's routing info overwrites the first's; the first client's response is either sent to the wrong client's replyTo/correlationId or the entry is consumed by the wrong response. Cross-client response leakage / lost responses in any multi-client AMQP deployment.
+- **Fix:** Key routingInfoStore by a globally-unique key (e.g. correlationId, or `${replyTo}:${id}`) rather than the bare JSON-RPC id, and correlate responses back using that same composite key.
+
+#### `shutdown-hang-no-timeout-http-close` — Graceful shutdown can hang forever: HTTP server.close() awaited with no timeout and no connection teardown; stdio transport never closed
+- **Category:** correctness | **Launch-blocking:** yes
+- **Location:** `src/transports/core/streamable-http-transport.ts:337`
+- **Impact:** On SIGTERM with any active SSE/keep-alive HTTP client, `server.close()`'s callback never fires -> `await stopStreamableHttpTransport` never resolves -> shutdown() never reaches process.exit -> the process hangs until the orchestrator SIGKILLs it (Docker/K8s 10s grace then hard kill). stdio deployments also rely solely on process.exit since the stdio transport is never closed.
+- **Fix:** In stopStreamableHttpTransport, iterate `runtime.sessions` and close each transport, call `runtime.server.closeAllConnections()` (Node 18.2+), and wrap server.close() in a Promise.race with a bounded timeout. Add an overall shutdown watchdog timeout in installProcessHandlers.shutdown that force-exits after N seconds. Close managed.stdioTransport in stopConfiguredTransports.
+
+#### `shutdown-exitcode-corruption-amqp-close-throws` — Clean SIGTERM exits with code 1 when AMQP channel/connection close() throws on an already-dead broker
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/transports/amqp/amqp-server-transport.ts:149`
+- **Impact:** A perfectly normal shutdown where the AMQP broker went away first (very common: broker and server torn down together in compose/K8s) results in a non-zero exit code, which orchestrators and CI interpret as a crash/failure. Confuses restart policies and health signals.
+- **Fix:** Wrap channel.close() and connection.close() in individual try/catch (best-effort) inside AmqpServerTransport.close(), or have NativeAmqpRuntimeAdapter.stop() catch and log. Shutdown teardown failures should not change the exit code of an intentional shutdown.
+
+#### `http-stateless-transport-leak` — Stateless HTTP request path leaks a connected transport per request (never closed) and forges a stale-protocol initialize
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/transports/core/streamable-http-transport.ts:168`
+- **Impact:** Every non-session, non-initialize JSON-RPC POST to /mcp (the BACKWARD_COMPATIBILITY stateless path) creates and connects a StreamableHTTPServerTransport that is never closed -> steady memory/handle growth under stateless clients (a documented supported mode). Also each connect() rebinds the shared McpServer's transport (see shared-server finding). Denial-of-service via unbounded transport accumulation from unauthenticated-shaped stateless calls.
+- **Fix:** close() the throwaway transport in a finally after handling the stateless request. Reconsider the forged-initialize design; at minimum negotiate a current protocolVersion. Prefer per-session-or-reject over silently creating disposable connected transports.
+
+#### `types-node-undeclared` — @types/node undeclared but required by tsconfig; resolved only via @types/amqplib transitive wildcard
+- **Category:** dependency-supply-chain | **Launch-blocking:** no
+- **Location:** `package.json:76`
+- **Impact:** Type-checking / build depends on an undeclared, unpinned (`*`) transitive @types/node. A new @types/node major (e.g. type changes for a future Node) can break the build with no manifest change. @types/amqplib sitting in production dependencies also ships dev-only type packages to consumers of the published package.
+- **Fix:** Add `@types/node` to devDependencies pinned to the target Node major (e.g. `^24` matching the Docker runtime). Move `@types/amqplib` from dependencies to devDependencies.
+
+#### `docker-no-lockfile-install` — Docker image builds with `npm install` and no lockfile — non-reproducible, unpinned image builds
+- **Category:** dependency-supply-chain | **Launch-blocking:** no
+- **Location:** `docker/Dockerfile:5`
+- **Impact:** Every image build can pull different transitive versions (including a different typescript, a different @types/node major, or a compromised/yanked transitive), so the published Docker image is not reproducible and not auditable — a supply-chain integrity gap for a public enterprise release.
+- **Fix:** COPY both package.json and package-lock.json, then `RUN npm ci` (requires a correct, in-sync lockfile — see lockfile-manifest-out-of-sync). This pins the entire tree by integrity hash.
+
+#### `typescript-only-transitive-via-mcp-types` — TypeScript compiler is not a declared dependency; it is pulled in only transitively through the prod dep mcp-types
+- **Category:** dependency-supply-chain | **Launch-blocking:** no
+- **Location:** `package.json:74`
+- **Impact:** Fragile, non-obvious build toolchain: the pinned compiler version is an implementation detail of an unrelated runtime library. A future `mcp-types` release that drops or upgrades `@duplojs/zod-to-typescript` breaks all builds/tests/deploys with a confusing 'tsc not found' or a surprise compiler-version behavior change. Not a today-blocker (it resolves), but a latent supply-chain trap unacceptable for an 'enterprise quality' release.
+- **Fix:** Declare `typescript` explicitly in devDependencies pinned to the intended version (e.g. `~5.5.4` or a chosen 5.x), and consider whether `mcp-types` (which drags a full compiler into the prod tree) belongs in dependencies at all.
+
+#### `keycloak-hardcoded-client-secret` — Real OAuth client secret committed in Keycloak realm JSON
+- **Category:** docker-deploy | **Launch-blocking:** yes
+- **Location:** `docker/keycloak-realm.json:30`
+- **Impact:** Anyone cloning the public repo obtains a working client secret for the shipped OAuth lab. Any deployment that imports this realm as-is (the compose `oauth` profile mounts it at docker/compose.yml:91) authenticates a confidential client with a publicly-known secret, defeating client authentication. It is also a real credential that will live forever in git history.
+- **Fix:** Replace the literal secret with a placeholder (e.g. `${CLIENT_SECRET}` substitution or `change_me`) and generate a real one at import/first-boot. Document that operators must rotate it. Since it is already committed, treat it as burned and never reuse this value.
+
+#### `weak-default-creds-compose-keycloak` — Weak/default credentials as shipped defaults across compose and realm files
+- **Category:** docker-deploy | **Launch-blocking:** yes
+- **Location:** `docker/compose.yml:34`
+- **Impact:** Every credential resolves to a working weak default when `docker compose up` is run with no .env overrides, and each service is bound to the host. A developer following the README who runs the stack exposes admin/admin Keycloak and mcp/discovery RabbitMQ on their host/LAN. For a public 'enterprise quality' launch this is the out-of-the-box posture reviewers will see first.
+- **Fix:** Require credentials via env with no working defaults (fail-fast if unset) for anything host-published, or clearly gate the whole stack as 'LOCAL LAB ONLY — not for exposure' in bold in README and bind published ports to 127.0.0.1. At minimum remove `admin/admin` and the change_me secret defaults.
+
+#### `zabbix-agent-privileged-dockersock` — Default-shipped zabbix-agent runs privileged, pid:host, mounts docker.sock and host /proc /sys /dev
+- **Category:** docker-deploy | **Launch-blocking:** yes
+- **Location:** `docker/compose.yml:285`
+- **Impact:** A privileged container with the host Docker socket and host PID namespace is effectively host-root: any compromise of the zabbix-agent (or its lab image) escalates to full host control. Shipping this in the default public compose file (under the `zabbix` profile, but present in the canonical stack README points users to) is a serious security anti-pattern reviewers will flag immediately.
+- **Fix:** Drop `privileged: true`, `pid: host`, and the docker.sock mount unless a specific monitored metric requires them; scope to read-only bind mounts of only what's needed. Move this heavy lab agent to a clearly-separated `*.lab.yml` override with a warning, not the primary compose.yml.
+
+#### `no-lockfile-npm-install` — Docker build copies package.json only and runs npm install — non-reproducible images
+- **Category:** docker-deploy | **Launch-blocking:** no
+- **Location:** `docker/Dockerfile:17`
+- **Impact:** Every image build resolves dependency versions afresh from the registry, so two builds of the same commit can ship different dependency (and compiler) versions. This breaks reproducibility and supply-chain integrity guarantees expected of an enterprise release, and means a transitive upstream change can silently alter or break the published image.
+- **Fix:** `COPY package.json package-lock.json ./` and `RUN npm ci` in the builder stage. Ensure typescript and @types/node are declared in package.json so the lockfile pins them (per known findings).
+
+#### `env-doc-vars-never-read` — ENVIRONMENT_VARIABLES.md documents env vars that are never read by any code (DEBUG_REGISTRY, PLUGIN_TRUSTED_KEY_IDS)
+- **Category:** docs-accuracy | **Launch-blocking:** no
+- **Location:** `docs/ENVIRONMENT_VARIABLES.md:165`
+- **Impact:** Operators who set DEBUG_REGISTRY, PLUGIN_TRUSTED_KEY_IDS, or STRICT_SBOM expecting the documented behavior get silent no-ops. For PLUGIN_TRUSTED_KEY_IDS this is security-relevant: the doc implies configurable trust anchors that the runtime does not honor.
+- **Fix:** Either implement the reads or remove these vars from ENVIRONMENT_VARIABLES.md (and .env.example). For STRICT_SBOM, clarify it is display-only / not enforced. Cross-check the full env list in the doc against actual `process.env` reads in src/ and plugins/src/.
+
+#### `extraction-journal-docs-public` — Internal extraction/migration work-logs are linked from the public README as canonical documentation and disclose possibly-unfixed bugs and lab credentials
+- **Category:** docs-accuracy | **Launch-blocking:** no
+- **Location:** `README.md:144`
+- **Impact:** Public readers of an 'enterprise quality' launch see internal migration journals that read as unfinished, expose lab credentials, and publicly enumerate runtime bugs (which may or may not be fixed) — a poor first impression and a possible bug-admission surface.
+- **Fix:** Remove the three extraction-journal links from README.md:144-146 and move those docs out of the public tree (or rewrite as concise user-facing docs). Verify the two runtime bugs in TESTING_MIGRATION_DECISION.md:161-167 are actually fixed before any related claim ships.
+
+#### `readme-launch-stale-future-tense` — README uses pre-publication future-tense placeholders ('will publish', 'Planned source repository') and mid-migration framing
+- **Category:** docs-accuracy | **Launch-blocking:** yes
+- **Location:** `README.md:5`
+- **Impact:** The very first content a visitor reads on the public repo contradicts the fact that the repo is now published, and frames the product as mid-migration rather than a finished release — directly undercutting the enterprise-quality launch positioning.
+- **Fix:** Flip README.md:5 and :8 to present tense ('is the canonical home' / 'Source repository:'). Remove or soften mid-migration language (README.md:12, :81, :157-166) so the README reads as a shipped 3.0 product rather than an in-progress extraction.
+
+#### `missing-community-metadata` — No CONTRIBUTING, CODE_OF_CONDUCT, CHANGELOG, or .github/ — standard files a public enterprise repo needs
+- **Category:** docs-accuracy | **Launch-blocking:** no
+- **Location:** `README.md:134`
+- **Impact:** A public repo announced as enterprise-quality with no contribution guide, no code of conduct, no changelog, and no issue templates signals an immature project and gives contributors no path to engage or report issues properly.
+- **Fix:** Add CONTRIBUTING.md, CODE_OF_CONDUCT.md, CHANGELOG.md (seeded with 3.0.0-alpha.1), and a .github/ with issue/PR templates (and ideally a CI workflow). Link CONTRIBUTING and CHANGELOG from the README.
+
+#### `security-md-no-disclosure-contact` — SECURITY.md has no working vulnerability-disclosure contact
+- **Category:** licensing | **Launch-blocking:** yes
+- **Location:** `SECURITY.md:42`
+- **Impact:** A public repo with no actionable security-reporting channel means researchers cannot responsibly disclose vulnerabilities in a networked discovery server that handles credentials; GitHub also flags repos whose SECURITY.md lacks a contact. This is a core OSS-launch legal/governance artifact.
+- **Fix:** Replace SECURITY.md with a real policy: a concrete disclosure channel (a monitored email such as security@vibeforgesystems.com and/or 'Report a vulnerability' via GitHub Private Security Advisories), a supported-versions table, and expected response SLA. Remove the internal pre-publish checklist content.
+
+#### `payload-signature-caller-supplied-key` — Payload signature verification uses a caller-supplied public key, so payloadSignatureVerified is meaningless
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `src/plugins/plugin-manager.ts:248`
+- **Impact:** `payloadSignatureVerified: true` proves only that the attacker's own key signed the attacker's own bundle — it is security theater. Operators or downstream logic that treat this flag as a trust signal are misled into believing a payload was verified against a trusted authority.
+- **Fix:** Verify payload signatures only against keys resolved from the trusted-key store (getTrustedSigningKey), not against a key supplied in the same install request. Drop the caller-supplied publicKey path or clearly label its result as unverified/self-attested.
+
+#### `signature-enforcement-unusable-when-enabled` — REQUIRE_SIGNATURES=true bricks all installs out-of-the-box because the trusted-key store is empty by default
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `src/plugins/db/plugin-db.ts:70`
+- **Impact:** The enterprise signed-plugin story is inert by default (advisory-only, signature_verified persisted as 0) and self-defeating when turned on: enabling enforcement without also provisioning VIBEFORGE_PUBLIC_KEY_PEM and signing the 10 built-in plugins causes startup bootstrap to throw on the first built-in install. There is no working, documented signed-install configuration.
+- **Fix:** Ship a real default trust anchor (or exempt is_builtin plugins from signature enforcement), and add a first-run check that REQUIRE_SIGNATURES=true has at least one trusted key. Sign the built-in plugins as part of the build so enforcement is usable.
+
+#### `committed-keycloak-client-secret` — Keycloak client secret and user passwords committed in docker/keycloak-realm.json
+- **Category:** security | **Launch-blocking:** yes
+- **Location:** `docker/keycloak-realm.json:30`
+- **Impact:** These are lab/demo realm imports, but publishing them (a) bakes a fixed, publicly-known client secret into the default OAuth stack so any deployment reusing this realm has a guessable secret, and (b) exposes an internal ServiceNow tenant hostname. If this secret was ever used against a live auth server it is now burned.
+- **Fix:** Replace committed secret/password values with placeholders (e.g. ${OAUTH_CLIENT_SECRET}) resolved from env at import time, or clearly mark the realm as ephemeral-lab-only and generate the secret at container start. Remove the internal ServiceNow redirectUri. Rotate the secret if it was ever real.
+
+#### `credentials-aes-cbc-no-mac` — Credentials plugin uses AES-256-CBC without authentication (no MAC/GCM) and world-readable key file
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `plugins/src/credentials/src/store.ts:46`
+- **Impact:** CBC-without-MAC permits padding-oracle/bit-flipping tampering of stored credentials; the on-disk key has no filesystem protection so any local user or a path-traversal read discloses it. The get tool then hands full plaintext secrets to any MCP caller (and, given the OAuth bypass above, potentially unauthenticated callers).
+- **Fix:** Switch to AES-256-GCM (authenticated) and store the auth tag; write the key file, store, and audit log with mode 0600 (fs.writeFileSync(..., { mode: 0o600 })) and chmod the data dir 0700. Consider not returning raw secrets in tool responses by default.
+
+#### `memory-cmdb-regex-injection-redos` — memory-cmdb query builds a RegExp from unvalidated user pattern (ReDoS / regex injection)
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `plugins/src/memory-cmdb/src/store.ts:242`
+- **Impact:** A single crafted query pattern can pin a CPU core and hang the server (denial of service). Because the RegExp is caller-controlled it is also a regex-injection primitive.
+- **Fix:** Escape regex metacharacters in the user input and only translate the glob `*` yourself, or use a non-regex glob matcher. Cap pattern length and consider running matching with a bounded-time engine (e.g. re2) or a manual substring/glob implementation.
+
+#### `memory-cmdb-arbitrary-file-read` — migrate_from_filesystem reads and parses an arbitrary caller-supplied file path
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `plugins/src/memory-cmdb/src/store.ts:314`
+- **Impact:** An MCP caller can read any JSON-parseable file on the host (e.g. ../../data/mcp_creds_store.json, /etc/*, other users' files) into memory, then read it back via mcp_od_memory_get — arbitrary local file disclosure / path traversal.
+- **Fix:** Confine oldDataPath under a fixed data directory: resolve it and verify the resolved path starts with the allowed base dir; reject absolute paths and `..` segments. Better, drop the free-path parameter and migrate only from the known default location.
+
+#### `zip-slip-plugin-extract` — Plugin/marketplace zip extraction is vulnerable to path traversal (zip-slip)
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `src/plugins/marketplace/local-import.ts:71`
+- **Impact:** An attacker who can call mcp_od_store_install / mcp_od_registry_install with a crafted zip (or URL) can write files outside the temp extraction root — arbitrary file write on the host, potentially overwriting code that later executes.
+- **Fix:** Before extraction, validate every entry: reject entries whose normalized join escapes tempRoot (path.resolve(tempRoot, entryName).startsWith(tempRoot + path.sep)); reject absolute paths and `..`. Extract entries individually with this guard rather than extractAllTo, or upgrade/replace adm-zip with a hardened extractor.
+
+#### `install-from-url-no-verification` — Install-from-URL loads and can auto-activate remote code with signatures off by default
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `src/plugins/plugin-manager.ts:242`
+- **Impact:** With default config, an MCP caller can install and activate an arbitrary remote plugin bundle that executes in-process. The 'signature verification' is security theater because the verifying key is attacker-provided. Combined with the OAuth bypass this is remote code execution.
+- **Fix:** Default REQUIRE_SIGNATURES on for network installs; verify signatures ONLY against keys in trusted_signing_keys, never a caller-supplied publicKey. Add max download size, content-type/zip validation, and require explicit operator confirmation for autoActivate on network sources.
+
+#### `registry-add-signing-key-trust-injection` — mcp_od_registry_add_signing_key lets a caller inject their own trust anchor
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `plugins/src/registry-tools/src/index.ts:178`
+- **Impact:** Any MCP caller who can invoke this tool adds their own signing key as trusted, after which they can sign malicious plugins that pass verifySignatures even when REQUIRE_SIGNATURES is enabled — defeating the entire signed-plugin security model.
+- **Fix:** Do not expose trusted-key insertion as a general MCP tool. Restrict trust-anchor management to an out-of-band admin channel (env/CLI/file provisioning), or require a separate privileged scope and operator confirmation. At minimum gate it behind an explicit env flag that is off by default.
+
+#### `no-plugin-tool-tests` — Zero test coverage for all 65+ plugin tool handlers — the primary product surface is untested
+- **Category:** test-coverage | **Launch-blocking:** yes
+- **Location:** `testing/helpers/typed_plugin_harness.js:34`
+- **Impact:** The entire discovery tool surface (the reason the product exists) ships with no behavioral tests. Regressions in sanitizeHost, buildSnmpArgs credential handling, proxmox path interpolation, credential AES encrypt/decrypt, memory-cmdb regex query, etc. would pass CI silently. For an enterprise launch this is the single largest coverage gap.
+- **Fix:** Add per-plugin handler tests that invoke handlers via captureTypedPlugin(...).findTool(name).handler(args): at minimum assert (a) valid input returns expected content shape, (b) invalid/malicious input (leading-dash ports, path-traversal node/vmid, ReDoS pattern) is rejected or neutralized, (c) errors do not leak raw stderr/paths. Adopt node:test (built-in, no new dep) as the runner.
+
+#### `oauth-completely-untested` — OAuth authentication/authorization layer has no tests despite carrying multiple critical auth-bypass defects
+- **Category:** test-coverage | **Launch-blocking:** yes
+- **Location:** `src/runtime/oauth.ts:1`
+- **Impact:** The auth layer is where the highest-severity security defects live (per the runtime-server map: /mcp OAuth bypass, JWT rejection, mcp_ backdoor). None would be caught by the current suite. Shipping an unauthenticated-by-mistake server to a public audience is a launch-level risk.
+- **Fix:** Add oauth.test.js exercising: JWT format acceptance, skip-path behavior for the actual mounted /mcp path, dev-token rejection when NODE_ENV=production, introspection success/failure via a stubbed fetch, and audience mismatch rejection. These are pure-function/middleware tests requiring no live infra.
+
+#### `no-test-framework-or-coverage` — No test framework, test runner, or coverage tooling — pass/fail is bare process exit codes
+- **Category:** test-coverage | **Launch-blocking:** no
+- **Location:** `package.json:16`
+- **Impact:** Enterprise reviewers expect a coverage number and a real runner. Without one, coverage gaps (plugins, oauth, marketplace, crypto) are invisible and unmeasurable, and there is no per-test isolation, retry, or timeout policy. Ad-hoc PASS strings are easy to leave stale.
+- **Fix:** Adopt the built-in `node:test` runner + `node --experimental-test-coverage` (or c8) — zero new production deps. Convert the existing scripts to `node --test testing/`. Add a coverage threshold gate. This also fixes the double-build (see separate finding).
+
+
+### P2-medium
+
+#### `engines-node-23-eol-nonlts` — engines node>=23 floors on an EOL non-LTS line while the image runs Node 24
+- **Category:** build-release | **Launch-blocking:** no
+- **Location:** `package.json:72`
+- **Impact:** Contributors on Node 22 LTS are told (by the engines field / npm EBADENGINE warning) they're unsupported, while the real supported runtime is 24. Confusing and slightly unprofessional for a launch; not build-breaking.
+- **Fix:** Set the floor to a supported LTS you actually test against — `">=20"` or `">=22"` if the code runs there, or `">=24"` to match Docker — and add a `.nvmrc`/engines note. Pick one intended runtime and align Dockerfile, engines, and docs.
+
+#### `handler-as-never-cast-all-plugins` — 'as never' casts across all 10 plugins and core loader defeat SDK handler type checking
+- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Location:** `plugins/src/snmp/src/index.ts:219`
+- **Impact:** `as never` is the most aggressive TS escape hatch — it silences ALL type checking on the handler/config argument. A handler with a wrong signature or return shape compiles clean across every plugin. This is a systemic type hole hiding the real SDK typing mismatch rather than resolving it, undermining the 'TypeScript-first' enterprise claim. The uniformity shows a copy-pasted workaround, not an isolated pragmatic cast.
+- **Fix:** Resolve the underlying SDK type friction once: define a properly typed tool-registration helper (or correct the ToolDefinition handler type to match the SDK's ToolCallback) so plugins register without casts. If a cast is truly unavoidable at the SDK boundary, narrow it to `as ToolCallback` in a single shared wrapper, not `as never` repeated 9+ times.
+
+#### `dev-validation-script-in-runtime-build` — Dev validation script with console.log ships in src/ and compiles into runtime dist-ts/
+- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Location:** `src/validate-typed-plugin-manager.ts:132`
+- **Impact:** A developer-only validation tool is bundled into the production compiled output that the Docker image runs from, mixing test tooling with runtime code. Enterprise builds keep dev harnesses out of the runtime artifact. Minor bloat plus a console.log-bearing module in the shipped tree.
+- **Fix:** Move validate-typed-plugin-manager.ts under testing/ (or a scripts/ dir) excluded from tsconfig's include, or add a separate tsconfig for it, so it is not emitted into dist-ts/src/.
+
+#### `duplicated-shared-ts-per-plugin` — Per-plugin shared.ts response helpers copy-pasted across 9 plugins with drift
+- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Location:** `plugins/src/nmap/src/shared.ts:1`
+- **Impact:** Copy-paste of the same utility into every plugin with divergence means a bug fix or response-format change must be applied 9 times and behavior already differs between plugins (e.g. error-message handling). This is exactly the maintenance-cost/consistency smell an enterprise reviewer flags, and the per-plugin bundling requirement (each dist is independent) does not justify divergent source.
+- **Fix:** Extract a single shared helper module (published as a workspace package or a copied-at-build-time source of truth) and generate/import it identically into each plugin, or at minimum make the 9 files byte-identical and lint-enforce it.
+
+#### `tracked-temp-and-zip-cruft` — Tracked temp file and 10 committed plugin zip artifacts
+- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Location:** `tmp-amqp-drill-check.txt:1`
+- **Impact:** Committed temp files and build-output zips in a public launch repo signal poor hygiene and create stale-artifact risk (the committed zip can diverge from current plugin source). A reviewer cloning the repo sees generated binaries tracked as source.
+- **Fix:** git rm tmp-amqp-drill-check.txt; git rm the plugins/builtin/*.zip artifacts and add plugins/builtin/*.zip to .gitignore (build them in CI/Docker). This mirrors the repo's own extraction checklist which says to rebuild rather than commit these.
+
+#### `update-registers-new-before-removing-old-noop-unregister` — update() hot-swap registers the new version then relies on a no-op unregister for the old, leaving stale/duplicate tools
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/plugins/plugin-manager.ts:442`
+- **Impact:** Two failure modes: (1) duplicate tool-name registration during install-of-new throws in the SDK, aborting the update and leaving DB in 'updating' state with the new row half-installed; (2) if names differ, the old version's tools remain live on the running server after update because unregister does nothing — stale tools persist until restart, contradicting the hot-swap contract.
+- **Fix:** Deactivate/remove the previous version's live registrations before registering the new one, and implement real unregistration (the SDK supports removing tools via the returned RegisteredTool handle, which the capture proxy currently discards by returning `true`). Roll back the 'updating' lifecycle state on failure.
+
+#### `http-session-map-unbounded` — HTTP session map has no idle timeout, cap, or eviction; clients that never DELETE accumulate forever
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/transports/core/streamable-http-transport.ts:314`
+- **Impact:** Long-running servers with churny HTTP clients accumulate StreamableHTTPServerTransport objects unboundedly -> memory growth and per-session emitLog fan-out cost (logging.ts:62-67 iterates all session ids on every log). No backpressure protects against a client repeatedly initializing to exhaust memory.
+- **Fix:** Track last-activity per session, add a periodic sweep to close idle sessions past a TTL, and enforce a configurable max concurrent session cap (reject new initialize when exceeded).
+
+#### `shutdown-reentrancy-double-stop` — shutdown() is not reentrancy-guarded; a second signal (or uncaughtException during teardown) re-runs stopServer concurrently
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/server.ts:206`
+- **Impact:** Two concurrent teardowns race over the same HTTP server (double server.close() -> 'Server is not running' ERR), AMQP transport (double close -> throw), and the transport-state singleton. During an uncaughtException storm this compounds (each rejection triggers another shutdown). Can turn a clean exit into an error exit or a hang.
+- **Fix:** Add a module-level `let shuttingDown = false` guard at the top of shutdown() that returns early (or awaits a shared shutdown promise) on re-entry. Null managedTransports before awaiting teardown, or capture it into a local and clear immediately.
+
+#### `server-singleton-reuse-start-stop-start` — createMcpServer singleton is never reset by stopServer, so start->stop->start reuses a stale McpServer with duplicate plugin bootstrap
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/server.ts:150`
+- **Impact:** A restart-without-process-exit (used by tests via getServerInstance/getManagedTransports exports at 251-257, and any embedding host) reconnects fresh transports to a McpServer that still holds all previously-registered tools/handlers; the SDK Protocol's single _transport is rebound. State from the prior lifecycle (registrations, per-session log levels never pruned) persists. Not hit in the CLI single-shot path but a real defect for the exported programmatic API.
+- **Fix:** Reset serverInstance = null and serverInitialization = null in stopServer (guarded), or document that the server singleton is process-lifetime and restart requires a new process.
+
+#### `partial-transport-state-on-no-transports-throw` — When no transports start, managed state (and possibly a background AMQP recovery loop) is left installed before startServer throws
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/server.ts:179`
+- **Impact:** On a total transport-start failure the process throws but does not exit immediately (only exitCode set); meanwhile the AMQP adapter's unref'd recovery timer and the transport-state singleton remain live. The published transport-state singleton points at half-constructed transports. Combined with unref'd timers the process may exit, but any lingering non-unref'd work (e.g. an in-flight connect) leaves partial state and confusing logs.
+- **Fix:** In startServer, on the 'no transports' path call stopServer()/clearManagedTransports() and the AMQP adapter's stop() before throwing, so background recovery is cancelled and the singleton is cleared.
+
+#### `global-log-level-mutable-by-any-client` — logging/setLevel from any client unconditionally mutates the GLOBAL default level, affecting all sessions
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/runtime/logging.ts:98`
+- **Impact:** Any connected MCP client issuing logging/setLevel changes the process-wide defaultLevel, which gates stdio and AMQP log emission and the fallback level for every HTTP session without its own override (emitLog 70-73, getSessionLevel 46-48). One client can silence or flood logging for the whole server and all other clients.
+- **Fix:** Only apply the level to the caller's validated session; require a real session id resolved from the transport, and do not mutate defaultLevel from a per-client request (or restrict it to an admin scope).
+
+#### `node-fetch-unused-legacy` — node-fetch@2 declared as production dependency but imported nowhere; legacy CJS v2 line
+- **Category:** dependency-supply-chain | **Launch-blocking:** no
+- **Location:** `package.json:88`
+- **Impact:** Dead production dependency enlarging the install/attack surface with an unmaintained legacy package and its old transitive tree, for no runtime benefit (Node >=23 has global fetch). Ships to anyone consuming the package.
+- **Fix:** Remove node-fetch from dependencies; rely on global fetch (Node >=18). Regenerate the lockfile.
+
+#### `mcp-types-unused-prod-dep` — mcp-types declared as production dependency but unused; it is the sole prod path that drags typescript into the tree
+- **Category:** dependency-supply-chain | **Launch-blocking:** no
+- **Location:** `package.json:86`
+- **Impact:** An unused production dependency that additionally couples the project's compiler resolution to a third-party package (see typescript-undeclared finding). Removing it would eliminate one accidental typescript source and shrink the production tree, but must be coordinated with declaring typescript explicitly first so the build doesn't lose its only compiler.
+- **Fix:** Confirm mcp-types is genuinely unused (the project uses @modelcontextprotocol/sdk + zod for types) and remove it. Ensure typescript is declared in devDependencies BEFORE removal so `npx tsc` still resolves.
+
+#### `prebuild-install-tar-fs-deprecated-native` — Native-addon supply chain (better-sqlite3) relies on deprecated prebuild-install + tar-fs; consumers need a C toolchain on cache miss
+- **Category:** dependency-supply-chain | **Launch-blocking:** no
+- **Location:** `package-lock.json:1567`
+- **Impact:** On any platform/Node combo without a matching prebuilt binary, `npm install` falls back to compiling from C++ source (the Dockerfile already forces `npm_config_build_from_source=true`), requiring python + a C toolchain on the consumer machine. A deprecated, unmaintained install-script dependency (prebuild-install) in the critical install path is a latent supply-chain and reliability risk; tar-fs has a history of path-traversal CVEs.
+- **Fix:** Document the native-build prerequisites for consumers; pin engines to the tested LTS majors (e.g. `>=20 <25`) so prebuilt better-sqlite3 binaries exist; run `npm audit` in CI to catch tar-fs/prebuild-install advisories; consider tracking better-sqlite3 updates that drop prebuild-install.
+
+#### `no-audit-or-provenance-gate` — No dependency audit / provenance gate anywhere in build, test, or deploy paths
+- **Category:** dependency-supply-chain | **Launch-blocking:** no
+- **Location:** `package.json:6`
+- **Impact:** Known-vulnerable or malicious transitive updates (this project pulls everything through caret ranges and transitive wildcards like @types/node `*`) reach builds and the published image with no automated gate. For a public enterprise launch this is a missing baseline control.
+- **Fix:** Add a CI workflow running `npm ci` + `npm audit --audit-level=high` (or `npm audit signatures` for provenance) on PRs; fail the build on high/critical advisories; consider `--ignore-scripts` with an allowlist for the two known native packages.
+
+#### `keycloak-realm-realorg-redirect` — Real external ServiceNow org URL leaked in realm redirect URIs
+- **Category:** docker-deploy | **Launch-blocking:** yes
+- **Location:** `docker/keycloak-realm.json:35`
+- **Impact:** Publishing exposes an internal/customer integration endpoint (a named company's ServiceNow tenant) that has no place in a public lab realm. It reveals private integration relationships and is an accidental information disclosure. `webOrigins: ["*"]` (line 37-39) additionally makes the client CORS-open to any origin.
+- **Fix:** Strip redirectUris down to the lab-local values (localhost:3000, localhost:6270) and remove `oauth.pstmn.io` and the ServiceNow entry before publishing. Replace `webOrigins: ["*"]` with the explicit lab origins.
+
+#### `buildtime-mib-download-unpinned` — MIB files downloaded at build from unpinned git master with silent empty-file fallback
+- **Category:** docker-deploy | **Launch-blocking:** no
+- **Location:** `docker/Dockerfile:58`
+- **Impact:** Image builds are network-dependent and non-deterministic: a librenms master change alters MIB contents, an outage silently produces empty MIB files (SNMP features degrade with no error), and the single hardcoded apk mirror is a build-time single point of failure. Not reproducible and fragile for a published image.
+- **Fix:** Vendor the required MIBs into the repo and COPY them, or pin to a specific librenms commit SHA and fail the build (remove the `touch` fallback) if download fails. Remove the single-mirror sed rewrite or make it override-able.
+
+#### `runtime-image-ships-src-docs` — Runtime image ships TypeScript sources, full plugin sources, and internal docs tree
+- **Category:** docker-deploy | **Launch-blocking:** no
+- **Location:** `docker/Dockerfile:81`
+- **Impact:** The published image is bloated with source and internal documentation that has no runtime need. `src/` is shipped as a workaround for the known schema.sql-not-copied defect, and docs/ ships internal roadmap content into a public image. Larger attack surface and information leak in the distributed artifact.
+- **Fix:** Copy only the single schema JSON needed (not all of docs/); add a build step to emit schema.sql/schema JSON into dist-ts (fixing the root plugin-db defect) so `src/` need not be shipped. Exclude planning docs from the image.
+
+#### `docker-copies-only-package-json-no-lockfile` — Docker builder copies package.json only and runs npm install (no lockfile) -> non-reproducible images
+- **Category:** docker-deploy | **Launch-blocking:** no
+- **Location:** `docker/Dockerfile:5`
+- **Impact:** Image builds are not reproducible: two builds of the same commit can pull different transitive versions (including a different tsc), so 'works on my build' is unreliable. Undesirable for an enterprise release advertising a pinned `:alpha` image.
+- **Fix:** COPY package-lock.json alongside package.json and use `npm ci` (with `--omit=dev` handled after the build step, since tsc is needed at build time). This pins the exact tree the lockfile describes.
+
+#### `log-level-not-honored` — LOG_LEVEL is documented as a functional core runtime var but the logger ignores it entirely
+- **Category:** docs-accuracy | **Launch-blocking:** no
+- **Location:** `docs/ENVIRONMENT_VARIABLES.md:29`
+- **Impact:** Operators setting LOG_LEVEL to reduce noise (e.g. in production) see no effect; debug output is always emitted. Documentation overstates a control that does not exist.
+- **Fix:** Either implement level filtering in src/utils/logger.ts keyed off LOG_LEVEL, or annotate ENVIRONMENT_VARIABLES.md:29 that LOG_LEVEL currently seeds only the MCP notification level (src/runtime/logging.ts) and does not gate stderr console output.
+
+#### `env-doc-contradicts-committed-env-example` — ENVIRONMENT_VARIABLES.md tells readers integration values are deployment-local, but the committed .env.example hardcodes real-looking Proxmox/Zabbix credentials
+- **Category:** docs-accuracy | **Launch-blocking:** no
+- **Location:** `docs/ENVIRONMENT_VARIABLES.md:197`
+- **Impact:** A public reader following the documentation's own guidance would be surprised the shipped example commits concrete host IPs and passwords, weakening trust in both the docs and the repo's security posture.
+- **Fix:** Replace the concrete values in .env.example (lines 132-134, 146-149) with placeholders (`<zabbix-password>`, `<proxmox-host>`, `<proxmox-password>`) so the example file matches the documented deployment-local principle.
+
+#### `security-md-broken-refs-false-claims` — SECURITY.md contains broken file references and a false 'placeholder' claim
+- **Category:** licensing | **Launch-blocking:** no
+- **Location:** `SECURITY.md:6`
+- **Impact:** Publishing a security policy that points at non-existent files and misstates the credential default misleads readers and undermines trust in the project's security posture at launch.
+- **Fix:** Rewrite/replace SECURITY.md so every referenced path exists in this repo; correct or remove the ZABBIX_PASSWORD 'placeholder' claim.
+
+#### `notice-dangling-svg-attribution` — NOTICE attributes Font Awesome to a file that does not exist in the repo
+- **Category:** licensing | **Launch-blocking:** no
+- **Location:** `NOTICE:13`
+- **Impact:** The only concrete third-party attribution in NOTICE points at an asset that was left behind in the legacy repo. Either the Font Awesome dependency is obsolete (attribution is misleading clutter) or an attributed asset is actually missing. A NOTICE file with a dangling third-party attribution is a legal-hygiene defect for a public MPL release.
+- **Fix:** Confirm whether any Font Awesome asset ships in 3.0. If not, delete the Font Awesome block (NOTICE:8-13). If it does, restore the asset and fix the path.
+
+#### `no-copyright-ownership-notice` — No copyright ownership statement anywhere in the repository
+- **Category:** licensing | **Launch-blocking:** no
+- **Location:** `NOTICE:1`
+- **Impact:** MPL-2.0 governs copyright licensing but does not itself assert who holds copyright. Without any ownership notice, downstream users and contributors cannot identify the rights-holder, weakening the license's enforceability and the CLA/contribution story at launch.
+- **Fix:** Add an explicit 'Copyright (c) 2026 VibeForge Systems' line to NOTICE (and optionally README's license section), naming the same legal entity as package.json author.
+
+#### `missing-oss-governance-metadata` — Missing CONTRIBUTING, CODE_OF_CONDUCT, CHANGELOG, and .github/ templates
+- **Category:** licensing | **Launch-blocking:** no
+- **Location:** `package.json:1`
+- **Impact:** An 'enterprise quality' public OSS launch is expected to include a contribution guide (which also establishes the inbound license / DCO terms for contributions under MPL-2.0), a code of conduct, and issue/PR templates. Their absence weakens the governance and legal-contribution story and is immediately visible on the GitHub repo landing page.
+- **Fix:** Add CONTRIBUTING.md (stating contributions are accepted under MPL-2.0 / inbound=outbound or a DCO), CODE_OF_CONDUCT.md, an initial CHANGELOG.md, and .github/ issue + PR templates before the public announcement.
+
+#### `notice-dangling-svg-ref` — NOTICE attributes Font Awesome to a docs SVG that does not exist in the repo
+- **Category:** licensing | **Launch-blocking:** no
+- **Location:** `NOTICE:13`
+- **Impact:** The legal NOTICE file asserts a third-party attribution for an asset the repo does not ship, misrepresenting the project's actual dependency/attribution surface in a file that ships with the MPL-2.0 distribution.
+- **Fix:** Remove the Font Awesome block from NOTICE (NOTICE:8-13) unless an actual Font Awesome asset is added, in which case fix the file reference. Verify no other NOTICE attributions reference removed legacy assets.
+
+#### `proxmox-path-injection-no-encode` — Proxmox node/vmid interpolated into API path without encodeURIComponent
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `plugins/src/proxmox/src/index.ts:74`
+- **Impact:** A caller can traverse the Proxmox API namespace (e.g. node='../access/users') or inject query parameters, reaching endpoints beyond the intended node/VM scope on the authenticated Proxmox connection.
+- **Fix:** encodeURIComponent(node) and encodeURIComponent(vmid) before interpolation, and validate against a strict charset (Proxmox node names / numeric vmid).
+
+#### `proxmox-tls-disable-via-notes` — Proxmox TLS verification silently disabled by free-text notes field
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `plugins/src/proxmox/src/client.ts:133`
+- **Impact:** An operator (or an attacker who can write a credential's notes via mcp_od_credentials_add) can disable TLS certificate verification for Proxmox, exposing the admin password and session ticket to man-in-the-middle interception.
+- **Fix:** Remove the notes-based override; if opt-out is needed, gate it behind an explicit, clearly-named boolean credential field plus a server-side env allowlist, and log a loud warning when verification is disabled.
+
+#### `snmp-secrets-on-cmdline` — SNMP v3 auth/priv keys and community strings passed as process arguments
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `plugins/src/snmp/src/tools.ts:213`
+- **Impact:** Plaintext SNMP credentials are visible to any local user via ps / /proc/<pid>/cmdline while the child runs, leaking auth and privacy keys. Values beginning with '-' are also an argument-injection vector into the snmp binary's own flag parser.
+- **Fix:** Pass SNMP credentials via a config file or stdin (net-snmp supports -C / config files) rather than argv, or use the net-snmp native library instead of shelling out. Validate host/oid/keys to reject leading '-'.
+
+#### `sdk-test-broken-missing-module` — test:sdk is broken — Test 6 requires ../tools/credentials_manager which does not exist in this repo
+- **Category:** test-coverage | **Launch-blocking:** no
+- **Location:** `testing/test_sdk_server.js:276`
+- **Impact:** The one test that boots the real server end-to-end (stdio protocol, tool-count >=50, resource registry) is dead-on-arrival and excluded from `npm test` anyway (only in test:sdk), so its useful assertions never run in any gating path.
+- **Fix:** Delete or rewrite testHhCredentialManager to use plugins/src/credentials via captureTypedPlugin, and wire test:sdk into a CI job (it needs node_modules but no external infra for tests 1/2/5/6/7).
+
+#### `smoke-tests-excluded-from-npm-test` — Server-boot and live-broker tests (test_sdk_server, test_amqp_broker_smoke) are orphaned from npm test; no end-to-end protocol test gates releases
+- **Category:** test-coverage | **Launch-blocking:** no
+- **Location:** `package.json:17`
+- **Impact:** No gating test ever drives the actual MCP protocol handshake against the real server. The transport smoke tests use mock servers (test_transport_manager.js:34 `mockServer={async connect(){}}`) or a bare McpServer with no plugins, so `tools/list`, `initialize`, and real request routing are never verified in CI. A protocol regression ships undetected.
+- **Fix:** Fix and add test_sdk_server to `npm test`. Provide a compose-gated integration job that starts RabbitMQ and runs test_amqp_broker_smoke.js. Add a real stdio/HTTP initialize+tools/list assertion to the default suite.
+
+#### `flaky-timing-recovery-test` — AMQP health-recovery test asserts on wall-clock-timed recovery state transitions — inherently flaky under CI load
+- **Category:** test-coverage | **Launch-blocking:** no
+- **Location:** `testing/test_amqp_health_recovery.js:126`
+- **Impact:** Timing-coupled assertions produce intermittent red builds, which erode trust in the suite and encourage retry-until-green. Not a product bug but a test-quality/enterprise-CI reliability issue.
+- **Fix:** Make the recovery scheduler injectable (fake timers / a clock seam) and assert on state after deterministic event pumps rather than sleeps, mirroring the setTimeout-override pattern already used in test_amqp_transport.js:155-158.
+
+#### `integrity-crypto-signing-untested` — Plugin integrity, signature verification, marketplace, and credential crypto have no unit tests
+- **Category:** test-coverage | **Launch-blocking:** no
+- **Location:** `src/plugins/integrity/signature-verifier.ts:1`
+- **Impact:** The trust/integrity machinery that gates remote plugin installation — and the crypto protecting stored credentials — is unverified. A break in hash comparison, signature verification, or decrypt (e.g. the credentials AES-CBC malleability / rotateKey path) would not be caught. High-consequence, security-relevant code paths.
+- **Fix:** Add unit tests: (1) computeDistHash determinism + tamper detection, (2) verifySignature success with an in-test Ed25519 keypair and failure on tampered hash, (3) local-import rejects a zip with `../` traversal entries, (4) credentials encrypt→decrypt round-trip and rejection of malformed ciphertext.
+
+
+### P3-low
+
+#### `tests-couple-to-private-internals` — AMQP transport tests reach into private methods and test-only seams, coupling the suite to implementation details
+- **Category:** code-quality | **Launch-blocking:** no
+- **Location:** `testing/test_amqp_transport.js:161`
+- **Impact:** Tests break on internal refactors even when public behavior is unchanged, and validate private control flow rather than observable contracts — reduces refactor safety and signals the absence of a public test API.
+- **Fix:** Drive reconnect via public events (emit connection 'error'/'close' through the mock, as the mock already supports at test_amqp_transport.js:21-26) instead of calling private methods; document the _connectFn/_transportFactory seams as an explicit test-support interface.
+
+#### `internal-migration-docs-in-src` — Internal migration notes shipped inside src/ (and into the Docker image)
+- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Location:** `src/MIGRATION_NOTES.md:1`
+- **Impact:** Internal migration commentary embedded in the source tree reads as work-in-progress in a public repo and is redundantly shipped in the runtime image. Low severity but contributes to the 'mid-migration internal repo' impression at launch.
+- **Fix:** Move migration/internal notes to docs/ (or delete if superseded) and keep src/ limited to source code.
+
+#### `install-copy-no-rollback-orphan-row` — install() inserts the DB row before copying files; a copy failure orphans an 'installed' plugin with a bundle blob but no extraction
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/plugins/plugin-manager.ts:328`
+- **Impact:** A failed copy leaves a committed plugin row in state 'installed' (or 'active' if autoActivate) with a valid bundle_blob but no plugin_extractions record. Subsequent activate -> resolvePluginRoot (plugin-manager.ts:138-148) finds no current extraction and (for non-builtin) throws 'No plugin root available', wedging the plugin: it cannot activate and a re-install fails the duplicate check (plugin-manager.ts:314-316).
+- **Fix:** Wrap the insert+copy+saveExtractionRecord in a compensating transaction: on copy/extraction failure, delete the plugin row (and audit) so the install is atomic, or perform the copy before the DB insert.
+
+#### `session-levels-never-pruned` — Per-session log-level map is never pruned on session close, growing unbounded over server lifetime
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/runtime/logging.ts:24`
+- **Impact:** Every distinct session id that ever calls logging/setLevel leaves a permanent Map entry. Slow unbounded memory growth on long-lived servers with high session churn; also emitLog's per-session iteration keys off the live sessions map so stale entries are dead weight rather than incorrect, but memory grows without bound.
+- **Fix:** Delete the sessionLevels entry when a session closes (wire a cleanup callback from the HTTP transport onclose, or sweep entries not present in managed.http.sessions).
+
+#### `logger-ignores-log-level` — Console logger ignores LOG_LEVEL entirely; debug lines are always emitted to stderr
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/utils/logger.ts:10`
+- **Impact:** Setting LOG_LEVEL=warn/error does not suppress debug/info stderr output — the operator-facing knob documented in ENVIRONMENT_VARIABLES.md has no effect on the internal logger. Noisy logs in production; no way to quiet the server's own diagnostic output. (Separate from the runtime MCP log-notification level in logging.ts.)
+- **Fix:** Have createLogger read an effective minimum level (from LOG_LEVEL/config) and drop messages below it, mapping the 4-level ladder appropriately.
+
+#### `amqp-notification-backpressure-ignored` — AMQP publish backpressure and connected-state race can drop or lose outbound notifications silently
+- **Category:** correctness | **Launch-blocking:** no
+- **Location:** `src/transports/amqp/amqp-server-transport.ts:128`
+- **Impact:** Under load or during reconnect windows, list_changed / log notifications published to AMQP are silently dropped (publish returns false with no drain handling, or send throws and is swallowed). Clients relying on AMQP notifications miss capability-change and log events with no error surfaced to the caller.
+- **Fix:** Honor the publish() return value (await 'drain' or track and report backpressure), and surface persistent send failures rather than swallowing them as debug warnings.
+
+#### `no-resource-limits` — No memory/CPU limits on any compose service
+- **Category:** docker-deploy | **Launch-blocking:** no
+- **Location:** `docker/compose.yml:2`
+- **Impact:** The AMQP transport retries up to 50 times and the server plus zabbix/postgres/keycloak stack can consume unbounded host memory/CPU; a runaway plugin (e.g. the snmp 254-way fan-out noted elsewhere) has no cgroup cap. Not a launch blocker but below enterprise-quality expectations.
+- **Fix:** Add `deploy.resources.limits` (memory + cpus) to at least the mcp-server service and the heavier lab services.
+
+#### `healthcheck-hardcoded-port` — Healthcheck port hardcoded to 6270 while HTTP_PORT is configurable
+- **Category:** docker-deploy | **Launch-blocking:** no
+- **Location:** `docker/Dockerfile:98`
+- **Impact:** Overriding HTTP_PORT makes the container permanently unhealthy (healthcheck hits the wrong port), which under `restart: unless-stopped` and orchestrators can cause restart loops. The deploy scripts already work around a related transport issue by force-injecting http mode.
+- **Fix:** Reference the env var in the healthcheck, e.g. `wget ... http://localhost:${HTTP_PORT}/health` via a shell-form CMD-SHELL, so the check tracks the configured port.
+
+#### `snmp-agents-runtime-apk` — Lab SNMP agents apk-install net-snmp at container start (non-deterministic runtime install)
+- **Category:** docker-deploy | **Launch-blocking:** no
+- **Location:** `docker/compose.yml:109`
+- **Impact:** These lab services require network egress at every start and pull whatever net-snmp/alpine is current, so behavior drifts over time and fails offline. Minor because they are lab-only under the snmp profile, but it is non-reproducible and uses `:latest`.
+- **Fix:** Pin `alpine:3.x`, and prefer a prebuilt image with net-snmp baked in (or a Dockerfile) instead of runtime apk add.
+
+#### `readme-repo-layout-omissions` — README Repo Layout omits tracked realities (NOTICE, SECURITY.md, .env.example, package-lock.json, committed dist-ts/)
+- **Category:** docs-accuracy | **Launch-blocking:** no
+- **Location:** `README.md:46`
+- **Impact:** Minor accuracy gap; a reader comparing the documented layout to the actual clone finds undocumented top-level files, including the committed build output the repo's own checklist says to drop.
+- **Fix:** Update README.md:46-59 to reflect the actual top-level tree (or explicitly note it is abbreviated). Resolve the committed dist-ts/ separately per the known finding.
+
+#### `no-per-file-mpl-headers` — No MPL-2.0 Exhibit A header on any source file
+- **Category:** licensing | **Launch-blocking:** no
+- **Location:** `src/server.ts:1`
+- **Impact:** MPL-2.0 is a file-level copyleft license; Exhibit A explicitly recommends attaching the notice to each source file so the license travels with individual files when copied out of the repo. Absent headers, a file extracted from the repo carries no license indication — a real risk for a plugin platform whose files are meant to be redistributed. LICENSE:154 permits the fallback of a directory LICENSE file, so this is polish rather than blocking.
+- **Fix:** Add a one-line SPDX header ('// SPDX-License-Identifier: MPL-2.0') or the Exhibit A notice to each TS source file (a codemod can do this), at minimum to the distributable plugin sources under plugins/src/.
+
+#### `plugin-manifest-license-inconsistent` — 7 of 10 plugin manifests omit the license field
+- **Category:** licensing | **Launch-blocking:** no
+- **Location:** `plugins/src/nmap/mcp-plugin.json:1`
+- **Impact:** Plugins are packaged and redistributed as standalone artifacts (each ships its own dist/ and can be installed from a URL/marketplace). Inconsistent/absent license metadata on distributable units means most built-in plugins ship with no declared license, ambiguous for downstream consumers.
+- **Fix:** Add '"license": "MPL-2.0"' to all 10 mcp-plugin.json manifests for consistency with the repo license.
+
+#### `error-message-leakage` — Raw error messages (stderr, paths, hostnames) returned verbatim to MCP clients
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `plugins/src/net-utils/src/tools.ts:49`
+- **Impact:** Command stderr, absolute filesystem paths, internal hostnames, and container/project details leak to callers, aiding reconnaissance. Low severity on its own but compounds the injection/SSRF surface.
+- **Fix:** Return a generic error to the client and log the detailed error server-side; strip paths/hostnames from any message surfaced to callers.
+
+#### `jwt-format-regex-rejects-dots` — Token format validation rejects all JWTs, forcing reliance on the dev backdoor
+- **Category:** security | **Launch-blocking:** no
+- **Location:** `src/runtime/oauth.ts:74`
+- **Impact:** With a real OAuth provider (e.g. the bundled Keycloak) issuing JWT access tokens, every legitimate token is rejected. Operators are pushed toward the mcp_ dev-token path (a P0 backdoor) to get anything working, worsening the security posture. Primarily a correctness defect with security consequences.
+- **Fix:** Allow '.' in the token format regex (and '~','+','/' if opaque tokens may use them), or drop the pre-introspection format gate entirely and let introspection decide validity.
+
+#### `hardcoded-ports-collision` — Every network test binds a distinct hardcoded port with no fallback — parallelization and shared-CI collisions cause failures
+- **Category:** test-coverage | **Launch-blocking:** no
+- **Location:** `testing/test_health_func.js:14`
+- **Impact:** Blocks safe test parallelization and causes spurious failures on shared runners — a friction point for the enterprise CI story, though low severity because the current serial chain masks it.
+- **Fix:** Bind to port 0 and read the assigned port from the listening server, or centralize port config in an env-overridable helper.
+
+
+---
+## Refuted (false positives, do not action)
+
+- `amqp-enabled-default-no-broker` (P2-medium, refuted 5/6): AMQP_ENABLED defaults true against a broker that only exists under a profile, with no depends_on
+- `readme-quickstart-typecheck-breaks` (P1-high, refuted 2/3): README Quick Start's first command (npm install && npm run typecheck) fails on a clean clone because typescript is undeclared
+- `lockfile-manifest-out-of-sync` (P0-blocker, refuted 6/6): package-lock.json is out of sync with package.json (express recorded as peer-only; @types/node & typescript undeclared)
+- `activate-alreadyactive-loads-but-cap-scan-only-on-active` (P2-medium, refuted 4/6): activate() on an already-active plugin re-runs the full loader without lifecycle audit or list-changed, and can double-register
+- `docker-strips-plugin-dist` (P0-blocker, refuted 3/3): Docker image ships no plugin dist/ (.dockerignore strips it, builder never rebuilds it) -> container crashes at boot
