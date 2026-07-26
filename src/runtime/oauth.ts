@@ -71,7 +71,11 @@ function isValidTokenFormat(token: string | null): token is string {
     return false;
   }
 
-  return /^[A-Za-z0-9\-_=]+$/.test(token);
+  // Cheap sanity gate only — the authoritative check is introspection below.
+  // '.' is permitted because JWT access tokens are dot-separated base64url
+  // segments; without it every token from a JWT-issuing authorization server
+  // (Keycloak, Auth0, Entra) is rejected here and never reaches introspection.
+  return /^[A-Za-z0-9\-_=.]+$/.test(token);
 }
 
 function hasRequiredScope(tokenData: OAuthIntrospectionResult, requiredScope?: string): boolean {

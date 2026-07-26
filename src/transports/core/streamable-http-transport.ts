@@ -314,6 +314,19 @@ export async function startStreamableHttpTransport(
   options: StartHttpTransportOptions = {},
 ): Promise<{ result: TransportStartResult; runtime: HttpTransportRuntime }> {
   const app = express();
+
+  // Behind a TLS-terminating proxy (Cloudflare Tunnel, nginx) the origin hop is
+  // plain HTTP, so request.protocol is 'http' and the OAuth requireHttps check
+  // rejects every request with 400. Express only honours X-Forwarded-Proto when
+  // a trust setting is configured. Defaults to 'loopback' because the common
+  // case is a tunnel daemon on the same host; set TRUST_PROXY to widen it, and
+  // leave it off entirely when nothing fronts the server (trusting the header
+  // from an untrusted client would let it fake HTTPS).
+  const trustProxy = process.env.TRUST_PROXY?.trim() || 'loopback';
+  if (trustProxy !== 'false') {
+    app.set('trust proxy', trustProxy);
+  }
+
   const sessions: Record<string, StreamableHTTPServerTransport> = {};
   setupCors(app);
   setupRoutes(app, server, sessions, config, options);
