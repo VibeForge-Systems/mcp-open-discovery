@@ -48,6 +48,7 @@ KEYCLOAK_PORT="8081"
 KEYCLOAK_REALM="mcp-open-discovery-3"
 OAUTH_CLIENT_ID="mcp-open-discovery-3"
 PUBLIC_URL=""
+KEYCLOAK_PUBLIC_URL=""
 
 FORCE_CLONE=false
 WITH_AMQP=true
@@ -94,6 +95,10 @@ usage() {
 	echo "  --with-oauth       Install Keycloak (Docker) and enforce OAuth on /mcp"
 	echo "  --with-tunnel      Install cloudflared for outbound-only exposure"
 	echo "  --public-url URL   Public URL clients reach; sets OAUTH_RESOURCE_SERVER_URI"
+	echo "  --keycloak-public-url URL"
+	echo "                     Public URL for Keycloak, when clients must reach it to"
+	echo "                     obtain tokens. Sets KC_HOSTNAME and the advertised"
+	echo "                     OAUTH_AUTHORIZATION_SERVER. Omit to keep it loopback-only."
 	echo "  --no-amqp          Skip RabbitMQ install and disable the AMQP transport"
 	echo "  --no-start         Install the unit but leave it stopped and disabled"
 	echo "  -h, --help         Show this help"
@@ -112,6 +117,7 @@ while [[ $# -gt 0 ]]; do
 		--with-oauth)  WITH_OAUTH=true; shift ;;
 		--with-tunnel) WITH_TUNNEL=true; shift ;;
 		--public-url)  PUBLIC_URL="${2:?--public-url needs a URL}"; shift 2 ;;
+		--keycloak-public-url) KEYCLOAK_PUBLIC_URL="${2:?--keycloak-public-url needs a URL}"; shift 2 ;;
 		--no-amqp)  WITH_AMQP=false; shift ;;
 		--no-start) START_SERVICE=false; shift ;;
 		-h|--help)  usage; exit 0 ;;
@@ -350,36 +356,61 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	keycloak_admin_password="$(existing_env_value KEYCLOAK_ADMIN_PASSWORD)"
 	[[ -n "$keycloak_admin_password" ]] || keycloak_admin_password="$(openssl rand -hex 24)"
 
+	# Keycloak persists to Postgres rather than the container's H2 file, so this
+	# password guards real state. Reuse an existing one: changing it would leave
+	# Keycloak unable to open the database it already initialised.
+	keycloak_db_password=""
+	if [[ -f "${ENV_DIR}/keycloak-admin.env" ]]; then
+		keycloak_db_password="$(sed -n 's/^KEYCLOAK_DB_PASSWORD=//p' "${ENV_DIR}/keycloak-admin.env" | head -n1)"
+	fi
+	if [[ -z "$keycloak_db_password" ]]; then
+		keycloak_db_password="$(openssl rand -hex 32)"
+		info "generated a new Keycloak database password"
+	else
+		info "reusing Keycloak database password"
+	fi
+
 	# Start only the keycloak service. A bare `--profile oauth up` would also
 	# start mcp-server in a container, which would fight the systemd instance
 	# for port 6270.
 	MCP_OAUTH_CLIENT_SECRET="$oauth_client_secret" \
 	KEYCLOAK_ADMIN_PASSWORD="$keycloak_admin_password" \
-		docker compose -f "${APP_DIR}/docker/compose.yml" --profile oauth up -d keycloak
+	KEYCLOAK_DB_PASSWORD="$keycloak_db_password" \
+	KEYCLOAK_PUBLIC_URL="${KEYCLOAK_PUBLIC_URL%/}" \
+		docker compose -f "${APP_DIR}/docker/compose.yml" --profile oauth up -d postgres-keycloak keycloak
 
-	info "waiting for Keycloak to import the realm"
+	info "waiting for Keycloak to build, migrate the schema, and import the realm"
+	info "(first start runs an implicit build and creates the schema; allow a few minutes)"
 	realm_url="http://127.0.0.1:${KEYCLOAK_PORT}/realms/${KEYCLOAK_REALM}/.well-known/openid-configuration"
+	# 150 x 4s = 10 minutes. Production mode's first start runs an implicit build
+	# and creates the whole schema, which is far slower than start-dev's H2 file.
 	keycloak_ready=false
-	for _ in {1..60}; do
+	for _ in {1..150}; do
 		if curl -fsS --max-time 3 "$realm_url" &>/dev/null; then
 			keycloak_ready=true
 			break
 		fi
-		sleep 2
+		sleep 4
 	done
 
 	if [[ "$keycloak_ready" != true ]]; then
-		warn "Keycloak did not publish realm '${KEYCLOAK_REALM}' within 120s."
-		warn "Inspect with: docker compose -f ${APP_DIR}/docker/compose.yml logs keycloak"
+		warn "Keycloak did not publish realm '${KEYCLOAK_REALM}' within 10 minutes."
+		warn "Inspect with:"
+		warn "  docker compose -f ${APP_DIR}/docker/compose.yml logs keycloak"
+		warn "  docker compose -f ${APP_DIR}/docker/compose.yml logs postgres-keycloak"
 		die "aborting before writing an OAuth config that cannot work"
 	fi
 	ok "realm '${KEYCLOAK_REALM}' is live on 127.0.0.1:${KEYCLOAK_PORT}"
 
 	# Persist the admin password so a re-run does not silently diverge from the
 	# password Keycloak already bootstrapped into its database.
-	printf 'KEYCLOAK_ADMIN_PASSWORD=%s\n' "$keycloak_admin_password" > "${ENV_DIR}/keycloak-admin.env"
+	{
+		printf 'KEYCLOAK_ADMIN_PASSWORD=%s\n' "$keycloak_admin_password"
+		printf 'KEYCLOAK_DB_PASSWORD=%s\n' "$keycloak_db_password"
+	} > "${ENV_DIR}/keycloak-admin.env"
 	chmod 600 "${ENV_DIR}/keycloak-admin.env"
-	info "Keycloak admin password saved to ${ENV_DIR}/keycloak-admin.env"
+	info "Keycloak admin + database passwords saved to ${ENV_DIR}/keycloak-admin.env"
+	warn "back that file up: without KEYCLOAK_DB_PASSWORD the realm database cannot be opened"
 fi
 
 # ------------------------------------------------------------------- tunnel --
@@ -438,8 +469,15 @@ fi
 if [[ "$WITH_OAUTH" == true ]]; then
 	oauth_enabled="true"
 	keycloak_base="http://127.0.0.1:${KEYCLOAK_PORT}/realms/${KEYCLOAK_REALM}"
-	oauth_authorization_server="${keycloak_base}"
+	# Introspection is a server-side call, so it stays on loopback: private and
+	# one less hop. The authorization server is ADVERTISED to clients, so it must
+	# be the public URL whenever clients fetch their own tokens.
 	oauth_introspection_endpoint="${keycloak_base}/protocol/openid-connect/token/introspect"
+	if [[ -n "$KEYCLOAK_PUBLIC_URL" ]]; then
+		oauth_authorization_server="${KEYCLOAK_PUBLIC_URL%/}/realms/${KEYCLOAK_REALM}"
+	else
+		oauth_authorization_server="${keycloak_base}"
+	fi
 	oauth_client_id="$OAUTH_CLIENT_ID"
 else
 	oauth_enabled="false"
