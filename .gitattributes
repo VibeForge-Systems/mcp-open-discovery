@@ -1,0 +1,6 @@
+# Store and check out all text files with LF. Without this, editors on Windows
+# rewrite the worktree to CRLF and every tracked file shows as modified.
+* text=auto eol=lf
+
+# Plugin bundles are binary — never normalize or diff as text.
+*.zip binary
