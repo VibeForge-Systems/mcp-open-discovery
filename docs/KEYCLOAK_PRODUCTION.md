@@ -119,15 +119,73 @@ installer reuses both rather than rotating them, precisely because rotating the
 database password would leave Keycloak unable to open the database it already
 initialised.
 
-## Remaining hardening
+## Keeping `/admin` off the internet
 
-Production mode fixes the storage and hostname problems. It does not do these:
+Publishing Keycloak so clients can obtain tokens also publishes the admin
+console **and** the Admin REST API, which share the `/admin` prefix. The API is
+the real exposure: `/admin/realms/*` accepts bearer tokens and needs no browser.
+
+Keycloak has **no native access control** for this. `--hostname-admin` looks
+like the answer but is a URL-generation option — the upstream guide describes it
+as "the address for accessing the administration console… if you are exposing
+the administration console using a reverse proxy on a different address." It
+changes the URLs Keycloak emits, not who may reach the path. Reachability has to
+be decided upstream.
+
+### Publish an allowlist, not a blocklist
+
+Route only the paths clients actually need. Cloudflare evaluates ingress rules
+top to bottom, first match wins, paths accept Go regular expressions, and a
+dashboard-managed tunnel appends an automatic catch-all — so anything you do not
+route returns 404 at the edge and never reaches the VM.
+
+For the Keycloak hostname, create exactly these routes:
+
+| Path | Service |
+|---|---|
+| `^/realms/mcp-open-discovery-3(/.*)?$` | `http://127.0.0.1:8081` |
+| `^/resources/.*` | `http://127.0.0.1:8081` |
+
+`/resources/*` is required — the login pages load their theme assets from there.
+
+Everything else 404s, which covers two things rather than one:
+
+- `/admin`, `/admin/*` — console and Admin REST API.
+- `/realms/master/*` — the admin realm, and therefore the surface an attacker
+  would use to brute-force admin credentials. Gating only `/admin` would leave
+  `/realms/master/protocol/openid-connect/auth` publicly reachable.
+
+This does not affect MCP clients. End-user OIDC lives entirely under
+`/realms/mcp-open-discovery-3/*`, and the resource server introspects over
+`127.0.0.1:8081`, bypassing Cloudflare altogether.
+
+### Reaching the console
+
+Because `/admin` is unpublished, the console is reached over SSH. The installer
+sets `KC_HOSTNAME_ADMIN` to a loopback URL whenever `--keycloak-public-url` is
+given; without it the console would redirect to the public hostname, which is
+not routed, and the forwarded session would land on a 404.
+
+```bash
+ssh -L 8081:127.0.0.1:8081 <user>@<host>
+# then browse http://localhost:8081/admin
+```
+
+### If you need browser admin from anywhere
+
+Cloudflare Access on a path-scoped application is a reasonable second choice —
+deny-by-default, enforced at the edge — but it is weaker, because requests still
+reach the origin once a session exists.
+
+If you take that route, note that a wildcard **does not cover its parent path**:
+`example.com/alpha/*` does not match `example.com/alpha`. Protecting the admin
+surface therefore needs four applications — `/admin`, `/admin/*`,
+`/realms/master`, `/realms/master/*` — and omitting any one is a bypass. That
+fragility is the main argument for simply not routing the paths.
+
+## Remaining hardening
 
 - [ ] Rotate the bootstrap admin password and create a named admin account.
 - [ ] Back up the `keycloak_postgres_data` volume on a schedule.
-- [ ] Restrict the admin console. Publishing Keycloak for token issuance also
-      publishes `/admin`; scope the tunnel route or put an access policy in
-      front of it.
-- [ ] Consider Cloudflare Access in front of `/admin` specifically — it does not
-      work as the token issuer for MCP clients, but it is a good fit for gating
-      a human-only console path.
+- [ ] Confirm the tunnel routes match the allowlist above, and that requesting
+      `https://<keycloak-host>/admin` returns 404 from the edge.

@@ -144,6 +144,12 @@ call and the misuse.
 - [ ] `/etc/mcp-open-discovery/server.env` is `0640 root:mcpod` — it holds the
       client secret, the AMQP password, and `MCP_CREDS_KEY`.
 - [ ] Keycloak published on `127.0.0.1:8081` only, never a public interface.
+- [ ] If Keycloak IS published so clients can fetch tokens, route only
+      `^/realms/mcp-open-discovery-3(/.*)?$` and `^/resources/.*`. Leaving the
+      hostname unrestricted also exposes `/admin/realms/*` (the Admin REST API,
+      not just the console) and `/realms/master/*` (the admin credential
+      surface). See the Keycloak production guide under docs/ for the full
+      rationale and how to reach the console once it is unpublished.
 - [ ] Rotate the Keycloak admin password saved in
       `/etc/mcp-open-discovery/keycloak-admin.env`.
 - [ ] `REQUIRE_SIGNATURES=true` once plugin signing keys are provisioned.

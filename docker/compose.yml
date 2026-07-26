@@ -131,6 +131,15 @@ services:
       # external clients are handed URLs they cannot resolve. Leave unset for a
       # loopback-only lab, where request-derived hostnames are correct.
       KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:-}
+      # Base URL the admin console is served under. Set this to a loopback URL
+      # when KC_HOSTNAME is public and the tunnel does not route /admin: the
+      # console would otherwise redirect to the public hostname, which is not
+      # published, so an SSH-forwarded session would bounce to a 404.
+      #
+      # This is URL generation, NOT access control — Keycloak has no native
+      # gate for /admin. Reachability is decided by the tunnel route allowlist.
+      # Empty by default so a loopback-only lab keeps request-derived URLs.
+      KC_HOSTNAME_ADMIN: ${KEYCLOAK_ADMIN_URL:-}
       KC_HTTP_ENABLED: "true"
       # Trust X-Forwarded-* so Keycloak sees the original https scheme and host.
       # Replaces the deprecated KC_PROXY, which is slated for removal.
