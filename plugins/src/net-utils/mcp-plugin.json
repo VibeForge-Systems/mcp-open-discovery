@@ -28,8 +28,8 @@
   "dependencies": [],
   "dependenciesPolicy": "bundled-only",
   "dist": {
-    "hash": "sha256:782005401503789c034a671719f801778882254ed08a8558375212f6b86f87d4",
+    "hash": "sha256:779778feacea044f12b2132bac62abb33007adeac6ab76e384ec2c42f3db3774",
     "fileCount": 12,
-    "totalBytes": 48676
+    "totalBytes": 50284
   }
 }

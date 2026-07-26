@@ -38,11 +38,21 @@ UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 REPO_URL="https://github.com/nagual69/mcp_open_discovery_3_0.git"
 REPO_REF="main"
 HTTP_PORT="6270"
-HTTP_BIND="127.0.0.1"
+HTTP_BIND="0.0.0.0"
 AMQP_USER="mcp"
+
+# Keycloak is reached over loopback from this host; the compose service publishes
+# 8081 and imports docker/keycloak-realm.json, which defines this client and the
+# three mcp: scopes as defaults.
+KEYCLOAK_PORT="8081"
+KEYCLOAK_REALM="mcp-open-discovery-3"
+OAUTH_CLIENT_ID="mcp-open-discovery-3"
+PUBLIC_URL=""
 
 FORCE_CLONE=false
 WITH_AMQP=true
+WITH_OAUTH=false
+WITH_TUNNEL=false
 START_SERVICE=true
 
 SNMP_MIBS=(SNMPv2-MIB IF-MIB IP-MIB HOST-RESOURCES-MIB SNMP-FRAMEWORK-MIB)
@@ -70,9 +80,10 @@ usage() {
 	echo
 	echo "Usage:"
 	echo "  sudo ./scripts/install_ubuntu.sh                    # install from this checkout"
-	echo "  sudo ./scripts/install_ubuntu.sh --clone            # fetch a fresh copy from GitHub"
-	echo "  sudo ./scripts/install_ubuntu.sh --bind 0.0.0.0     # expose beyond loopback (see warning)"
-	echo "  sudo ./scripts/install_ubuntu.sh --no-amqp          # HTTP only, skip RabbitMQ"
+	echo "  sudo ./scripts/install_ubuntu.sh --with-oauth       # + local Keycloak, OAuth enforced"
+	echo "  sudo ./scripts/install_ubuntu.sh --with-oauth --with-tunnel \\"
+	echo "       --public-url https://mcp.example.com          # + cloudflared, no inbound ports"
+	echo "  sudo ./scripts/install_ubuntu.sh --bind 127.0.0.1   # loopback only"
 	echo
 	echo "Options:"
 	echo "  --clone            Clone from GitHub even when run inside a checkout"
@@ -80,9 +91,15 @@ usage() {
 	echo "  --ref REF          Branch or tag to check out (default: ${REPO_REF})"
 	echo "  --port N           HTTP listen port (default: ${HTTP_PORT})"
 	echo "  --bind ADDR        HTTP bind address (default: ${HTTP_BIND})"
+	echo "  --with-oauth       Install Keycloak (Docker) and enforce OAuth on /mcp"
+	echo "  --with-tunnel      Install cloudflared for outbound-only exposure"
+	echo "  --public-url URL   Public URL clients reach; sets OAUTH_RESOURCE_SERVER_URI"
 	echo "  --no-amqp          Skip RabbitMQ install and disable the AMQP transport"
 	echo "  --no-start         Install the unit but leave it stopped and disabled"
 	echo "  -h, --help         Show this help"
+	echo
+	echo "Security note: the default bind is 0.0.0.0. Without --with-oauth the /mcp"
+	echo "endpoint is unauthenticated on every interface — pair it with a firewall."
 }
 
 while [[ $# -gt 0 ]]; do
@@ -92,6 +109,9 @@ while [[ $# -gt 0 ]]; do
 		--ref)      REPO_REF="${2:?--ref needs a ref}"; shift 2 ;;
 		--port)     HTTP_PORT="${2:?--port needs a number}"; shift 2 ;;
 		--bind)     HTTP_BIND="${2:?--bind needs an address}"; shift 2 ;;
+		--with-oauth)  WITH_OAUTH=true; shift ;;
+		--with-tunnel) WITH_TUNNEL=true; shift ;;
+		--public-url)  PUBLIC_URL="${2:?--public-url needs a URL}"; shift 2 ;;
 		--no-amqp)  WITH_AMQP=false; shift ;;
 		--no-start) START_SERVICE=false; shift ;;
 		-h|--help)  usage; exit 0 ;;
@@ -124,10 +144,23 @@ if [[ -r /etc/os-release ]]; then
 	info "host: ${PRETTY_NAME:-unknown}"
 fi
 
-if [[ "$HTTP_BIND" != "127.0.0.1" && "$HTTP_BIND" != "localhost" ]]; then
-	warn "binding to ${HTTP_BIND} exposes the server beyond loopback."
-	warn "OAuth ships disabled (OAUTH_ENABLED=false), so /mcp would be unauthenticated."
-	warn "Enable OAuth in ${ENV_FILE} or firewall port ${HTTP_PORT} before exposing this host."
+if [[ "$HTTP_BIND" != "127.0.0.1" && "$HTTP_BIND" != "localhost" && "$WITH_OAUTH" == false ]]; then
+	warn "binding to ${HTTP_BIND} with OAuth DISABLED: /mcp will be reachable and"
+	warn "unauthenticated on every interface of this host."
+	warn "Re-run with --with-oauth, or firewall port ${HTTP_PORT} to trusted sources."
+fi
+
+if [[ "$WITH_OAUTH" == true && -z "$PUBLIC_URL" ]]; then
+	# OAUTH_RESOURCE_SERVER_URI is published in the protected-resource metadata
+	# document, so clients read it to learn where to authenticate. Defaulting it
+	# to a loopback URL would advertise an address they cannot reach.
+	warn "--with-oauth without --public-url: OAUTH_RESOURCE_SERVER_URI will point at"
+	warn "http://<this-host>:${HTTP_PORT}. Set --public-url once the hostname is known."
+fi
+
+if [[ "$WITH_TUNNEL" == true && "$HTTP_BIND" == "0.0.0.0" ]]; then
+	info "note: cloudflared dials this server over loopback, so --bind 127.0.0.1"
+	info "      is sufficient for tunnel-only exposure and closes the LAN surface."
 fi
 
 # --------------------------------------------------------------- system deps --
@@ -290,6 +323,94 @@ else
 	step "Skipping RabbitMQ (--no-amqp)"
 fi
 
+# ------------------------------------------------------------------ keycloak --
+
+oauth_client_secret=""
+if [[ "$WITH_OAUTH" == true ]]; then
+	step "Provisioning Keycloak (authorization server)"
+
+	if ! command -v docker &>/dev/null; then
+		info "installing Docker engine"
+		apt-get install -y -qq docker.io docker-compose-v2
+		systemctl enable --now docker
+	fi
+	ok "docker $(docker --version | awk '{print $3}' | tr -d ,)"
+
+	# The realm JSON reads its client secret from this variable at import time,
+	# so it has to exist before compose starts. Reuse the previous value on a
+	# re-run: rotating it would leave the resource server unable to introspect.
+	oauth_client_secret="$(existing_env_value OAUTH_CLIENT_SECRET)"
+	if [[ -z "$oauth_client_secret" ]]; then
+		oauth_client_secret="$(openssl rand -hex 32)"
+		info "generated a new OAuth client secret"
+	else
+		info "reusing OAuth client secret from ${ENV_FILE}"
+	fi
+
+	keycloak_admin_password="$(existing_env_value KEYCLOAK_ADMIN_PASSWORD)"
+	[[ -n "$keycloak_admin_password" ]] || keycloak_admin_password="$(openssl rand -hex 24)"
+
+	# Start only the keycloak service. A bare `--profile oauth up` would also
+	# start mcp-server in a container, which would fight the systemd instance
+	# for port 6270.
+	MCP_OAUTH_CLIENT_SECRET="$oauth_client_secret" \
+	KEYCLOAK_ADMIN_PASSWORD="$keycloak_admin_password" \
+		docker compose -f "${APP_DIR}/docker/compose.yml" --profile oauth up -d keycloak
+
+	info "waiting for Keycloak to import the realm"
+	realm_url="http://127.0.0.1:${KEYCLOAK_PORT}/realms/${KEYCLOAK_REALM}/.well-known/openid-configuration"
+	keycloak_ready=false
+	for _ in {1..60}; do
+		if curl -fsS --max-time 3 "$realm_url" &>/dev/null; then
+			keycloak_ready=true
+			break
+		fi
+		sleep 2
+	done
+
+	if [[ "$keycloak_ready" != true ]]; then
+		warn "Keycloak did not publish realm '${KEYCLOAK_REALM}' within 120s."
+		warn "Inspect with: docker compose -f ${APP_DIR}/docker/compose.yml logs keycloak"
+		die "aborting before writing an OAuth config that cannot work"
+	fi
+	ok "realm '${KEYCLOAK_REALM}' is live on 127.0.0.1:${KEYCLOAK_PORT}"
+
+	# Persist the admin password so a re-run does not silently diverge from the
+	# password Keycloak already bootstrapped into its database.
+	printf 'KEYCLOAK_ADMIN_PASSWORD=%s\n' "$keycloak_admin_password" > "${ENV_DIR}/keycloak-admin.env"
+	chmod 600 "${ENV_DIR}/keycloak-admin.env"
+	info "Keycloak admin password saved to ${ENV_DIR}/keycloak-admin.env"
+fi
+
+# ------------------------------------------------------------------- tunnel --
+
+if [[ "$WITH_TUNNEL" == true ]]; then
+	step "Installing cloudflared"
+
+	if ! command -v cloudflared &>/dev/null; then
+		arch="$(dpkg --print-architecture)"
+		deb="/tmp/cloudflared-${arch}.deb"
+		if curl -fsSL --max-time 60 \
+			"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${arch}.deb" -o "$deb"; then
+			apt-get install -y -qq "$deb"
+			rm -f "$deb"
+		else
+			warn "could not download cloudflared for ${arch}; install it manually"
+		fi
+	fi
+
+	if command -v cloudflared &>/dev/null; then
+		ok "cloudflared $(cloudflared --version 2>/dev/null | awk '{print $3}')"
+		info "cloudflared needs your Cloudflare credentials, which this script does"
+		info "not have. Finish the tunnel with:"
+		info "  cloudflared tunnel login"
+		info "  cloudflared tunnel create mcp-open-discovery"
+		info "  cloudflared tunnel route dns mcp-open-discovery <hostname>"
+		info "  # point the ingress at http://127.0.0.1:${HTTP_PORT}, then:"
+		info "  cloudflared service install"
+	fi
+fi
+
 # ----------------------------------------------------------------- env file --
 
 step "Writing ${ENV_FILE}"
@@ -314,6 +435,28 @@ else
 	amqp_url="amqp://127.0.0.1:5672"
 fi
 
+if [[ "$WITH_OAUTH" == true ]]; then
+	oauth_enabled="true"
+	keycloak_base="http://127.0.0.1:${KEYCLOAK_PORT}/realms/${KEYCLOAK_REALM}"
+	oauth_authorization_server="${keycloak_base}"
+	oauth_introspection_endpoint="${keycloak_base}/protocol/openid-connect/token/introspect"
+	oauth_client_id="$OAUTH_CLIENT_ID"
+else
+	oauth_enabled="false"
+	oauth_authorization_server=""
+	oauth_introspection_endpoint=""
+	oauth_client_id=""
+	oauth_client_secret=""
+fi
+
+# Published to clients via /.well-known/oauth-protected-resource, so it must be
+# the address they actually reach rather than the local bind.
+if [[ -n "$PUBLIC_URL" ]]; then
+	oauth_resource_server_uri="${PUBLIC_URL%/}"
+else
+	oauth_resource_server_uri="http://$(hostname -I | awk '{print $1}'):${HTTP_PORT}"
+fi
+
 template="${APP_DIR}/scripts/server.env.template"
 [[ -f "$template" ]] || die "missing ${template} (is the checkout complete?)"
 
@@ -328,6 +471,12 @@ rendered="${rendered//\{\{APP_DIR\}\}/$APP_DIR}"
 rendered="${rendered//\{\{MCP_CREDS_KEY\}\}/$creds_key}"
 rendered="${rendered//\{\{AMQP_ENABLED\}\}/$amqp_enabled}"
 rendered="${rendered//\{\{AMQP_URL\}\}/$amqp_url}"
+rendered="${rendered//\{\{OAUTH_ENABLED\}\}/$oauth_enabled}"
+rendered="${rendered//\{\{OAUTH_RESOURCE_SERVER_URI\}\}/$oauth_resource_server_uri}"
+rendered="${rendered//\{\{OAUTH_AUTHORIZATION_SERVER\}\}/$oauth_authorization_server}"
+rendered="${rendered//\{\{OAUTH_INTROSPECTION_ENDPOINT\}\}/$oauth_introspection_endpoint}"
+rendered="${rendered//\{\{OAUTH_CLIENT_ID\}\}/$oauth_client_id}"
+rendered="${rendered//\{\{OAUTH_CLIENT_SECRET\}\}/$oauth_client_secret}"
 
 if [[ "$rendered" == *'{{'*'}}'* ]]; then
 	die "unsubstituted placeholder left in ${template}: $(grep -o '{{[A-Z_]*}}' <<<"$rendered" | sort -u | tr '\n' ' ')"

@@ -314,6 +314,19 @@ export async function startStreamableHttpTransport(
   options: StartHttpTransportOptions = {},
 ): Promise<{ result: TransportStartResult; runtime: HttpTransportRuntime }> {
   const app = express();
+
+  // Behind a TLS-terminating proxy (Cloudflare Tunnel, nginx) the origin hop is
+  // plain HTTP, so request.protocol is 'http' and the OAuth requireHttps check
+  // rejects every request with 400. Express only honours X-Forwarded-Proto when
+  // a trust setting is configured. Defaults to 'loopback' because the common
+  // case is a tunnel daemon on the same host; set TRUST_PROXY to widen it, and
+  // leave it off entirely when nothing fronts the server (trusting the header
+  // from an untrusted client would let it fake HTTPS).
+  const trustProxy = process.env.TRUST_PROXY?.trim() || 'loopback';
+  if (trustProxy !== 'false') {
+    app.set('trust proxy', trustProxy);
+  }
+
   const sessions: Record<string, StreamableHTTPServerTransport> = {};
   setupCors(app);
   setupRoutes(app, server, sessions, config, options);
@@ -378,5 +391,15 @@ export async function stopStreamableHttpTransport(
     if (timer) {
       clearTimeout(timer);
     }
+  }
+
+  // 4. Confirm the listener actually released its port. A server that is still bound after
+  //    shutdown keeps accepting connections, so this must be loud rather than inferred from
+  //    the absence of an error. address() returns null once the handle is closed.
+  const stillBound = runtime.server.address();
+  if (stillBound) {
+    log('error', 'HTTP transport still bound after close; the port remains open', {
+      address: stillBound,
+    });
   }
 }

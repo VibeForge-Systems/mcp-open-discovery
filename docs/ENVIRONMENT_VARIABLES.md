@@ -26,6 +26,17 @@ The source of truth for core runtime parsing is `src/server.ts`. Plugin and pack
 - `HTTP_HOST`
   - Default: `0.0.0.0`
 
+- `TRUST_PROXY`
+  - Default: `loopback`
+  - Which upstream hops may set `X-Forwarded-Proto`. Express ignores that header
+    unless this is configured, and OAuth's `requireHttps` check reads
+    `request.protocol` — so behind a TLS-terminating proxy every request would
+    otherwise fail with `400 HTTPS required for OAuth protected resources`.
+  - Accepts any Express trust-proxy value (`loopback`, a CIDR, a hop count).
+    Set to `false` to disable when nothing fronts the server: trusting the
+    header from a direct client would let it claim HTTPS it does not have.
+  - See the OAuth deployment guide under docs/ for the tunnel setup.
+
 - `LOG_LEVEL`
   - Default: `info`
 
