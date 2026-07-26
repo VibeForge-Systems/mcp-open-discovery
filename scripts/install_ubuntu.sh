@@ -373,10 +373,19 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	# Start only the keycloak service. A bare `--profile oauth up` would also
 	# start mcp-server in a container, which would fight the systemd instance
 	# for port 6270.
+	# When Keycloak is published, pin the admin console to loopback. The tunnel
+	# allowlist deliberately does not route /admin, so a console that generated
+	# public-hostname URLs would redirect an SSH-forwarded session into a 404.
+	keycloak_admin_url=""
+	if [[ -n "$KEYCLOAK_PUBLIC_URL" ]]; then
+		keycloak_admin_url="http://localhost:${KEYCLOAK_PORT}"
+	fi
+
 	MCP_OAUTH_CLIENT_SECRET="$oauth_client_secret" \
 	KEYCLOAK_ADMIN_PASSWORD="$keycloak_admin_password" \
 	KEYCLOAK_DB_PASSWORD="$keycloak_db_password" \
 	KEYCLOAK_PUBLIC_URL="${KEYCLOAK_PUBLIC_URL%/}" \
+	KEYCLOAK_ADMIN_URL="$keycloak_admin_url" \
 		docker compose -f "${APP_DIR}/docker/compose.yml" --profile oauth up -d postgres-keycloak keycloak
 
 	info "waiting for Keycloak to build, migrate the schema, and import the realm"
@@ -401,6 +410,13 @@ if [[ "$WITH_OAUTH" == true ]]; then
 		die "aborting before writing an OAuth config that cannot work"
 	fi
 	ok "realm '${KEYCLOAK_REALM}' is live on 127.0.0.1:${KEYCLOAK_PORT}"
+
+	if [[ -n "$KEYCLOAK_PUBLIC_URL" ]]; then
+		info "admin console pinned to ${keycloak_admin_url}; reach it with:"
+		info "  ssh -L ${KEYCLOAK_PORT}:127.0.0.1:${KEYCLOAK_PORT} <user>@<this-host>"
+		warn "do NOT route /admin or /realms/master through the tunnel — publish only"
+		warn "/realms/${KEYCLOAK_REALM}/* and /resources/*. See docs/KEYCLOAK_PRODUCTION.md"
+	fi
 
 	# Persist the admin password so a re-run does not silently diverge from the
 	# password Keycloak already bootstrapped into its database.
