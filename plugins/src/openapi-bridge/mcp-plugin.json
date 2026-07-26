@@ -1,0 +1,34 @@
+{
+  "manifestVersion": "2",
+  "name": "openapi-bridge",
+  "version": "0.1.0",
+  "entry": "dist/index.js",
+  "description": "Enterprise OpenAPI-to-MCP bridge. Ingests OpenAPI 3.x specs and registers MCP tools with per-spec upstream auth and AMQP-native delivery.",
+  "author": "VibeForge Systems",
+  "license": "MPL-2.0",
+  "engines": {
+    "node": ">=23"
+  },
+  "permissions": {
+    "network": true,
+    "fsRead": true
+  },
+  "capabilities": {
+    "tools": [
+      "petstore_listpets",
+      "petstore_createpets",
+      "petstore_showpetbyid",
+      "openapi_bridge_status",
+      "openapi_bridge_list_specs"
+    ],
+    "resources": [],
+    "prompts": []
+  },
+  "dependencies": [],
+  "dependenciesPolicy": "bundled-only",
+  "dist": {
+    "hash": "sha256:adccaeef2cef4dbfdcab7d1c758776f990057c302922d877e283e8a345bfd883",
+    "fileCount": 30,
+    "totalBytes": 69514
+  }
+}
