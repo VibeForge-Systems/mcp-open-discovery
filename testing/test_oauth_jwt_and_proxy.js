@@ -15,9 +15,7 @@
 //       is configured, and it was never set.
 //
 // Everything is asserted against a SINGLE server with requireHttps enabled,
-// which is the shape of a real tunnelled deployment. One server is deliberate:
-// starting and stopping the transport twice in one process leaves a handle
-// behind and the process never exits.
+// which is the shape of a real tunnelled deployment.
 
 const http = require('http');
 const assert = require('assert');
@@ -122,7 +120,10 @@ async function main() {
   const introspectionStub = await startIntrospectionStub();
   const config = makeConfig();
   const server = new McpServer({ name: 'test', version: '0.0.0' }, { capabilities: {} });
-  const managed = await startConfiguredTransports(server, config, {
+  // Destructure: the function returns { results, managed }. Passing the wrapper
+  // to stopConfiguredTransports leaves managed.http undefined, so every stop
+  // branch is skipped and the listening socket stays open.
+  const { managed } = await startConfiguredTransports(server, config, {
     oauthMiddleware: createOauthMiddlewareFactory(config.oauth),
     protectedResourceMetadataHandler: createProtectedResourceMetadataHandler(config.oauth),
   });
@@ -154,13 +155,6 @@ async function main() {
     await stopConfiguredTransports(managed);
     await new Promise((resolve) => introspectionStub.close(() => resolve()));
   }
-
-  // stopConfiguredTransports leaves at least one handle referenced, so the loop
-  // never drains and the process hangs after the assertions have all passed.
-  // Reproducible with no requests issued at all, so it is a shutdown-path
-  // artifact rather than a leaked session. Exit explicitly to keep the suite
-  // from stalling; see the note in docs/OAUTH_DEPLOYMENT.md.
-  process.exit(0);
 }
 
 main().catch((error) => {

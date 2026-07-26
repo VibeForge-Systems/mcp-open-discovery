@@ -392,4 +392,14 @@ export async function stopStreamableHttpTransport(
       clearTimeout(timer);
     }
   }
+
+  // 4. Confirm the listener actually released its port. A server that is still bound after
+  //    shutdown keeps accepting connections, so this must be loud rather than inferred from
+  //    the absence of an error. address() returns null once the handle is closed.
+  const stillBound = runtime.server.address();
+  if (stillBound) {
+    log('error', 'HTTP transport still bound after close; the port remains open', {
+      address: stillBound,
+    });
+  }
 }

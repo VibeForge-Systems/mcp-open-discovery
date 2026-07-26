@@ -118,13 +118,24 @@ plus `.` so those pass through to introspection; it rejects anything else
 before a network call is made. `testing/test_oauth_jwt_and_proxy.js` covers
 this, along with the `X-Forwarded-Proto` behaviour above.
 
-## Known rough edge
+## Shutting down cleanly
 
-`stopConfiguredTransports` leaves a referenced handle behind, so a process that
-starts the transport and then shuts it down does not exit on its own. It is
-reproducible with no requests issued at all, so it is a shutdown-path artifact
-rather than a leaked session. It does not affect the systemd service (which is
-stopped by signal), but tests that tear the transport down must exit explicitly.
+`startConfiguredTransports` returns `{ results, managed }`. Pass **`started.managed`**
+to `stopConfiguredTransports`, not the wrapper:
+
+```js
+const started = await startConfiguredTransports(server, config, options);
+await stopConfiguredTransports(started.managed);   // correct
+await stopConfiguredTransports(started);           // was a silent no-op
+```
+
+Handing over the wrapper leaves `managed.http` undefined, which skipped every
+stop branch with no error and no log — the listening socket stayed bound and
+kept accepting connections. `stopConfiguredTransports` now detects that shape,
+warns, and unwraps it, and `stopStreamableHttpTransport` logs an error if the
+server is still bound after close. `testing/test_transport_shutdown_releases_port.js`
+asserts the port is genuinely released by rebinding it, for both the correct
+call and the misuse.
 
 ## Hardening checklist
 

@@ -183,6 +183,20 @@ export async function startConfiguredTransports(
 }
 
 export async function stopConfiguredTransports(managed: ManagedTransports): Promise<void> {
+  // startConfiguredTransports returns { results, managed }. Being handed that wrapper instead
+  // of its .managed leaves every branch below falsy, so shutdown becomes a silent no-op and the
+  // listening socket stays bound — a failure mode with no error and no log. TypeScript catches
+  // it in src/, but the JS test suite and any downstream JS consumer get no such check, so
+  // detect and unwrap rather than fail quietly.
+  const wrapper = managed as ManagedTransports & { managed?: ManagedTransports };
+  if (wrapper?.managed && !wrapper.http && !wrapper.stdioTransport) {
+    logger.warn(
+      'stopConfiguredTransports was passed the startConfiguredTransports result object; unwrapping .managed. ' +
+        'Pass `started.managed` — without this the transports would not have been stopped.',
+    );
+    managed = wrapper.managed;
+  }
+
   // Each transport stop is best-effort: one failing stop (e.g. an AMQP close() rejecting on a
   // dead broker) must neither throw nor skip the other stops, so a graceful shutdown still
   // completes and exits with the intended code.
