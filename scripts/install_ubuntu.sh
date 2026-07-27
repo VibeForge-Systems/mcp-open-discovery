@@ -50,6 +50,7 @@ OAUTH_CLIENT_ID="mcp-open-discovery-3"
 PUBLIC_URL=""
 KEYCLOAK_PUBLIC_URL=""
 DOCKER_SUBNET_PREFIX=""
+DCR_TRUSTED_HOSTS="claude.ai"
 
 FORCE_CLONE=false
 WITH_AMQP=true
@@ -105,6 +106,9 @@ usage() {
 	echo "  --docker-subnet-prefix P"
 	echo "                     /24 prefix for the compose network, e.g. 10.199.0."
 	echo "                     Auto-selected if the default collides."
+	echo "  --dcr-trusted-hosts H,H"
+	echo "                     Hosts whose redirect URIs may register OAuth clients"
+	echo "                     (default: ${DCR_TRUSTED_HOSTS}). Add localhost for Claude Code."
 	echo "  --keycloak-public-url URL"
 	echo "                     Public URL for Keycloak, when clients must reach it to"
 	echo "                     obtain tokens. Sets KC_HOSTNAME and the advertised"
@@ -129,6 +133,7 @@ while [[ $# -gt 0 ]]; do
 		--public-url)  PUBLIC_URL="${2:?--public-url needs a URL}"; shift 2 ;;
 		--keycloak-public-url) KEYCLOAK_PUBLIC_URL="${2:?--keycloak-public-url needs a URL}"; shift 2 ;;
 		--docker-subnet-prefix) DOCKER_SUBNET_PREFIX="${2:?--docker-subnet-prefix needs a /24 prefix like 10.199.0}"; shift 2 ;;
+		--dcr-trusted-hosts) DCR_TRUSTED_HOSTS="${2:?--dcr-trusted-hosts needs a comma-separated host list}"; shift 2 ;;
 		--no-amqp)  WITH_AMQP=false; shift ;;
 		--no-start) START_SERVICE=false; shift ;;
 		-h|--help)  usage; exit 0 ;;
@@ -539,6 +544,94 @@ if [[ "$WITH_OAUTH" == true ]]; then
 		die "aborting before writing an OAuth config that cannot work"
 	fi
 	ok "realm '${KEYCLOAK_REALM}' is live on 127.0.0.1:${KEYCLOAK_PORT}"
+
+	# --- Provision the realm for MCP client onboarding -----------------------
+	#
+	# Applied here via the admin API rather than in keycloak-realm.json because
+	# --import-realm is a no-op once the realm exists: a JSON-only change would
+	# fix fresh installs and leave every existing one to be fixed by hand. All
+	# three steps below are idempotent.
+	kc_admin_token() {
+		curl -fsS -X POST "http://127.0.0.1:${KEYCLOAK_PORT}/realms/master/protocol/openid-connect/token" \
+			-d grant_type=password -d client_id=admin-cli -d username=admin \
+			-d password="$keycloak_admin_password" 2>/dev/null \
+			| python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])' 2>/dev/null
+	}
+
+	kc_tok="$(kc_admin_token || true)"
+	if [[ -z "$kc_tok" ]]; then
+		warn "could not obtain a Keycloak admin token; skipping realm provisioning."
+		warn "MCP clients using dynamic registration may fail to connect."
+	else
+		kc_api="http://127.0.0.1:${KEYCLOAK_PORT}/admin/realms/${KEYCLOAK_REALM}"
+		kc_realm_id="$(curl -fsS "http://127.0.0.1:${KEYCLOAK_PORT}/admin/realms/${KEYCLOAK_REALM}" \
+			-H "Authorization: Bearer $kc_tok" 2>/dev/null \
+			| python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
+
+		# 1. Realm default client scopes. A dynamically registered client inherits
+		#    these, so without the mcp: scopes here the authorization request is
+		#    rejected with invalid_scope. The standard OIDC scopes are included
+		#    too: assigning only the mcp: ones leaves DCR clients without the
+		#    claims that profile/email/roles provide.
+		for scope_name in mcp:read mcp:tools mcp:resources profile email roles web-origins acr; do
+			scope_id="$(curl -fsS "${kc_api}/client-scopes" -H "Authorization: Bearer $kc_tok" 2>/dev/null \
+				| python3 -c "
+import json,sys
+for s in json.load(sys.stdin):
+    if s['name'] == '${scope_name}':
+        print(s['id']); break" 2>/dev/null || true)"
+			[[ -n "$scope_id" ]] || continue
+			curl -fsS -o /dev/null -X PUT "${kc_api}/default-default-client-scopes/${scope_id}" \
+				-H "Authorization: Bearer $kc_tok" 2>/dev/null || true
+		done
+		ok "realm default client scopes include the mcp: scopes"
+
+		# 2. Client registration policies. Trusted Hosts is scoped to the MCP
+		#    client's domain: host-sending-registration-request-must-match is
+		#    false because clients register from cloud IPs that cannot be
+		#    allowlisted, while client-uris-must-match keeps registration
+		#    restricted to clients whose redirect URIs live on that domain.
+		#
+		#    allowed-client-templates ("Allowed Client Scopes") is removed: it
+		#    rejects any registration that names a scope explicitly, regardless
+		#    of what its allowlist contains, which blocks every spec-compliant
+		#    MCP client. Trusted Hosts remains the boundary.
+		policies="$(curl -fsS "${kc_api}/components?parent=${kc_realm_id}&type=org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy" \
+			-H "Authorization: Bearer $kc_tok" 2>/dev/null || true)"
+
+		trusted_id="$(python3 -c "
+import json,sys
+for c in json.loads(sys.argv[1]):
+    if c.get('subType') == 'anonymous' and c['providerId'] == 'trusted-hosts':
+        print(c['id']); break" "$policies" 2>/dev/null || true)"
+		if [[ -n "$trusted_id" ]]; then
+			python3 -c "
+import json,sys
+c = json.loads(sys.argv[1])
+c['config']['trusted-hosts'] = '${DCR_TRUSTED_HOSTS}'.split(',')
+c['config']['host-sending-registration-request-must-match'] = ['false']
+c['config']['client-uris-must-match'] = ['true']
+print(json.dumps(c))" \
+				"$(curl -fsS "${kc_api}/components/${trusted_id}" -H "Authorization: Bearer $kc_tok" 2>/dev/null)" \
+				> /tmp/kc-trusted-hosts.json 2>/dev/null \
+			&& curl -fsS -o /dev/null -X PUT "${kc_api}/components/${trusted_id}" \
+				-H "Authorization: Bearer $kc_tok" -H 'Content-Type: application/json' \
+				-d @/tmp/kc-trusted-hosts.json 2>/dev/null \
+			&& ok "client registration restricted to redirect URIs on: ${DCR_TRUSTED_HOSTS}"
+			rm -f /tmp/kc-trusted-hosts.json
+		fi
+
+		scopes_policy_id="$(python3 -c "
+import json,sys
+for c in json.loads(sys.argv[1]):
+    if c.get('subType') == 'anonymous' and c['providerId'] == 'allowed-client-templates':
+        print(c['id']); break" "$policies" 2>/dev/null || true)"
+		if [[ -n "$scopes_policy_id" ]]; then
+			curl -fsS -o /dev/null -X DELETE "${kc_api}/components/${scopes_policy_id}" \
+				-H "Authorization: Bearer $kc_tok" 2>/dev/null \
+				&& info "removed the Allowed Client Scopes registration policy"
+		fi
+	fi
 
 	if [[ -n "$KEYCLOAK_PUBLIC_URL" ]]; then
 		info "admin console pinned to ${keycloak_admin_url}; reach it with:"
