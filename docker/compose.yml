@@ -108,7 +108,12 @@ services:
     #
     # `--import-realm` is a no-op once the realm exists in the database, so
     # restarts will not clobber changes made through the admin console.
-    command: start --import-realm
+    # --features-disabled=organization works around a Keycloak 26 regression:
+    # realm import runs in transactions whose sessions are not bound to a realm,
+    # which the organization providers require, so startup dies with
+    # "Session not bound to a realm" immediately AFTER the realm imports cleanly.
+    # See keycloak/keycloak#34673 and #29630. The feature is unused here.
+    command: start --import-realm --features-disabled=organization
     depends_on:
       postgres-keycloak:
         condition: service_healthy
