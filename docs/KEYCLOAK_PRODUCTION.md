@@ -183,6 +183,77 @@ surface therefore needs four applications — `/admin`, `/admin/*`,
 `/realms/master`, `/realms/master/*` — and omitting any one is a bypass. That
 fragility is the main argument for simply not routing the paths.
 
+## MCP client onboarding (dynamic client registration)
+
+Spec-compliant MCP clients register themselves with the authorization server
+(RFC 7591) rather than using credentials you paste in. Keycloak allows this, but
+its defaults block it in two ways that produce misleading errors.
+
+The installer applies all of this after the realm is live, via the admin API and
+idempotently. It is not in `keycloak-realm.json` because `--import-realm` is a
+no-op once the realm exists — a JSON-only fix would help fresh installs and
+leave every existing one to be repaired by hand.
+
+### Realm default client scopes
+
+A dynamically registered client inherits the realm's default client scopes.
+Without the `mcp:*` scopes there, the client registers fine and then the
+authorization request fails:
+
+```
+oauth_error=invalid_scope
+error_description=Invalid scopes: openid mcp:read
+```
+
+The standard OIDC scopes are set alongside them. Assigning only the `mcp:*`
+scopes leaves registered clients without the claims `profile`, `email`, and
+`roles` provide.
+
+### Trusted Hosts
+
+Anonymous registration is refused by default:
+
+```
+Policy 'Trusted Hosts' rejected request to client-registration service.
+Details: Host not trusted.
+```
+
+The installer scopes the policy to the client's domain (`--dcr-trusted-hosts`,
+default `claude.ai`) with:
+
+- `host-sending-registration-request-must-match: false` — clients register from
+  cloud IP ranges that cannot be allowlisted and change without notice.
+- `client-uris-must-match: true` — registration is restricted to clients whose
+  **redirect URIs** are on a trusted domain.
+
+So it is not open registration. A client redirecting anywhere else is refused:
+
+```
+redirect to evil.example.com -> 403  URI doesn't match any trusted host or trusted domain
+```
+
+Add `localhost` to `--dcr-trusted-hosts` if you also want Claude Code, which
+uses a loopback redirect rather than a hosted callback.
+
+### Allowed Client Scopes policy
+
+This policy is removed. It rejects any registration that names a scope
+explicitly — with `Not permitted to use specified clientScope` — regardless of
+what its own allowlist contains, and regardless of whether the scope is a realm
+default or optional scope. Every combination was tested against a live server:
+
+```
+scope="mcp:read"                    403
+scope="offline_access"              403
+scope="profile"                     403
+(no scope field)                    201
+```
+
+Since every spec-compliant MCP client sends `scope`, the policy blocks all of
+them. Trusted Hosts remains the boundary on who may register, and the resource
+server independently enforces `mcp:read` on `/mcp` at introspection time, so
+the scope ceiling is set where it is actually checked.
+
 ## Remaining hardening
 
 - [ ] Rotate the bootstrap admin password and create a named admin account.
