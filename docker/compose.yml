@@ -72,7 +72,7 @@ services:
       start_period: 30s
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.30
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.30
 
   postgres-keycloak:
     image: postgres:15-alpine
@@ -92,7 +92,7 @@ services:
       retries: 5
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.41
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.41
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.0
@@ -156,7 +156,7 @@ services:
       start_period: 30s
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.40
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.40
 
   snmp-agent-1:
     image: alpine:latest
@@ -174,7 +174,7 @@ services:
     restart: unless-stopped
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.10
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.10
 
   snmp-agent-2:
     image: alpine:latest
@@ -192,7 +192,7 @@ services:
     restart: unless-stopped
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.11
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.11
 
   snmp-agent-3:
     image: alpine:latest
@@ -211,7 +211,7 @@ services:
     restart: unless-stopped
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.12
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.12
 
   postgres-zabbix:
     image: postgres:15-alpine
@@ -231,7 +231,7 @@ services:
       retries: 5
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.20
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.20
 
   zabbix-server:
     image: zabbix/zabbix-server-pgsql:alpine-6.4-latest
@@ -265,7 +265,7 @@ services:
       start_period: 30s
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.21
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.21
 
   zabbix-web:
     image: zabbix/zabbix-web-nginx-pgsql:alpine-6.4-latest
@@ -294,7 +294,7 @@ services:
       start_period: 30s
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.22
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.22
 
   zabbix-bootstrap:
     image: node:24-alpine
@@ -346,7 +346,7 @@ services:
       - "10050:10050"
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.23
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.23
 
   zabbix-agent-2:
     image: zabbix/zabbix-agent:alpine-6.4-latest
@@ -365,7 +365,7 @@ services:
       - "10052:10050"
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.24
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.24
 
   nginx-test:
     image: nginx:alpine
@@ -383,15 +383,19 @@ services:
       retries: 3
     networks:
       mcp-network:
-        ipv4_address: 10.253.0.25
+        ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.25
 
 networks:
+  # Subnet is parameterised because a fixed pool collides on any host that
+  # already runs Docker workloads: the daemon refuses the network with
+  # "invalid pool request: Pool overlaps with other one on this address space".
+  # Override the whole /24 by setting MCP_NETWORK_PREFIX, e.g. 10.199.0.
   mcp-network:
     driver: bridge
     ipam:
       config:
-        - subnet: 10.253.0.0/24
-          gateway: 10.253.0.1
+        - subnet: ${MCP_NETWORK_PREFIX:-10.253.0}.0/24
+          gateway: ${MCP_NETWORK_PREFIX:-10.253.0}.1
 
 volumes:
   keycloak_postgres_data:

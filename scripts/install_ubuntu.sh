@@ -49,6 +49,7 @@ KEYCLOAK_REALM="mcp-open-discovery-3"
 OAUTH_CLIENT_ID="mcp-open-discovery-3"
 PUBLIC_URL=""
 KEYCLOAK_PUBLIC_URL=""
+DOCKER_SUBNET_PREFIX=""
 
 FORCE_CLONE=false
 WITH_AMQP=true
@@ -101,6 +102,9 @@ usage() {
 	echo "  --with-oauth       Install Keycloak (Docker) and enforce OAuth on /mcp"
 	echo "  --with-tunnel      Install cloudflared for outbound-only exposure"
 	echo "  --public-url URL   Public URL clients reach; sets OAUTH_RESOURCE_SERVER_URI"
+	echo "  --docker-subnet-prefix P"
+	echo "                     /24 prefix for the compose network, e.g. 10.199.0."
+	echo "                     Auto-selected if the default collides."
 	echo "  --keycloak-public-url URL"
 	echo "                     Public URL for Keycloak, when clients must reach it to"
 	echo "                     obtain tokens. Sets KC_HOSTNAME and the advertised"
@@ -124,6 +128,7 @@ while [[ $# -gt 0 ]]; do
 		--with-tunnel) WITH_TUNNEL=true; shift ;;
 		--public-url)  PUBLIC_URL="${2:?--public-url needs a URL}"; shift 2 ;;
 		--keycloak-public-url) KEYCLOAK_PUBLIC_URL="${2:?--keycloak-public-url needs a URL}"; shift 2 ;;
+		--docker-subnet-prefix) DOCKER_SUBNET_PREFIX="${2:?--docker-subnet-prefix needs a /24 prefix like 10.199.0}"; shift 2 ;;
 		--no-amqp)  WITH_AMQP=false; shift ;;
 		--no-start) START_SERVICE=false; shift ;;
 		-h|--help)  usage; exit 0 ;;
@@ -397,6 +402,27 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	fi
 	ok "docker compose $(docker compose version --short 2>/dev/null || echo v2)"
 
+	# A fixed subnet collides on any host already running Docker workloads; the
+	# daemon then refuses the network with "Pool overlaps with other one on this
+	# address space" and nothing starts. Collect the pools already in use and
+	# pick a free /24 rather than failing.
+	if [[ -z "$DOCKER_SUBNET_PREFIX" ]]; then
+		in_use="$(docker network inspect $(docker network ls -q) \
+			--format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null | tr ' ' '\n' | grep -v '^$' || true)"
+		for candidate in 10.253.0 10.199.0 10.198.0 172.31.240 192.168.243; do
+			if ! grep -q "^${candidate}\." <<<"$in_use"; then
+				DOCKER_SUBNET_PREFIX="$candidate"
+				break
+			fi
+		done
+		[[ -n "$DOCKER_SUBNET_PREFIX" ]] || die "no free /24 found for the compose network; pass --docker-subnet-prefix"
+		if [[ "$DOCKER_SUBNET_PREFIX" != "10.253.0" ]]; then
+			warn "default subnet 10.253.0.0/24 is already in use on this host"
+			info "using ${DOCKER_SUBNET_PREFIX}.0/24 for the compose network instead"
+		fi
+	fi
+	info "compose network: ${DOCKER_SUBNET_PREFIX}.0/24"
+
 	# The realm JSON reads its client secret from this variable at import time,
 	# so it has to exist before compose starts. Reuse the previous value on a
 	# re-run: rotating it would leave the resource server unable to introspect.
@@ -441,6 +467,7 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	KEYCLOAK_DB_PASSWORD="$keycloak_db_password" \
 	KEYCLOAK_PUBLIC_URL="${KEYCLOAK_PUBLIC_URL%/}" \
 	KEYCLOAK_ADMIN_URL="$keycloak_admin_url" \
+	MCP_NETWORK_PREFIX="$DOCKER_SUBNET_PREFIX" \
 		docker compose -f "${APP_DIR}/docker/compose.yml" --profile oauth up -d postgres-keycloak keycloak
 
 	info "waiting for Keycloak to build, migrate the schema, and import the realm"
