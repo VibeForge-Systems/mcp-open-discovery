@@ -379,6 +379,24 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	fi
 	ok "docker $(docker --version | awk '{print $3}' | tr -d ,)"
 
+	# The engine and the Compose v2 plugin are separate packages, so a host that
+	# already had Docker installed skips the block above and may have no
+	# `docker compose`. The failure is obscure when it happens: the CLI does not
+	# report an unknown subcommand, it rejects the first flag instead —
+	# "unknown shorthand flag: 'f' in -f" — so check for it explicitly.
+	# Ubuntu names the package docker-compose-v2; Docker's own repo uses
+	# docker-compose-plugin.
+	if ! docker compose version &>/dev/null; then
+		info "docker compose plugin missing; installing"
+		apt-get install -y -qq docker-compose-v2 2>/dev/null \
+			|| apt-get install -y -qq docker-compose-plugin 2>/dev/null \
+			|| true
+	fi
+	if ! docker compose version &>/dev/null; then
+		die "docker compose v2 is unavailable. Install docker-compose-v2 (Ubuntu) or docker-compose-plugin (Docker CE) and re-run."
+	fi
+	ok "docker compose $(docker compose version --short 2>/dev/null || echo v2)"
+
 	# The realm JSON reads its client secret from this variable at import time,
 	# so it has to exist before compose starts. Reuse the previous value on a
 	# re-run: rotating it would leave the resource server unable to introspect.
