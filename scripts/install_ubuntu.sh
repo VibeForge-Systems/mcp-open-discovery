@@ -426,7 +426,16 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	# The realm JSON reads its client secret from this variable at import time,
 	# so it has to exist before compose starts. Reuse the previous value on a
 	# re-run: rotating it would leave the resource server unable to introspect.
-	oauth_client_secret="$(existing_env_value OAUTH_CLIENT_SECRET)"
+	# keycloak-admin.env is the authoritative copy: it is written before compose
+	# starts, so it survives a run that fails after the realm has been imported
+	# with this secret. server.env is only written at the very end, so relying on
+	# it alone meant a mid-run failure left the secret in Keycloak's database
+	# with nothing on disk, and the next run generated a different one.
+	oauth_client_secret=""
+	if [[ -f "${ENV_DIR}/keycloak-admin.env" ]]; then
+		oauth_client_secret="$(sed -n 's/^MCP_OAUTH_CLIENT_SECRET=//p' "${ENV_DIR}/keycloak-admin.env" | head -n1)"
+	fi
+	[[ -n "$oauth_client_secret" ]] || oauth_client_secret="$(existing_env_value OAUTH_CLIENT_SECRET)"
 	if [[ -z "$oauth_client_secret" ]]; then
 		oauth_client_secret="$(openssl rand -hex 32)"
 		info "generated a new OAuth client secret"
@@ -462,6 +471,7 @@ if [[ "$WITH_OAUTH" == true ]]; then
 		printf 'KEYCLOAK_ADMIN_PASSWORD=%s\n' "$keycloak_admin_password"
 		printf 'KEYCLOAK_DB_PASSWORD=%s\n' "$keycloak_db_password"
 		printf 'MCP_REALM_USER_PASSWORD=%s\n' "$realm_user_password"
+		printf 'MCP_OAUTH_CLIENT_SECRET=%s\n' "$oauth_client_secret"
 	} > "${ENV_DIR}/keycloak-admin.env"
 	chmod 600 "${ENV_DIR}/keycloak-admin.env"
 
