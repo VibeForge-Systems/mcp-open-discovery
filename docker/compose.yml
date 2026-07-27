@@ -169,7 +169,13 @@ services:
       # bootstrapping its admin into that same realm fails startup outright. The
       # admin is created from KC_BOOTSTRAP_ADMIN_* above, which is the supported
       # mechanism, so the override was redundant as well as fatal.
-      - ./keycloak-realm.json:/opt/keycloak/data/import/mcp-open-discovery-realm.json:ro
+      # Mount target MUST be <realm-name>-realm.json. DirImportProvider derives the
+      # realm name from the filename and refuses a mismatch:
+      #   "File name / realm name mismatch. mcp-open-discovery-realm.json,
+      #    contains realm mcp-open-discovery-3."
+      # The realm is mcp-open-discovery-3, so the trailing -3 is required. On
+      # Keycloak 26.0 this surfaced only as "Session not bound to a realm".
+      - ./keycloak-realm.json:/opt/keycloak/data/import/mcp-open-discovery-3-realm.json:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000; echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; cat <&3 | grep -q '200 OK'"]

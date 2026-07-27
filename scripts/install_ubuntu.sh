@@ -440,7 +440,7 @@ if [[ "$WITH_OAUTH" == true ]]; then
 		oauth_client_secret="$(openssl rand -hex 32)"
 		info "generated a new OAuth client secret"
 	else
-		info "reusing OAuth client secret from ${ENV_FILE}"
+		info "reusing OAuth client secret from the existing install"
 	fi
 
 	keycloak_admin_password="$(existing_env_value KEYCLOAK_ADMIN_PASSWORD)"
