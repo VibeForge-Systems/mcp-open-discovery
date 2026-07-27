@@ -144,12 +144,25 @@ services:
       # Trust X-Forwarded-* so Keycloak sees the original https scheme and host.
       # Replaces the deprecated KC_PROXY, which is slated for removal.
       KC_PROXY_HEADERS: xforwarded
+      # Values the imported realm references as ${...}. Compose interpolates the
+      # YAML, never the contents of a bind-mounted file, so these must reach the
+      # container for Keycloak to resolve them at import time.
+      MCP_OAUTH_CLIENT_SECRET: ${MCP_OAUTH_CLIENT_SECRET:-}
+      MCP_REALM_USER_PASSWORD: ${MCP_REALM_USER_PASSWORD:-}
+      # Placeholder substitution during realm import is OFF by default; without
+      # this the client secret imports as its own placeholder text rather than the
+      # generated value, and every introspection call fails closed with 401.
+      JAVA_OPTS_APPEND: -Dkeycloak.import.replace-placeholders=true
     volumes:
-      - ./keycloak-master-realm.json:/opt/keycloak/data/import/master-realm.json:ro
+      # keycloak-master-realm.json is deliberately NOT mounted. --import-realm runs
+      # with OVERWRITE_EXISTING, and overwriting `master` while the server is
+      # bootstrapping its admin into that same realm fails startup outright. The
+      # admin is created from KC_BOOTSTRAP_ADMIN_* above, which is the supported
+      # mechanism, so the override was redundant as well as fatal.
       - ./keycloak-realm.json:/opt/keycloak/data/import/mcp-open-discovery-realm.json:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080; echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; cat <&3 | grep -q '200 OK'"]
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000; echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; cat <&3 | grep -q '200 OK'"]
       interval: 10s
       timeout: 5s
       retries: 15
