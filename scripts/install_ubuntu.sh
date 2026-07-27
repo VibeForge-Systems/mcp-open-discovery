@@ -76,6 +76,12 @@ ok()   { echo -e "${GREEN}    ✓ $*${NC}"; }
 warn() { echo -e "${YELLOW}    ! $*${NC}"; }
 die()  { echo -e "${RED}error: $*${NC}" >&2; exit 1; }
 
+# `set -e` aborts on any unchecked non-zero exit. Without this trap that abort is
+# silent, which is exactly how a benign `rabbitmqctl add_user` failure once ended
+# the run with no message, leaving the env file unwritten and the service never
+# restarted. Report where it happened before exiting.
+trap 'status=$?; echo -e "\n${RED}error: aborted at line ${LINENO}: ${BASH_COMMAND} (exit ${status})${NC}" >&2; echo -e "${GRAY}    nothing after this point ran — re-run once the cause is fixed${NC}" >&2' ERR
+
 usage() {
 	echo -e "${CYAN}MCP Open Discovery 3.0 — Ubuntu bare-metal installer${NC}"
 	echo
@@ -318,12 +324,43 @@ if [[ "$WITH_AMQP" == true ]]; then
 		info "reusing AMQP password from ${ENV_FILE}"
 	fi
 
-	if rabbitmqctl list_users --formatter json 2>/dev/null | grep -q "\"${AMQP_USER}\""; then
-		rabbitmqctl change_password "$AMQP_USER" "$amqp_password" &>/dev/null
-	else
-		rabbitmqctl add_user "$AMQP_USER" "$amqp_password" &>/dev/null
+	# rabbitmqctl exits non-zero for benign cases — notably adding a user that
+	# already exists on a re-run. Combined with `set -e` and output sent to
+	# /dev/null, that aborted the installer with no message at all, leaving the
+	# env file unwritten and the service never restarted.Each call is therefore
+	# checked explicitly and its output surfaced before aborting.
+	#
+	# `list_users` is parsed without --formatter json: the flag is not carried by
+	# every rabbitmq-server build, and a formatter mismatch silently sent an
+	# existing user down the add_user path.
+	rabbit_out=""
+	if rabbit_out="$(rabbitmqctl list_users 2>&1)" && grep -qE "^${AMQP_USER}[[:space:]]" <<<"$rabbit_out"; then
+		if ! rabbit_out="$(rabbitmqctl change_password "$AMQP_USER" "$amqp_password" 2>&1)"; then
+			warn "rabbitmqctl change_password failed:"
+			warn "  ${rabbit_out}"
+			die "could not update the AMQP password for '${AMQP_USER}'"
+		fi
+		info "updated the password for existing broker user '${AMQP_USER}'"
+	elif ! rabbit_out="$(rabbitmqctl add_user "$AMQP_USER" "$amqp_password" 2>&1)"; then
+		if grep -qi 'already exists' <<<"$rabbit_out"; then
+			# The listing check missed it; recover rather than abort.
+			if ! rabbit_out="$(rabbitmqctl change_password "$AMQP_USER" "$amqp_password" 2>&1)"; then
+				warn "  ${rabbit_out}"
+				die "user '${AMQP_USER}' exists but its password could not be updated"
+			fi
+			info "broker user '${AMQP_USER}' already existed; password updated"
+		else
+			warn "rabbitmqctl add_user failed:"
+			warn "  ${rabbit_out}"
+			die "could not create the AMQP user '${AMQP_USER}'"
+		fi
 	fi
-	rabbitmqctl set_permissions -p / "$AMQP_USER" ".*" ".*" ".*" &>/dev/null
+
+	if ! rabbit_out="$(rabbitmqctl set_permissions -p / "$AMQP_USER" ".*" ".*" ".*" 2>&1)"; then
+		warn "rabbitmqctl set_permissions failed:"
+		warn "  ${rabbit_out}"
+		die "could not grant vhost permissions to '${AMQP_USER}'"
+	fi
 	ok "configured broker user '${AMQP_USER}' on vhost /"
 else
 	step "Skipping RabbitMQ (--no-amqp)"
