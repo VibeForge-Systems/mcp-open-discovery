@@ -95,7 +95,12 @@ services:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.41
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.0
+    # 26.3.2, not 26.0: realm import at startup is broken across 26.0/26.1 with
+    # "Session not bound to a realm" raised immediately AFTER the realm imports
+    # cleanly. Upstream regression, fixed for the 26.2.0 milestone —
+    # keycloak/keycloak#36284. Pinned to a patch release so the runtime is
+    # reproducible rather than drifting with a floating minor tag.
+    image: quay.io/keycloak/keycloak:26.3.2
     profiles: ["oauth"]
     # Production mode. `start-dev` used an in-container H2 file database and
     # relaxed hostname checks, which is unsuitable for an instance reachable
