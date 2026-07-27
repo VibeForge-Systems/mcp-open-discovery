@@ -441,8 +441,10 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	# password guards real state. Reuse an existing one: changing it would leave
 	# Keycloak unable to open the database it already initialised.
 	keycloak_db_password=""
+	realm_user_password=""
 	if [[ -f "${ENV_DIR}/keycloak-admin.env" ]]; then
 		keycloak_db_password="$(sed -n 's/^KEYCLOAK_DB_PASSWORD=//p' "${ENV_DIR}/keycloak-admin.env" | head -n1)"
+		realm_user_password="$(sed -n 's/^MCP_REALM_USER_PASSWORD=//p' "${ENV_DIR}/keycloak-admin.env" | head -n1)"
 	fi
 	if [[ -z "$keycloak_db_password" ]]; then
 		keycloak_db_password="$(openssl rand -hex 32)"
@@ -450,6 +452,18 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	else
 		info "reusing Keycloak database password"
 	fi
+	[[ -n "$realm_user_password" ]] || realm_user_password="$(openssl rand -hex 24)"
+
+	# Persist BEFORE starting compose. POSTGRES_PASSWORD is consumed when the
+	# volume is first initialised, so a run that failed after `up` but before this
+	# write left a database whose password existed only in that dead shell — and
+	# the next run generated a different one and could not authenticate.
+	{
+		printf 'KEYCLOAK_ADMIN_PASSWORD=%s\n' "$keycloak_admin_password"
+		printf 'KEYCLOAK_DB_PASSWORD=%s\n' "$keycloak_db_password"
+		printf 'MCP_REALM_USER_PASSWORD=%s\n' "$realm_user_password"
+	} > "${ENV_DIR}/keycloak-admin.env"
+	chmod 600 "${ENV_DIR}/keycloak-admin.env"
 
 	# Start only the keycloak service. A bare `--profile oauth up` would also
 	# start mcp-server in a container, which would fight the systemd instance
@@ -468,6 +482,7 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	KEYCLOAK_PUBLIC_URL="${KEYCLOAK_PUBLIC_URL%/}" \
 	KEYCLOAK_ADMIN_URL="$keycloak_admin_url" \
 	MCP_NETWORK_PREFIX="$DOCKER_SUBNET_PREFIX" \
+	MCP_REALM_USER_PASSWORD="$realm_user_password" \
 		docker compose -f "${APP_DIR}/docker/compose.yml" --profile oauth up -d postgres-keycloak keycloak
 
 	info "waiting for Keycloak to build, migrate the schema, and import the realm"
@@ -502,12 +517,7 @@ if [[ "$WITH_OAUTH" == true ]]; then
 
 	# Persist the admin password so a re-run does not silently diverge from the
 	# password Keycloak already bootstrapped into its database.
-	{
-		printf 'KEYCLOAK_ADMIN_PASSWORD=%s\n' "$keycloak_admin_password"
-		printf 'KEYCLOAK_DB_PASSWORD=%s\n' "$keycloak_db_password"
-	} > "${ENV_DIR}/keycloak-admin.env"
-	chmod 600 "${ENV_DIR}/keycloak-admin.env"
-	info "Keycloak admin + database passwords saved to ${ENV_DIR}/keycloak-admin.env"
+	info "Keycloak secrets saved to ${ENV_DIR}/keycloak-admin.env"
 	warn "back that file up: without KEYCLOAK_DB_PASSWORD the realm database cannot be opened"
 fi
 
