@@ -82,7 +82,12 @@ function testCredentialsCrypto() {
   const key = crypto.randomBytes(32).toString('base64');
   process.env.MCP_CREDS_KEY = key;
   const prevCwd = process.cwd();
-  process.chdir(dir); // store writes under process.cwd()/data
+  const prevDataDir = process.env.DATA_DIR;
+  process.chdir(dir);
+  // The store resolves DATA_DIR first and only falls back to cwd/data, so set it
+  // explicitly. Relying on cwd alone silently picked up the value an earlier
+  // test in this process left behind, and wrote the store somewhere else.
+  process.env.DATA_DIR = path.join(dir, 'data');
   fs.mkdirSync(path.join(dir, 'data'), { recursive: true });
 
   try {
@@ -119,6 +124,11 @@ function testCredentialsCrypto() {
     console.log('  ok credentials GCM + tamper-detection + legacy-CBC back-compat');
   } finally {
     process.chdir(prevCwd);
+    if (prevDataDir === undefined) {
+      delete process.env.DATA_DIR;
+    } else {
+      process.env.DATA_DIR = prevDataDir;
+    }
     delete process.env.MCP_CREDS_KEY;
   }
 }
