@@ -119,11 +119,11 @@ function request(headers) {
 async function main() {
   const introspectionStub = await startIntrospectionStub();
   const config = makeConfig();
-  const server = new McpServer({ name: 'test', version: '0.0.0' }, { capabilities: {} });
+  const createServer = async () => new McpServer({ name: 'test', version: '0.0.0' }, { capabilities: {} });
   // Destructure: the function returns { results, managed }. Passing the wrapper
   // to stopConfiguredTransports leaves managed.http undefined, so every stop
   // branch is skipped and the listening socket stays open.
-  const { managed } = await startConfiguredTransports(server, config, {
+  const { managed } = await startConfiguredTransports({ create: createServer }, config, {
     oauthMiddleware: createOauthMiddlewareFactory(config.oauth),
     protectedResourceMetadataHandler: createProtectedResourceMetadataHandler(config.oauth),
   });

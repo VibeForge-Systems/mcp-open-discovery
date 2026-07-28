@@ -30,7 +30,8 @@ import {
   setPluginCapabilityActiveState,
   setPluginLifecycleState,
 } from './db/plugin-db';
-import { loadAndRegisterPlugin, type CapturedRegistrations } from './plugin-loader';
+import { applyCapturedRegistrations, loadAndRegisterPlugin, type CapturedRegistrations } from './plugin-loader';
+import { createLogger } from '../utils';
 import { verifySignatures } from './integrity/signature-verifier';
 import { MarketplaceClient } from './marketplace/marketplace-client';
 import { importPluginFromFile } from './marketplace/local-import';
@@ -40,7 +41,18 @@ import {
   publishToolsListChanged,
 } from '../runtime/notifications';
 
+const logger = createLogger('PLUGIN_MANAGER');
+
+// The template server holds the canonical registration state. It is never bound
+// to a transport: the MCP SDK refuses to connect one server to two transports,
+// which is the shared-instance reuse its advisories describe.
 let mcpServerRef: McpServer | null = null;
+
+// One server per live connection. Registrations are replayed onto each on
+// attach, and activate/deactivate fan out to all of them so a plugin toggled at
+// runtime reaches sessions that are already connected.
+const sessionServers = new Set<McpServer>();
+
 const activeRegistrations = new Map<string, CapturedRegistrations>();
 
 const PLUGINS_ROOT = process.env.PLUGINS_ROOT || path.join(process.cwd(), 'plugins');
@@ -61,6 +73,41 @@ interface ExtendedMcpServer extends McpServer {
   unregisterTool?: (name: string) => Promise<void> | void;
   unregisterResource?: (name: string) => Promise<void> | void;
   unregisterPrompt?: (name: string) => Promise<void> | void;
+}
+
+// Replay a captured registration set onto every live session. The template has
+// already received it as a side effect of loadAndRegisterPlugin, so it is
+// skipped here to avoid registering the same tool twice on one server.
+async function fanOutCaptured(captured: CapturedRegistrations): Promise<void> {
+  for (const server of sessionServers) {
+    if (server === mcpServerRef) {
+      continue;
+    }
+    try {
+      await applyCapturedRegistrations(server, captured);
+    } catch (error) {
+      // One session failing must not abort the others or the activation itself,
+      // but it must not be invisible either: this session's tool list now
+      // differs from its peers', and only this log records it.
+      logger.warn('Failed to apply plugin registrations to a live session', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
+// Template first so its state stays authoritative for later attaches.
+function registrationTargets(): McpServer[] {
+  const targets: McpServer[] = [];
+  if (mcpServerRef) {
+    targets.push(mcpServerRef);
+  }
+  for (const server of sessionServers) {
+    if (server !== mcpServerRef) {
+      targets.push(server);
+    }
+  }
+  return targets;
 }
 
 function pluginId(manifest: PluginManifestV2): string {
@@ -150,11 +197,31 @@ function resolvePluginRoot(
 
 async function unregisterCaptured(pluginIdValue: string): Promise<void> {
   const captured = activeRegistrations.get(pluginIdValue);
-  if (!captured || !mcpServerRef) {
+  if (!captured) {
     return;
   }
 
-  const extendedServer = mcpServerRef as ExtendedMcpServer;
+  // Delete FIRST. attachSessionServer replays whatever is in activeRegistrations,
+  // so a session attaching while this loop awaits would otherwise be handed the
+  // very plugin being deactivated — and, because the entry is gone by the time it
+  // finishes, could never have it removed again.
+  activeRegistrations.delete(pluginIdValue);
+
+  // Targets are read after the delete so sessions that attached during it are
+  // included rather than missed by a stale snapshot.
+  for (const target of registrationTargets()) {
+    await unregisterCapturedFrom(target, captured);
+  }
+}
+
+// Best-effort removal. McpServer exposes no unregisterTool/unregisterResource/
+// unregisterPrompt — the SDK's only removal path is the RegisteredTool handle
+// returned by registerTool, which applyCapturedRegistrations currently discards.
+// So on a stock SDK every branch below is skipped and a deactivated plugin's
+// tools remain callable on already-connected sessions until they reconnect.
+// Tracked rather than silently accepted: see docs/LAUNCH_READINESS_AUDIT_2026-07.md.
+async function unregisterCapturedFrom(server: McpServer, captured: CapturedRegistrations): Promise<void> {
+  const extendedServer = server as ExtendedMcpServer;
 
   for (const tool of captured.tools) {
     if (typeof extendedServer.unregisterTool === 'function') {
@@ -182,8 +249,6 @@ async function unregisterCaptured(pluginIdValue: string): Promise<void> {
       }
     }
   }
-
-  activeRegistrations.delete(pluginIdValue);
 }
 
 function verifyPayloadChecksum(bundle: Buffer, checksum: string, algorithm?: string): boolean {
@@ -331,6 +396,47 @@ export function setMcpServer(server: McpServer): void {
   mcpServerRef = server;
 }
 
+/**
+ * Register a per-connection server and bring it up to date.
+ *
+ * Every plugin already active is replayed onto it, so a session that connects
+ * after startup sees the same tools as one that connected before. Safe to call
+ * more than once for the same server: the set de-duplicates, and the replay is
+ * skipped when it is already known.
+ */
+export async function attachSessionServer(server: McpServer): Promise<void> {
+  if (sessionServers.has(server)) {
+    return;
+  }
+  sessionServers.add(server);
+
+  if (server === mcpServerRef) {
+    return;
+  }
+
+  for (const captured of activeRegistrations.values()) {
+    try {
+      await applyCapturedRegistrations(server, captured);
+    } catch (error) {
+      // A failure here must not stop the remaining plugins registering, but the
+      // session is now missing capabilities its peers have — log it.
+      logger.warn('Failed to replay plugin registrations onto a new session', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+}
+
+/** Stop tracking a per-connection server once its transport has closed. */
+export function detachSessionServer(server: McpServer): void {
+  sessionServers.delete(server);
+}
+
+/** Number of live per-connection servers. Exposed for tests and diagnostics. */
+export function getSessionServerCount(): number {
+  return sessionServers.size;
+}
+
 export async function install(source: string, options: PluginInstallOptions = {}): Promise<PluginInstallResult> {
   const artifact = await loadInstallArtifact(source, options);
   const manifest = artifact.manifest;
@@ -421,6 +527,7 @@ export async function activate(pluginIdValue: string, options: PluginActivateOpt
         isBuiltin: Boolean(plugin.is_builtin),
       });
       activeRegistrations.set(pluginIdValue, loadResult.captured);
+      await fanOutCaptured(loadResult.captured);
     }
 
     setPluginCapabilityActiveState(pluginIdValue, true);
@@ -441,6 +548,7 @@ export async function activate(pluginIdValue: string, options: PluginActivateOpt
       isBuiltin: Boolean(plugin.is_builtin),
     });
     activeRegistrations.set(pluginIdValue, loadResult.captured);
+    await fanOutCaptured(loadResult.captured);
   }
   setPluginLifecycleState(pluginIdValue, 'active');
   auditLog(plugin.id, plugin.name, plugin.version, 'activated', options.actor ?? 'system');

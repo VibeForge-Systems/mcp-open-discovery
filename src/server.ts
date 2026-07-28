@@ -3,6 +3,7 @@ import { SetLevelRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 import type { AppConfig } from './config';
 import { bootstrapBuiltinPlugins, getStats, initialize } from './plugins/plugin-registry';
+import { attachSessionServer, detachSessionServer } from './plugins/plugin-manager';
 import { APP_DESCRIPTION, APP_PACKAGE_NAME, APP_VERSION } from './runtime/metadata';
 import { createSetLevelHandler, logAndNotify } from './runtime/logging';
 import { createOauthMiddlewareFactory, createProtectedResourceMetadataHandler } from './runtime/oauth';
@@ -134,6 +135,46 @@ export function createAppConfig(): AppConfig {
   };
 }
 
+function buildServerShell(): McpServer {
+  return new McpServer(
+    {
+      name: APP_PACKAGE_NAME,
+      version: APP_VERSION,
+      description: APP_DESCRIPTION,
+    },
+    {
+      capabilities: {
+        tools: { listChanged: true },
+        resources: { listChanged: true },
+        prompts: { listChanged: true },
+        logging: {},
+      },
+    },
+  );
+}
+
+/**
+ * Create a server bound to a single transport.
+ *
+ * The MCP SDK refuses to connect one server to two transports — the shared
+ * instance reuse its advisories describe — so every connection gets its own.
+ * Plugin bootstrap stays one-time via createMcpServer(); this only replays the
+ * already-loaded capabilities onto the new instance, so it is cheap per session.
+ */
+export async function createSessionServer(): Promise<McpServer> {
+  await createMcpServer();
+
+  const server = buildServerShell();
+  server.server.setRequestHandler(SetLevelRequestSchema, createSetLevelHandler() as never);
+  await attachSessionServer(server);
+  return server;
+}
+
+/** Release a session server once its transport has closed. */
+export function releaseSessionServer(server: McpServer): void {
+  detachSessionServer(server);
+}
+
 export async function createMcpServer(): Promise<McpServer> {
   if (serverInstance) {
     return serverInstance;
@@ -144,21 +185,9 @@ export async function createMcpServer(): Promise<McpServer> {
   }
 
   serverInitialization = (async () => {
-    const server = new McpServer(
-      {
-        name: APP_PACKAGE_NAME,
-        version: APP_VERSION,
-        description: APP_DESCRIPTION,
-      },
-      {
-        capabilities: {
-          tools: { listChanged: true },
-          resources: { listChanged: true },
-          prompts: { listChanged: true },
-          logging: {},
-        },
-      },
-    );
+    // The template server. It carries the canonical registration state and is
+    // deliberately never connected to a transport; sessions replay from it.
+    const server = buildServerShell();
 
     server.server.setRequestHandler(SetLevelRequestSchema, createSetLevelHandler() as never);
     await initialize(server);
@@ -186,11 +215,18 @@ export async function startServer(config: AppConfig = createAppConfig()): Promis
     amqpEnabled: config.amqp.enabled,
   });
 
+  // Bootstrap plugins once. The returned template carries the canonical
+  // registration state; transports get a factory so each connection gets its
+  // own server instance rather than sharing this one.
   const server = await createMcpServer();
-  const started = await startConfiguredTransports(server, config, {
-    oauthMiddleware: createOauthMiddlewareFactory(config.oauth),
-    protectedResourceMetadataHandler: createProtectedResourceMetadataHandler(config.oauth),
-  });
+  const started = await startConfiguredTransports(
+    { create: createSessionServer, release: releaseSessionServer },
+    config,
+    {
+      oauthMiddleware: createOauthMiddlewareFactory(config.oauth),
+      protectedResourceMetadataHandler: createProtectedResourceMetadataHandler(config.oauth),
+    },
+  );
   managedTransports = started.managed;
 
   if (!started.results.transports.some((result) => result.started)) {

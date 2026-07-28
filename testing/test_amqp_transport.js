@@ -312,7 +312,6 @@ function wait(ms) {
 }
 
 async function testInitialStartSchedulesBackgroundRecovery() {
-  const server = createMockServer();
   const adapter = new NativeAmqpRuntimeAdapter();
   let creationCount = 0;
 
@@ -342,7 +341,8 @@ async function testInitialStartSchedulesBackgroundRecovery() {
     };
   };
 
-  const result = await adapter.start(server, {
+  const attachedServers = [];
+  const result = await adapter.start({ create: async () => { const s = createMockServer(); attachedServers.push(s); return s; } }, {
     enabled: true,
     mode: 'amqp',
     url: 'amqp://guest:guest@localhost:5672',
@@ -365,13 +365,20 @@ async function testInitialStartSchedulesBackgroundRecovery() {
   const status = adapter.getStatus();
   assert.equal(status.connected, true, 'background recovery should connect AMQP after initial failure');
   assert.equal(status.recovery?.state, 'idle', 'recovery state should reset to idle after success');
-  assert.equal(server.connections.length, 2, 'server should see a retry connection after the initial failure');
+  // Two attaches (initial failure + retry) must use two DISTINCT servers, each
+  // bound to exactly one transport. Counting connections on a shared instance
+  // would pass against the pre-refactor code this test exists to guard.
+  assert.equal(attachedServers.length, 2, 'recovery should request a distinct server per attach');
+  assert.ok(
+    attachedServers.every((s) => s.connections.length === 1),
+    'each server must be bound to exactly one transport',
+  );
+  assert.strictEqual(new Set(attachedServers).size, 2, 'attaches must not reuse one server instance');
 
   await adapter.stop();
 }
 
 async function testPermanentCloseTriggersBackgroundRecovery() {
-  const server = createMockServer();
   const adapter = new NativeAmqpRuntimeAdapter();
   const transports = [];
 
@@ -400,7 +407,8 @@ async function testPermanentCloseTriggersBackgroundRecovery() {
     return transport;
   };
 
-  const result = await adapter.start(server, {
+  const attachedServers = [];
+  const result = await adapter.start({ create: async () => { const s = createMockServer(); attachedServers.push(s); return s; } }, {
     enabled: true,
     mode: 'amqp',
     url: 'amqp://guest:guest@localhost:5672',
@@ -422,7 +430,12 @@ async function testPermanentCloseTriggersBackgroundRecovery() {
 
   const status = adapter.getStatus();
   assert.equal(status.connected, true, 'adapter should reconnect after permanent transport closure');
-  assert.equal(server.connections.length, 2, 'server should reconnect AMQP after permanent closure');
+  assert.equal(attachedServers.length, 2, 'reconnect should request a distinct server per attach');
+  assert.ok(
+    attachedServers.every((s) => s.connections.length === 1),
+    'each server must be bound to exactly one transport',
+  );
+  assert.strictEqual(new Set(attachedServers).size, 2, 'reconnect must not reuse one server instance');
 
   await adapter.stop();
 }

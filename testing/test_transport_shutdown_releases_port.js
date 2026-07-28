@@ -63,8 +63,8 @@ function portIsFree() {
 }
 
 async function start() {
-  const server = new McpServer({ name: 'test', version: '0.0.0' }, { capabilities: {} });
-  return startConfiguredTransports(server, makeConfig(), {});
+  const createServer = async () => new McpServer({ name: 'test', version: '0.0.0' }, { capabilities: {} });
+  return startConfiguredTransports({ create: createServer }, makeConfig(), {});
 }
 
 async function main() {

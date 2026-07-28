@@ -31,12 +31,12 @@ function buildConfig(modes) {
 
 async function main() {
   const enabled = determineEnabledTransports(buildConfig(['stdio', 'http']));
-  const mockServer = {
+  const createServer = async () => ({
     async connect() {},
-  };
+  });
 
   const config = buildConfig(['http']);
-  const { results, managed } = await startConfiguredTransports(mockServer, config);
+  const { results, managed } = await startConfiguredTransports({ create: createServer }, config);
 
   try {
     if (enabled.join(',') !== 'stdio,http') {

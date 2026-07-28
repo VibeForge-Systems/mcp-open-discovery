@@ -9,6 +9,7 @@ import type {
   AmqpTransportConfig,
   HealthResponse,
   HttpTransportConfig,
+  McpServerFactory,
   TransportManagerResult,
   TransportMode,
   TransportStartResult,
@@ -35,9 +36,12 @@ export interface EnvironmentInfo {
 
 export interface ManagedTransports {
   stdioTransport?: StdioServerTransport;
+  // The server bound to the stdio transport, held so shutdown can release it.
+  stdioServer?: McpServer | undefined;
   http?: HttpTransportRuntime;
   amqpRuntime?: AmqpTransportRuntime;
   startedModes: TransportMode[];
+  serverFactory?: McpServerFactory;
 }
 
 export interface StartTransportOptions {
@@ -128,7 +132,7 @@ function createAmqpConfig(config: AppConfig): AmqpTransportConfig {
 }
 
 export async function startConfiguredTransports(
-  server: McpServer,
+  serverFactory: McpServerFactory,
   config: AppConfig,
   options: StartTransportOptions = {},
 ): Promise<{ results: TransportManagerResult; managed: ManagedTransports }> {
@@ -137,38 +141,51 @@ export async function startConfiguredTransports(
   const managed: ManagedTransports = {
     amqpRuntime: options.amqpRuntime ?? new NativeAmqpRuntimeAdapter(),
     startedModes: [],
+    serverFactory,
   };
 
-  for (const mode of enabled) {
-    if (mode === 'stdio') {
-      const transport = new StdioServerTransport();
-      await server.connect(transport);
-      managed.stdioTransport = transport;
-      results.push({ mode: 'stdio', started: true, details: 'Stdio transport connected' });
-      managed.startedModes.push('stdio');
-      continue;
-    }
+  // If a later transport throws, everything started so far must still be torn
+  // down: the exception escapes before `managed` is returned, so the caller has
+  // no handle to stop it and any server already created would never be released.
+  try {
+    for (const mode of enabled) {
+      if (mode === 'stdio') {
+        const transport = new StdioServerTransport();
+        // stdio gets its own server for the same reason HTTP sessions do: one
+        // server instance may be bound to exactly one transport.
+        const stdioServer = await serverFactory.create();
+        await stdioServer.connect(transport);
+        managed.stdioTransport = transport;
+        managed.stdioServer = stdioServer;
+        results.push({ mode: 'stdio', started: true, details: 'Stdio transport connected' });
+        managed.startedModes.push('stdio');
+        continue;
+      }
 
-    if (mode === 'http') {
-      const http = await startStreamableHttpTransport(server, createHttpConfig(config), {
-        oauthMiddleware: options.oauthMiddleware ?? null,
-        protectedResourceMetadataHandler: options.protectedResourceMetadataHandler ?? null,
-        authorizationServer: config.oauth.authorizationServer,
-        getHealthResponse: () => buildHealthResponse(config, getAmqpTransportStatus(managed.amqpRuntime)),
-      });
-      managed.http = http.runtime;
-      results.push(http.result);
-      managed.startedModes.push('http');
-      continue;
-    }
+      if (mode === 'http') {
+        const http = await startStreamableHttpTransport(serverFactory, createHttpConfig(config), {
+          oauthMiddleware: options.oauthMiddleware ?? null,
+          protectedResourceMetadataHandler: options.protectedResourceMetadataHandler ?? null,
+          authorizationServer: config.oauth.authorizationServer,
+          getHealthResponse: () => buildHealthResponse(config, getAmqpTransportStatus(managed.amqpRuntime)),
+        });
+        managed.http = http.runtime;
+        results.push(http.result);
+        managed.startedModes.push('http');
+        continue;
+      }
 
-    if (mode === 'amqp') {
-      const amqpResult = await startAmqpTransport(server, createAmqpConfig(config), managed.amqpRuntime);
-      results.push(amqpResult);
-      if (amqpResult.started) {
-        managed.startedModes.push('amqp');
+      if (mode === 'amqp') {
+        const amqpResult = await startAmqpTransport(serverFactory, createAmqpConfig(config), managed.amqpRuntime);
+        results.push(amqpResult);
+        if (amqpResult.started) {
+          managed.startedModes.push('amqp');
+        }
       }
     }
+  } catch (error) {
+    await stopConfiguredTransports(managed).catch(() => undefined);
+    throw error;
   }
 
   setManagedTransports(managed);
@@ -211,7 +228,15 @@ export async function stopConfiguredTransports(managed: ManagedTransports): Prom
   }
   if (managed.stdioTransport) {
     try {
-      await managed.stdioTransport.close();
+      try {
+        await managed.stdioTransport.close();
+      } finally {
+        // finally: a rejecting close must not skip the release.
+        if (managed.stdioServer) {
+          managed.serverFactory?.release?.(managed.stdioServer);
+          managed.stdioServer = undefined;
+        }
+      }
     } catch (error) {
       logger.warn('Error closing stdio transport during shutdown', {
         error: error instanceof Error ? error.message : String(error),
