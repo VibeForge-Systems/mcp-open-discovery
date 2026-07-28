@@ -431,7 +431,15 @@ function extractCreatePlugin(moduleExports: Record<string, unknown>): (server: M
   return createPlugin;
 }
 
-async function forwardCapturedRegistrations(server: McpServer, captured: CapturedRegistrations): Promise<void> {
+/**
+ * Apply a previously captured registration set to a server.
+ *
+ * Exported because capture and apply are independent: a plugin is loaded and
+ * captured once, then replayed onto every live session server. The MCP SDK
+ * refuses to bind one server to multiple transports, so each connection needs
+ * its own server instance carrying the same capabilities.
+ */
+export async function applyCapturedRegistrations(server: McpServer, captured: CapturedRegistrations): Promise<void> {
   const extendedServer = server as ExtendedMcpServer;
 
   for (const tool of captured.tools) {
@@ -485,7 +493,7 @@ export async function loadAndRegisterPlugin(
   const moduleExports = await importPluginModule(entryPath);
   const createPlugin = extractCreatePlugin(moduleExports);
   const captured = await runCreatePluginWithRuntimeGuards(server, rootDir, manifest, createPlugin);
-  await forwardCapturedRegistrations(server, captured);
+  await applyCapturedRegistrations(server, captured);
 
   return { captured };
 }

@@ -1,11 +1,11 @@
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js';
 import express, { type Express, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
 
-import type { HealthResponse, HttpTransportConfig, PluginRegistryStats, TransportStartResult } from '../../types';
+import type { HealthResponse, HttpTransportConfig, McpServerFactory, PluginRegistryStats, TransportStartResult } from '../../types';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
 import { createLogger } from '../../utils/logger';
 
@@ -68,7 +68,7 @@ function setupCors(app: Express): void {
 }
 
 async function createSessionTransport(
-  server: McpServer,
+  serverFactory: McpServerFactory,
   sessions: Record<string, StreamableHTTPServerTransport>,
   persistSession = true,
 ): Promise<StreamableHTTPServerTransport> {
@@ -81,13 +81,26 @@ async function createSessionTransport(
     },
   });
 
+  // One server per session. Connecting a shared server to a second transport is
+  // rejected by the SDK, and is the reuse pattern behind its cross-client data
+  // leak advisory — two sessions must not share a server instance.
+  const server = await serverFactory.create();
+
   transport.onclose = () => {
     if (persistSession && transport.sessionId && sessions[transport.sessionId]) {
       delete sessions[transport.sessionId];
     }
+    serverFactory.release?.(server);
   };
 
-  await server.connect(transport as unknown as Parameters<typeof server.connect>[0]);
+  try {
+    await server.connect(transport as unknown as Parameters<typeof server.connect>[0]);
+  } catch (error) {
+    // Release immediately: onclose does not fire for a transport that never
+    // connected, so the session server would otherwise be tracked forever.
+    serverFactory.release?.(server);
+    throw error;
+  }
   return transport;
 }
 
@@ -142,7 +155,7 @@ function createMockResponse(): Response {
 async function handlePostRequest(
   request: Request,
   response: Response,
-  server: McpServer,
+  serverFactory: McpServerFactory,
   sessions: Record<string, StreamableHTTPServerTransport>,
 ): Promise<void> {
   const sessionIdHeader = request.headers['mcp-session-id'];
@@ -155,9 +168,36 @@ async function handlePostRequest(
     return;
   }
 
-  if (!sessionId && requestBody?.method === 'initialize') {
-    const transport = await createSessionTransport(server, sessions, true);
-    await transport.handleRequest(request, response, requestBody);
+  // isInitializeRequest, not a `method === 'initialize'` string test. The SDK
+  // validates the full InitializeRequest schema, so a body that merely names the
+  // method is answered with 400 and never initializes: onsessioninitialized and
+  // onclose both stay silent, the transport is never recorded in `sessions`, and
+  // the session server is never released. Anyone able to POST /mcp could grow
+  // the live-server set without bound, one server per request.
+  // `id` is required as well as the schema match. InitializeRequestSchema does
+  // not demand one, so a schema-valid *notification* would open a session and
+  // return 202 with a sessionId already assigned — passing the guard below and
+  // accumulating one server per request. initialize is a request in MCP; a body
+  // without an id is malformed and must not create a session.
+  const isInitializeCall =
+    isInitializeRequest(requestBody) &&
+    typeof requestBody === 'object' &&
+    requestBody !== null &&
+    (requestBody as { id?: unknown }).id !== undefined;
+
+  if (!sessionId && isInitializeCall) {
+    const transport = await createSessionTransport(serverFactory, sessions, true);
+    try {
+      await transport.handleRequest(request, response, requestBody);
+    } catch (error) {
+      await transport.close().catch(() => undefined);
+      throw error;
+    }
+    // A rejected initialize leaves sessionId undefined and nothing else will
+    // ever close this transport, so close it here to trigger onclose -> release.
+    if (!transport.sessionId) {
+      await transport.close().catch(() => undefined);
+    }
     return;
   }
 
@@ -165,7 +205,7 @@ async function handlePostRequest(
     // Stateless one-shot POST: the transport is per-request (persistSession=false, so it is not
     // registered in `sessions`). It MUST be closed once the response is written, or every
     // stateless request leaks a transport, its listeners, and a server-side connection.
-    const transport = await createSessionTransport(server, sessions, false);
+    const transport = await createSessionTransport(serverFactory, sessions, false);
     try {
       if (requestBody.method !== 'initialize') {
         const initializeRequest = {
@@ -224,7 +264,7 @@ async function handlePostRequest(
 
 function setupRoutes(
   app: Express,
-  server: McpServer,
+  serverFactory: McpServerFactory,
   sessions: Record<string, StreamableHTTPServerTransport>,
   config: HttpTransportConfig,
   options: StartHttpTransportOptions,
@@ -272,7 +312,7 @@ function setupRoutes(
 
   app.post(config.mcpPath, async (request, response) => {
     try {
-      await handlePostRequest(request, response, server, sessions);
+      await handlePostRequest(request, response, serverFactory, sessions);
     } catch (error) {
       log('error', 'Failed to handle HTTP MCP request', {
         error: error instanceof Error ? error.message : 'Unknown error',
@@ -309,7 +349,7 @@ function setupRoutes(
 }
 
 export async function startStreamableHttpTransport(
-  server: McpServer,
+  serverFactory: McpServerFactory,
   config: HttpTransportConfig,
   options: StartHttpTransportOptions = {},
 ): Promise<{ result: TransportStartResult; runtime: HttpTransportRuntime }> {
@@ -329,7 +369,7 @@ export async function startStreamableHttpTransport(
 
   const sessions: Record<string, StreamableHTTPServerTransport> = {};
   setupCors(app);
-  setupRoutes(app, server, sessions, config, options);
+  setupRoutes(app, serverFactory, sessions, config, options);
 
   const runtime = await new Promise<HttpTransportRuntime>((resolve, reject) => {
     const httpServer = app.listen(config.port, config.host, () => {

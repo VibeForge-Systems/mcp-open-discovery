@@ -83,7 +83,7 @@ function wait(ms) {
 }
 
 async function main() {
-  const server = new McpServer({ name: 'typed-amqp-health-recovery', version: '1.0.0' });
+  const createServer = async () => new McpServer({ name: 'typed-amqp-health-recovery', version: '1.0.0' });
   const adapter = new NativeAmqpRuntimeAdapter();
   let creationCount = 0;
 
@@ -117,7 +117,7 @@ async function main() {
   };
 
   const config = buildConfig();
-  const { results, managed } = await startConfiguredTransports(server, config, { amqpRuntime: adapter });
+  const { results, managed } = await startConfiguredTransports({ create: createServer }, config, { amqpRuntime: adapter });
 
   try {
     assert.equal(results.transports.find((transport) => transport.mode === 'http')?.started, true, 'HTTP transport should start');

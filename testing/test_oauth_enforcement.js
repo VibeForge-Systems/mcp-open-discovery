@@ -72,8 +72,8 @@ function request(method, path, headers = {}) {
 async function main() {
   delete process.env.OAUTH_ALLOW_DEV_TOKENS;
   const config = makeConfig();
-  const server = new McpServer({ name: 'oauth-enforcement-test', version: '1.0.0' });
-  const { managed } = await startConfiguredTransports(server, config, {
+  const createServer = async () => new McpServer({ name: 'oauth-enforcement-test', version: '1.0.0' });
+  const { managed } = await startConfiguredTransports({ create: createServer }, config, {
     oauthMiddleware: createOauthMiddlewareFactory(config.oauth),
     protectedResourceMetadataHandler: createProtectedResourceMetadataHandler(config.oauth),
   });

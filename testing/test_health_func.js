@@ -51,8 +51,8 @@ function fetchHealth() {
 }
 
 async function main() {
-  const server = new McpServer({ name: 'typed-health-test', version: '1.0.0' });
-  const { managed } = await startConfiguredTransports(server, config);
+  const createServer = async () => new McpServer({ name: 'typed-health-test', version: '1.0.0' });
+  const { managed } = await startConfiguredTransports({ create: createServer }, config);
 
   try {
     await new Promise((resolve) => setTimeout(resolve, 500));

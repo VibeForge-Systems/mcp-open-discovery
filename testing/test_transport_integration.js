@@ -52,13 +52,13 @@ function fetchRootPayload() {
 }
 
 async function main() {
-  const server = new McpServer({
+  const createServer = async () => new McpServer({
     name: 'typed-transport-integration',
     version: '1.0.0',
   });
 
   const config = buildConfig(['http']);
-  const { results, managed } = await startConfiguredTransports(server, config);
+  const { results, managed } = await startConfiguredTransports({ create: createServer }, config);
 
   try {
     const httpStarted = results.transports.some(

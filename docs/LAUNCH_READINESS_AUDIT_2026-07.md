@@ -205,6 +205,18 @@ _Forensic architectural + code audit for public GitHub release. Method: ultracod
 - **Impact:** Operators who set DEBUG_REGISTRY, PLUGIN_TRUSTED_KEY_IDS, or STRICT_SBOM expecting the documented behavior get silent no-ops. For PLUGIN_TRUSTED_KEY_IDS this is security-relevant: the doc implies configurable trust anchors that the runtime does not honor.
 - **Fix:** Either implement the reads or remove these vars from ENVIRONMENT_VARIABLES.md (and .env.example). For STRICT_SBOM, clarify it is display-only / not enforced. Cross-check the full env list in the doc against actual `process.env` reads in src/ and plugins/src/.
 
+#### `plugin-deactivate-no-op-on-connected-clients` — deactivate and uninstall do not remove tools from already-connected sessions
+- **Category:** correctness / security | **Launch-blocking:** no
+- **Location:** `src/plugins/plugin-manager.ts` (`unregisterCapturedFrom`), `src/plugins/plugin-loader.ts` (`applyCapturedRegistrations`)
+- **Impact:** `McpServer` exposes no `unregisterTool` / `unregisterResource` / `unregisterPrompt`; the SDK's only removal path is the `RegisteredTool` handle returned by `registerTool`, which `applyCapturedRegistrations` discards. Every branch of the unregister loop is therefore skipped, so `mcp_od_registry_deactivate` and `uninstall` leave a plugin's tools registered and callable on the template and on every live session until each client reconnects. `uninstall` additionally deletes the extracted plugin files while the handler closures remain live. Both are treated as security controls.
+- **Fix:** capture the `RegisteredTool` (and resource/prompt) handles in `applyCapturedRegistrations`, store them per server alongside `activeRegistrations`, and call `.remove()` on deactivate. Predates the per-session server work and is unchanged by it.
+
+#### `stateless-post-rebuilds-server` — every session-less POST constructs a full server
+- **Category:** performance | **Launch-blocking:** no
+- **Location:** `src/transports/core/streamable-http-transport.ts` (stateless branch)
+- **Impact:** per-connection servers are required — one `McpServer` may bind to exactly one transport — so the stateless one-shot path now builds a server and replays every active plugin registration (~79 tools plus resources and prompts) on each request, where it previously reused the shared instance. Correct, but materially more work per stateless call.
+- **Fix:** pool and reuse servers for the stateless path, or keep a small ready set, provided each in-flight request still holds its own.
+
 #### `extraction-journal-docs-public` — Internal extraction/migration work-logs are linked from the public README as canonical documentation and disclose possibly-unfixed bugs and lab credentials
 - **Category:** docs-accuracy | **Launch-blocking:** no
 - **Location:** `README.md:144`

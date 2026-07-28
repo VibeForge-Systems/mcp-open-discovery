@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Channel, ConsumeMessage } from 'amqplib';
 
-import type { AmqpStatus, AmqpTransportConfig } from '../../types';
+import type { AmqpStatus, AmqpTransportConfig, McpServerFactory } from '../../types';
 import type { JsonRpcNotification } from '../../runtime/notifications';
 import { createLogger } from '../../utils';
 import {
@@ -416,6 +416,10 @@ export class AmqpServerTransport {
 
 export class NativeAmqpRuntimeAdapter {
   private transport: AmqpServerTransport | null = null;
+  private serverFactory: McpServerFactory | null = null;
+  // The server bound to the current transport. Replaced on every attach: the
+  // SDK refuses to rebind one server to a second transport, so reusing it
+  // across reconnects fails permanently with "Already connected to a transport".
   private server: McpServer | null = null;
   private config: AmqpTransportConfig | null = null;
   private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -509,25 +513,57 @@ export class NativeAmqpRuntimeAdapter {
     });
   }
 
-  private async attachTransport(server: McpServer, config: AmqpTransportConfig): Promise<void> {
-    this.starting = true;
-    const transport = this.createTransport(config);
+  private releaseServer(): void {
+    if (this.server) {
+      this.serverFactory?.release?.(this.server);
+      this.server = null;
+    }
+  }
 
+  private async attachTransport(config: AmqpTransportConfig): Promise<void> {
+    if (!this.serverFactory) {
+      throw new Error('AMQP transport has no server factory');
+    }
+
+    this.starting = true;
     try {
-      await server.connect(transport as never);
-      this.transport = transport;
-      this.resetRecoveryState();
-    } catch (error) {
-      this.transport = null;
-      await transport.close().catch(() => undefined);
-      throw error;
+      const transport = this.createTransport(config);
+      // Inside the try: a throw from create() would otherwise leave `starting`
+      // set, and attemptRecovery early-returns on it — permanently wedging
+      // recovery with no error surfaced anywhere.
+      const server = await this.serverFactory.create();
+
+      try {
+        await server.connect(transport as never);
+
+        // stop() may have run while connect() was in flight. Adopting this
+        // transport now would leave a live broker channel and an unreleasable
+        // server behind after shutdown, since nothing holds a handle any more.
+        if (this.stopping) {
+          await transport.close().catch(() => undefined);
+          this.serverFactory.release?.(server);
+          return;
+        }
+
+        // Only drop the previous server once the new one is connected, so a
+        // failed reconnect leaves the existing session untouched.
+        this.releaseServer();
+        this.server = server;
+        this.transport = transport;
+        this.resetRecoveryState();
+      } catch (error) {
+        this.transport = null;
+        await transport.close().catch(() => undefined);
+        this.serverFactory.release?.(server);
+        throw error;
+      }
     } finally {
       this.starting = false;
     }
   }
 
   private async attemptRecovery(): Promise<void> {
-    if (this.stopping || this.starting || !this.server || !this.config) {
+    if (this.stopping || this.starting || !this.serverFactory || !this.config) {
       return;
     }
 
@@ -549,7 +585,7 @@ export class NativeAmqpRuntimeAdapter {
     });
 
     try {
-      await this.attachTransport(this.server, this.config);
+      await this.attachTransport(this.config);
     } catch (error) {
       const resolved = error instanceof Error ? error : new Error(String(error));
       this.updateRecoveryStatus({ lastError: resolved.message });
@@ -593,15 +629,28 @@ export class NativeAmqpRuntimeAdapter {
     this.recoveryTimer.unref?.();
   }
 
-  async start(server: McpServer, config: AmqpTransportConfig): Promise<{ mode: 'amqp'; started: boolean; details?: string | undefined; error?: string | undefined }> {
-    this.server = server;
+  async start(serverFactory: McpServerFactory, config: AmqpTransportConfig): Promise<{ mode: 'amqp'; started: boolean; details?: string | undefined; error?: string | undefined }> {
+    this.serverFactory = serverFactory;
     this.config = config;
     this.stopping = false;
     this.recoveryDelay = this.getRecoveryConfig().retryInterval;
     this.updateRecoveryStatus({});
 
     try {
-      await this.attachTransport(server, config);
+      await this.attachTransport(config);
+
+      // attachTransport resolves normally when it aborts because stop() ran
+      // mid-connect. Reporting started:true then would put 'amqp' in
+      // startedModes with no transport behind it — getStatus() says
+      // disconnected and send() throws "AMQP transport not initialized".
+      if (!this.transport) {
+        return {
+          mode: 'amqp',
+          started: false,
+          details: 'AMQP transport start aborted during shutdown',
+        };
+      }
+
       return { mode: 'amqp', started: true, details: 'AMQP transport started via typed AMQP server transport' };
     } catch (error) {
       const resolved = error instanceof Error ? error : new Error(String(error));
@@ -622,8 +671,14 @@ export class NativeAmqpRuntimeAdapter {
       state: this.getRecoveryConfig().enabled ? 'stopped' : 'disabled',
       nextRetryAt: undefined,
     });
-    await this.transport?.close();
-    this.transport = null;
+    try {
+      await this.transport?.close();
+    } finally {
+      // close() can reject (teardownConnection rethrows). Releasing in finally
+      // keeps a failed close from silently leaking the server as well.
+      this.transport = null;
+      this.releaseServer();
+    }
   }
 
   getStatus(): AmqpStatus {

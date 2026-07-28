@@ -50,3 +50,17 @@ export interface TransportStartResult {
 export interface TransportManagerResult {
   transports: TransportStartResult[];
 }
+
+/**
+ * Supplies a server per connection.
+ *
+ * The MCP SDK refuses to bind one server to a second transport — the shared
+ * instance reuse behind its cross-client data-leak advisory — so transports
+ * must not hold a single server across sessions or reconnects. `create` returns
+ * a fresh instance already carrying the active plugin capabilities; `release`
+ * lets the owner stop tracking it once its transport has closed.
+ */
+export interface McpServerFactory {
+  create(): Promise<import('@modelcontextprotocol/sdk/server/mcp.js').McpServer>;
+  release?(server: import('@modelcontextprotocol/sdk/server/mcp.js').McpServer): void;
+}
