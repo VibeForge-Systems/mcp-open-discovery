@@ -51,6 +51,7 @@ PUBLIC_URL=""
 KEYCLOAK_PUBLIC_URL=""
 DOCKER_SUBNET_PREFIX=""
 DCR_TRUSTED_HOSTS="claude.ai"
+NODE_ENV_VALUE=""
 
 FORCE_CLONE=false
 WITH_AMQP=true
@@ -106,6 +107,8 @@ usage() {
 	echo "  --docker-subnet-prefix P"
 	echo "                     /24 prefix for the compose network, e.g. 10.199.0."
 	echo "                     Auto-selected if the default collides."
+	echo "  --node-env ENV     production enforces HTTPS on OAuth endpoints. Defaults to"
+	echo "                     production when --public-url is set, development otherwise."
 	echo "  --dcr-trusted-hosts H,H"
 	echo "                     Hosts whose redirect URIs may register OAuth clients"
 	echo "                     (default: ${DCR_TRUSTED_HOSTS}). Add localhost for Claude Code."
@@ -134,6 +137,7 @@ while [[ $# -gt 0 ]]; do
 		--keycloak-public-url) KEYCLOAK_PUBLIC_URL="${2:?--keycloak-public-url needs a URL}"; shift 2 ;;
 		--docker-subnet-prefix) DOCKER_SUBNET_PREFIX="${2:?--docker-subnet-prefix needs a /24 prefix like 10.199.0}"; shift 2 ;;
 		--dcr-trusted-hosts) DCR_TRUSTED_HOSTS="${2:?--dcr-trusted-hosts needs a comma-separated host list}"; shift 2 ;;
+		--node-env) NODE_ENV_VALUE="${2:?--node-env needs production or development}"; shift 2 ;;
 		--no-amqp)  WITH_AMQP=false; shift ;;
 		--no-start) START_SERVICE=false; shift ;;
 		-h|--help)  usage; exit 0 ;;
@@ -728,6 +732,22 @@ else
 	oauth_resource_server_uri="http://$(hostname -I | awk '{print $1}'):${HTTP_PORT}"
 fi
 
+# A public URL means the server is reached through TLS, so requireHttps should
+# be on. Without one it is a local/LAN install where enforcing it would reject
+# every plain-HTTP client. --node-env overrides either way.
+if [[ -z "$NODE_ENV_VALUE" ]]; then
+	if [[ -n "$PUBLIC_URL" ]]; then
+		NODE_ENV_VALUE="production"
+	else
+		NODE_ENV_VALUE="development"
+	fi
+fi
+if [[ "$NODE_ENV_VALUE" == "production" ]]; then
+	info "NODE_ENV=production: OAuth endpoints will require HTTPS"
+	info "  proxied requests satisfy this via X-Forwarded-Proto (TRUST_PROXY=loopback)"
+	warn "  a client speaking plain HTTP directly to this host will be refused with 400"
+fi
+
 template="${APP_DIR}/scripts/server.env.template"
 [[ -f "$template" ]] || die "missing ${template} (is the checkout complete?)"
 
@@ -735,6 +755,7 @@ template="${APP_DIR}/scripts/server.env.template"
 # base64 key contains '/' and '+', which would otherwise need escaping.
 rendered="$(<"$template")"
 rendered="${rendered//\{\{TRANSPORT_MODE\}\}/$transport_mode}"
+rendered="${rendered//\{\{NODE_ENV\}\}/$NODE_ENV_VALUE}"
 rendered="${rendered//\{\{HTTP_PORT\}\}/$HTTP_PORT}"
 rendered="${rendered//\{\{HTTP_BIND\}\}/$HTTP_BIND}"
 rendered="${rendered//\{\{DATA_DIR\}\}/$DATA_DIR}"
