@@ -14,7 +14,11 @@ import type {
   StoredCredentialEntry,
 } from './types';
 
-const DATA_DIR = path.join(process.cwd(), 'data');
+// DATA_DIR must be honoured, not assumed to be cwd/data. The systemd unit runs
+// with WorkingDirectory=/opt/mcp-open-discovery under ProtectSystem=strict, so
+// cwd is READ-ONLY and only DATA_DIR (/var/lib/mcp-open-discovery) is writable.
+// Hardcoding cwd made every write here fail with EROFS on a hardened install.
+const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
 const CREDS_STORE_PATH = path.join(DATA_DIR, 'mcp_creds_store.json');
 const CREDS_KEY_PATH = path.join(DATA_DIR, 'mcp_creds_key');
 const AUDIT_LOG_PATH = path.join(DATA_DIR, 'mcp_creds_audit.log');
