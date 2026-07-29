@@ -1,0 +1,29 @@
+# gitleaks configuration for mcp-open-discovery-3
+#
+# Consumed by the `secret-scan` and `secret-scan-history` checks in
+# .vibeforge/gates.yaml.
+#
+# Rule for this file: allowlist a specific placeholder, never a whole path.
+# .env.example, scripts/server.env.template and docker/*realm.json are exactly
+# the files someone pastes a real value into by accident, so blanket-excluding
+# them would silence the finding that matters most. Every entry below names one
+# literal placeholder and says why it is not a secret.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = """
+PLUGIN_TRUSTED_KEY_IDS holds credential IDENTIFIERS, not key material — the
+runtime looks each one up through the credentials manager, so the value in
+.env.example is a lookup name. (That variable is also inert in the current
+runtime; see docs/LAUNCH_READINESS_AUDIT_2026-07.md.) generic-api-key fires on
+it because 'prod-signing-key-1,prod-signing-key-2' has the shape of a secret
+assigned to a key-ish identifier.
+
+Scoped to the literal placeholder rather than to the file, so a real credential
+pasted anywhere in .env.example is still caught.
+"""
+regexes = [
+  '''prod-signing-key-\d+''',
+]
