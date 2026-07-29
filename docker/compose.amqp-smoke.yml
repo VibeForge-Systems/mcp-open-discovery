@@ -50,7 +50,10 @@ services:
     image: rabbitmq:3.13-management
     ports:
       - "5672:5672"
-      - "15672:15672"
+      # Management UI: loopback only. Same reasoning as the main stack — the
+      # console runs on hardcoded lab credentials, so it must not be published
+      # on every interface. Override locally if remote access is really wanted.
+      - "127.0.0.1:15672:15672"
     environment:
       RABBITMQ_DEFAULT_USER: mcp
       RABBITMQ_DEFAULT_PASS: discovery
