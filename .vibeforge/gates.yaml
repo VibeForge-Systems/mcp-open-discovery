@@ -134,30 +134,56 @@ checks:
         console.log("lockfile in sync");
       '
 
-  - id: toolchain-present
-    desc: the pinned local toolchain is installed
+  - id: toolchain-matches-lockfile
+    desc: the installed compiler and linters are the versions the lockfile pins
     stage: commit
     why: |
-      Every build script calls `npx tsc`. When node_modules/typescript is
-      absent, npx does not fail — it downloads an unrelated registry package
-      named `tsc` (a deprecated 2016 stub) and runs that instead. The build
-      then fails for a reason that names neither TypeScript nor the missing
-      install, and the resolution went out to the network unprompted.
+      Every build and lint script names its tool by explicit path
+      (`node node_modules/typescript/bin/tsc`) rather than by bare name, so
+      nothing can substitute for them silently. That was not always true, and
+      the reason is worth keeping:
 
-      Asserting the local binary exists turns that into one clear line.
+        - `npx tsc` with typescript absent downloads an unrelated deprecated
+          2016 registry package named `tsc` and runs that.
+        - a bare `tsc` falls through PATH to whatever the OS provides — on a
+          Debian-family box that is /usr/bin/tsc from the node-typescript
+          package, 5.2.2 against this project's pinned 5.5.4, and it compiles
+          the whole tree without a word.
+        - a bare `eslint` likewise finds /usr/bin/eslint, v6, which cannot
+          read the flat config this repo uses.
+        - even `npm exec --no -- tsc` resolves the cached 2016 stub.
+
+      Naming the path closes all four. What remains is a stale or partial
+      node_modules, which the paths cannot detect — so this compares each
+      installed version against the version package-lock.json resolves. An
+      exact comparison, no range logic: the lockfile is the pin.
     run: |
-      missing=0
-      for b in tsc eslint prettier; do
-        if [ ! -x "node_modules/.bin/$b" ]; then
-          echo "  node_modules/.bin/$b is missing"
-          missing=1
-        fi
-      done
-      if [ "$missing" -ne 0 ]; then
-        echo "run 'npm ci' — without these, npx resolves to the registry"
-        exit 1
-      fi
-      echo "local toolchain present: $(node -p 'require("typescript/package.json").version') typescript"
+      node -e '
+        const lock = require("./package-lock.json").packages || {};
+        const wanted = ["typescript", "eslint", "prettier"];
+        const bins = {
+          typescript: "node_modules/typescript/bin/tsc",
+          eslint: "node_modules/eslint/bin/eslint.js",
+          prettier: "node_modules/prettier/bin/prettier.cjs",
+        };
+        const fs = require("fs");
+        const bad = [];
+        for (const name of wanted) {
+          if (!fs.existsSync(bins[name])) { bad.push(`  ${name}: ${bins[name]} is missing`); continue; }
+          const pinned = (lock["node_modules/" + name] || {}).version;
+          if (!pinned) { bad.push(`  ${name}: not resolved in package-lock.json`); continue; }
+          const installed = require(`./node_modules/${name}/package.json`).version;
+          if (installed !== pinned) bad.push(`  ${name}: installed ${installed}, lockfile pins ${pinned}`);
+        }
+        if (bad.length) {
+          console.error("installed toolchain does not match package-lock.json:");
+          console.error(bad.join("\n"));
+          console.error("run: npm ci");
+          process.exit(1);
+        }
+        console.log("toolchain matches lockfile: " + wanted.map(
+          (n) => n + " " + require(`./node_modules/${n}/package.json`).version).join(", "));
+      '
 
   - id: typecheck
     desc: TypeScript type check
@@ -307,7 +333,8 @@ checks:
   - id: docker-image
     desc: the server container image builds
     stage: manual
-    needs: docker
+    probe: docker compose version
+    install: "apt install docker-compose-plugin  (Debian/Ubuntu), or see docs.docker.com/compose/install"
     mirrors: .github/workflows/ci.yml — docker-build job
     why: |
       CI builds this on every push to main. It is `manual` here because it
@@ -316,6 +343,14 @@ checks:
       or any change under docker/.
 
         .vibeforge/gate.sh --only docker-image
+
+      Probed on `docker compose version` rather than on the `docker` binary.
+      Having docker does not imply having compose: the v2 compose plugin is
+      packaged separately, and a host can carry docker with only buildx and
+      trust installed — which is the state of at least one machine this repo
+      is developed on. Testing the binary alone turns that into a confusing
+      `unknown shorthand flag: 'f' in -f`, reported as a FAILED build rather
+      than the missing tool it is.
     run: |
       docker compose -f "$VF_ROOT/docker/compose.yml" build mcp-server
 
