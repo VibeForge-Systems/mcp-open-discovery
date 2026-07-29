@@ -15,6 +15,7 @@ import type {
   PluginInstallOptions,
   PluginInstallResult,
   PluginManifestV2,
+  PluginRegistrationRemovalFailure,
   PluginSummary,
   PluginUninstallResult,
 } from '../types';
@@ -30,7 +31,14 @@ import {
   setPluginCapabilityActiveState,
   setPluginLifecycleState,
 } from './db/plugin-db';
-import { applyCapturedRegistrations, loadAndRegisterPlugin, type CapturedRegistrations } from './plugin-loader';
+import {
+  applyCapturedRegistrations,
+  createAppliedRegistrations,
+  loadAndRegisterPlugin,
+  type AppliedRegistrations,
+  type CapturedRegistrations,
+  type TrackedRegistration,
+} from './plugin-loader';
 import { createLogger } from '../utils';
 import { verifySignatures } from './integrity/signature-verifier';
 import { MarketplaceClient } from './marketplace/marketplace-client';
@@ -55,6 +63,13 @@ const sessionServers = new Set<McpServer>();
 
 const activeRegistrations = new Map<string, CapturedRegistrations>();
 
+// The reverse of activeRegistrations: what each server would have to be told to
+// forget. Keyed by server first because a handle only removes a capability from
+// the server that issued it — the same plugin applied to three servers yields
+// three independent sets. A WeakMap so a session that goes away takes its
+// handles with it and cannot be resurrected by a later lookup.
+const appliedRegistrations = new WeakMap<McpServer, Map<string, AppliedRegistrations>>();
+
 const PLUGINS_ROOT = process.env.PLUGINS_ROOT || path.join(process.cwd(), 'plugins');
 const EXTRACT_ROOT = path.join(PLUGINS_ROOT, '.installed');
 const BUILTIN_SOURCE_ROOT = path.join(process.cwd(), 'plugins', 'src');
@@ -69,27 +84,179 @@ interface InstalledArtifact {
   sourceType: 'marketplace' | 'local';
 }
 
-interface ExtendedMcpServer extends McpServer {
-  unregisterTool?: (name: string) => Promise<void> | void;
-  unregisterResource?: (name: string) => Promise<void> | void;
-  unregisterPrompt?: (name: string) => Promise<void> | void;
+interface RegistrationRemovalOutcome {
+  removed: number;
+  failures: PluginRegistrationRemovalFailure[];
+}
+
+// A fresh object each time: the failures array is handed straight to the caller
+// and out through the tool result, so it must never be a shared constant.
+function noRemovals(): RegistrationRemovalOutcome {
+  return { removed: 0, failures: [] };
+}
+
+// Sessions have no name of their own; the ordinal is positional within one call
+// and exists so a partial-failure report can point at a specific connection
+// rather than saying "some session".
+function describeTarget(server: McpServer): string {
+  if (server === mcpServerRef) {
+    return 'template';
+  }
+  let index = 0;
+  for (const candidate of sessionServers) {
+    if (candidate === mcpServerRef) {
+      continue;
+    }
+    index += 1;
+    if (candidate === server) {
+      return `session-${index}`;
+    }
+  }
+  return 'session-detached';
+}
+
+// Claim the handle table for (server, plugin) BEFORE a single registration is
+// made, then let applyCapturedRegistrations fill it in place. Claiming first is
+// what makes a partial application reversible: if the apply throws half way
+// through, the handles that did land are already reachable from here.
+//
+// The claim is EXCLUSIVE, and returns null when the pair is already claimed. A
+// plugin is applied to a server at most once — the table is the single record of
+// that application, and it is what deactivate sweeps. Replacing an existing
+// table meant discarding the live handles it held: attachSessionServer adds to
+// sessionServers, and a Set visits elements appended while it is being iterated,
+// so a session attaching DURING activate()'s fan-out was applied twice. The
+// second claim threw the first application's handles away, the duplicate
+// registerTool then threw 'already registered', and the empty table left behind
+// made deactivate report complete success while that client kept the tool. The
+// claim is made synchronously, before any await, so the two racers cannot both
+// win it.
+function beginTracking(server: McpServer, pluginIdValue: string): AppliedRegistrations | null {
+  let byPlugin = appliedRegistrations.get(server);
+  if (!byPlugin) {
+    byPlugin = new Map();
+    appliedRegistrations.set(server, byPlugin);
+  }
+  if (byPlugin.has(pluginIdValue)) {
+    return null;
+  }
+  const applied = createAppliedRegistrations();
+  byPlugin.set(pluginIdValue, applied);
+  return applied;
+}
+
+// Hand every registration in `applied` back to the server that issued it.
+// One handle refusing must not strand the rest, so every remove() is attempted
+// and the failures are returned rather than thrown — the caller reports them.
+// The lists are emptied as we go, so a second sweep of the same table is a no-op.
+function removeApplied(applied: AppliedRegistrations, pluginIdValue: string, target: string): RegistrationRemovalOutcome {
+  const groups: Array<[PluginRegistrationRemovalFailure['kind'], TrackedRegistration[]]> = [
+    ['tool', applied.tools],
+    ['resource', applied.resources],
+    ['prompt', applied.prompts],
+  ];
+
+  const failures: PluginRegistrationRemovalFailure[] = [];
+  let removed = 0;
+
+  const reportFailure = (kind: PluginRegistrationRemovalFailure['kind'], name: string, message: string): void => {
+    failures.push({ target, kind, name, error: message });
+    // Same precedent as the fan-out: this server is now out of step with its
+    // peers — it is still serving a capability the others have dropped — and
+    // only this log and the returned failure record say so.
+    logger.warn('Failed to remove a plugin registration from a live server', {
+      pluginId: pluginIdValue,
+      target,
+      kind,
+      name,
+      error: message,
+    });
+  };
+
+  for (const [kind, tracked] of groups) {
+    for (const { name, handle } of tracked) {
+      // No handle means the registration is live and there is nothing to call to
+      // take it back off. That is a removal FAILURE, not a non-event: reporting
+      // it through removalFailures is the only way a caller learns the
+      // capability is still being served. Left silent, it showed up solely as an
+      // undercount in registrationsRemoved — the same silence that hid a whole
+      // discarded handle table.
+      if (!handle) {
+        reportFailure(kind, name, 'Registration returned no removal handle; the capability is still served by this target');
+        continue;
+      }
+      try {
+        handle.remove();
+        removed += 1;
+      } catch (error) {
+        reportFailure(kind, name, error instanceof Error ? error.message : String(error));
+      }
+    }
+    tracked.length = 0;
+  }
+
+  return { removed, failures };
+}
+
+// Remove one plugin from ONE server. Deletes the table before touching a handle
+// so a concurrent sweep cannot remove the same registration twice.
+function removeTracked(server: McpServer, pluginIdValue: string): RegistrationRemovalOutcome {
+  const byPlugin = appliedRegistrations.get(server);
+  const applied = byPlugin?.get(pluginIdValue);
+  if (!byPlugin || !applied) {
+    return noRemovals();
+  }
+  byPlugin.delete(pluginIdValue);
+  return removeApplied(applied, pluginIdValue, describeTarget(server));
+}
+
+// Apply a captured set to one server and keep the handles that reverse it.
+async function applyTracked(server: McpServer, pluginIdValue: string, captured: CapturedRegistrations): Promise<void> {
+  const applied = beginTracking(server, pluginIdValue);
+  if (!applied) {
+    // Someone else already applied this plugin to this server — the fan-out and
+    // a concurrent attach both reach a session that joined mid-activation, and
+    // activeRegistrations is likewise a Map the attach may still be iterating
+    // when a new plugin lands in it. Applying again would throw 'already
+    // registered' at best; the real damage is that it would leave the losing
+    // table installed while the winning one's handles go unreferenced. Whoever
+    // claimed the table owns the registrations and will be the one to reverse
+    // them, so there is nothing left to do here.
+    logger.debug('Skipping a plugin application to a server that already has one', {
+      pluginId: pluginIdValue,
+      target: describeTarget(server),
+    });
+    return;
+  }
+  try {
+    await applyCapturedRegistrations(server, captured, applied);
+  } finally {
+    // A deactivation that ran while this apply was in flight swept a table that
+    // was still being filled, so it only saw part of the set. It also detached
+    // the table, which is how we detect that here: anything registered after the
+    // sweep is live, untracked, and ours to take back off.
+    if (appliedRegistrations.get(server)?.get(pluginIdValue) !== applied) {
+      removeApplied(applied, pluginIdValue, describeTarget(server));
+    }
+  }
 }
 
 // Replay a captured registration set onto every live session. The template has
 // already received it as a side effect of loadAndRegisterPlugin, so it is
 // skipped here to avoid registering the same tool twice on one server.
-async function fanOutCaptured(captured: CapturedRegistrations): Promise<void> {
+async function fanOutCaptured(pluginIdValue: string, captured: CapturedRegistrations): Promise<void> {
   for (const server of sessionServers) {
     if (server === mcpServerRef) {
       continue;
     }
     try {
-      await applyCapturedRegistrations(server, captured);
+      await applyTracked(server, pluginIdValue, captured);
     } catch (error) {
       // One session failing must not abort the others or the activation itself,
       // but it must not be invisible either: this session's tool list now
       // differs from its peers', and only this log records it.
       logger.warn('Failed to apply plugin registrations to a live session', {
+        pluginId: pluginIdValue,
         error: error instanceof Error ? error.message : String(error),
       });
     }
@@ -195,60 +362,38 @@ function resolvePluginRoot(
   throw new Error(`No plugin root available for ${pluginIdValue}`);
 }
 
-async function unregisterCaptured(pluginIdValue: string): Promise<void> {
+// Take a plugin back off every server that is serving it. The lifecycle row and
+// the next boot are not the point: a client connected RIGHT NOW keeps a tool in
+// its list, and can still call it, until the handle the SDK returned from
+// registerTool is removed on that client's own server.
+//
+// Tools, resources AND prompts. All three come back from the SDK with the same
+// remove(), and a deactivate that withdrew tools while leaving prompts and
+// resources answering is the same defect with a smaller blast radius.
+function unregisterCaptured(pluginIdValue: string): RegistrationRemovalOutcome {
   const captured = activeRegistrations.get(pluginIdValue);
   if (!captured) {
-    return;
+    return noRemovals();
   }
 
   // Delete FIRST. attachSessionServer replays whatever is in activeRegistrations,
-  // so a session attaching while this loop awaits would otherwise be handed the
-  // very plugin being deactivated — and, because the entry is gone by the time it
+  // so a session attaching while this runs would otherwise be handed the very
+  // plugin being deactivated — and, because the entry is gone by the time it
   // finishes, could never have it removed again.
   activeRegistrations.delete(pluginIdValue);
 
   // Targets are read after the delete so sessions that attached during it are
-  // included rather than missed by a stale snapshot.
+  // included rather than missed by a stale snapshot. The sweep itself never
+  // yields, so no session can attach part way through it.
+  const failures: PluginRegistrationRemovalFailure[] = [];
+  let removed = 0;
   for (const target of registrationTargets()) {
-    await unregisterCapturedFrom(target, captured);
-  }
-}
-
-// Best-effort removal. McpServer exposes no unregisterTool/unregisterResource/
-// unregisterPrompt — the SDK's only removal path is the RegisteredTool handle
-// returned by registerTool, which applyCapturedRegistrations currently discards.
-// So on a stock SDK every branch below is skipped and a deactivated plugin's
-// tools remain callable on already-connected sessions until they reconnect.
-// Tracked rather than silently accepted: see docs/LAUNCH_READINESS_AUDIT_2026-07.md.
-async function unregisterCapturedFrom(server: McpServer, captured: CapturedRegistrations): Promise<void> {
-  const extendedServer = server as ExtendedMcpServer;
-
-  for (const tool of captured.tools) {
-    if (typeof extendedServer.unregisterTool === 'function') {
-      try {
-        await extendedServer.unregisterTool(tool.name);
-      } catch {
-      }
-    }
+    const outcome = removeTracked(target, pluginIdValue);
+    removed += outcome.removed;
+    failures.push(...outcome.failures);
   }
 
-  for (const resource of captured.resources) {
-    if (typeof extendedServer.unregisterResource === 'function') {
-      try {
-        await extendedServer.unregisterResource(resource.name);
-      } catch {
-      }
-    }
-  }
-
-  for (const prompt of captured.prompts) {
-    if (typeof extendedServer.unregisterPrompt === 'function') {
-      try {
-        await extendedServer.unregisterPrompt(prompt.name);
-      } catch {
-      }
-    }
-  }
+  return { removed, failures };
 }
 
 function verifyPayloadChecksum(bundle: Buffer, checksum: string, algorithm?: string): boolean {
@@ -414,13 +559,14 @@ export async function attachSessionServer(server: McpServer): Promise<void> {
     return;
   }
 
-  for (const captured of activeRegistrations.values()) {
+  for (const [pluginIdValue, captured] of activeRegistrations) {
     try {
-      await applyCapturedRegistrations(server, captured);
+      await applyTracked(server, pluginIdValue, captured);
     } catch (error) {
       // A failure here must not stop the remaining plugins registering, but the
       // session is now missing capabilities its peers have — log it.
       logger.warn('Failed to replay plugin registrations onto a new session', {
+        pluginId: pluginIdValue,
         error: error instanceof Error ? error.message : String(error),
       });
     }
@@ -430,6 +576,10 @@ export async function attachSessionServer(server: McpServer): Promise<void> {
 /** Stop tracking a per-connection server once its transport has closed. */
 export function detachSessionServer(server: McpServer): void {
   sessionServers.delete(server);
+  // Its registrations died with the connection; the handles cannot remove
+  // anything from a server nobody is talking to, and keeping them would make a
+  // later deactivate report removals that did not matter.
+  appliedRegistrations.delete(server);
 }
 
 /** Number of live per-connection servers. Exposed for tests and diagnostics. */
@@ -511,6 +661,39 @@ export async function install(source: string, options: PluginInstallOptions = {}
   };
 }
 
+// Load a plugin onto the template server, then replay it onto every live
+// session. The handle table is claimed before the load so an apply that throws
+// part way through — a duplicate tool name, say — does not strand the
+// registrations it already made on a server nothing can now reverse.
+async function registerOnTemplate(
+  template: McpServer,
+  pluginIdValue: string,
+  manifest: PluginManifestV2,
+  isBuiltin: boolean,
+): Promise<void> {
+  const rootDir = resolvePluginRoot(pluginIdValue, manifest, isBuiltin);
+  const applied = beginTracking(template, pluginIdValue);
+  if (!applied) {
+    // The template already holds this plugin's handles, so loading it again
+    // would register duplicate names and — worse — the failure cleanup below
+    // would remove the handles of the load that is already live. Refuse instead
+    // of silently proceeding: unlike a session, there is exactly one template
+    // and a second load onto it is never something the caller wanted.
+    throw new Error(`Plugin ${pluginIdValue} is already registered on the template server`);
+  }
+
+  let loadResult;
+  try {
+    loadResult = await loadAndRegisterPlugin(template, rootDir, manifest, { isBuiltin, applied });
+  } catch (error) {
+    removeTracked(template, pluginIdValue);
+    throw error;
+  }
+
+  activeRegistrations.set(pluginIdValue, loadResult.captured);
+  await fanOutCaptured(pluginIdValue, loadResult.captured);
+}
+
 export async function activate(pluginIdValue: string, options: PluginActivateOptions = {}): Promise<PluginActivateResult> {
   const plugin = getPlugin(pluginIdValue);
   if (!plugin) {
@@ -522,12 +705,7 @@ export async function activate(pluginIdValue: string, options: PluginActivateOpt
 
   if (plugin.lifecycle_state === 'active') {
     if (mcpServerRef && !activeRegistrations.has(pluginIdValue)) {
-      const rootDir = resolvePluginRoot(pluginIdValue, manifest, Boolean(plugin.is_builtin));
-      const loadResult = await loadAndRegisterPlugin(mcpServerRef, rootDir, manifest, {
-        isBuiltin: Boolean(plugin.is_builtin),
-      });
-      activeRegistrations.set(pluginIdValue, loadResult.captured);
-      await fanOutCaptured(loadResult.captured);
+      await registerOnTemplate(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
     }
 
     setPluginCapabilityActiveState(pluginIdValue, true);
@@ -543,12 +721,7 @@ export async function activate(pluginIdValue: string, options: PluginActivateOpt
   }
 
   if (mcpServerRef) {
-    const rootDir = resolvePluginRoot(pluginIdValue, manifest, Boolean(plugin.is_builtin));
-    const loadResult = await loadAndRegisterPlugin(mcpServerRef, rootDir, manifest, {
-      isBuiltin: Boolean(plugin.is_builtin),
-    });
-    activeRegistrations.set(pluginIdValue, loadResult.captured);
-    await fanOutCaptured(loadResult.captured);
+    await registerOnTemplate(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
   }
   setPluginLifecycleState(pluginIdValue, 'active');
   auditLog(plugin.id, plugin.name, plugin.version, 'activated', options.actor ?? 'system');
@@ -571,11 +744,19 @@ export async function deactivate(
     throw new Error(`Plugin not found: ${pluginIdValue}`);
   }
 
-  await unregisterCaptured(pluginIdValue);
+  const removal = unregisterCaptured(pluginIdValue);
   setPluginLifecycleState(pluginIdValue, 'inactive');
-  auditLog(plugin.id, plugin.name, plugin.version, 'deactivated', options.actor ?? 'system');
+  auditLog(plugin.id, plugin.name, plugin.version, 'deactivated', options.actor ?? 'system', {
+    registrationsRemoved: removal.removed,
+    removalFailures: removal.failures.length,
+  });
   await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2);
-  return { deactivated: true, pluginId: pluginIdValue };
+  return {
+    deactivated: true,
+    pluginId: pluginIdValue,
+    registrationsRemoved: removal.removed,
+    removalFailures: removal.failures,
+  };
 }
 
 export async function update(
@@ -618,12 +799,20 @@ export async function uninstall(
     throw new Error(`Plugin not found: ${pluginIdValue}`);
   }
 
-  await unregisterCaptured(pluginIdValue);
+  const removal = unregisterCaptured(pluginIdValue);
   setPluginLifecycleState(pluginIdValue, 'uninstalling');
   deletePlugin(pluginIdValue);
-  auditLog(plugin.id, plugin.name, plugin.version, 'uninstalled', options.actor ?? 'system');
+  auditLog(plugin.id, plugin.name, plugin.version, 'uninstalled', options.actor ?? 'system', {
+    registrationsRemoved: removal.removed,
+    removalFailures: removal.failures.length,
+  });
   await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2);
-  return { uninstalled: true, pluginId: pluginIdValue };
+  return {
+    uninstalled: true,
+    pluginId: pluginIdValue,
+    registrationsRemoved: removal.removed,
+    removalFailures: removal.failures,
+  };
 }
 
 export function list(filter?: { state?: string }): PluginSummary[] {

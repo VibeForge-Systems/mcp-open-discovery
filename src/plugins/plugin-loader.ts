@@ -287,8 +287,77 @@ export interface CapturedRegistrations {
   prompts: Array<{ name: string; config: unknown; handler: unknown }>;
 }
 
+/**
+ * The reversal side of a registration.
+ *
+ * registerTool/registerResource/registerPrompt each return an SDK handle
+ * (RegisteredTool / RegisteredResource / RegisteredPrompt) whose remove() is the
+ * only way to take a capability back off a server that is already serving a
+ * client. Discarding it makes registration one-way, so deactivate can report
+ * success while every connected session keeps the tool.
+ */
+export interface RegistrationHandle {
+  remove(): void;
+}
+
+/**
+ * One registration this process made on one server, and the handle that undoes it.
+ *
+ * `handle` is null when the server handed something back that cannot be
+ * reversed: the legacy `tool()`/`resource()`/`prompt()` shims, a stub server in
+ * a test, or a future SDK that stops returning
+ * RegisteredTool/RegisteredResource/RegisteredPrompt. That registration is LIVE
+ * and irreversible, so it is kept and reported at removal time rather than
+ * dropped. Dropping it left the only trace an undercount in
+ * registrationsRemoved, a field no caller inspects — silence that would let this
+ * whole fix quietly revert to the no-op it replaced.
+ */
+export interface TrackedRegistration {
+  name: string;
+  handle: RegistrationHandle | null;
+}
+
+/**
+ * Handles for one plugin's registrations on ONE server, in registration order.
+ *
+ * A LIST, not a map keyed by name, because a name is not a unique key. The MCP
+ * SDK keys static resources by URI (`_registeredResources[uri]`) and only
+ * rejects a duplicate URI, while resource templates live in a separate table
+ * keyed by name — so one plugin may legally register 'report' at two URIs and
+ * again as a template, and all three succeed. Keyed by name, the later handles
+ * overwrote the earlier ones: the earlier registrations survived deactivate,
+ * still listed and still readable, with nothing in removalFailures to say so,
+ * and re-activation then failed forever with "already registered".
+ *
+ * Registrations fan out across the template server and every live session
+ * server, and each server hands back its own distinct handles — a handle removes
+ * the capability from the server that issued it and no other. So this is always
+ * per (plugin, server), never shared.
+ */
+export interface AppliedRegistrations {
+  tools: TrackedRegistration[];
+  resources: TrackedRegistration[];
+  prompts: TrackedRegistration[];
+}
+
+export function createAppliedRegistrations(): AppliedRegistrations {
+  return { tools: [], resources: [], prompts: [] };
+}
+
+// A server may hand back something that is not a removable handle: the legacy
+// `tool()`/`resource()`/`prompt()` shims, a stub server in a test, or a future
+// SDK that changes the return type. Narrow to what can actually be reversed;
+// the caller keeps the null so the un-reversible registration is still reported.
+function asRegistrationHandle(value: unknown): RegistrationHandle | null {
+  if (value && typeof value === 'object' && typeof (value as { remove?: unknown }).remove === 'function') {
+    return value as RegistrationHandle;
+  }
+  return null;
+}
+
 export interface PluginLoadResult {
   captured: CapturedRegistrations;
+  applied: AppliedRegistrations;
 }
 
 type ExtendedMcpServer = McpServer & {
@@ -438,8 +507,18 @@ function extractCreatePlugin(moduleExports: Record<string, unknown>): (server: M
  * captured once, then replayed onto every live session server. The MCP SDK
  * refuses to bind one server to multiple transports, so each connection needs
  * its own server instance carrying the same capabilities.
+ *
+ * Returns the removal handles for everything it registered. Callers that need
+ * to reverse a PARTIAL application (this throws as soon as one registration
+ * does — a duplicate tool name, for instance) must pass `into` and keep their
+ * own reference to it: it is filled in place as each registration lands, so
+ * whatever was applied before the throw is still reachable and removable.
  */
-export async function applyCapturedRegistrations(server: McpServer, captured: CapturedRegistrations): Promise<void> {
+export async function applyCapturedRegistrations(
+  server: McpServer,
+  captured: CapturedRegistrations,
+  into: AppliedRegistrations = createAppliedRegistrations(),
+): Promise<AppliedRegistrations> {
   const extendedServer = server as ExtendedMcpServer;
 
   for (const tool of captured.tools) {
@@ -450,50 +529,71 @@ export async function applyCapturedRegistrations(server: McpServer, captured: Ca
       // SDK signature change surfaces here instead of being silently swallowed.
       type RegisterToolConfig = Parameters<McpServer['registerTool']>[1];
       type RegisterToolHandler = Parameters<McpServer['registerTool']>[2];
-      server.registerTool(
+      const handle = server.registerTool(
         tool.name,
         tool.config as unknown as RegisterToolConfig,
         tool.handler as unknown as RegisterToolHandler,
       );
+      recordHandle(into.tools, tool.name, handle);
     } else if (typeof extendedServer.tool === 'function') {
-      extendedServer.tool(tool.name, tool.config, tool.handler);
+      recordHandle(into.tools, tool.name, extendedServer.tool(tool.name, tool.config, tool.handler));
     }
   }
 
   for (const resource of captured.resources) {
     if (typeof extendedServer.registerResource === 'function') {
-      extendedServer.registerResource(resource.name, resource.uriOrTemplate, resource.metadata, resource.reader);
+      const handle = extendedServer.registerResource(
+        resource.name,
+        resource.uriOrTemplate,
+        resource.metadata,
+        resource.reader,
+      );
+      recordHandle(into.resources, resource.name, handle);
     } else if (typeof extendedServer.resource === 'function') {
-      extendedServer.resource(resource.name, resource.uriOrTemplate, resource.reader);
+      const handle = extendedServer.resource(resource.name, resource.uriOrTemplate, resource.reader);
+      recordHandle(into.resources, resource.name, handle);
     }
   }
 
   for (const prompt of captured.prompts) {
     if (typeof extendedServer.registerPrompt === 'function') {
-      extendedServer.registerPrompt(prompt.name, prompt.config, prompt.handler);
+      recordHandle(into.prompts, prompt.name, extendedServer.registerPrompt(prompt.name, prompt.config, prompt.handler));
     } else if (typeof extendedServer.prompt === 'function') {
       const promptConfig = prompt.config as { description?: unknown; argsSchema?: unknown } | undefined;
-      if (promptConfig && typeof promptConfig === 'object' && ('description' in promptConfig || 'argsSchema' in promptConfig)) {
-        extendedServer.prompt(prompt.name, promptConfig.description, promptConfig.argsSchema, prompt.handler);
-      } else {
-        extendedServer.prompt(prompt.name, prompt.config, prompt.handler);
-      }
+      const handle =
+        promptConfig && typeof promptConfig === 'object' && ('description' in promptConfig || 'argsSchema' in promptConfig)
+          ? extendedServer.prompt(prompt.name, promptConfig.description, promptConfig.argsSchema, prompt.handler)
+          : extendedServer.prompt(prompt.name, prompt.config, prompt.handler);
+      recordHandle(into.prompts, prompt.name, handle);
     }
   }
+
+  return into;
+}
+
+// Append, never replace: two registrations may share a name (see
+// AppliedRegistrations), and a registration with no removal handle is still a
+// registration that has to be accounted for.
+function recordHandle(target: TrackedRegistration[], name: string, returned: unknown): void {
+  target.push({ name, handle: asRegistrationHandle(returned) });
 }
 
 export async function loadAndRegisterPlugin(
   server: McpServer,
   rootDir: string,
   manifest: PluginManifestV2,
-  options: { isBuiltin?: boolean } = {},
+  options: { isBuiltin?: boolean; applied?: AppliedRegistrations } = {},
 ): Promise<PluginLoadResult> {
+  // Accepting the handle table lets the caller own it BEFORE anything is
+  // registered, so registrations made before a mid-apply throw are still
+  // reversible by the caller that has to clean them up.
+  const applied = options.applied ?? createAppliedRegistrations();
   validatePluginRoot(rootDir, manifest, !options.isBuiltin);
   const entryPath = resolvePluginEntry(rootDir, manifest);
   const moduleExports = await importPluginModule(entryPath);
   const createPlugin = extractCreatePlugin(moduleExports);
   const captured = await runCreatePluginWithRuntimeGuards(server, rootDir, manifest, createPlugin);
-  await applyCapturedRegistrations(server, captured);
+  await applyCapturedRegistrations(server, captured, applied);
 
-  return { captured };
+  return { captured, applied };
 }
