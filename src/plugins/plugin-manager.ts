@@ -37,7 +37,7 @@ import {
   loadAndRegisterPlugin,
   type AppliedRegistrations,
   type CapturedRegistrations,
-  type RegistrationHandle,
+  type TrackedRegistration,
 } from './plugin-loader';
 import { createLogger } from '../utils';
 import { verifySignatures } from './integrity/signature-verifier';
@@ -119,11 +119,26 @@ function describeTarget(server: McpServer): string {
 // made, then let applyCapturedRegistrations fill it in place. Claiming first is
 // what makes a partial application reversible: if the apply throws half way
 // through, the handles that did land are already reachable from here.
-function beginTracking(server: McpServer, pluginIdValue: string): AppliedRegistrations {
+//
+// The claim is EXCLUSIVE, and returns null when the pair is already claimed. A
+// plugin is applied to a server at most once — the table is the single record of
+// that application, and it is what deactivate sweeps. Replacing an existing
+// table meant discarding the live handles it held: attachSessionServer adds to
+// sessionServers, and a Set visits elements appended while it is being iterated,
+// so a session attaching DURING activate()'s fan-out was applied twice. The
+// second claim threw the first application's handles away, the duplicate
+// registerTool then threw 'already registered', and the empty table left behind
+// made deactivate report complete success while that client kept the tool. The
+// claim is made synchronously, before any await, so the two racers cannot both
+// win it.
+function beginTracking(server: McpServer, pluginIdValue: string): AppliedRegistrations | null {
   let byPlugin = appliedRegistrations.get(server);
   if (!byPlugin) {
     byPlugin = new Map();
     appliedRegistrations.set(server, byPlugin);
+  }
+  if (byPlugin.has(pluginIdValue)) {
+    return null;
   }
   const applied = createAppliedRegistrations();
   byPlugin.set(pluginIdValue, applied);
@@ -133,9 +148,9 @@ function beginTracking(server: McpServer, pluginIdValue: string): AppliedRegistr
 // Hand every registration in `applied` back to the server that issued it.
 // One handle refusing must not strand the rest, so every remove() is attempted
 // and the failures are returned rather than thrown — the caller reports them.
-// The maps are emptied as we go, so a second sweep of the same table is a no-op.
+// The lists are emptied as we go, so a second sweep of the same table is a no-op.
 function removeApplied(applied: AppliedRegistrations, pluginIdValue: string, target: string): RegistrationRemovalOutcome {
-  const groups: Array<[PluginRegistrationRemovalFailure['kind'], Map<string, RegistrationHandle>]> = [
+  const groups: Array<[PluginRegistrationRemovalFailure['kind'], TrackedRegistration[]]> = [
     ['tool', applied.tools],
     ['resource', applied.resources],
     ['prompt', applied.prompts],
@@ -144,27 +159,40 @@ function removeApplied(applied: AppliedRegistrations, pluginIdValue: string, tar
   const failures: PluginRegistrationRemovalFailure[] = [];
   let removed = 0;
 
-  for (const [kind, handles] of groups) {
-    for (const [name, handle] of handles) {
+  const reportFailure = (kind: PluginRegistrationRemovalFailure['kind'], name: string, message: string): void => {
+    failures.push({ target, kind, name, error: message });
+    // Same precedent as the fan-out: this server is now out of step with its
+    // peers — it is still serving a capability the others have dropped — and
+    // only this log and the returned failure record say so.
+    logger.warn('Failed to remove a plugin registration from a live server', {
+      pluginId: pluginIdValue,
+      target,
+      kind,
+      name,
+      error: message,
+    });
+  };
+
+  for (const [kind, tracked] of groups) {
+    for (const { name, handle } of tracked) {
+      // No handle means the registration is live and there is nothing to call to
+      // take it back off. That is a removal FAILURE, not a non-event: reporting
+      // it through removalFailures is the only way a caller learns the
+      // capability is still being served. Left silent, it showed up solely as an
+      // undercount in registrationsRemoved — the same silence that hid a whole
+      // discarded handle table.
+      if (!handle) {
+        reportFailure(kind, name, 'Registration returned no removal handle; the capability is still served by this target');
+        continue;
+      }
       try {
         handle.remove();
         removed += 1;
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        failures.push({ target, kind, name, error: message });
-        // Same precedent as the fan-out: this server is now out of step with its
-        // peers — it is still serving a capability the others have dropped — and
-        // only this log and the returned failure record say so.
-        logger.warn('Failed to remove a plugin registration from a live server', {
-          pluginId: pluginIdValue,
-          target,
-          kind,
-          name,
-          error: message,
-        });
+        reportFailure(kind, name, error instanceof Error ? error.message : String(error));
       }
     }
-    handles.clear();
+    tracked.length = 0;
   }
 
   return { removed, failures };
@@ -185,6 +213,21 @@ function removeTracked(server: McpServer, pluginIdValue: string): RegistrationRe
 // Apply a captured set to one server and keep the handles that reverse it.
 async function applyTracked(server: McpServer, pluginIdValue: string, captured: CapturedRegistrations): Promise<void> {
   const applied = beginTracking(server, pluginIdValue);
+  if (!applied) {
+    // Someone else already applied this plugin to this server — the fan-out and
+    // a concurrent attach both reach a session that joined mid-activation, and
+    // activeRegistrations is likewise a Map the attach may still be iterating
+    // when a new plugin lands in it. Applying again would throw 'already
+    // registered' at best; the real damage is that it would leave the losing
+    // table installed while the winning one's handles go unreferenced. Whoever
+    // claimed the table owns the registrations and will be the one to reverse
+    // them, so there is nothing left to do here.
+    logger.debug('Skipping a plugin application to a server that already has one', {
+      pluginId: pluginIdValue,
+      target: describeTarget(server),
+    });
+    return;
+  }
   try {
     await applyCapturedRegistrations(server, captured, applied);
   } finally {
@@ -630,6 +673,14 @@ async function registerOnTemplate(
 ): Promise<void> {
   const rootDir = resolvePluginRoot(pluginIdValue, manifest, isBuiltin);
   const applied = beginTracking(template, pluginIdValue);
+  if (!applied) {
+    // The template already holds this plugin's handles, so loading it again
+    // would register duplicate names and — worse — the failure cleanup below
+    // would remove the handles of the load that is already live. Refuse instead
+    // of silently proceeding: unlike a session, there is exactly one template
+    // and a second load onto it is never something the caller wanted.
+    throw new Error(`Plugin ${pluginIdValue} is already registered on the template server`);
+  }
 
   let loadResult;
   try {

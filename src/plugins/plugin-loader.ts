@@ -301,27 +301,53 @@ export interface RegistrationHandle {
 }
 
 /**
- * Handles for one plugin's registrations on ONE server, keyed by registration
- * name. Registrations fan out across the template server and every live session
+ * One registration this process made on one server, and the handle that undoes it.
+ *
+ * `handle` is null when the server handed something back that cannot be
+ * reversed: the legacy `tool()`/`resource()`/`prompt()` shims, a stub server in
+ * a test, or a future SDK that stops returning
+ * RegisteredTool/RegisteredResource/RegisteredPrompt. That registration is LIVE
+ * and irreversible, so it is kept and reported at removal time rather than
+ * dropped. Dropping it left the only trace an undercount in
+ * registrationsRemoved, a field no caller inspects — silence that would let this
+ * whole fix quietly revert to the no-op it replaced.
+ */
+export interface TrackedRegistration {
+  name: string;
+  handle: RegistrationHandle | null;
+}
+
+/**
+ * Handles for one plugin's registrations on ONE server, in registration order.
+ *
+ * A LIST, not a map keyed by name, because a name is not a unique key. The MCP
+ * SDK keys static resources by URI (`_registeredResources[uri]`) and only
+ * rejects a duplicate URI, while resource templates live in a separate table
+ * keyed by name — so one plugin may legally register 'report' at two URIs and
+ * again as a template, and all three succeed. Keyed by name, the later handles
+ * overwrote the earlier ones: the earlier registrations survived deactivate,
+ * still listed and still readable, with nothing in removalFailures to say so,
+ * and re-activation then failed forever with "already registered".
+ *
+ * Registrations fan out across the template server and every live session
  * server, and each server hands back its own distinct handles — a handle removes
  * the capability from the server that issued it and no other. So this is always
  * per (plugin, server), never shared.
  */
 export interface AppliedRegistrations {
-  tools: Map<string, RegistrationHandle>;
-  resources: Map<string, RegistrationHandle>;
-  prompts: Map<string, RegistrationHandle>;
+  tools: TrackedRegistration[];
+  resources: TrackedRegistration[];
+  prompts: TrackedRegistration[];
 }
 
 export function createAppliedRegistrations(): AppliedRegistrations {
-  return { tools: new Map(), resources: new Map(), prompts: new Map() };
+  return { tools: [], resources: [], prompts: [] };
 }
 
 // A server may hand back something that is not a removable handle: the legacy
 // `tool()`/`resource()`/`prompt()` shims, a stub server in a test, or a future
-// SDK that changes the return type. Record only what can actually be reversed,
-// so a missing handle is visibly a missing removal rather than a silent throw
-// at deactivate time.
+// SDK that changes the return type. Narrow to what can actually be reversed;
+// the caller keeps the null so the un-reversible registration is still reported.
 function asRegistrationHandle(value: unknown): RegistrationHandle | null {
   if (value && typeof value === 'object' && typeof (value as { remove?: unknown }).remove === 'function') {
     return value as RegistrationHandle;
@@ -545,11 +571,11 @@ export async function applyCapturedRegistrations(
   return into;
 }
 
-function recordHandle(target: Map<string, RegistrationHandle>, name: string, returned: unknown): void {
-  const handle = asRegistrationHandle(returned);
-  if (handle) {
-    target.set(name, handle);
-  }
+// Append, never replace: two registrations may share a name (see
+// AppliedRegistrations), and a registration with no removal handle is still a
+// registration that has to be accounted for.
+function recordHandle(target: TrackedRegistration[], name: string, returned: unknown): void {
+  target.push({ name, handle: asRegistrationHandle(returned) });
 }
 
 export async function loadAndRegisterPlugin(
