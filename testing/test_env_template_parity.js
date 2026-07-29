@@ -1,0 +1,72 @@
+'use strict';
+
+// Guards scripts/server.env.template against drifting from the runtime.
+//
+// docs/ENVIRONMENT_VARIABLES.md is already checked by test_env_docs_parity, but
+// that is the reference doc. This checks the file an operator actually edits:
+// /etc/mcp-open-discovery/server.env is rendered from this template, so a
+// setting absent here is a setting they will never see.
+//
+// It shipped that way twice. NODE_ENV was read by src/server.ts to derive the
+// OAuth requireHttps check and appeared in neither the template nor the
+// installer, so HTTPS enforcement was silently off on every deployment. And the
+// plugin trust gates below — two of which test_env_docs_parity already treats as
+// security-sensitive, forcing them into the docs — were missing from the
+// template, so an operator hardening a host could not find them where they were
+// configuring everything else.
+//
+// Deliberately NOT "every variable the runtime reads": ~67 qualify, most of them
+// environment detection, aliases, or plugin internals, and listing all of them
+// would bury the settings that matter. The rule is narrower — anything that
+// grants or removes a security guarantee must be present, at minimum as a
+// commented default with an explanation.
+
+const fs = require('fs');
+const path = require('path');
+const assert = require('assert');
+
+const REPO = path.join(__dirname, '..');
+const TEMPLATE = path.join(REPO, 'scripts', 'server.env.template');
+
+// Each of these turns a protection on or off, or bounds an attack surface.
+// A deployment that cannot discover them cannot make an informed choice.
+const SECURITY_RELEVANT = [
+  'OAUTH_ENABLED',
+  'OAUTH_ALLOW_DEV_TOKENS',
+  'MCP_CREDS_KEY',
+  'REQUIRE_SIGNATURES',
+  'MCP_ALLOW_RUNTIME_TRUST_ANCHOR',
+  'PLUGIN_ALLOW_UNSIGNED_NETWORK',
+  'PLUGIN_ALLOW_NETWORK_AUTOACTIVATE',
+  'PLUGIN_ALLOW_RUNTIME_DEPS',
+  'PLUGIN_MAX_DOWNLOAD_BYTES',
+  'TRUST_PROXY',
+  'NODE_ENV',
+  'HTTP_HOST',
+];
+
+function main() {
+  const template = fs.readFileSync(TEMPLATE, 'utf8');
+
+  // Present = set as a value, or documented as a commented default. Both are
+  // discoverable by someone reading the file; prose alone is not enough.
+  const present = new Set([
+    ...template.matchAll(/^\s*#?\s*([A-Z_][A-Z0-9_]*)=/gm),
+  ].map((m) => m[1]));
+
+  const missing = SECURITY_RELEVANT.filter((name) => !present.has(name));
+
+  assert.deepStrictEqual(
+    missing,
+    [],
+    'these grant or remove a security guarantee but do not appear in ' +
+      'scripts/server.env.template, so a deployment cannot discover them:\n  ' +
+      missing.join('\n  '),
+  );
+
+  console.log(
+    `PASS test_env_template_parity (${SECURITY_RELEVANT.length} security-relevant settings present)`,
+  );
+}
+
+main();
