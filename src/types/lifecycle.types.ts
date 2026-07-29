@@ -82,14 +82,39 @@ export interface PluginActivateResult {
   alreadyActive?: boolean | undefined;
 }
 
+/**
+ * One registration a live server refused to give up.
+ *
+ * Deactivation fans out across the template server and every connected session,
+ * and a failure on one of them must not stop the others — but it must not be
+ * invisible either. A session listed here is still serving the capability after
+ * a "successful" deactivate, so the caller can see exactly what is still live
+ * instead of trusting a bare `deactivated: true`.
+ */
+export interface PluginRegistrationRemovalFailure {
+  /** 'template' for the canonical server, 'session-N' for a live connection. */
+  target: string;
+  kind: 'tool' | 'resource' | 'prompt';
+  name: string;
+  error: string;
+}
+
 export interface PluginDeactivateResult {
   deactivated: boolean;
   pluginId: string;
+  /** Registrations actually withdrawn, summed across every live server. */
+  registrationsRemoved: number;
+  /** Empty when every live server gave every registration up. */
+  removalFailures: PluginRegistrationRemovalFailure[];
 }
 
 export interface PluginUninstallResult {
   uninstalled: boolean;
   pluginId: string;
+  /** Registrations actually withdrawn, summed across every live server. */
+  registrationsRemoved: number;
+  /** Empty when every live server gave every registration up. */
+  removalFailures: PluginRegistrationRemovalFailure[];
 }
 
 export interface PluginHotSwapResult {

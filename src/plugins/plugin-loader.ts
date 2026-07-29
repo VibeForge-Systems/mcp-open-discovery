@@ -287,8 +287,51 @@ export interface CapturedRegistrations {
   prompts: Array<{ name: string; config: unknown; handler: unknown }>;
 }
 
+/**
+ * The reversal side of a registration.
+ *
+ * registerTool/registerResource/registerPrompt each return an SDK handle
+ * (RegisteredTool / RegisteredResource / RegisteredPrompt) whose remove() is the
+ * only way to take a capability back off a server that is already serving a
+ * client. Discarding it makes registration one-way, so deactivate can report
+ * success while every connected session keeps the tool.
+ */
+export interface RegistrationHandle {
+  remove(): void;
+}
+
+/**
+ * Handles for one plugin's registrations on ONE server, keyed by registration
+ * name. Registrations fan out across the template server and every live session
+ * server, and each server hands back its own distinct handles — a handle removes
+ * the capability from the server that issued it and no other. So this is always
+ * per (plugin, server), never shared.
+ */
+export interface AppliedRegistrations {
+  tools: Map<string, RegistrationHandle>;
+  resources: Map<string, RegistrationHandle>;
+  prompts: Map<string, RegistrationHandle>;
+}
+
+export function createAppliedRegistrations(): AppliedRegistrations {
+  return { tools: new Map(), resources: new Map(), prompts: new Map() };
+}
+
+// A server may hand back something that is not a removable handle: the legacy
+// `tool()`/`resource()`/`prompt()` shims, a stub server in a test, or a future
+// SDK that changes the return type. Record only what can actually be reversed,
+// so a missing handle is visibly a missing removal rather than a silent throw
+// at deactivate time.
+function asRegistrationHandle(value: unknown): RegistrationHandle | null {
+  if (value && typeof value === 'object' && typeof (value as { remove?: unknown }).remove === 'function') {
+    return value as RegistrationHandle;
+  }
+  return null;
+}
+
 export interface PluginLoadResult {
   captured: CapturedRegistrations;
+  applied: AppliedRegistrations;
 }
 
 type ExtendedMcpServer = McpServer & {
@@ -438,8 +481,18 @@ function extractCreatePlugin(moduleExports: Record<string, unknown>): (server: M
  * captured once, then replayed onto every live session server. The MCP SDK
  * refuses to bind one server to multiple transports, so each connection needs
  * its own server instance carrying the same capabilities.
+ *
+ * Returns the removal handles for everything it registered. Callers that need
+ * to reverse a PARTIAL application (this throws as soon as one registration
+ * does — a duplicate tool name, for instance) must pass `into` and keep their
+ * own reference to it: it is filled in place as each registration lands, so
+ * whatever was applied before the throw is still reachable and removable.
  */
-export async function applyCapturedRegistrations(server: McpServer, captured: CapturedRegistrations): Promise<void> {
+export async function applyCapturedRegistrations(
+  server: McpServer,
+  captured: CapturedRegistrations,
+  into: AppliedRegistrations = createAppliedRegistrations(),
+): Promise<AppliedRegistrations> {
   const extendedServer = server as ExtendedMcpServer;
 
   for (const tool of captured.tools) {
@@ -450,35 +503,52 @@ export async function applyCapturedRegistrations(server: McpServer, captured: Ca
       // SDK signature change surfaces here instead of being silently swallowed.
       type RegisterToolConfig = Parameters<McpServer['registerTool']>[1];
       type RegisterToolHandler = Parameters<McpServer['registerTool']>[2];
-      server.registerTool(
+      const handle = server.registerTool(
         tool.name,
         tool.config as unknown as RegisterToolConfig,
         tool.handler as unknown as RegisterToolHandler,
       );
+      recordHandle(into.tools, tool.name, handle);
     } else if (typeof extendedServer.tool === 'function') {
-      extendedServer.tool(tool.name, tool.config, tool.handler);
+      recordHandle(into.tools, tool.name, extendedServer.tool(tool.name, tool.config, tool.handler));
     }
   }
 
   for (const resource of captured.resources) {
     if (typeof extendedServer.registerResource === 'function') {
-      extendedServer.registerResource(resource.name, resource.uriOrTemplate, resource.metadata, resource.reader);
+      const handle = extendedServer.registerResource(
+        resource.name,
+        resource.uriOrTemplate,
+        resource.metadata,
+        resource.reader,
+      );
+      recordHandle(into.resources, resource.name, handle);
     } else if (typeof extendedServer.resource === 'function') {
-      extendedServer.resource(resource.name, resource.uriOrTemplate, resource.reader);
+      const handle = extendedServer.resource(resource.name, resource.uriOrTemplate, resource.reader);
+      recordHandle(into.resources, resource.name, handle);
     }
   }
 
   for (const prompt of captured.prompts) {
     if (typeof extendedServer.registerPrompt === 'function') {
-      extendedServer.registerPrompt(prompt.name, prompt.config, prompt.handler);
+      recordHandle(into.prompts, prompt.name, extendedServer.registerPrompt(prompt.name, prompt.config, prompt.handler));
     } else if (typeof extendedServer.prompt === 'function') {
       const promptConfig = prompt.config as { description?: unknown; argsSchema?: unknown } | undefined;
-      if (promptConfig && typeof promptConfig === 'object' && ('description' in promptConfig || 'argsSchema' in promptConfig)) {
-        extendedServer.prompt(prompt.name, promptConfig.description, promptConfig.argsSchema, prompt.handler);
-      } else {
-        extendedServer.prompt(prompt.name, prompt.config, prompt.handler);
-      }
+      const handle =
+        promptConfig && typeof promptConfig === 'object' && ('description' in promptConfig || 'argsSchema' in promptConfig)
+          ? extendedServer.prompt(prompt.name, promptConfig.description, promptConfig.argsSchema, prompt.handler)
+          : extendedServer.prompt(prompt.name, prompt.config, prompt.handler);
+      recordHandle(into.prompts, prompt.name, handle);
     }
+  }
+
+  return into;
+}
+
+function recordHandle(target: Map<string, RegistrationHandle>, name: string, returned: unknown): void {
+  const handle = asRegistrationHandle(returned);
+  if (handle) {
+    target.set(name, handle);
   }
 }
 
@@ -486,14 +556,18 @@ export async function loadAndRegisterPlugin(
   server: McpServer,
   rootDir: string,
   manifest: PluginManifestV2,
-  options: { isBuiltin?: boolean } = {},
+  options: { isBuiltin?: boolean; applied?: AppliedRegistrations } = {},
 ): Promise<PluginLoadResult> {
+  // Accepting the handle table lets the caller own it BEFORE anything is
+  // registered, so registrations made before a mid-apply throw are still
+  // reversible by the caller that has to clean them up.
+  const applied = options.applied ?? createAppliedRegistrations();
   validatePluginRoot(rootDir, manifest, !options.isBuiltin);
   const entryPath = resolvePluginEntry(rootDir, manifest);
   const moduleExports = await importPluginModule(entryPath);
   const createPlugin = extractCreatePlugin(moduleExports);
   const captured = await runCreatePluginWithRuntimeGuards(server, rootDir, manifest, createPlugin);
-  await applyCapturedRegistrations(server, captured);
+  await applyCapturedRegistrations(server, captured, applied);
 
-  return { captured };
+  return { captured, applied };
 }
