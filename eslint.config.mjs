@@ -27,6 +27,14 @@ export default tseslint.config(
     rules: {
       'no-empty': ['error', { allowEmptyCatch: true }],
       'no-useless-escape': 'warn',
+      // New in ESLint 10's recommended set: a `throw` inside a `catch` must carry the caught
+      // error as `{ cause }` or the original stack is lost. The rule is right and we want to
+      // keep obeying it going forward — it is a warning rather than an error only because the
+      // tree has one pre-existing violation today, in
+      // plugins/src/openapi-bridge/src/config.ts (the JSON.parse catch re-throws a descriptive
+      // Error carrying only err.message). Warn keeps that visible on every lint run instead of
+      // silencing it. Promote to 'error' in the same change that adds the missing `cause`.
+      'preserve-caught-error': 'warn',
     },
   },
   {
