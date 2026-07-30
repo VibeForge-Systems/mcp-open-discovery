@@ -3,6 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import AdmZip from 'adm-zip';
 
+import { assertArchiveWithinLimits, assertEntryWithinLimits } from './archive-limits';
+
 export interface DistHashResult {
   hash: string;
   fileCount: number;
@@ -41,12 +43,16 @@ function collectOrderedFiles(rootDir: string): Array<{ relativePath: string; abs
   return files;
 }
 
-function buildHashHex(files: Array<{ relativePath: string; absolutePath?: string; bytes: number; content?: Buffer }>): string {
+// The on-disk half. The zip half hashes incrementally in computeDistHashFromZip rather than
+// calling through here, because it must not hold every entry's decompressed bytes at once —
+// but it feeds this exact sequence (relativePath, '\n', content, in the same sorted order),
+// so the two produce identical digests for identical content.
+function buildHashHex(files: Array<{ relativePath: string; absolutePath: string }>): string {
   const hash = crypto.createHash('sha256');
   for (const file of files) {
     hash.update(file.relativePath);
     hash.update('\n');
-    hash.update(file.content ?? fs.readFileSync(file.absolutePath as string));
+    hash.update(fs.readFileSync(file.absolutePath));
   }
   return hash.digest('hex');
 }
@@ -81,8 +87,7 @@ export function computeDistHashFromZip(zip: AdmZip): string {
       const match = entry.entryName.match(/(?:^|\/)dist\/(.*)$/);
       return {
         relativePath: match?.[1] ?? entry.entryName,
-        bytes: entry.header.size,
-        content: entry.getData(),
+        entry,
       };
     })
     .sort((left, right) => left.relativePath.localeCompare(right.relativePath));
@@ -91,7 +96,32 @@ export function computeDistHashFromZip(zip: AdmZip): string {
     throw new Error('Archive contains no dist/ files to hash; refusing to compute an empty-set integrity hash');
   }
 
-  return `sha256:${buildHashHex(files)}`;
+  // Bound the expansion from the central directory FIRST, so an honest bomb is refused
+  // without allocating one output byte. This runs before any getData() below.
+  assertArchiveWithinLimits(zip, 'Plugin archive');
+
+  // STREAM. The previous shape built the whole array — every dist/ entry's decompressed
+  // Buffer — and only then hashed it, so peak memory was the sum of the archive's entire
+  // expanded dist/ payload. sha256 is incremental, so nothing needs to be held: one entry's
+  // bytes live at a time, and peak is bounded by the per-entry limit rather than the total.
+  //
+  // The hash VALUE is unchanged. buildHashHex fed exactly relativePath + '\n' + content in
+  // this same sorted order, so an already-published, already-signed plugin still verifies —
+  // pinned by the GOLDEN_DIST_HASH constant in testing/test_integrity_dist_hash.js.
+  const hash = crypto.createHash('sha256');
+  let expandedTotal = 0;
+  for (const file of files) {
+    const content = file.entry.getData();
+    // header.size is attacker text, so the declared-size pass above can be lied to. Check
+    // what actually came back, cumulatively, so an understated bomb is caught mid-stream.
+    expandedTotal += content.length;
+    assertEntryWithinLimits(file.entry, content.length, expandedTotal, 'Plugin archive');
+    hash.update(file.relativePath);
+    hash.update('\n');
+    hash.update(content);
+  }
+
+  return `sha256:${hash.digest('hex')}`;
 }
 
 export function verifyDistHash(distDir: string, expectedHash: string): boolean {

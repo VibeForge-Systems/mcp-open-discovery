@@ -16,6 +16,9 @@
 // satisfying a shape regex.
 
 const assert = require('assert');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const AdmZip = require('adm-zip');
 const { computeDistHashFromZip } = require('../dist-ts/src/plugins/integrity/hash-utils.js');
 const { buildRawZip } = require('./helpers/raw-zip.js');
@@ -157,14 +160,22 @@ function testDecompressionBombDoesNotPreallocate() {
   // computeDistHashFromZip -> entry.getData() on every dist/ entry BEFORE the
   // manifest-hash comparison and before verifySignatures, and the guard loop that runs
   // first validates entry NAMES only, imposing no size bound.
-  const FORGED = 500 * 1000 * 1000;
+  //
+  // The forged size is deliberately kept just UNDER the archive-limits per-entry cap
+  // (PLUGIN_MAX_ARCHIVE_ENTRY_BYTES, 64 MiB). A larger forgery — the original 500 MB — is now
+  // refused by the declared-size pass before getData() is ever called, which would make this
+  // test pass without exercising the code path it exists to protect. The two guards cover
+  // different things and this one must keep testing its own: that a declared size adm-zip is
+  // willing to PARSE still does not drive an allocation.
+  const FORGED = 60 * 1024 * 1024;
   const bomb = buildRawZip([
     { name: 'dist/aaa.js', content: 'A'.repeat(1024), forgedUncompressedSize: FORGED },
     { name: 'mcp-plugin.json', content: '{}', forgedUncompressedSize: FORGED },
   ]);
   assert.ok(bomb.length < 4096, 'the bomb fixture must stay tiny — that is the amplification');
 
-  const CAP = 64 * 1024 * 1024;
+  const CAP = 16 * 1024 * 1024;
+  assert.ok(CAP < FORGED, 'the watcher cap must be below the forged size or it watches nothing');
   const realAlloc = Buffer.alloc;
   let largest = 0;
   Buffer.alloc = function patchedAlloc(size, ...rest) {
@@ -177,8 +188,9 @@ function testDecompressionBombDoesNotPreallocate() {
     return realAlloc.call(Buffer, size, ...rest);
   };
   let thrown = null;
+  let hash = null;
   try {
-    computeDistHashFromZip(new AdmZip(bomb));
+    hash = computeDistHashFromZip(new AdmZip(bomb));
   } catch (error) {
     thrown = error;
   } finally {
@@ -192,7 +204,134 @@ function testDecompressionBombDoesNotPreallocate() {
   );
   assert.ok(largest <= CAP, `largest observed Buffer.alloc was ${largest} bytes from a ${bomb.length}-byte archive`);
 
-  console.log(`  ok forged uncompressed size does not pre-allocate (largest alloc ${largest} bytes)`);
+  // POSITIVE assertion — without it this test cannot fail for the right reason. Everything
+  // above is a negative ("no oversized allocation happened"), which is also satisfied when the
+  // archive is rejected for some UNRELATED reason before getData() is ever reached: a stricter
+  // entry-name guard, a changed dist marker, a size cap that fires on the declared size. In
+  // every one of those cases the vulnerable path never runs and the test still passes green
+  // while proving nothing. Pinning the returned hash to the value computed from the REAL 1 KB
+  // payload proves getData() ran, decompressed, and returned the true bytes.
+  const expected = crypto.createHash('sha256');
+  expected.update('aaa.js');
+  expected.update('\n');
+  expected.update(Buffer.from('A'.repeat(1024)));
+  assert.strictEqual(
+    hash,
+    `sha256:${expected.digest('hex')}`,
+    'the vulnerable path must actually have run and hashed the real payload',
+  );
+  assert.ok(largest > 0, 'at least one allocation must have been observed — otherwise nothing ran');
+
+  console.log(`  ok forged uncompressed size does not pre-allocate (largest alloc ${largest} bytes, real payload hashed)`);
+}
+
+function testGenuineDecompressionBombIsRejected() {
+  // The variant adm-zip 0.6.0 does NOT fix. The CVE above is about a FORGED declared size
+  // driving an eager allocation; 0.6.0 stopped trusting that field. A GENUINE high-ratio bomb
+  // needs no forgery at all — the entries decompress to exactly what they declare and carry
+  // correct CRCs — and computeDistHashFromZip used to call getData() on every dist/ entry and
+  // materialise them ALL into an array before hashing: no per-entry cap, no cumulative cap, no
+  // streaming.
+  //
+  // Reproduced on 0.6.0 against this repo's own compiled build before the fix: a 1,223,482-byte
+  // archive with four real zero-filled dist/ entries hashed successfully, returned a hash, threw
+  // nothing, and drove peak RSS to 1,623,108 KB — 1028:1 amplification.
+  //
+  // Pre-AUTHENTICATION: for an http(s) source, loadInstallArtifact writes the download to a temp
+  // file and calls importPluginFromFile, which reaches here — all strictly BEFORE
+  // verifySignatures(manifest) in install(). The only other bound on that path is
+  // PLUGIN_MAX_DOWNLOAD_BYTES (50 MiB), which is on the COMPRESSED bundle.
+  const ENTRY = 100 * 1024 * 1024;
+  const zeros = Buffer.alloc(ENTRY);
+  const bomb = buildRawZip([
+    { name: 'dist/a.bin', content: zeros, method: 'deflate' },
+    { name: 'dist/b.bin', content: zeros, method: 'deflate' },
+  ]);
+  // The amplification IS the attack: this must stay small enough to sail through every
+  // compressed-size bound on the path to here.
+  assert.ok(
+    bomb.length < 2 * 1024 * 1024,
+    `the bomb fixture must stay small (${bomb.length} bytes for ${2 * ENTRY} uncompressed)`,
+  );
+
+  assert.throws(
+    () => computeDistHashFromZip(new AdmZip(bomb)),
+    /decompression bomb|exceeding the per-entry limit|uncompressed bytes in total/,
+    'a genuine high-ratio bomb must be refused, not hashed',
+  );
+
+  // ...and refused from the CENTRAL DIRECTORY, before decompressing anything. Asserted by
+  // watching what the call allocates: rejecting only after expanding the payload would still
+  // be an OOM, just a politer one.
+  const realAlloc = Buffer.alloc;
+  const realAllocUnsafe = Buffer.allocUnsafe;
+  let largest = 0;
+  const watch = (fn) => function watched(size, ...rest) {
+    if (typeof size === 'number' && size > largest) largest = size;
+    return fn.call(Buffer, size, ...rest);
+  };
+  Buffer.alloc = watch(realAlloc);
+  Buffer.allocUnsafe = watch(realAllocUnsafe);
+  try {
+    computeDistHashFromZip(new AdmZip(bomb));
+  } catch {
+    // expected
+  } finally {
+    Buffer.alloc = realAlloc;
+    Buffer.allocUnsafe = realAllocUnsafe;
+  }
+  assert.ok(
+    largest < ENTRY,
+    `rejection must precede expansion; largest allocation was ${largest} for a ${ENTRY}-byte entry`,
+  );
+
+  // The LYING variant: understate the declared size, so the central-directory pass sees nothing
+  // to object to. Who catches this depends on the storage method, and the difference is worth
+  // pinning because it is exactly what a future adm-zip bump could change underneath us:
+  //
+  //   deflate — adm-zip 0.6.0 bounds the inflate OUTPUT to the declared size and throws
+  //             `RangeError: Cannot create a Buffer larger than N bytes`. The declared size is
+  //             therefore an upper bound adm-zip itself enforces, which is what makes the
+  //             cheap central-directory pass sufficient rather than merely indicative.
+  //   store   — no inflate runs, so that bound does not apply and getData() hands back the
+  //             real bytes. Only our own post-getData() cumulative check stops this one.
+  //
+  // Both are asserted. If a future adm-zip stops enforcing the deflate bound, the store case
+  // shows our check still holds; if our check were ever removed, the store case fails.
+  for (const method of ['deflate', 'store']) {
+    const liar = buildRawZip([
+      { name: 'dist/a.bin', content: zeros, method, forgedUncompressedSize: 100 },
+      { name: 'dist/b.bin', content: zeros, method, forgedUncompressedSize: 100 },
+    ]);
+    assert.throws(
+      () => computeDistHashFromZip(new AdmZip(liar)),
+      /decompression bomb|exceeding the per-entry limit|expanded to|larger than/,
+      `a ${method} bomb that understates its declared size must not be hashed`,
+    );
+  }
+
+  console.log(`  ok genuine ${Math.round((2 * ENTRY) / bomb.length)}:1 bomb refused before expansion, honest and lying forms both`);
+}
+
+function testLegitimateArchivesAreNotOverRejected() {
+  // The limits must be far above real plugin content. The golden fixture and every committed
+  // built-in archive have to keep hashing, or this "fix" is an outage.
+  assert.strictEqual(
+    computeDistHashFromZip(parsedZip(GOLDEN_BODY)),
+    GOLDEN_DIST_HASH,
+    'the golden fixture must still hash to the same value under the new limits',
+  );
+
+  const builtinDir = path.join(__dirname, '..', 'plugins', 'builtin');
+  const archives = fs.readdirSync(builtinDir).filter((f) => f.endsWith('.zip'));
+  assert.strictEqual(archives.length, 11, 'expected 11 committed builtin archives');
+  for (const file of archives) {
+    const zip = new AdmZip(path.join(builtinDir, file));
+    const hash = computeDistHashFromZip(zip);
+    assert.match(hash, /^sha256:[a-f0-9]{64}$/, `${file} must still hash`);
+  }
+
+  console.log(`  ok golden fixture and all ${archives.length} committed builtins still hash under the limits`);
 }
 
 function testDeclaredSizeIsNotHashed() {
@@ -229,11 +368,14 @@ function main() {
   testGoldenHashOnRealArchive();
   testEntryOrderIndependence();
   testDecompressionBombDoesNotPreallocate();
+  testGenuineDecompressionBombIsRejected();
+  testLegitimateArchivesAreNotOverRejected();
   testDeclaredSizeIsNotHashed();
 
   // NOT covered here, and deliberately so — each needs a hash-format change, which would
-  // invalidate every already-signed plugin and so cannot ride along with a dependency
-  // bump. They are recorded in docs/LAUNCH_READINESS_AUDIT_2026-07.md:
+  // invalidate every already-signed plugin and so cannot ride along with a dependency bump.
+  // All four are now written up in docs/LAUNCH_READINESS_AUDIT_2026-07.md under
+  // `dist-hash-format-defects`, with their reproductions; a code comment is not a backlog:
   //   - buildHashHex concatenates relativePath + '\n' + content with no length framing,
   //     so it is not injective: {a.js:'b.js\nY'} and {a.js:'', b.js:'Y'} collide.
   //   - the dist marker matches `/dist/` at ANY depth, so a vendored `<x>/dist/` is

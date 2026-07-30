@@ -40,6 +40,7 @@ import {
   type TrackedRegistration,
 } from './plugin-loader';
 import { createLogger } from '../utils';
+import { assertContainedIn, pluginId } from './manifest-identity';
 import { verifySignatures } from './integrity/signature-verifier';
 import { MarketplaceClient } from './marketplace/marketplace-client';
 import { importPluginFromFile } from './marketplace/local-import';
@@ -277,10 +278,6 @@ function registrationTargets(): McpServer[] {
   return targets;
 }
 
-function pluginId(manifest: PluginManifestV2): string {
-  return `${manifest.name}@${manifest.version}`;
-}
-
 async function publishCapabilityListChanged(manifest: PluginManifestV2): Promise<void> {
   const tasks: Array<Promise<boolean>> = [];
 
@@ -318,8 +315,26 @@ async function copyDirectory(sourceDir: string, destinationDir: string): Promise
   }
 }
 
+// The READ-side twin of the install-target traversal. This is reached from
+// resolvePluginRoot for EVERY plugin (not only builtins) and from loadBuiltinManifest with
+// the `name` column read back out of the DB — and whatever it returns becomes the rootDir
+// that loadAndRegisterPlugin executes code from. A row written before manifest identity was
+// validated still carries an unchecked name, so validation alone does not cover this.
+//
+// Returns null rather than throwing on a hostile name: "not a builtin" is the truthful
+// answer, and it keeps such a pre-existing row resolvable through its extraction record
+// (exactly as today) while denying it the escape.
 function findBuiltinPluginRoot(pluginName: string): string | null {
-  const candidate = path.join(BUILTIN_SOURCE_ROOT, pluginName);
+  let candidate: string;
+  try {
+    candidate = assertContainedIn(
+      BUILTIN_SOURCE_ROOT,
+      path.join(BUILTIN_SOURCE_ROOT, pluginName),
+      'Builtin plugin root',
+    );
+  } catch {
+    return null;
+  }
   return fsSync.existsSync(candidate) ? candidate : null;
 }
 
@@ -613,7 +628,12 @@ export async function install(source: string, options: PluginInstallOptions = {}
     throw new Error(`Signature verification failed for plugin ${id}: ${signatureStatus.error ?? 'No valid signature found'}`);
   }
 
-  const installTarget = path.join(EXTRACT_ROOT, id);
+  // Belt and braces. assertValidPluginIdentity in local-import already makes an escaping id
+  // unreachable, but this is the sink, and a future change to how the id is built must not be
+  // able to silently reopen the hole. Asserted HERE — before ensureDirectory and before
+  // insertPlugin — rather than immediately before copyDirectory, so a rejected install leaves
+  // no DB row behind.
+  const installTarget = assertContainedIn(EXTRACT_ROOT, path.join(EXTRACT_ROOT, id), 'Plugin install target');
   await ensureDirectory(EXTRACT_ROOT);
 
   insertPlugin({

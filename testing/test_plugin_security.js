@@ -183,31 +183,55 @@ async function testHostileArchiveRejectedEndToEnd() {
   );
 
   // Defence in depth: even with the guard bypassed, nothing may land outside the root.
-  // Asserted against the REALPATH of the destination so it survives any change to how
-  // adm-zip canonicalises names — including forms the guard does not understand
-  // (homoglyph, zero-width and percent-encoded traversal are all inert only because
-  // adm-zip's canonical() understands literal '..' alone).
-  const dest = fs.realpathSync(tmpDir('mcpod-contain-'));
+  //
+  // This probe used to walk `dest` and assert every file it found started with `dest + sep`.
+  // That is true BY CONSTRUCTION — a walk rooted at dest can only ever yield paths under dest,
+  // so a file written outside was simply never enumerated and the assertion could not fail.
+  // It is the same class of defect as the one this whole file is about: a check that looks
+  // like a check and enforces nothing.
+  //
+  // The fix is to give the escape somewhere to land that we also look at. Extract into a
+  // SUBDIRECTORY of a fresh parent, then assert the parent contains that subdirectory and
+  // nothing else — a `../` escape from the extraction root lands in the parent, which is
+  // enumerated, so the assertion can actually fail. Verified by construction below.
+  const parent = fs.realpathSync(tmpDir('mcpod-contain-'));
+  const dest = path.join(parent, 'root');
+  fs.mkdirSync(dest);
   try {
     new AdmZip(buildRawZip(hostile)).extractAllTo(dest, true);
   } catch {
     // An entry may fail to extract (a drive-letter name makes chmod ENOENT on Linux, on
     // both 0.5.18 and 0.6.0). The assertion is about where bytes landed, not completion.
   }
+
   const landed = [];
   (function walk(dir) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else landed.push(fs.realpathSync(path.dirname(full)) + path.sep + entry.name);
+      else landed.push(full);
     }
   })(dest);
   assert.ok(landed.length > 0, 'the containment probe must actually have extracted something');
-  for (const file of landed) {
-    assert.ok(file.startsWith(dest + path.sep), `extraction escaped the root: ${file}`);
-  }
 
-  console.log('  ok hostile archive rejected at import, and extraction stays inside the root anyway');
+  assert.deepEqual(
+    fs.readdirSync(parent).sort(),
+    ['root'],
+    'extraction escaped the root: something landed beside it in the parent',
+  );
+
+  // And prove the probe above is falsifiable, rather than trusting that it is. Drop a file
+  // where a `../` escape would put it and confirm the same assertion now fails. Without this,
+  // the rewrite would be just as unfalsifiable as what it replaced — only less obviously so.
+  const planted = path.join(parent, 'escaped.js');
+  fs.writeFileSync(planted, 'ESCAPED');
+  assert.throws(
+    () => assert.deepEqual(fs.readdirSync(parent).sort(), ['root']),
+    'the containment probe must fail when a file escapes — otherwise it asserts nothing',
+  );
+  fs.unlinkSync(planted);
+
+  console.log('  ok hostile archive rejected at import; extraction containment probe holds AND is falsifiable');
 }
 
 function testSymlinkEntryIsNotMaterialised() {

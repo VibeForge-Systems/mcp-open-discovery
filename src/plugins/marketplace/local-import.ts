@@ -5,7 +5,9 @@ import path from 'path';
 import AdmZip from 'adm-zip';
 
 import type { PluginManifestV2 } from '../../types';
+import { assertArchiveWithinLimits } from '../integrity/archive-limits';
 import { computeDistHash, computeDistHashFromZip } from '../integrity/hash-utils';
+import { assertValidPluginIdentity } from '../manifest-identity';
 
 export interface LocalImportResult {
   manifest: PluginManifestV2;
@@ -34,6 +36,11 @@ async function importPluginFromDirectory(
   if (manifest.manifestVersion !== '2') {
     throw new Error('Plugin directory must contain a v2 manifest');
   }
+  // The choke point. manifest.name and manifest.version are the only inputs to the plugin
+  // id, and the id is joined onto a filesystem root to pick the install directory — so they
+  // are validated here, at the earliest moment untrusted bytes have become a manifest object
+  // and before anything expensive or filesystem-touching happens.
+  assertValidPluginIdentity(manifest);
 
   const distDir = path.join(directoryPath, 'dist');
   if (options.verifyDistHash !== false) {
@@ -82,6 +89,12 @@ export async function importPluginFromFile(
   if (manifest.manifestVersion !== '2') {
     throw new Error('Plugin archive must contain a v2 manifest');
   }
+  // Both install paths funnel through here — the URL path (plugin-manager loadInstallArtifact
+  // writes the download to a temp file and calls this) and the local-file path — so this is
+  // the one place identity has to be right. Deliberately BEFORE computeDistHashFromZip and
+  // before extractAllTo: it is the earliest point the manifest exists, and it precedes every
+  // expensive and every filesystem operation.
+  assertValidPluginIdentity(manifest);
 
   const computedHash = computeDistHashFromZip(zip);
   if (computedHash.toLowerCase() !== manifest.dist.hash.toLowerCase()) {
@@ -89,6 +102,12 @@ export async function importPluginFromFile(
   }
 
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mcpod-plugin-'));
+  // Bound the expansion again, explicitly, at the sink. computeDistHashFromZip above already
+  // applies the same limits, but extraction is a separate hazard with a separate blast radius
+  // — it writes to DISK, and it writes EVERY entry, not just dist/ ones. A bomb parked in
+  // `assets/` is invisible to the dist-only hashing loop and would fill the filesystem here.
+  // Stating it at the sink means the guarantee does not depend on the hash function's internals.
+  assertArchiveWithinLimits(zip, 'Plugin archive');
   zip.extractAllTo(tempRoot, true);
   return {
     manifest,

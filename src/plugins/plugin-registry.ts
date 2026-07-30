@@ -2,8 +2,9 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import fs from 'fs';
 import path from 'path';
 
-import type { PluginLoaderResult, PluginRegistryStats } from '../types';
+import type { PluginLoaderResult, PluginManifestV2, PluginRegistryStats } from '../types';
 import { getActivePlugins, getActiveToolNames, getDb, getPlugin, getPromptCounts } from './db/plugin-db';
+import { pluginId as buildPluginId } from './manifest-identity';
 import { activate, install, setMcpServer } from './plugin-manager';
 
 let stats: PluginRegistryStats = {
@@ -85,8 +86,14 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
       continue;
     }
 
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { name: string; version: string };
-    const pluginId = `${manifest.name}@${manifest.version}`;
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as PluginManifestV2;
+    // Must be the SAME construction install() uses. Reconstructing it inline here is how the
+    // two drift: if this said `name@version` while install() said something else, every boot
+    // would miss on getPlugin, reinstall, and then collide on the plugins.id PRIMARY KEY.
+    // A malformed in-repo manifest now aborts bootstrap, which matches how this loop already
+    // treats any other install() failure — and first-party content is exactly what should
+    // fail loudly rather than be quietly skipped.
+    const pluginId = buildPluginId(manifest);
     const existing = getPlugin(pluginId);
 
     if (!existing) {

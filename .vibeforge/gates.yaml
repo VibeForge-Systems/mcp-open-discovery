@@ -292,9 +292,45 @@ checks:
   - id: vuln-scan
     desc: no known-vulnerable npm dependencies at high or above
     stage: push
+    skip_env: VF_SKIP_VULN_SCAN
     why: |
       The dependency-review equivalent, using npm's own advisory data so there
       is nothing to install.
+
+      REQUIRES NETWORK. `npm audit` posts the dependency tree to the configured
+      registry and needs a reply; there is no offline advisory database. On a
+      disconnected machine, behind a proxy, or against a registry that is down,
+      this check FAILS with a message about ENOTFOUND/ECONNREFUSED/E503 rather
+      than about a vulnerability — indistinguishable at a glance from a real
+      advisory, and it will block a push that has nothing wrong with it.
+
+      This is also the one check whose result can change with no diff at all.
+      A fresh advisory published against any transitive dependency turns every
+      open branch red simultaneously, including branches that predate it.
+
+      WHEN THIS GOES RED, in order:
+        1. Read the advisory. `npm audit` names the package, the severity and
+           the path. If it is genuinely reachable from this code, fix it —
+           that is the check working.
+        2. If a fixed version exists, take it: `npm audit fix`, or bump the
+           direct dependency that pulls it in, then `npm install
+           --package-lock-only` and re-run.
+        3. If no fix is published yet, or the fix means moving a pinned
+           dependency (see the SDK note below), do NOT weaken the check and do
+           NOT reach for --no-verify, which drops the whole bar. Skip this one
+           check for the one push:
+
+             VF_SKIP_VULN_SCAN=1 git push
+
+           A deliberate skip is reported as such and does not count as a pass.
+           Then file the advisory so the skip does not become permanent.
+        4. If it failed for the network rather than an advisory, the same
+           escape applies — but re-run the check once connectivity is back,
+           because an offline run proves nothing about the tree.
+
+      The narrow skip is the point. Without it the only escape from a
+      third-party advisory landing mid-stream was `git push --no-verify`,
+      which also drops typecheck, lint, the test suite and the secret scan.
 
       BLOCKING as of the adm-zip 0.6.0 bump. Both chains that kept this
       advisory are cleared: minimatch/brace-expansion via eslint went in
