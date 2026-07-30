@@ -99,16 +99,37 @@ export async function importPluginFromFile(
 
 // Guard against zip-slip. A crafted entry name (../../evil.js, an absolute path, or a Windows
 // drive/backslash path) would let extractAllTo write OUTSIDE the extraction root. The extraction
-// root is always a fresh temp dir, so safety reduces to: the entry is a relative path that does
-// not traverse upward. Validated against a synthetic root so backslash/absolute forms are caught
-// cross-platform.
+// root is always a fresh temp dir, so safety reduces to: the entry is a relative, separator-clean
+// path that does not traverse upward. Traversal is validated against a synthetic root so the
+// result does not depend on the host platform.
+//
+// This REJECTS where adm-zip would silently REWRITE — Utils.sanitize() quietly relocates an
+// escaping path into the target root rather than erroring, so without this guard a hostile
+// archive would install "successfully". Rejecting is the security property; containment alone
+// is not, because a rewritten path still differs from the path the integrity hash covered.
 export function assertSafeZipEntry(entryName: string): void {
-  const normalized = entryName.replace(/\\/g, '/');
-  if (normalized.startsWith('/') || path.isAbsolute(normalized) || /^[a-zA-Z]:\//.test(normalized)) {
+  if (entryName === '') {
+    throw new Error('Unsafe zip entry (empty entry name)');
+  }
+  // Reject a literal backslash outright rather than folding it to '/'. APPNOTE 4.4.17.1 mandates
+  // '/' as the path separator, so a backslash is already non-conformant — and accepting it opens a
+  // hash bypass: adm-zip's Utils.canonical folds '\' to '/' at EXTRACTION time, but the dist-hash
+  // marker (/(?:^|\/)dist\//, hash-utils.ts) matches the RAW name. So `dist\index.js` is invisible
+  // to the integrity hash yet lands on `<root>/dist/index.js`, where it overwrites the hashed
+  // `dist/index.js` (extractAllTo writes with overwrite=true and the later entry wins). An archive
+  // carrying both names therefore hashes byte-identically to the benign one while extracting
+  // attacker-controlled bytes. Verified against all 11 committed built-in archives (7077 entries):
+  // none contains a backslash, so rejecting it costs nothing on conforming input.
+  if (entryName.includes('\\')) {
+    throw new Error(`Unsafe zip entry (backslash path separator): ${entryName}`);
+  }
+  // Any `X:`-prefixed name, not just `X:/`. On Windows `C:evil.js` is DRIVE-RELATIVE — path.resolve
+  // reads it against that drive's working directory, which is outside the extraction root.
+  if (entryName.startsWith('/') || path.isAbsolute(entryName) || /^[a-zA-Z]:/.test(entryName)) {
     throw new Error(`Unsafe zip entry (absolute path / path traversal): ${entryName}`);
   }
   const syntheticRoot = path.resolve('/__mcpod_zip_root__');
-  const dest = path.resolve(syntheticRoot, normalized);
+  const dest = path.resolve(syntheticRoot, entryName);
   const rel = path.relative(syntheticRoot, dest);
   if (rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../') || path.isAbsolute(rel)) {
     throw new Error(`Unsafe zip entry (path traversal): ${entryName}`);

@@ -17,8 +17,9 @@
 #
 # NOT COVERED BY THIS GATE — keep this current:
 #   - Node version. CI pins node-version '24'; this runs on whatever node is
-#     on PATH (package.json declares engines.node >=22). A break that only
-#     appears on 24 is not caught here.
+#     on PATH (package.json declares engines.node "^22.13.0 || >=24" — the
+#     22.13 floor is eslint 10's, not ours). A break that only appears on 24,
+#     or only on 22, is not caught here.
 #   - Cross-platform matrix. One machine, one OS, one architecture.
 #   - The container image build. Declared `stage: manual` below because it is
 #     slow and needs a docker daemon; it is NOT in the default bar.
@@ -288,38 +289,54 @@ checks:
       "$VF_TOOL" detect --source "$VF_ROOT" --no-git \
         --config "$VF_ROOT/.gitleaks.toml" --redact --no-banner
 
-  # --- shadow mode — running, reporting, not yet blocking --------------------
-  # Both of these fail on the tree as it stands today. They ship advisory so
-  # the gate is adoptable now; promote each by deleting its `enforce: false`
-  # once the backlog behind it is cleared. A check that lives here forever is
-  # decoration, so each one carries what has to happen first.
-
   - id: vuln-scan
     desc: no known-vulnerable npm dependencies at high or above
     stage: push
-    enforce: false
     why: |
       The dependency-review equivalent, using npm's own advisory data so there
       is nothing to install.
 
-      ADVISORY BECAUSE IT FAILS TODAY: 8 advisories (6 high, 2 moderate), in
-      two chains — adm-zip, and minimatch/brace-expansion reached through
-      eslint. Both need a breaking major bump, which is why they are still
-      here. Promote this to blocking once those two are resolved; until then it
-      reports the count on every push so the number cannot quietly grow.
+      BLOCKING as of the adm-zip 0.6.0 bump. Both chains that kept this
+      advisory are cleared: minimatch/brace-expansion via eslint went in
+      PR #22, and adm-zip — GHSA-xcpc-8h2w-3j85 / CVE-2026-39244, an unbounded
+      allocation driven by the archive's own declared uncompressed size — is
+      fixed in 0.6.0. That one was not academic here: computeDistHashFromZip
+      calls entry.getData() on every dist/ entry BEFORE the manifest-hash
+      comparison and before signature verification, so a ~1 KB archive
+      declaring 500 MB was reachable pre-authentication from a downloaded
+      plugin archive. Reproduced, and pinned by a regression test in
+      testing/test_integrity_dist_hash.js.
+
+      Two MODERATE advisories remain and are deliberately out of scope:
+      @hono/node-server (GHSA-frvp-7c67-39w9, a Windows-only serve-static path
+      traversal) reached through @modelcontextprotocol/sdk. Clearing them means
+      moving the SDK outside its pinned range, which is a deliberate decision
+      and not one to make by way of an audit fix. `--audit-level=high` does not
+      fail on moderate, so this check is green with them present — that is the
+      intent, not an oversight. If either is ever re-rated high this gate goes
+      red and the SDK pin has to be revisited, which is the behaviour we want.
+
+      What this does NOT cover: vendored or non-npm code, and anything nobody
+      has reported yet. npm audit only knows the advisory database.
     run: npm audit --audit-level=high
+
+  # --- shadow mode — running, reporting, not yet blocking --------------------
+  # Fails on the tree as it stands today. Ships advisory so the gate is
+  # adoptable now; promote it by deleting `enforce: false` once the backlog
+  # behind it is cleared. A check that lives here forever is decoration, so it
+  # carries what has to happen first.
 
   - id: format
     desc: prettier formatting
     stage: push
     enforce: false
     why: |
-      ADVISORY BECAUSE IT FAILS TODAY: 173 files are unformatted. CI never ran
+      ADVISORY BECAUSE IT FAILS TODAY: 175 files are unformatted. CI never ran
       `format:check` — .github/workflows/ci.yml runs build, typecheck, lint and
       tests only — so prettier has never actually gated anything here and the
       tree drifted accordingly.
 
-      Do not promote this by reformatting 173 files in one commit: that rewrites
+      Do not promote this by reformatting 175 files in one commit: that rewrites
       the blame of nearly every file in the repo and buries the real history.
       Either accept one deliberate normalisation commit and add it to
       .git-blame-ignore-revs, or narrow .prettierignore to the source tree and

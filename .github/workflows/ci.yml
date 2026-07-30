@@ -21,9 +21,10 @@ jobs:
       - uses: actions/checkout@v4
 
       # The gate is deliberately NOT pinned to the same node the maintainers
-      # run locally. package.json declares engines.node >=22 and local work
-      # happens on 22, so running 24 here is the one piece of matrix coverage
-      # this project has. Widen it to a matrix if that stops being enough.
+      # run locally. package.json declares engines.node "^22.13.0 || >=24" and
+      # local work happens on 22, so running 24 here is the one piece of matrix
+      # coverage this project has. Widen it to a matrix if that stops being
+      # enough — in particular, nothing exercises the 22.13 end of the range.
       - uses: actions/setup-node@v4
         with:
           node-version: '24'

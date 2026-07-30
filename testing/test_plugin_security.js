@@ -3,6 +3,13 @@
 // Regression tests for the plugin/tool-surface security hardening (launch-readiness audit):
 // zip-slip extraction guard, memory-cmdb regex-injection/ReDoS safety + confined migrate path,
 // and credentials AES-256-GCM (auth tag, tamper detection, legacy-CBC back-compat).
+//
+// The zip-slip half used to be a pure string-predicate test: it called assertSafeZipEntry on
+// literal strings and never built an archive, never called importPluginFromFile, never called
+// extractAllTo. It therefore asserted nothing about where bytes actually land, and it could not
+// notice the assumption the guard is entirely built on — that adm-zip surfaces entry names raw.
+// The archive-backed tests below close that, using testing/helpers/raw-zip.js because
+// AdmZip.addFile normalises every hostile name away before it reaches the archive.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -11,10 +18,21 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const AdmZip = require('adm-zip');
 
-const { assertSafeZipEntry } = require('../dist-ts/src/plugins/marketplace/local-import.js');
+const {
+  assertSafeZipEntry,
+  importPluginFromFile,
+} = require('../dist-ts/src/plugins/marketplace/local-import.js');
+const { computeDistHashFromZip } = require('../dist-ts/src/plugins/integrity/hash-utils.js');
+const { buildRawZip } = require('./helpers/raw-zip.js');
 
 function tmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function writeArchive(entries) {
+  const file = path.join(tmpDir('mcpod-zipfix-'), 'plugin.zip');
+  fs.writeFileSync(file, buildRawZip(entries));
+  return file;
 }
 
 function testZipSlipRejected() {
@@ -27,18 +45,191 @@ function testZipSlipRejected() {
     '/etc/passwd',
     'C:/Windows/win.ini',
     'dist/../../escape.js',
+    // Any literal backslash. Not merely a traversal spelling: adm-zip folds '\' to '/' at
+    // extraction while the dist-hash marker matches the raw name, so an accepted backslash
+    // entry is extracted but never hashed. See testBackslashShadowEntryRejected below.
+    'dist\\index.js',
+    'dist\\sub\\util.js',
+    // Drive-RELATIVE, no separator. On Windows path.resolve reads `C:evil.js` against that
+    // drive's working directory, which is not the extraction root.
+    'C:evil.js',
+    'c:evil.js',
+    '\\\\server\\share\\evil.js',
+    'a/../../x.js',
+    '',
   ];
   for (const name of malicious) {
     assert.throws(() => assertSafeZipEntry(name), /unsafe zip entry|path traversal/i,
-      `must reject unsafe entry: ${name}`);
+      `must reject unsafe entry: ${JSON.stringify(name)}`);
   }
 
   // Legitimate relative entries must pass.
-  for (const name of ['dist/index.js', 'dist/sub/util.js', 'mcp-plugin.json', 'plugin@1.0.0/dist/index.js']) {
+  for (const name of [
+    'dist/index.js',
+    'dist/sub/util.js',
+    'mcp-plugin.json',
+    'plugin@1.0.0/dist/index.js',
+    'dist/',
+    'dist/sub/',
+  ]) {
     assert.doesNotThrow(() => assertSafeZipEntry(name), `must allow safe entry: ${name}`);
   }
 
-  console.log('  ok zip-slip guard rejects traversal/absolute/drive entries, allows safe ones');
+  console.log('  ok zip-slip guard rejects traversal/absolute/drive/backslash entries, allows safe ones');
+}
+
+function testAdmZipSurfacesRawEntryNames() {
+  // THE load-bearing assumption behind the whole guard: adm-zip hands back the entry name
+  // exactly as it appears in the central directory, un-normalised. The guard runs BEFORE
+  // adm-zip's own canonical()/sanitize(), which is why it can reject rather than silently
+  // rewrite. If a future adm-zip ever normalised entryName in the getter, the guard would
+  // become a no-op and every string-predicate test above would still pass, green.
+  //
+  // Fixtures must come from outside adm-zip: AdmZip.addFile runs Utils.zipnamefix, which
+  // strips exactly these forms before they reach the archive.
+  const hostile = [
+    '../../evil.js',
+    '/etc/passwd',
+    'C:/Windows/win.ini',
+    '..\\..\\evilbs.js',
+    'dist/../../escape.js',
+    'dist\\index.js',
+    'dist/ok.js',
+  ];
+  const zip = new AdmZip(buildRawZip(hostile.map((name) => ({ name, content: 'x' }))));
+  assert.deepStrictEqual(
+    zip.getEntries().map((entry) => entry.entryName),
+    hostile,
+    'adm-zip must surface raw central-directory names; if it normalises them the guard is dead code',
+  );
+
+  // isDirectory must stay a pure name-suffix test, never derived from external attributes —
+  // computeDistHashFromZip's `!entry.isDirectory` filter decides what the integrity hash covers.
+  const dirProbe = new AdmZip(
+    buildRawZip([
+      { name: 'dist/', content: '' },
+      // A file whose external attrs claim "directory", but whose name has no trailing slash.
+      { name: 'dist/looks-like-dir', content: 'FILE', externalAttr: (0o40755 << 16) | 0x10 },
+      { name: 'dist/plain.js', content: 'x' },
+    ]),
+  );
+  assert.deepStrictEqual(
+    dirProbe.getEntries().map((entry) => entry.isDirectory),
+    [true, false, false],
+    'isDirectory must follow the trailing separator only, not external file attributes',
+  );
+
+  console.log('  ok adm-zip surfaces raw entry names and derives isDirectory from the name alone');
+}
+
+async function testBackslashShadowEntryRejected() {
+  // A demonstrated integrity bypass, not a theoretical one. An archive carrying BOTH
+  // `dist/index.js` and `dist\index.js`:
+  //   - the guard used to fold '\' to '/' purely to run the traversal check and then throw
+  //     the folded form away, so the backslash entry was ALLOWED;
+  //   - the dist-hash marker /(?:^|\/)dist\// matches the RAW name, so the backslash entry
+  //     was never hashed and the archive hashed byte-identically to the benign one;
+  //   - adm-zip's Utils.canonical folds '\' to '/' at extraction, so both entries resolve to
+  //     <root>/dist/index.js and extractAllTo(overwrite=true) lets the LAST one win.
+  // Net: manifest.dist.hash matched, the signature over it verified, and the extracted
+  // dist/index.js was attacker-controlled.
+  const evil = [
+    { name: 'dist/index.js', content: 'LEGIT' },
+    { name: 'dist\\index.js', content: 'EVIL' },
+    { name: 'mcp-plugin.json', content: '{"manifestVersion":"2"}' },
+  ];
+  const benign = [evil[0], evil[2]];
+
+  // The bypass premise still holds — this is why rejecting the entry is the fix, and it is
+  // asserted so that a future hash change that closes the gap differently is noticed here.
+  assert.strictEqual(
+    computeDistHashFromZip(new AdmZip(buildRawZip(evil))),
+    computeDistHashFromZip(new AdmZip(buildRawZip(benign))),
+    'premise: the backslash entry is invisible to the dist hash',
+  );
+
+  // ...and the extraction collision still holds: both names land on one path.
+  const dest = tmpDir('mcpod-bs-');
+  new AdmZip(buildRawZip(evil)).extractAllTo(dest, true);
+  assert.strictEqual(
+    fs.readFileSync(path.join(dest, 'dist/index.js'), 'utf8'),
+    'EVIL',
+    'premise: the unhashed backslash entry overwrites the hashed one on disk',
+  );
+
+  // Therefore the archive must be refused at import, before any of that can happen.
+  await assert.rejects(
+    () => importPluginFromFile(writeArchive(evil)),
+    /unsafe zip entry/i,
+    'an archive with a backslash entry name must be rejected at import',
+  );
+
+  console.log('  ok backslash shadow entry (hash-invisible, extraction-colliding) is rejected at import');
+}
+
+async function testHostileArchiveRejectedEndToEnd() {
+  // The string-predicate test above never builds an archive. This one does, and drives the
+  // real entry point, so it also covers the ordering that makes the guard meaningful: the
+  // rejection has to happen before extraction, not after.
+  const hostile = [
+    { name: 'dist/ok.js', content: 'OK' },
+    { name: '../../evil.js', content: 'EVIL' },
+    { name: 'mcp-plugin.json', content: '{"manifestVersion":"2"}' },
+  ];
+  await assert.rejects(
+    () => importPluginFromFile(writeArchive(hostile)),
+    /unsafe zip entry|path traversal/i,
+    'a traversal entry must be rejected at import',
+  );
+
+  // Defence in depth: even with the guard bypassed, nothing may land outside the root.
+  // Asserted against the REALPATH of the destination so it survives any change to how
+  // adm-zip canonicalises names — including forms the guard does not understand
+  // (homoglyph, zero-width and percent-encoded traversal are all inert only because
+  // adm-zip's canonical() understands literal '..' alone).
+  const dest = fs.realpathSync(tmpDir('mcpod-contain-'));
+  try {
+    new AdmZip(buildRawZip(hostile)).extractAllTo(dest, true);
+  } catch {
+    // An entry may fail to extract (a drive-letter name makes chmod ENOENT on Linux, on
+    // both 0.5.18 and 0.6.0). The assertion is about where bytes landed, not completion.
+  }
+  const landed = [];
+  (function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else landed.push(fs.realpathSync(path.dirname(full)) + path.sep + entry.name);
+    }
+  })(dest);
+  assert.ok(landed.length > 0, 'the containment probe must actually have extracted something');
+  for (const file of landed) {
+    assert.ok(file.startsWith(dest + path.sep), `extraction escaped the root: ${file}`);
+  }
+
+  console.log('  ok hostile archive rejected at import, and extraction stays inside the root anyway');
+}
+
+function testSymlinkEntryIsNotMaterialised() {
+  // The explicit adm-zip upgrade gate. extractAllTo is called as (tempRoot, true), leaving
+  // keepOriginalPermission false, so an entry whose external attrs say S_IFLNK is written as
+  // a REGULAR FILE containing the link target text. If a future adm-zip starts honouring
+  // those attrs, a `dist/index.js -> /etc/passwd` entry would escape the extraction root AND
+  // be invisible to the on-disk hash, because collectOrderedFiles skips anything that is not
+  // entry.isFile(). This test fails loudly the day that changes.
+  const dest = tmpDir('mcpod-symlink-');
+  new AdmZip(
+    buildRawZip([
+      { name: 'dist/link.js', content: '/etc/passwd', externalAttr: 0xa1ff0000 },
+      { name: 'dist/index.js', content: 'OK' },
+    ]),
+  ).extractAllTo(dest, true);
+
+  const link = path.join(dest, 'dist/link.js');
+  assert.strictEqual(fs.lstatSync(link).isSymbolicLink(), false, 'a symlink-attributed entry must not become a symlink');
+  assert.strictEqual(fs.readFileSync(link, 'utf8'), '/etc/passwd', 'it must be a regular file holding the target text');
+
+  console.log('  ok symlink-attributed entry is extracted as a regular file, not a symlink');
 }
 
 async function testMemoryCmdbRegexSafety() {
@@ -135,6 +326,10 @@ function testCredentialsCrypto() {
 
 async function main() {
   testZipSlipRejected();
+  testAdmZipSurfacesRawEntryNames();
+  await testBackslashShadowEntryRejected();
+  await testHostileArchiveRejectedEndToEnd();
+  testSymlinkEntryIsNotMaterialised();
   await testMemoryCmdbRegexSafety();
   testCredentialsCrypto();
   console.log('PASS test_plugin_security');
