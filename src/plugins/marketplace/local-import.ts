@@ -5,7 +5,12 @@ import path from 'path';
 import AdmZip from 'adm-zip';
 
 import type { PluginManifestV2 } from '../../types';
-import { assertArchiveWithinLimits } from '../integrity/archive-limits';
+import {
+  assertArchiveWithinLimits,
+  extractArchiveBounded,
+  maxManifestBytes,
+  readEntryBounded,
+} from '../integrity/archive-limits';
 import { computeDistHash, computeDistHashFromZip } from '../integrity/hash-utils';
 import { assertValidPluginIdentity } from '../manifest-identity';
 
@@ -85,7 +90,12 @@ export async function importPluginFromFile(
     throw new Error('Plugin archive is missing mcp-plugin.json');
   }
 
-  const manifest = JSON.parse(manifestEntry.getData().toString('utf8')) as PluginManifestV2;
+  // The FIRST byte of archive content anyone reads — before identity validation, before the dist
+  // hash, before every other limit — so it needs its own bound rather than inheriting one. A
+  // declared-size-0 mcp-plugin.json carrying a real 900 MiB drove peak RSS to 1,935,892 KB and
+  // was SIGKILLed (exit 137) under a 1200 MB cap when this was a plain getData().
+  const manifestBytes = readEntryBounded(manifestEntry, maxManifestBytes(), 'Plugin manifest');
+  const manifest = JSON.parse(manifestBytes.toString('utf8')) as PluginManifestV2;
   if (manifest.manifestVersion !== '2') {
     throw new Error('Plugin archive must contain a v2 manifest');
   }
@@ -102,13 +112,19 @@ export async function importPluginFromFile(
   }
 
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mcpod-plugin-'));
-  // Bound the expansion again, explicitly, at the sink. computeDistHashFromZip above already
-  // applies the same limits, but extraction is a separate hazard with a separate blast radius
-  // — it writes to DISK, and it writes EVERY entry, not just dist/ ones. A bomb parked in
-  // `assets/` is invisible to the dist-only hashing loop and would fill the filesystem here.
-  // Stating it at the sink means the guarantee does not depend on the hash function's internals.
+  // Extraction is a separate hazard with a separate blast radius from hashing: it writes to DISK,
+  // and it writes EVERY entry, not just dist/ ones. A bomb parked in `assets/` is invisible to the
+  // dist-only hashing loop, so an archive whose dist/ hash genuinely matches its manifest still
+  // gets here with an arbitrary payload in tow — measured at 805,306,607 bytes written from a
+  // 783,417-byte bundle, with error=null.
+  //
+  // assertArchiveWithinLimits is kept as the cheap fast path (it also carries the entry-COUNT
+  // bound, which nothing else enforces), but it reads declared sizes and a bomb simply declares 0.
+  // extractArchiveBounded is what actually holds: one bounded inflate per entry against a shared
+  // cumulative budget, refusing before the allocation and therefore before the write.
+  // zip.extractAllTo cannot be made safe from out here — it calls entry.getData() internally.
   assertArchiveWithinLimits(zip, 'Plugin archive');
-  zip.extractAllTo(tempRoot, true);
+  extractArchiveBounded(zip, tempRoot, 'Plugin archive');
   return {
     manifest,
     archiveData,

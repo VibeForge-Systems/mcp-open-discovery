@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import AdmZip from 'adm-zip';
 
-import { assertArchiveWithinLimits, assertEntryWithinLimits } from './archive-limits';
+import { assertArchiveWithinLimits, createArchiveBudget } from './archive-limits';
 
 export interface DistHashResult {
   hash: string;
@@ -96,26 +96,28 @@ export function computeDistHashFromZip(zip: AdmZip): string {
     throw new Error('Archive contains no dist/ files to hash; refusing to compute an empty-set integrity hash');
   }
 
-  // Bound the expansion from the central directory FIRST, so an honest bomb is refused
-  // without allocating one output byte. This runs before any getData() below.
+  // Cheap fast path only: refuses an archive that is HONEST about being huge without spending
+  // CPU inflating it. It reads header.size, which is attacker text, so nothing below may assume
+  // it saw the truth. See archive-limits.ts.
   assertArchiveWithinLimits(zip, 'Plugin archive');
 
-  // STREAM. The previous shape built the whole array — every dist/ entry's decompressed
-  // Buffer — and only then hashed it, so peak memory was the sum of the archive's entire
-  // expanded dist/ payload. sha256 is incremental, so nothing needs to be held: one entry's
-  // bytes live at a time, and peak is bounded by the per-entry limit rather than the total.
+  // STREAM, against a bound we own. sha256 is incremental, so only one entry's bytes need to be
+  // live at a time — and budget.read() pushes the remaining allowance into zlib as
+  // maxOutputLength, so an oversized entry is refused BEFORE its output buffer is allocated
+  // rather than after. entry.getData() cannot do that: adm-zip disables its own cap when the
+  // entry declares size 0, and a 1 GiB payload behind a declared 0 drove peak RSS to
+  // 2,190,968 KB here (SIGKILL under a 1200 MB cap) before any check could run. Through
+  // budget.read() the same archive is refused in 168 ms at peak RSS 138,884 KB.
   //
-  // The hash VALUE is unchanged. buildHashHex fed exactly relativePath + '\n' + content in
-  // this same sorted order, so an already-published, already-signed plugin still verifies —
-  // pinned by the GOLDEN_DIST_HASH constant in testing/test_integrity_dist_hash.js.
+  // The hash VALUE is unchanged. readEntryBounded returns byte-identical output to getData()
+  // for every archive that is allowed through, and buildHashHex fed exactly
+  // relativePath + '\n' + content in this same sorted order — so an already-published,
+  // already-signed plugin still verifies. Pinned by the GOLDEN_DIST_HASH constant in
+  // testing/test_integrity_dist_hash.js, including a fixture that declares 0 on every entry.
+  const budget = createArchiveBudget('Plugin archive');
   const hash = crypto.createHash('sha256');
-  let expandedTotal = 0;
   for (const file of files) {
-    const content = file.entry.getData();
-    // header.size is attacker text, so the declared-size pass above can be lied to. Check
-    // what actually came back, cumulatively, so an understated bomb is caught mid-stream.
-    expandedTotal += content.length;
-    assertEntryWithinLimits(file.entry, content.length, expandedTotal, 'Plugin archive');
+    const content = budget.read(file.entry);
     hash.update(file.relativePath);
     hash.update('\n');
     hash.update(content);

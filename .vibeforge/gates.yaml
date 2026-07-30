@@ -17,8 +17,9 @@
 #
 # NOT COVERED BY THIS GATE — keep this current:
 #   - Node version. CI pins node-version '24'; this runs on whatever node is
-#     on PATH (package.json declares engines.node "^22.13.0 || >=24" — the
-#     22.13 floor is eslint 10's, not ours). A break that only appears on 24,
+#     on PATH (package.json declares engines.node "^22.15.0 || >=24" — the
+#     22.15 floor is the systemd unit's `node --use-system-ca`, a flag that
+#     only reached the 22.x line in 22.15.0). A break that only appears on 24,
 #     or only on 22, is not caught here.
 #   - Cross-platform matrix. One machine, one OS, one architecture.
 #   - The container image build. Declared `stage: manual` below because it is
@@ -304,6 +305,17 @@ checks:
       than about a vulnerability — indistinguishable at a glance from a real
       advisory, and it will block a push that has nothing wrong with it.
 
+      WHICH IS WHY THE COMMAND PASSES `--no-offline`. Without it, npm's offline
+      mode turns this check into a vacuous pass rather than a failure: with
+      `npm_config_offline=true` in the environment, or `offline=true` in any
+      .npmrc npm reads, `npm audit --audit-level=high` prints "found 0
+      vulnerabilities" and exits 0 having contacted nothing. Measured on this
+      tree, which has two real (moderate) advisories: offline reported 0 and
+      exited 0; with --no-offline the same command found both. Going GREEN while
+      auditing nothing is strictly worse than going red — red is visible. The
+      flag forces the request, so a disconnected run fails loudly as described
+      above instead of quietly certifying the tree.
+
       This is also the one check whose result can change with no diff at all.
       A fresh advisory published against any transitive dependency turns every
       open branch red simultaneously, including branches that predate it.
@@ -343,6 +355,14 @@ checks:
       plugin archive. Reproduced, and pinned by a regression test in
       testing/test_integrity_dist_hash.js.
 
+      That upgrade fixed the CVE and nothing more. adm-zip 0.6.0 still inflates
+      an entry UNBOUNDED when it declares size 0 (inflater.js applies
+      maxOutputLength only when expectedLength > 0), so the archive bounds this
+      repo relies on are its own, in src/plugins/integrity/archive-limits.ts —
+      not the dependency's. See dist-hash-decompression-bomb in
+      docs/LAUNCH_READINESS_AUDIT_2026-07.md and
+      testing/test_archive_bomb_bounds.js.
+
       Two MODERATE advisories remain and are deliberately out of scope:
       @hono/node-server (GHSA-frvp-7c67-39w9, a Windows-only serve-static path
       traversal) reached through @modelcontextprotocol/sdk. Clearing them means
@@ -354,7 +374,7 @@ checks:
 
       What this does NOT cover: vendored or non-npm code, and anything nobody
       has reported yet. npm audit only knows the advisory database.
-    run: npm audit --audit-level=high
+    run: npm audit --audit-level=high --no-offline
 
   # --- shadow mode — running, reporting, not yet blocking --------------------
   # Fails on the tree as it stands today. Ships advisory so the gate is

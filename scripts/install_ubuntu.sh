@@ -201,7 +201,18 @@ ok "installed ${#APT_PACKAGES[@]} package groups"
 node_version="$(node --version)"
 info "node ${node_version} / npm $(npm --version)"
 # This gates the DEPLOYED server, so it must enforce what package.json actually
-# declares — currently "^22.13.0 || >=24" (the 22.13 floor is eslint 10's).
+# declares — currently "^22.15.0 || >=24".
+#
+# The 22.15 floor is THIS SCRIPT'S, not a tool's. The unit written below runs
+# `node --use-system-ca`, and that flag only reached the 22.x line in 22.15.0.
+# The range said "^22.13.0" for one release (eslint 10's floor), which let a host
+# on 22.13.0 or 22.14.x pass this check, build cleanly, and then fail at ExecStart
+# with "bad option: --use-system-ca" — restart-looping under Restart=on-failure
+# with nothing pointing back here. apt installs whatever nodejs the distro has,
+# with no pinning, so that window was reachable. The flag is kept rather than
+# dropped because docker/Dockerfile runs with it too: removing it here alone
+# would leave bare-metal installs quietly NOT trusting the system CA store while
+# the container does, and a silent divergence in TLS trust is worse than a floor.
 #
 # It used to say ">=22" and enforce it with a major-only comparison:
 #
@@ -221,7 +232,7 @@ if [[ ! -f "$node_engines_source" ]]; then
 	warn "package.json not found next to the script; using the built-in engines range"
 	node_engines_source=""
 fi
-if ! ENGINES_FALLBACK='^22.13.0 || >=24' node -e '
+if ! ENGINES_FALLBACK='^22.15.0 || >=24' node -e '
 	const fs = require("fs");
 	const file = process.argv[1];
 	const range = file
@@ -245,7 +256,7 @@ if ! ENGINES_FALLBACK='^22.13.0 || >=24' node -e '
 	});
 	process.exit(ok ? 0 : 1);
 ' ${node_engines_source:+"$node_engines_source"}; then
-	die "node ${node_version} does not satisfy package.json engines.node (^22.13.0 || >=24)"
+	die "node ${node_version} does not satisfy package.json engines.node (^22.15.0 || >=24)"
 fi
 
 # nmap's SYN scan (-sS --privileged) needs raw sockets. File capabilities let

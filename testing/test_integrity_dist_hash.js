@@ -126,7 +126,28 @@ function testGoldenHashOnRealArchive() {
   );
   assert.strictEqual(computeDistHashFromZip(wrapped), GOLDEN_DIST_HASH, 'wrapped parsed archive must hash identically');
 
-  console.log('  ok parsed STORED/DEFLATED/wrapped archives all hash to the golden constant');
+  // Every entry declaring uncompressed size 0 while carrying real bytes. This is the shape that
+  // broke the previous design — adm-zip disables its own inflate cap at declared 0
+  // (methods/inflater.js: `expectedLength > 0`), so an archive of this form used to be read
+  // through an unbounded getData(). It is pinned HERE, at the golden value, because the fix
+  // replaced the reader: the hash has to come out identical whether the archive tells the truth
+  // about its sizes or lies, and 0 is the lie that mattered. Both methods, since STORED and
+  // DEFLATED take different branches of readEntryBounded.
+  for (const method of ['store', 'deflate']) {
+    const liesAboutZero = parsedZip(
+      withMethod(
+        GOLDEN_BODY.map((e) => ({ ...e, forgedUncompressedSize: 0 })),
+        method,
+      ),
+    );
+    assert.strictEqual(
+      computeDistHashFromZip(liesAboutZero),
+      GOLDEN_DIST_HASH,
+      `a ${method} archive declaring size 0 on every entry must hash to the same value as an honest one`,
+    );
+  }
+
+  console.log('  ok parsed STORED/DEFLATED/wrapped/all-declared-0 archives all hash to the golden constant');
 }
 
 function testEntryOrderIndependence() {
@@ -286,18 +307,20 @@ function testGenuineDecompressionBombIsRejected() {
   );
 
   // The LYING variant: understate the declared size, so the central-directory pass sees nothing
-  // to object to. Who catches this depends on the storage method, and the difference is worth
-  // pinning because it is exactly what a future adm-zip bump could change underneath us:
+  // to object to. Nothing about adm-zip stops this — the bound is ours, applied in
+  // readEntryBounded as zlib's maxOutputLength, and it does not read the declared size at all.
   //
-  //   deflate — adm-zip 0.6.0 bounds the inflate OUTPUT to the declared size and throws
-  //             `RangeError: Cannot create a Buffer larger than N bytes`. The declared size is
-  //             therefore an upper bound adm-zip itself enforces, which is what makes the
-  //             cheap central-directory pass sufficient rather than merely indicative.
-  //   store   — no inflate runs, so that bound does not apply and getData() hands back the
-  //             real bytes. Only our own post-getData() cumulative check stops this one.
+  // An earlier version of this comment claimed adm-zip 0.6.0 bounds the inflate output to the
+  // declared size, "which is what makes the cheap central-directory pass sufficient rather than
+  // merely indicative". That was FALSE, and the mitigation built on it had a complete bypass:
+  // methods/inflater.js applies maxOutputLength only when `expectedLength > 0`, so an entry
+  // declaring 0 inflates unbounded. The nonzero 100 below is exactly the value that concealed it
+  // — adm-zip happens to cap at 100, so this loop passed while the real hole was live. The
+  // declared-0 form is covered in testing/test_archive_bomb_bounds.js, out of process and under
+  // a memory cap, because an in-process Buffer.alloc watcher cannot see a zlib allocation.
   //
-  // Both are asserted. If a future adm-zip stops enforcing the deflate bound, the store case
-  // shows our check still holds; if our check were ever removed, the store case fails.
+  // Both methods stay asserted: they take different branches of readEntryBounded (STORED checks
+  // raw.length directly, DEFLATED pushes the budget into zlib), and both must refuse.
   for (const method of ['deflate', 'store']) {
     const liar = buildRawZip([
       { name: 'dist/a.bin', content: zeros, method, forgedUncompressedSize: 100 },
@@ -310,7 +333,7 @@ function testGenuineDecompressionBombIsRejected() {
     );
   }
 
-  console.log(`  ok genuine ${Math.round((2 * ENTRY) / bomb.length)}:1 bomb refused before expansion, honest and lying forms both`);
+  console.log(`  ok genuine ${Math.round((2 * ENTRY) / bomb.length)}:1 bomb refused before expansion; honest form, and the nonzero-understated form in both methods`);
 }
 
 function testLegitimateArchivesAreNotOverRejected() {
