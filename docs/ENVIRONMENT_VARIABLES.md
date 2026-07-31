@@ -217,11 +217,11 @@ These control authentication, credential storage, and plugin-trust behavior. Rev
 - `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` — Off by default. When `true`, the `mcp_od_registry_add_signing_key` tool may insert a trusted signing key at runtime. Prefer provisioning trust anchors out of band; leave this off in production.
 - `PLUGIN_ALLOW_UNSIGNED_NETWORK` — Off by default. When `true`, plugins installed from a URL are NOT required to be signature-verified (network installs are otherwise fail-closed).
 - `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` — Off by default. When `true`, an unsigned plugin installed from a URL may be auto-activated; otherwise such installs are left inactive for manual review.
-- `PLUGIN_MAX_DOWNLOAD_BYTES` — Maximum size (bytes) accepted for a plugin downloaded from a URL. Defaults to 50 MB. This bounds the **compressed** bundle only; the four limits below bound what it is allowed to expand to.
+- `PLUGIN_MAX_DOWNLOAD_BYTES` — Maximum size (bytes) accepted for a plugin downloaded from a URL. Defaults to 50 MB. This bounds the **compressed** bundle only; the seven limits below bound what it is allowed to expand to.
 
 ### Plugin archive expansion limits
 
-These four bound decompression of an untrusted plugin archive. They are read at
+These seven bound decompression of an untrusted plugin archive. They are read at
 `src/plugins/integrity/archive-limits.ts` and enforced at every sink that expands an archive: the
 manifest read, the dist-hash pass, and extraction. All are enforced *pre-authentication* — an
 http(s) install reads the manifest, hashes and extracts strictly before signature verification, so
@@ -235,15 +235,37 @@ are security controls and may be tuned, not removed.
 | Variable | Unit | Default | Maximum | Bounds |
 | --- | --- | --- | --- | --- |
 | `PLUGIN_MAX_ARCHIVE_ENTRY_BYTES` | bytes | `67108864` (64 MiB) | `536870912` (512 MiB) | Largest single uncompressed entry. Also the peak memory one inflate may reach, so it is the number that decides whether a hostile archive can exhaust the host. |
-| `PLUGIN_MAX_ARCHIVE_TOTAL_BYTES` | bytes | `268435456` (256 MiB) | `2147483648` (2 GiB) | Largest total uncompressed payload **per import**. One budget spans hashing *and* extraction, so this is also the ceiling on peak transient staging disk. |
+| `PLUGIN_MAX_ARCHIVE_TOTAL_BYTES` | bytes | `268435456` (256 MiB) | `2147483648` (2 GiB) | Largest total uncompressed payload **per import**. One budget spans the whole import and each entry is charged once, so this is also the ceiling on peak transient staging disk. |
 | `PLUGIN_MAX_ARCHIVE_ENTRIES` | entries | `20000` | `65535` | Central-directory record count, **directories included**. Checked before the entry list is materialised. |
 | `PLUGIN_MAX_MANIFEST_BYTES` | bytes | `4194304` (4 MiB) | `67108864` (64 MiB) | Largest `mcp-plugin.json`. Read before identity validation and before every other limit, so it carries its own bound. |
+| `PLUGIN_MAX_ARCHIVE_PATH_DEPTH` | segments | `64` | `256` | Deepest single entry name, counted in `/`-separated segments. adm-zip synthesises one hidden entry object per segment prefix, so a deep name costs far more than the one record it declares. |
+| `PLUGIN_MAX_ARCHIVE_PATH_PREFIXES` | entries | `16384` | `32768` | Distinct directory prefixes across all entry names — the real object count adm-zip allocates, at roughly 10 KB each. Reported by neither `getEntryCount()` nor `getEntries().length`. |
+| `PLUGIN_MAX_ARCHIVE_PATH_WORK` | segment-bytes | `33554432` (2^25) | `268435456` (2^28) | Sum of depth × entry-name length. Bounds the CPU spent building those prefixes, which is paid per entry even when the prefixes are shared. |
 
 Headroom against real content, measured across the 11 committed built-ins: largest single entry
 9,391,389 B (7x under the per-entry default), largest archive total 16,777,296 B, largest entry
-count 969 (20x under the entry-count default).
+count 969 (20x under the entry-count default), deepest path 8 segments (8x under), most distinct
+prefixes 105 (156x under), most prefix-building work 207,812 (161x under).
 
-Two notes an operator tuning these needs:
+Notes an operator tuning these needs:
+
+- The last three exist because the entry **count** bound is bypassable from inside adm-zip.
+  `readEntries()` calls `makeTemporaryFolders()` *after* its bounded loop, which allocates one
+  further entry object per distinct path prefix and then hides them from `getEntries()`. Measured:
+  62 declared records carrying 194-segment paths — a 270,322-byte archive declaring 372
+  uncompressed bytes — produced 12,090 objects and 158.8 MB; the same shape at 500 × 200 aborted
+  the process on a V8 heap OOM under a 1 GiB cap. All three bounds are checked *before* the entry
+  list is materialised, in the same pre-flight as the entry count.
+- All three catch shapes the other two miss, which is why none of them is redundant. Depth catches
+  a single record 29,000 segments deep — one entry, 116 KB, and a central directory smaller than
+  every built-in's. Prefixes catches 10,000 records at depth 4, which looks entirely ordinary.
+  Work catches many entries sharing one deep chain, where the prefix set stays tiny and the CPU
+  cost stays quadratic in depth.
+- `PLUGIN_MAX_ARCHIVE_PATH_PREFIXES` is the one most likely to refuse a legitimate archive. A
+  normal source tree of 19,999 files at 9 files per directory needs ~6,300 prefixes and fits
+  comfortably; the same file count at 2 files per directory needs ~21,900 and is refused, because
+  it would cost adm-zip roughly 420 MB of hidden objects. Raise it toward the ceiling if you have
+  such a plugin and the memory to match.
 
 - `PLUGIN_MAX_ARCHIVE_ENTRIES` counts **directory** records as well as files. An archive produced
   by `zip -r`, Info-ZIP or most GUI zip tools emits a record per directory and so roughly doubles

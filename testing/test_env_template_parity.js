@@ -52,6 +52,14 @@ const SECURITY_RELEVANT = [
   'PLUGIN_MAX_ARCHIVE_TOTAL_BYTES',
   'PLUGIN_MAX_ARCHIVE_ENTRIES',
   'PLUGIN_MAX_MANIFEST_BYTES',
+  // The three entry-NAME shape limits. They belong on this list for the same reason as the four
+  // above and one more: the entry-COUNT limit is bypassable from inside adm-zip, which allocates
+  // one hidden entry object per distinct path prefix AFTER its bounded loop and reports none of
+  // them. These are the only bound on that, they are enforced pre-authentication, and an operator
+  // whose legitimate plugin has an unusually wide directory tree needs to be able to find them.
+  'PLUGIN_MAX_ARCHIVE_PATH_DEPTH',
+  'PLUGIN_MAX_ARCHIVE_PATH_PREFIXES',
+  'PLUGIN_MAX_ARCHIVE_PATH_WORK',
   // Where archives unpack. Security-relevant because it decides whether transient plugin bytes
   // land on a bounded, visible disk volume or in PrivateTmp's tmpfs (RAM) on a unit with a
   // MemoryMax.

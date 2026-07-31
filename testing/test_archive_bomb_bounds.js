@@ -48,7 +48,11 @@ const {
   maxTotalBytes,
   readEntryBounded,
 } = require('../dist-ts/src/plugins/integrity/archive-limits.js');
-const { computeDistHashFromZip } = require('../dist-ts/src/plugins/integrity/hash-utils.js');
+const {
+  computeDistHash,
+  computeDistHashFromZip,
+  extractArchiveWithDistHash,
+} = require('../dist-ts/src/plugins/integrity/hash-utils.js');
 const { importPluginFromFile } = require('../dist-ts/src/plugins/marketplace/local-import.js');
 const { buildRawZip } = require('./helpers/raw-zip.js');
 
@@ -394,24 +398,8 @@ async function testExtractionSinkWritesNothing() {
   );
 }
 
-async function testOneBudgetSpansHashingAndExtraction() {
-  // PLUGIN_MAX_ARCHIVE_TOTAL_BYTES IS DOCUMENTED AS THE PER-IMPORT CEILING, and until this round
-  // it was not. importPluginFromFile inflates every dist/ entry to HASH it, then inflates the same
-  // bytes AGAIN to EXTRACT them. With two independent budgets the real ceiling was 2x the
-  // documented number — 512 MiB at a stated 256 MiB — so an operator sizing a host from the
-  // documentation was sizing it for half the true worst case.
-  //
-  // The fixture makes the doubling decisive rather than incidental: ONE 7 MiB dist/ entry against
-  // a 12 MiB total. Either pass alone fits (7 < 12). Only the pair exceeds it (14 > 12). So an
-  // independent-budget build ACCEPTS this archive and a shared-budget build refuses it — which is
-  // exactly the discrimination a test of this property needs.
-  const previous = {
-    entry: process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES,
-    total: process.env.PLUGIN_MAX_ARCHIVE_TOTAL_BYTES,
-    staging: process.env.PLUGIN_STAGING_DIR,
-  };
-  const payload = Buffer.alloc(7 * MIB, 0x41);
-  const distFiles = [{ rel: 'big.bin', content: payload }];
+/** An archive with a valid v2 manifest and a CORRECT dist hash. `extra` lands outside dist/. */
+function honestBundle(name, distFiles, extra = []) {
   const hash = crypto.createHash('sha256');
   for (const file of distFiles) {
     hash.update(file.rel);
@@ -420,70 +408,267 @@ async function testOneBudgetSpansHashingAndExtraction() {
   }
   const manifest = {
     manifestVersion: '2',
-    name: 'shared-budget',
+    name,
     version: '1.0.0',
-    entry: 'dist/big.bin',
+    entry: `dist/${distFiles[0].rel}`,
     dist: { hash: `sha256:${hash.digest('hex')}` },
   };
-  const bundle = buildRawZip([
-    { name: 'dist/big.bin', content: payload, method: 'deflate' },
+  return buildRawZip([
+    ...distFiles.map((file) => ({ name: `dist/${file.rel}`, content: file.content, method: 'deflate' })),
     { name: 'mcp-plugin.json', content: JSON.stringify(manifest) },
+    ...extra,
   ]);
-  const bundlePath = writeFixture('shared-budget.zip', bundle);
+}
 
-  const staging = tempDir('mcpod-shared-budget-');
-  process.env.PLUGIN_STAGING_DIR = staging;
-  process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES = String(8 * MIB);
-  process.env.PLUGIN_MAX_ARCHIVE_TOTAL_BYTES = String(12 * MIB);
-  let error = null;
+async function withImportEnv(overrides, run) {
+  const previous = {};
+  for (const [key, value] of Object.entries(overrides)) {
+    previous[key] = process.env[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = String(value);
+  }
   try {
-    await importPluginFromFile(bundlePath);
-  } catch (caught) {
-    error = caught;
+    return await run();
   } finally {
-    for (const [key, value] of [
-      ['PLUGIN_MAX_ARCHIVE_ENTRY_BYTES', previous.entry],
-      ['PLUGIN_MAX_ARCHIVE_TOTAL_BYTES', previous.total],
-      ['PLUGIN_STAGING_DIR', previous.staging],
-    ]) {
+    for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
   }
+}
 
-  assert.ok(
-    error,
-    'hashing 7 MiB and then extracting the same 7 MiB must exceed a 12 MiB TOTAL budget — ' +
-      'if this passes, the two sinks hold independent budgets and PLUGIN_MAX_ARCHIVE_TOTAL_BYTES bounds 2x what it says',
+async function testOneBudgetSpansTheImportAndChargesEachEntryOnce() {
+  // PLUGIN_MAX_ARCHIVE_TOTAL_BYTES IS DOCUMENTED AS "largest total uncompressed payload per
+  // import". Getting that true takes TWO properties, and an earlier round shipped only the first:
+  //
+  //   (a) ONE budget spans the whole import. With a budget per sink the real ceiling was 2x the
+  //       documented number — 512 MiB at a stated 256 MiB.
+  //   (b) EACH ENTRY IS CHARGED ONCE. Threading one budget through a hash pass and then an
+  //       extraction pass that RE-INFLATES the same dist/ entries made the same limit bound
+  //       2D + N rather than D + N — so the ceiling was under-stated instead of over-stated, and
+  //       honest plugins were refused as attacks. Proven against the compiled build: a 1,125-byte
+  //       archive with one 600,000-byte dist/index.js, a valid v2 manifest and a CORRECT dist hash
+  //       was refused at PLUGIN_MAX_ARCHIVE_TOTAL_BYTES=1000000 — 40% under the limit — with
+  //       `entry dist/index.js exceeds the 399531-byte budget (decompression bomb)`, where 399,531
+  //       is the limit minus the already-charged payload.
+  //
+  // Both are asserted here, and the fixtures discriminate: a build with either defect fails one.
+  const staging = tempDir('mcpod-one-budget-');
+
+  // (b) THE REGRESSION. True payload 600,469 B against a 1,000,000 B total. A double-charging
+  //     build refuses this; a correct one installs it.
+  const honestPath = writeFixture(
+    'one-budget-honest.zip',
+    honestBundle('one-budget-honest', [{ rel: 'index.js', content: Buffer.alloc(600000, 0x61) }]),
   );
-  assert.match(error.message, /decompression bomb/, `expected a budget refusal, got: ${error.message}`);
-  assert.match(
-    error.message,
-    /PLUGIN_MAX_ARCHIVE_TOTAL_BYTES/,
-    'the CUMULATIVE bound must be the one named as binding',
+  await withImportEnv(
+    {
+      PLUGIN_STAGING_DIR: staging,
+      PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: 900000,
+      PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 1000000,
+    },
+    async () => {
+      const imported = await importPluginFromFile(honestPath);
+      assert.equal(imported.manifest.name, 'one-budget-honest');
+      await imported.cleanup();
+    },
   );
 
-  // ...and the same archive under a total that accommodates BOTH passes installs fine, so the
-  // assertion above is about the doubling and not about the archive being over any limit at all.
-  process.env.PLUGIN_STAGING_DIR = staging;
-  process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES = String(8 * MIB);
-  process.env.PLUGIN_MAX_ARCHIVE_TOTAL_BYTES = String(20 * MIB);
-  try {
-    const imported = await importPluginFromFile(bundlePath);
-    assert.equal(imported.manifest.name, 'shared-budget');
-    await imported.cleanup();
-  } finally {
-    for (const [key, value] of [
-      ['PLUGIN_MAX_ARCHIVE_ENTRY_BYTES', previous.entry],
-      ['PLUGIN_MAX_ARCHIVE_TOTAL_BYTES', previous.total],
-      ['PLUGIN_STAGING_DIR', previous.staging],
-    ]) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+  // (a) THE CUMULATIVE BOUND IS STILL CUMULATIVE. 7 MiB inside dist/ plus 7 MiB outside it, each
+  //     under an 8 MiB per-entry cap, against a 12 MiB total. Neither entry alone exceeds
+  //     anything; only the running total does — and the dist/ entry is charged by the same budget
+  //     the non-dist one is, which is the property a per-sink budget would break.
+  const spanPath = writeFixture(
+    'one-budget-span.zip',
+    honestBundle(
+      'one-budget-span',
+      [{ rel: 'big.bin', content: Buffer.alloc(7 * MIB, 0x41) }],
+      [{ name: 'assets/blob.bin', content: Buffer.alloc(7 * MIB, 0x42), method: 'deflate' }],
+    ),
+  );
+  await withImportEnv(
+    {
+      PLUGIN_STAGING_DIR: staging,
+      PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: 8 * MIB,
+      PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 12 * MIB,
+    },
+    async () => {
+      let error = null;
+      try {
+        await importPluginFromFile(spanPath);
+      } catch (caught) {
+        error = caught;
+      }
+      assert.ok(error, '7 MiB of dist/ plus 7 MiB of assets/ must exceed a 12 MiB TOTAL budget');
+      assert.match(error.message, /decompression bomb/, `expected a budget refusal, got: ${error.message}`);
+      assert.match(
+        error.message,
+        /PLUGIN_MAX_ARCHIVE_TOTAL_BYTES/,
+        'the CUMULATIVE bound must be the one named as binding',
+      );
+    },
+  );
+
+  // ...and the same archive under a total that accommodates its TRUE payload installs, so the
+  // refusal above is about the running total and not about the archive being over some other cap.
+  await withImportEnv(
+    {
+      PLUGIN_STAGING_DIR: staging,
+      PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: 8 * MIB,
+      PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 16 * MIB,
+    },
+    async () => {
+      const imported = await importPluginFromFile(spanPath);
+      assert.equal(imported.manifest.name, 'one-budget-span');
+      await imported.cleanup();
+    },
+  );
+
+  console.log(
+    '  ok ONE budget, charged ONCE per entry: 600,469 B installs at a 1,000,000 B total (was refused as a bomb); ' +
+      '7 MiB dist/ + 7 MiB assets/ refused at 12 MiB and accepted at 16 MiB',
+  );
+}
+
+async function testBudgetUsedEqualsTheTruePayload() {
+  // The arithmetic behind the test above, stated directly against the extractor so a future
+  // change cannot restore the doubling while still passing the end-to-end assertions by widening
+  // a limit. Pinned on the largest committed builtin: memory-cmdb's true uncompressed payload is
+  // 16,777,296 B, which is also the "largest archive total" figure archive-limits.ts documents.
+  // The two-pass form charged 33,552,848.
+  const buffer = fs.readFileSync(path.join(BUILTIN_DIR, 'memory-cmdb@1.0.0.zip'));
+  const zip = new AdmZip(buffer);
+  const target = tempDir('mcpod-budget-exact-');
+  const budget = createArchiveBudget('Plugin archive');
+  const { bytes } = extractArchiveWithDistHash(zip, target, 'Plugin archive', budget);
+
+  let onDisk = 0;
+  (function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else onDisk += fs.statSync(full).size;
     }
+  })(target);
+
+  assert.equal(bytes, 16777296, `memory-cmdb must charge its true payload once, saw ${bytes} (two-pass: 33,552,848)`);
+  assert.equal(budget.used, bytes, 'the returned byte count must be the budget charge');
+  assert.equal(onDisk, bytes, `every charged byte must be a byte written: ${onDisk} on disk vs ${bytes} charged`);
+
+  console.log(`  ok budget.used == true payload == bytes on disk (${bytes}); the second inflate is gone`);
+}
+
+async function testSinglePassMatchesTheTwoPassHashAndTree() {
+  // THE ONE THAT MUST NEVER GO RED. A wrong dist hash invalidates every signed plugin, so the
+  // single-pass extractor is checked against computeDistHashFromZip — the function every existing
+  // golden fixture and every builtin manifest is pinned to — on all 11 committed builtins, for
+  // BOTH the digest and the resulting tree (relative paths, content, mode, mtime).
+  const archives = fs.readdirSync(BUILTIN_DIR).filter((file) => file.endsWith('.zip'));
+  assert.equal(archives.length, 11, 'expected 11 committed builtin archives');
+
+  function snapshot(root) {
+    const out = [];
+    (function walk(dir) {
+      const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1));
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        const rel = path.relative(root, full).replace(/\\/g, '/');
+        if (entry.isDirectory()) {
+          out.push(`D ${rel}`);
+          walk(full);
+          continue;
+        }
+        const stats = fs.statSync(full);
+        out.push(
+          `F ${rel} ${crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')} ` +
+            `${(stats.mode & 0o7777).toString(8)} ${Math.floor(stats.mtimeMs / 1000)}`,
+        );
+      }
+    })(root);
+    return out.join('\n');
   }
 
-  console.log('  ok ONE budget spans hashing + extraction: 7 MiB dist/ refused at a 12 MiB total, accepted at 20 MiB');
+  for (const file of archives) {
+    const buffer = fs.readFileSync(path.join(BUILTIN_DIR, file));
+
+    const twoPassRoot = tempDir('mcpod-twopass-');
+    const twoPassZip = new AdmZip(buffer);
+    const twoPassHash = computeDistHashFromZip(twoPassZip);
+    extractArchiveBounded(twoPassZip, twoPassRoot, 'Plugin archive');
+
+    const onePassRoot = tempDir('mcpod-onepass-');
+    const onePassZip = new AdmZip(buffer);
+    const { hash: onePassHash } = extractArchiveWithDistHash(onePassZip, onePassRoot, 'Plugin archive');
+
+    assert.equal(onePassHash, twoPassHash, `${file}: single-pass dist hash must equal computeDistHashFromZip`);
+    assert.equal(snapshot(onePassRoot), snapshot(twoPassRoot), `${file}: extracted tree must be identical`);
+
+    const embedded = JSON.parse(onePassZip.getEntry('mcp-plugin.json').getData().toString('utf8')).dist.hash;
+    assert.equal(onePassHash.toLowerCase(), embedded.toLowerCase(), `${file}: must still match its OWN manifest hash`);
+  }
+
+  console.log(
+    `  ok single-pass hash, extracted tree and own-manifest hash all identical on ${archives.length} builtins`,
+  );
+}
+
+async function testNestedDistPinsWhyOnDiskHashingWasRejected() {
+  // The obvious way to avoid a second inflate is to hash the EXTRACTED dist/ directory instead of
+  // the archive. It changes the hash, and this is the fixture that shows it: the zip marker
+  // /(?:^|\/)dist\// matches at ANY depth, so `vendor/dist/b.js` is covered from the archive and
+  // invisible to a walk of `<root>/dist`. Pinned here so nobody re-proposes it.
+  const buffer = buildRawZip([
+    { name: 'dist/a.js', content: 'AAA' },
+    { name: 'vendor/dist/b.js', content: 'BBB' },
+    { name: 'mcp-plugin.json', content: '{}' },
+  ]);
+  const target = tempDir('mcpod-nested-dist-');
+  const { hash: fromZip } = extractArchiveWithDistHash(new AdmZip(buffer), target, 'Plugin archive');
+  assert.equal(fromZip, computeDistHashFromZip(new AdmZip(buffer)), 'single-pass must agree with the zip hash');
+
+  const fromDisk = computeDistHash(path.join(target, 'dist')).hash;
+  assert.notEqual(fromDisk, fromZip, 'the on-disk walk MUST differ — that is why the zip is the source of truth');
+
+  // ...and every entry landed exactly once, dist/ and non-dist/ alike.
+  assert.ok(fs.existsSync(path.join(target, 'dist', 'a.js')));
+  assert.ok(fs.existsSync(path.join(target, 'vendor', 'dist', 'b.js')));
+  assert.ok(fs.existsSync(path.join(target, 'mcp-plugin.json')));
+
+  console.log(`  ok nested dist/: zip hash ${fromZip.slice(0, 22)}... != on-disk ${fromDisk.slice(0, 22)}...`);
+}
+
+async function testHashMismatchStagesNothing() {
+  // The single pass writes dist/ bytes BEFORE the hash comparison, so the comparison now runs with
+  // bytes on disk. That is safe only because the caller destroys the staging directory on any
+  // throw. This is the tripwire for that coupling: without the cleanup, a hash-mismatch flood
+  // would strand the payload on every attempt.
+  const distFiles = [{ rel: 'index.js', content: Buffer.alloc(256 * 1024, 0x63) }];
+  const manifest = {
+    manifestVersion: '2',
+    name: 'wrong-hash',
+    version: '1.0.0',
+    entry: 'dist/index.js',
+    dist: { hash: `sha256:${'0'.repeat(64)}` },
+  };
+  const bundlePath = writeFixture(
+    'wrong-hash.zip',
+    buildRawZip([
+      { name: 'dist/index.js', content: distFiles[0].content, method: 'deflate' },
+      { name: 'assets/blob.bin', content: Buffer.alloc(64 * 1024, 0x64), method: 'deflate' },
+      { name: 'mcp-plugin.json', content: JSON.stringify(manifest) },
+    ]),
+  );
+
+  const staging = tempDir('mcpod-wrong-hash-');
+  await withImportEnv({ PLUGIN_STAGING_DIR: staging }, async () => {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      await assert.rejects(() => importPluginFromFile(bundlePath), /dist hash mismatch/);
+    }
+    const left = fs.readdirSync(staging);
+    assert.deepEqual(left, [], `4 hash-mismatch imports must strand nothing, found: ${left.join(', ')}`);
+  });
+
+  console.log('  ok 4 rejected hash-mismatch imports leave the staging root empty (the single-pass coupling holds)');
 }
 
 async function testDeclaredSizeFastPathIsStillWired() {
@@ -890,7 +1075,11 @@ async function main() {
   const hashBomb = testHashSinkIsBoundedOutOfProcess();
   testHashSinkSurvivesAHardMemoryCap(hashBomb);
   await testExtractionSinkWritesNothing();
-  await testOneBudgetSpansHashingAndExtraction();
+  await testOneBudgetSpansTheImportAndChargesEachEntryOnce();
+  await testBudgetUsedEqualsTheTruePayload();
+  await testSinglePassMatchesTheTwoPassHashAndTree();
+  await testNestedDistPinsWhyOnDiskHashingWasRejected();
+  await testHashMismatchStagesNothing();
   await testDeclaredSizeFastPathIsStillWired();
   testLimitEnvIsValidatedAndCapped();
   testCumulativeBudgetStopsMidStream();

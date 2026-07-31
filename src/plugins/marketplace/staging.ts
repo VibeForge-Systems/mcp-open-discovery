@@ -57,6 +57,35 @@ export function stagingRoot(): string {
   return path.resolve(path.join(dataDir, STAGING_DIR_NAME));
 }
 
+/**
+ * The same path as the filesystem sees it, with every symlink in it resolved.
+ *
+ * WHY THIS IS NOT JUST fs.realpath. realpath throws ENOENT on a path that does not exist yet, and
+ * both sides of the containment check below can legitimately be missing: the staging root before
+ * the first install, and a staging directory that a previous cleanup already removed. So resolve
+ * the nearest ANCESTOR that does exist and re-attach the rest lexically. That is exact, not an
+ * approximation — a component that does not exist cannot be a symlink, so there is nothing left
+ * in the tail for realpath to have resolved differently.
+ */
+async function realpathNearestExisting(target: string): Promise<string> {
+  let current = path.resolve(target);
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      return path.join(await fs.realpath(current), ...tail);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        // Walked to the filesystem root without finding anything resolvable. Nothing is a symlink
+        // on this path, so the lexical form already is the resolved form.
+        return path.resolve(target);
+      }
+      tail.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 /** Create a fresh, exclusively-owned staging directory under stagingRoot(). */
 export async function createStagingDir(prefix: (typeof STAGING_PREFIXES)[number]): Promise<string> {
   const root = stagingRoot();
@@ -73,22 +102,33 @@ export async function createStagingDir(prefix: (typeof STAGING_PREFIXES)[number]
  * is real-pathed first and the containment decision is made on the resolved location, so a symlink
  * planted inside the staging root that points outside cannot redirect the delete.
  *
+ * BOTH SIDES ARE RESOLVED THE SAME WAY, and that is the whole correctness of the check. Resolving
+ * the candidate while comparing it against a LEXICAL root — stagingRoot() builds its path with
+ * path.resolve, which does not follow symlinks, and assertContainedIn is lexical too — makes the
+ * two strings disagree the instant any component of the root is a symlink, and then EVERY delete
+ * is refused. That is not hypothetical: scripts/install_ubuntu.sh writes
+ * DATA_DIR=/var/lib/mcp-open-discovery and PLUGIN_STAGING_DIR=$DATA_DIR/plugin-staging into the
+ * unit file, so an operator who points DATA_DIR at a symlinked volume gets
+ * `Plugin staging directory escapes its root` on every cleanup, sweepStagingRoot() reclaims 0, and
+ * the 256-MiB-per-rejected-attempt leak this module exists to close comes back in full. Measured
+ * at shipped defaults before the fix.
+ *
+ * The security property is unchanged by resolving the root: a symlink planted INSIDE the staging
+ * root that points outside still resolves out of the root and is still refused. What changes is
+ * only that a symlink ABOVE the root no longer makes the two paths incomparable.
+ *
  * Never throws for a caller: this runs in a finally, and a cleanup failure must not replace the
  * error that caused it. A refusal is a bug in the CALLER (it passed a path it did not own), so it
  * is surfaced by rethrowing only through the containment assert, which happens before any deletion
  * and cannot itself corrupt state.
  */
 export async function removeStagingDir(directory: string): Promise<void> {
-  const root = stagingRoot();
+  const root = await realpathNearestExisting(stagingRoot());
   // Resolve symlinks BEFORE deciding containment. A lexical check would accept
-  // <root>/mcpod-plugin-x when that name is a symlink to /etc.
-  let resolved = path.resolve(directory);
-  try {
-    resolved = await fs.realpath(resolved);
-  } catch {
-    // Already gone, or a broken link. Nothing to delete; the containment assert below still runs
-    // on the lexical path so a caller error is not silently swallowed.
-  }
+  // <root>/mcpod-plugin-x when that name is a symlink to /etc. An already-deleted directory
+  // resolves through its nearest existing ancestor, so a second cleanup is still a clean no-op
+  // rather than a spurious containment failure.
+  const resolved = await realpathNearestExisting(directory);
   assertContainedIn(root, resolved, 'Plugin staging directory');
   await fs.rm(resolved, { recursive: true, force: true });
 }

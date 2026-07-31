@@ -62,17 +62,37 @@ import type { IZipEntry } from 'adm-zip';
 // TRANSIENT DISK is bounded separately and by a different number: maxTotalBytes, measured at
 // a peak of 251,658,436 staging bytes for the same archive, released to 0 on the refusal.
 //
-// ONE BUDGET SPANS AN ENTIRE IMPORT. Before this round, hashing and extraction each built
-// their own, so a single import could inflate 2x maxTotalBytes — a real 512 MiB ceiling
-// documented as 256 MiB. createArchiveBudget is now created once in importPluginFromFile and
-// threaded through both sinks, which is what makes the documented number the true number.
+// ONE BUDGET SPANS AN ENTIRE IMPORT, AND EACH ENTRY IS CHARGED ONCE AGAINST IT. Both halves are
+// needed for maxTotalBytes to mean what LIMIT_SPECS says it means — "largest total uncompressed
+// payload per import" — and each half was got wrong on its own way here first:
+//
+//   Two budgets, one per sink, let a single import inflate 2x maxTotalBytes: a real 512 MiB
+//   ceiling documented as 256 MiB. Over-permissive, so an operator sized a host from the wrong
+//   number.
+//
+//   One shared budget with hashing and extraction each inflating the SAME dist/ entries charged
+//   D twice, so the true constraint became 2D + N for D dist bytes and N non-dist bytes. Over-
+//   restrictive, and worse: an honest 600,469-byte plugin with a correct dist hash was refused
+//   at a 1,000,000-byte limit — 40% under it — as a decompression bomb. Legitimate plugins
+//   failing to install and being REPORTED AS ATTACKS is a worse failure than a loose ceiling.
+//
+// The import now makes one budget in importPluginFromFile and inflates each entry exactly once,
+// through extractArchiveWithDistHash (../integrity/hash-utils.ts), which folds each buffer into
+// the dist digest and writes it in the same step. budget.used is therefore the true uncompressed
+// payload: verified equal to the bytes on disk, and equal to the 16,777,296 B "largest archive
+// total" quoted above, for the largest committed builtin.
 
 interface LimitSpec {
   fallback: number;
   /** Hard ceiling. An operator may loosen a limit; they may not remove it. */
   ceiling: number;
-  unit: 'bytes' | 'entries';
+  unit: 'bytes' | 'entries' | 'segments' | 'segment-bytes';
   note: string;
+}
+
+/** `entries` -> `entry`, everything else drops a trailing `s`. Used only in refusal messages. */
+function singularUnit(unit: LimitSpec['unit']): string {
+  return unit === 'entries' ? 'entry' : unit.replace(/s$/, '');
 }
 
 // EVERY knob here is a security control, so none of them may be silently disabled.
@@ -123,6 +143,41 @@ const LIMIT_SPECS = {
     unit: 'bytes',
     note: 'largest mcp-plugin.json, read before every other check',
   },
+  // THE THREE BELOW BOUND ENTRY-NAME SHAPE, and they exist because the entry-COUNT bound above
+  // is bypassable from inside adm-zip. readEntries() (zipFile.js:85) calls makeTemporaryFolders()
+  // AFTER its bounded loop; that synthesises one ZipEntry per distinct path PREFIX across all
+  // entry names, pushes them onto entryList/entryTable, then hides them again — `get entries()`
+  // returns `entryList.filter((e) => !temporary.has(e))` (zipFile.js:157). So every count adm-zip
+  // will report is invariant under the free variable: getEntryCount() is diskEntries before
+  // materialisation, getEntries().length excludes the synthesised objects after it.
+  //
+  // Measured on this build: 62 declared records each carrying a distinct 194-segment path — a
+  // 270,322-byte archive declaring 372 uncompressed bytes — is accepted by the count pre-flight
+  // in 1.6 ms and then allocates 12,028 hidden objects and 158.8 MB on the first getEntries().
+  // Scaling the same shape to 500 records x 200 segments (2,246,802 bytes, 3,000 declared
+  // uncompressed bytes) ABORTS the process on a V8 heap OOM (exit 134) under
+  // `systemd-run -p MemoryMax=1200M -p MemorySwapMax=0`.
+  //
+  // Bounding this requires accounting for distinct path prefixes, not entries, and doing it
+  // BEFORE adm-zip materialises them. See assertArchivePathShapeBounded.
+  PLUGIN_MAX_ARCHIVE_PATH_DEPTH: {
+    fallback: 64,
+    ceiling: 256,
+    unit: 'segments',
+    note: 'path segments in one entry name; adm-zip synthesises one object per segment',
+  },
+  PLUGIN_MAX_ARCHIVE_PATH_PREFIXES: {
+    fallback: 16384,
+    ceiling: 32768,
+    unit: 'entries',
+    note: 'distinct directory prefixes across all entry names; each costs ~10 KB of heap',
+  },
+  PLUGIN_MAX_ARCHIVE_PATH_WORK: {
+    fallback: 33554432,
+    ceiling: 268435456,
+    unit: 'segment-bytes',
+    note: 'sum of depth x name length; bounds the CPU adm-zip spends building prefixes',
+  },
 } satisfies Record<string, LimitSpec>;
 
 type LimitName = keyof typeof LIMIT_SPECS;
@@ -151,8 +206,7 @@ function parseLimit(name: LimitName, raw: string | undefined): number {
   const value = Number(text);
   if (!Number.isSafeInteger(value) || value < 1) {
     throw new Error(
-      `${name} must be at least 1 ${spec.unit === 'bytes' ? 'byte' : 'entry'} ` +
-        `and below 2^53; got ${JSON.stringify(raw)}.`,
+      `${name} must be at least 1 ${singularUnit(spec.unit)} and below 2^53; got ${JSON.stringify(raw)}.`,
     );
   }
   if (value > spec.ceiling) {
@@ -187,6 +241,21 @@ export function maxManifestBytes(): number {
   return parseLimit('PLUGIN_MAX_MANIFEST_BYTES', process.env.PLUGIN_MAX_MANIFEST_BYTES);
 }
 
+/** Deepest single entry name. Measured across the 11 committed builtins: 8. */
+export function maxArchivePathDepth(): number {
+  return parseLimit('PLUGIN_MAX_ARCHIVE_PATH_DEPTH', process.env.PLUGIN_MAX_ARCHIVE_PATH_DEPTH);
+}
+
+/** Distinct directory prefixes across all entry names. Measured across the builtins: 105. */
+export function maxArchivePathPrefixes(): number {
+  return parseLimit('PLUGIN_MAX_ARCHIVE_PATH_PREFIXES', process.env.PLUGIN_MAX_ARCHIVE_PATH_PREFIXES);
+}
+
+/** Sum of depth x name length. Bounds prefix-building CPU. Measured across the builtins: 207,812. */
+export function maxArchivePathWork(): number {
+  return parseLimit('PLUGIN_MAX_ARCHIVE_PATH_WORK', process.env.PLUGIN_MAX_ARCHIVE_PATH_WORK);
+}
+
 const STORED = 0;
 const DEFLATED = 8;
 
@@ -200,6 +269,214 @@ function overBudget(what: string, entryName: string, limit: number, varName: str
   ) as Error & { code: string };
   error.code = ARCHIVE_LIMIT_CODE;
   return error;
+}
+
+// Raw ZIP structure constants, named exactly as adm-zip's util/constants.js names them so the
+// replication below can be diffed against it field by field.
+const CENSIG = 0x02014b50; // "PK\001\002" central-directory file header
+const CENHDR = 46; // its fixed size
+const CENNAM = 28; // uint16 file-name length
+const CENEXT = 30; // uint16 extra-field length
+const CENCOM = 32; // uint16 file-comment length
+const ENDSIG = 0x06054b50; // "PK\005\006" end of central directory
+const ENDHDR = 22;
+const ENDOFF = 16; // uint32 offset of first CEN header
+const END64SIG = 0x07064b50; // "PK\006\007" ZIP64 locator
+const END64HDR = 20;
+const ZIP64SIG = 0x06064b50; // "PK\006\006" ZIP64 end of central directory
+const ZIP64HDR = 56;
+const ZIP64OFF = 48; // uint64 offset of first CEN header
+const SLASH = 0x2f;
+
+/**
+ * Where adm-zip will start reading central-directory records.
+ *
+ * DERIVED BY REPLICATING adm-zip's readMainHeader() (zipFile.js:88-131) rather than by
+ * re-deriving it from APPNOTE, and the difference is not pedantry. adm-zip does NOT decide
+ * ZIP64-ness from the 0xFFFF / 0xFFFFFFFF escape sentinels the spec defines; it SCANS backwards
+ * and uses whichever record it physically finds, widening its window when it sees a ZIP64
+ * locator signature and taking the ZIP64 EOCD if one turns up. A sentinel-driven parser — the
+ * obvious way to write this — disagrees with it on exactly the archives that carry a ZIP64
+ * record without sentinels, and on one whose locator signature is corrupt. Since this function
+ * exists to predict what adm-zip is about to allocate, agreeing with adm-zip is the whole
+ * requirement.
+ *
+ * Only ever reached after `new AdmZip(buffer)` has already returned, which means adm-zip ran this
+ * same scan and found a record; a disagreement here therefore surfaces as a CEN-signature
+ * mismatch in the caller and fails closed.
+ */
+function findCentralDirectoryOffset(buffer: Buffer, what: string): number {
+  let i = buffer.length - ENDHDR;
+  const max = Math.max(0, i - 0xffff);
+  let n = max;
+  let endOffset = -1;
+  let isZip64 = false;
+
+  for (; i >= n; i--) {
+    if (buffer[i] !== 0x50) {
+      continue;
+    }
+    const signature = buffer.readUInt32LE(i);
+    if (signature === ENDSIG) {
+      endOffset = i;
+      isZip64 = false;
+      n = i - END64HDR;
+      continue;
+    }
+    if (signature === END64SIG) {
+      n = max;
+      continue;
+    }
+    if (signature === ZIP64SIG) {
+      endOffset = i;
+      isZip64 = true;
+      break;
+    }
+  }
+
+  if (endOffset === -1) {
+    throw new Error(`${what}: no end-of-central-directory record`);
+  }
+  if (isZip64) {
+    if (endOffset + ZIP64HDR > buffer.length) {
+      throw new Error(`${what}: ZIP64 end-of-central-directory record is truncated`);
+    }
+    // Same arithmetic as adm-zip's Utils.readBigUInt64LE: hi * 2^32 + lo, as a Number.
+    const offset =
+      buffer.readUInt32LE(endOffset + ZIP64OFF + 4) * 0x100000000 + buffer.readUInt32LE(endOffset + ZIP64OFF);
+    if (!Number.isSafeInteger(offset)) {
+      throw new Error(`${what}: unreadable ZIP64 central-directory offset`);
+    }
+    return offset;
+  }
+  return buffer.readUInt32LE(endOffset + ENDOFF);
+}
+
+/**
+ * Refuse an archive whose entry-name SHAPE would make adm-zip allocate far more objects than it
+ * declares records — before adm-zip is given the chance to allocate them.
+ *
+ * THE HOLE THIS CLOSES. Every count adm-zip exposes is blind to the objects it is about to
+ * create. readEntries() bounds its loop by mainHeader.diskEntries and then calls
+ * makeTemporaryFolders(), which walks every entry name, accumulates every distinct directory
+ * PREFIX into a Set, and allocates one ZipEntry per prefix — pushed onto entryList and
+ * entryTable, then filtered back out of `get entries()` via the `temporary` Set. So:
+ * getEntryCount() reads diskEntries before materialisation (62) and entryList.length after it
+ * (12,090); getEntries().length reads 62 both times. The bound has to be on the free variable,
+ * which is name shape, and it has to fire before the first getEntries().
+ *
+ * THREE BOUNDS, ALL LOAD-BEARING, each catching a shape the others miss — measured, not assumed:
+ *   DEPTH     one entry at 29,000 segments is a 116 KB archive, ONE declared record, ONE
+ *             uncompressed byte, and a central directory SMALLER than every builtin's. It
+ *             refutes bounding by entry count, by central-directory bytes and by archive size in
+ *             a single fixture, and nothing but a depth bound sees it.
+ *   PREFIXES  10,000 records at depth 4 with short names is a perfectly ordinary-looking archive
+ *             and 40,000 synthesised objects. Depth never fires; the object count is what hurts.
+ *   WORK      makeTemporaryFolders pays a slice().join() per (entry, segment) pair REGARDLESS of
+ *             dedup, so 2,000 entries sharing ONE deep chain keep the prefix set tiny while the
+ *             cost stays quadratic in depth. Measured on the prototype for this fix: 2,000
+ *             entries under a depth-500 chain = 500 distinct prefixes and 10.2 s inside
+ *             getEntries(), synchronous and pre-authentication. A prefix-only bound ships that
+ *             DoS. WORK also bounds phase 2 below, so this check cannot itself become the bomb.
+ *
+ * WHY A SECOND RAW PARSER IS NOT THE THING openArchiveBounded's comment argues against. That
+ * argument is specifically that a second parser may read the wrong COUNT field and so disagree
+ * with adm-zip about how much it will allocate. This one does not decide the count: it consumes
+ * adm-zip's own getEntryCount() and walks exactly that many records, requires the CEN signature
+ * at each, and throws on the first mismatch. Any disagreement about where the central directory
+ * starts, or about how far a record extends, fails CLOSED.
+ *
+ * The counts are exact rather than approximate where it matters and conservative where it does
+ * not:
+ *   - depth == the number of 0x2F bytes in the raw name. makeTemporaryFolders does split('/')
+ *     then pop(), which yields the separator count for "a/b/f" and "a/b/" alike. UTF-8 is
+ *     self-synchronising, so 0x2F can only ever be '/' — no decode, no allocation, no drift from
+ *     the decoded name adm-zip actually keys on.
+ *   - prefixes counts DISTINCT prefixes across all names, including ones that are themselves
+ *     declared entries (adm-zip skips allocating those) and including names that repeat (adm-zip
+ *     dedups them through entryTable first). Both make this an over-count, i.e. fail-closed, and
+ *     both are bounded anyway: the Set itself is a real allocation adm-zip makes.
+ */
+function assertArchivePathShapeBounded(buffer: Buffer, declared: number, what: string): void {
+  if (declared === 0) {
+    return;
+  }
+  const depthLimit = maxArchivePathDepth();
+  const prefixLimit = maxArchivePathPrefixes();
+  const workLimit = maxArchivePathWork();
+
+  // PHASE 1 — allocation-free. Exactly `declared` records, no name decoded, nothing retained but
+  // a (start, length) pair per record.
+  const names: Array<{ start: number; length: number }> = [];
+  let index = findCentralDirectoryOffset(buffer, what);
+  let work = 0;
+  for (let record = 0; record < declared; record += 1) {
+    if (index < 0 || index + CENHDR > buffer.length) {
+      throw new Error(`${what}: central-directory record ${record} of ${declared} runs past the end of the archive`);
+    }
+    if (buffer.readUInt32LE(index) !== CENSIG) {
+      throw new Error(
+        `${what}: central-directory record ${record} of ${declared} has no PK\\x01\\x02 signature ` +
+          `at offset ${index}; refusing to guess at the archive layout`,
+      );
+    }
+    const nameLength = buffer.readUInt16LE(index + CENNAM);
+    const extraLength = buffer.readUInt16LE(index + CENEXT);
+    const commentLength = buffer.readUInt16LE(index + CENCOM);
+    const nameStart = index + CENHDR;
+    if (nameStart + nameLength > buffer.length) {
+      throw new Error(`${what}: central-directory record ${record} of ${declared} has a truncated entry name`);
+    }
+
+    let depth = 0;
+    for (let at = nameStart; at < nameStart + nameLength; at += 1) {
+      if (buffer[at] === SLASH) {
+        depth += 1;
+      }
+    }
+    if (depth > depthLimit) {
+      throw new Error(
+        `${what} central-directory record ${record} names a path ${depth} segments deep, ` +
+          `exceeding the limit of ${depthLimit} (PLUGIN_MAX_ARCHIVE_PATH_DEPTH, a count of path ` +
+          `segments). adm-zip allocates one hidden entry object per distinct segment prefix, so a ` +
+          `deep name costs far more than the one record it declares.`,
+      );
+    }
+    work += depth * nameLength;
+    if (work > workLimit) {
+      throw new Error(
+        `${what} entry names reach ${work} segment-bytes of prefix-building work by record ` +
+          `${record}, exceeding the limit of ${workLimit} (PLUGIN_MAX_ARCHIVE_PATH_WORK, a sum of ` +
+          `depth x name length). This bounds the CPU adm-zip spends synthesising directory ` +
+          `entries, which it pays per entry even when the prefixes are shared.`,
+      );
+    }
+    names.push({ start: nameStart, length: nameLength });
+    index = nameStart + nameLength + extraLength + commentLength;
+  }
+
+  // PHASE 2 — bounded above by PLUGIN_MAX_ARCHIVE_PATH_WORK, which is why it is safe to run at
+  // all. A verbatim replication of makeTemporaryFolders' first loop (zipFile.js:30-41): the same
+  // split, the same pop, the same slice().join() + '/'. Approximating it would reintroduce the
+  // disagreement this whole file exists to avoid; total segments, for instance, over-counts a
+  // realistic 5,000-file archive by more than 3x and would reject honest plugins.
+  const prefixes = new Set<string>();
+  for (const { start, length } of names) {
+    // Same decode as adm-zip's default decoder (util/decoder.js: data.toString("utf8")).
+    const elements = buffer.toString('utf8', start, start + length).split('/');
+    elements.pop();
+    for (let i = 0; i < elements.length; i += 1) {
+      prefixes.add(elements.slice(0, i + 1).join('/') + '/');
+      if (prefixes.size > prefixLimit) {
+        throw new Error(
+          `${what} entry names span more than ${prefixLimit} distinct directory prefixes ` +
+            `(PLUGIN_MAX_ARCHIVE_PATH_PREFIXES, a count of directory prefixes). adm-zip allocates ` +
+            `one hidden entry object per prefix — measured at ~10 KB each — and reports none of ` +
+            `them in getEntryCount() or getEntries().length.`,
+        );
+      }
+    }
+  }
 }
 
 /**
@@ -221,6 +498,13 @@ function overBudget(what: string, entryName: string, limit: number, varName: str
  *   getEntryCount() is the SOLE accessor that does not call readEntries(). Everything else —
  *   getEntries, getEntry, forEach, deleteFile, getEntryChildren, compressToBuffer,
  *   toAsyncBuffer — materialises the list first.
+ *
+ *   AND IT IS AN UPPER BOUND ON DECLARED RECORDS, NEVER ON OBJECTS ALLOCATED. That distinction
+ *   was missing here and it was exploitable: readEntries() calls makeTemporaryFolders() AFTER
+ *   its bounded loop, which allocates one further ZipEntry per distinct path prefix and then
+ *   hides them from `get entries()`. 62 declared records reached 12,090 objects and 158.8 MB.
+ *   assertArchivePathShapeBounded above is the bound on THAT, and it runs here, before the
+ *   first materialising accessor can be called on the returned zip.
  *
  *   And adm-zip allocates on the EOCD's THIS-VOLUME entry count (`new Array(mainHeader.diskEntries)`,
  *   zipFile.js:64), not the total-entries field beside it. A parser reading total-entries would be
@@ -260,6 +544,9 @@ export function openArchiveBounded(buffer: Buffer, what: string): AdmZip {
         `(PLUGIN_MAX_ARCHIVE_ENTRIES, a count of central-directory records including directories)`,
     );
   }
+  // The declared count is now known to be small. That says nothing about how many objects the
+  // first getEntries() will create, so bound the name shape too — still without materialising.
+  assertArchivePathShapeBounded(buffer, declared, what);
   return zip;
 }
 
@@ -446,11 +733,14 @@ export interface ArchiveBudget {
  * the 64 MiB per-entry cap, against the 256 MiB total — entries 1-5 expand, then entry 6 is
  * offered min(64 MiB, 256 MiB - 250 MiB) = 6,291,456 bytes and zlib itself refuses.
  *
- * ONE BUDGET IS MEANT TO SPAN AN ENTIRE IMPORT, not one sink. importPluginFromFile inflates every
- * dist/ entry to hash it and then inflates the same bytes again to extract them, so two
- * independent budgets made PLUGIN_MAX_ARCHIVE_TOTAL_BYTES bound 2x what it says: the real
- * per-import ceiling was 512 MiB at a documented 256 MiB. Passing one budget through both sinks is
- * what makes the documented number the true number.
+ * ONE BUDGET SPANS AN ENTIRE IMPORT, AND EACH ENTRY IS CHARGED ONCE. Those are two requirements,
+ * and satisfying only the first is a regression rather than a fix. importPluginFromFile used to
+ * inflate every dist/ entry to hash it and then inflate the same bytes again to extract them;
+ * with two independent budgets that made PLUGIN_MAX_ARCHIVE_TOTAL_BYTES bound 2x what it said,
+ * and with one shared budget it made the same limit bound 2D + N for D dist bytes and N non-dist
+ * bytes — so an honest 600,469-byte plugin was refused as a decompression bomb at a 1,000,000-byte
+ * limit. extractArchiveWithDistHash (hash-utils.ts) inflates each entry exactly once and hashes
+ * from the same buffer it writes, which makes budget.used equal the true uncompressed payload.
  */
 export function createArchiveBudget(what: string): ArchiveBudget {
   const perEntry = maxEntryBytes();
@@ -505,37 +795,71 @@ export function extractArchiveBounded(
   budget: ArchiveBudget = createArchiveBudget(what),
 ): number {
   const entries = zip.getEntries();
-  const entryLimit = maxEntryCount();
-  // Directories included. A directory costs zero budget bytes and one inode, so counting only
-  // files let 6,000 `d<i>/` entries create 6,002 filesystem objects for 1 byte of allowance.
-  if (entries.length > entryLimit) {
-    throw new Error(
-      `${what} declares ${entries.length} entries, exceeding the limit of ${entryLimit} ` +
-        `(PLUGIN_MAX_ARCHIVE_ENTRIES, a count of central-directory records including directories)`,
-    );
-  }
+  assertExtractableEntryCount(entries.length, what);
   for (const entry of entries) {
-    const dest = path.join(targetPath, entry.entryName);
-    // Containment re-checked at the sink. The caller validates entry names up front; restating it
-    // here means the guarantee does not depend on that call still being there.
-    const rel = path.relative(targetPath, dest);
-    if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-      throw new Error(`Unsafe zip entry: ${entry.entryName}`);
-    }
+    // Resolved here as well as inside writeExtractedEntry, so an unsafe name is refused BEFORE
+    // its inflate is paid for rather than after.
+    const dest = resolveExtractionDest(targetPath, entry.entryName);
     if (entry.isDirectory) {
       fs.mkdirSync(dest, { recursive: true });
       continue;
     }
-    const content = budget.read(entry);
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.writeFileSync(dest, content, { mode: 0o666 });
-    // adm-zip chmods unconditionally after writing, so the result does not depend on umask.
-    fs.chmodSync(dest, 0o666);
-    try {
-      fs.utimesSync(dest, entry.header.time, entry.header.time);
-    } catch {
-      // best-effort: an invalid archive date must not fail extraction of already-written content
-    }
+    writeExtractedEntry(targetPath, entry, budget.read(entry));
   }
   return budget.used;
+}
+
+/**
+ * The entry-count bound as extraction states it. Directories included: a directory costs zero
+ * budget bytes and one inode, so counting only files let 6,000 `d<i>/` entries create 6,002
+ * filesystem objects for 1 byte of allowance.
+ *
+ * Shared with extractArchiveWithDistHash (hash-utils.ts) rather than restated there, so the two
+ * extraction sinks cannot end up enforcing different counts.
+ */
+export function assertExtractableEntryCount(count: number, what: string): void {
+  const entryLimit = maxEntryCount();
+  if (count > entryLimit) {
+    throw new Error(
+      `${what} declares ${count} entries, exceeding the limit of ${entryLimit} ` +
+        `(PLUGIN_MAX_ARCHIVE_ENTRIES, a count of central-directory records including directories)`,
+    );
+  }
+}
+
+/**
+ * Where one entry lands, with containment re-checked AT THE SINK.
+ *
+ * The caller validates entry names up front (assertSafeZipEntry); restating it here means the
+ * guarantee does not depend on that call still being there.
+ */
+export function resolveExtractionDest(targetPath: string, entryName: string): string {
+  const dest = path.join(targetPath, entryName);
+  const rel = path.relative(targetPath, dest);
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw new Error(`Unsafe zip entry: ${entryName}`);
+  }
+  return dest;
+}
+
+/**
+ * Write ONE already-inflated entry, with extractAllTo(target, true) semantics exactly.
+ *
+ * Factored out rather than duplicated because there are now two extraction sinks — this one and
+ * extractArchiveWithDistHash in hash-utils.ts — and file mode and mtime feed loadAndRegisterPlugin.
+ * Two hand-copied write loops is precisely how one of them silently stops chmodding.
+ *
+ * keepOriginalPermission=false: parent directories created, mode 0666, chmod after the write
+ * (adm-zip chmods unconditionally, so the result does not depend on umask), best-effort utimes.
+ */
+export function writeExtractedEntry(targetPath: string, entry: IZipEntry, content: Buffer): void {
+  const dest = resolveExtractionDest(targetPath, entry.entryName);
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.writeFileSync(dest, content, { mode: 0o666 });
+  fs.chmodSync(dest, 0o666);
+  try {
+    fs.utimesSync(dest, entry.header.time, entry.header.time);
+  } catch {
+    // best-effort: an invalid archive date must not fail extraction of already-written content
+  }
 }

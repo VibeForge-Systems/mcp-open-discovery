@@ -459,6 +459,88 @@ async function testCleanupRefusesPathsItDoesNotOwn() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// 7a. THE SYMLINKED DATA_DIR. The cleanup above is a no-op on a very ordinary deployment.
+// ---------------------------------------------------------------------------------------------
+
+async function testCleanupWorksThroughASymlinkedDataDir() {
+  // THE DEFECT. stagingRoot() built its path with path.resolve(), which is purely LEXICAL, while
+  // removeStagingDir realpath'd the candidate and compared the two through assertContainedIn —
+  // also lexical. The instant ANY component of DATA_DIR or PLUGIN_STAGING_DIR was a symlink the
+  // two strings disagreed, every delete was refused with `Plugin staging directory escapes its
+  // root`, sweepStagingRoot() reclaimed 0, and the whole 256-MiB-per-rejected-attempt leak this
+  // file exists to close came straight back.
+  //
+  // Not a contrived layout: scripts/install_ubuntu.sh writes
+  //   DATA_DIR=/var/lib/mcp-open-discovery
+  //   PLUGIN_STAGING_DIR=$DATA_DIR/plugin-staging
+  // into the unit file, so an operator who relocates /var/lib/mcp-open-discovery onto another
+  // volume with a symlink — the standard way to do that — gets exactly this. Reproduced at
+  // shipped defaults before the fix.
+  //
+  // Everything below runs with the SAME env the installer writes, differing only in that
+  // DATA_DIR is reached through a symlink.
+  const base = tempDir('mcpod-symlink-');
+  const real = path.join(base, 'real-volume');
+  fs.mkdirSync(real, { recursive: true });
+  const link = path.join(base, 'mcp-open-discovery');
+  fs.symlinkSync(real, link);
+
+  await withEnv({ DATA_DIR: link, PLUGIN_STAGING_DIR: path.join(link, 'plugin-staging') }, async () => {
+    const root = stagingRoot();
+    assert.equal(root, path.join(link, 'plugin-staging'), 'stagingRoot must still report the CONFIGURED path');
+
+    // 1. A directory this module created is actually deleted.
+    const dir = await createStagingDir('mcpod-plugin-');
+    fs.writeFileSync(path.join(dir, 'payload.bin'), Buffer.alloc(64 * 1024));
+    await removeStagingDir(dir);
+    assert.equal(fs.existsSync(dir), false, 'a staging directory under a symlinked DATA_DIR must be deleted');
+
+    // 2. A rejected import leaves nothing — the actual leak, end to end.
+    const fixture = tempDir('mcpod-symlink-fixture-');
+    const bundlePath = path.join(fixture, 'hostile.zip');
+    fs.writeFileSync(bundlePath, hostileBundle('symlink-leak-probe', 4, 2 * MIB));
+    await withEnv({ PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: String(4 * MIB) }, async () => {
+      await assert.rejects(() => importPluginFromFile(bundlePath), /decompression bomb|budget/);
+    });
+    assert.equal(stagingDirs(root).length, 0, 'a rejected import must strand no staging directory');
+    assert.equal(bytesOnDisk(root), 0, `a rejected import must strand 0 bytes, found ${bytesOnDisk(root)}`);
+
+    // 3. The boot sweep reclaims orphans rather than reporting 0 forever.
+    const orphan = await createStagingDir('mcpod-plugin-');
+    fs.writeFileSync(path.join(orphan, 'stranded.bin'), Buffer.alloc(1024));
+    assert.equal(await sweepStagingRoot(), 1, 'sweepStagingRoot must reclaim the orphan, not refuse it');
+    assert.equal(fs.existsSync(orphan), false);
+
+    // 4. THE GUARD IS STILL A GUARD. Resolving the root must not turn the containment check into
+    //    a formality: a symlink planted INSIDE the staging root that points outside still resolves
+    //    out of the root, and is still refused.
+    const outside = tempDir('mcpod-symlink-outside-');
+    fs.writeFileSync(path.join(outside, 'precious.txt'), 'do not delete me');
+    const escape = path.join(root, 'mcpod-plugin-escape');
+    fs.symlinkSync(outside, escape);
+    await assert.rejects(
+      () => removeStagingDir(escape),
+      /escapes its root/,
+      'a symlink out of a symlinked staging root must still be refused',
+    );
+    assert.ok(fs.existsSync(path.join(outside, 'precious.txt')), 'the symlink target must be untouched');
+    fs.unlinkSync(escape);
+
+    // 5. ...and so are the paths this module never created.
+    for (const candidate of ['/', root, path.dirname(root), outside]) {
+      await assert.rejects(() => removeStagingDir(candidate), /escapes its root/, `${candidate} must be refused`);
+    }
+
+    // 6. A directory that is ALREADY gone is a clean no-op, not a containment failure. realpath
+    //    throws ENOENT on a missing path, so this is the case the nearest-existing-ancestor
+    //    resolution exists for.
+    await removeStagingDir(path.join(root, 'mcpod-plugin-neverexisted'));
+  });
+
+  console.log('  ok staging cleanup, the boot sweep and the containment guard all hold through a symlinked DATA_DIR');
+}
+
+// ---------------------------------------------------------------------------------------------
 // 7b. The REMOTE download directory — a second, independent leak on every network install.
 // ---------------------------------------------------------------------------------------------
 
@@ -615,6 +697,7 @@ async function main() {
   testBuiltinBootstrapDoesNotDeleteRepoSource();
   testRemoteDownloadDirectoryIsReleased();
   await testCleanupRefusesPathsItDoesNotOwn();
+  await testCleanupWorksThroughASymlinkedDataDir();
   await testBootSweepReclaimsOrphans();
   await testSequentialRejectionsDoNotAccumulate();
 

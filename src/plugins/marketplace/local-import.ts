@@ -6,12 +6,11 @@ import type { PluginManifestV2 } from '../../types';
 import {
   assertArchiveWithinLimits,
   createArchiveBudget,
-  extractArchiveBounded,
   maxManifestBytes,
   openArchiveBounded,
   readEntryBounded,
 } from '../integrity/archive-limits';
-import { computeDistHash, computeDistHashFromZip } from '../integrity/hash-utils';
+import { computeDistHash, extractArchiveWithDistHash } from '../integrity/hash-utils';
 import { assertValidPluginIdentity } from '../manifest-identity';
 import { createStagingDir, removeStagingDir } from './staging';
 
@@ -134,22 +133,18 @@ export async function importPluginFromFile(
   }
   // Both install paths funnel through here — the URL path (plugin-manager loadInstallArtifact
   // writes the download to a temp file and calls this) and the local-file path — so this is
-  // the one place identity has to be right. Deliberately BEFORE computeDistHashFromZip and
-  // before extractArchiveBounded (this used to say "extractAllTo", which has not been the call
-  // here since the extractor was replaced): it is the earliest point the manifest exists, and it
-  // precedes every expensive and every filesystem operation.
+  // the one place identity has to be right. Deliberately BEFORE the dist hash and before
+  // extraction: it is the earliest point the manifest exists, and it precedes every expensive and
+  // every filesystem operation. Nothing below may be moved above it.
   assertValidPluginIdentity(manifest);
 
-  // ONE budget for the whole import. computeDistHashFromZip inflates every dist/ entry, then
-  // extractArchiveBounded inflates the same bytes AGAIN — with two independent budgets,
-  // PLUGIN_MAX_ARCHIVE_TOTAL_BYTES bounded twice what it documented (a real 512 MiB per-import
-  // ceiling described as 256 MiB). Sharing it makes the documented number the true number.
+  // ONE budget for the whole import, and each entry CHARGED ONCE against it. The second half of
+  // that sentence is the part that was missing: hashing used to inflate every dist/ entry and
+  // extraction then inflated the same bytes again, so a shared budget bounded 2D + N while
+  // PLUGIN_MAX_ARCHIVE_TOTAL_BYTES documents D + N — and a 600,469-byte plugin was refused as a
+  // decompression bomb at a 1,000,000-byte limit. extractArchiveWithDistHash hashes from the same
+  // buffer it writes, so budget.used is now the true uncompressed payload.
   const budget = createArchiveBudget('Plugin archive');
-
-  const computedHash = computeDistHashFromZip(zip, budget);
-  if (computedHash.toLowerCase() !== manifest.dist.hash.toLowerCase()) {
-    throw new Error(`dist hash mismatch: manifest=${manifest.dist.hash} computed=${computedHash}`);
-  }
 
   // Everything from here to the return is wrapped, because everything from here on WRITES.
   // Before this existed, a refusal mid-extraction left the partial write behind: measured, a
@@ -157,6 +152,13 @@ export async function importPluginFromFile(
   // 251,658,264 bytes across 6 files, with the directory itself surviving. The bug was never that
   // bytes touch disk — the budget already bounds how many — it is that they STAYED, on every path
   // including success, so N sequential rejected requests cost N x the budget.
+  //
+  // The staging directory is now created BEFORE the hash comparison rather than after it, because
+  // the comparison happens once the dist bytes are already staged. That is safe — extraction runs
+  // strictly before verifySignatures(manifest), so hash-before-write never stopped an attacker,
+  // only wasted disk on a corrupt download — but it does mean a hash mismatch now leaves bytes
+  // behind unless this catch reclaims them. It is why the single-pass change and the
+  // symlink-aware staging cleanup belong in the same change: either alone is worse than both.
   const tempRoot = await createStagingDir('mcpod-plugin-');
   try {
     // Extraction is a separate hazard with a separate blast radius from hashing: it writes to
@@ -166,12 +168,15 @@ export async function importPluginFromFile(
     // bytes written from a 783,417-byte bundle, with error=null.
     //
     // assertArchiveWithinLimits is kept as the cheap fast path, but it reads declared sizes and a
-    // bomb simply declares 0. extractArchiveBounded is what actually holds: one bounded inflate
-    // per entry against the SHARED cumulative budget above, refusing before it can allocate past
+    // bomb simply declares 0. extractArchiveWithDistHash is what actually holds: one bounded
+    // inflate per entry against the cumulative budget above, refusing before it can allocate past
     // the limit and therefore before the write. zip.extractAllTo cannot be made safe from out
     // here — it calls entry.getData() internally.
     assertArchiveWithinLimits(zip, 'Plugin archive');
-    extractArchiveBounded(zip, tempRoot, 'Plugin archive', budget);
+    const { hash: computedHash } = extractArchiveWithDistHash(zip, tempRoot, 'Plugin archive', budget);
+    if (computedHash.toLowerCase() !== manifest.dist.hash.toLowerCase()) {
+      throw new Error(`dist hash mismatch: manifest=${manifest.dist.hash} computed=${computedHash}`);
+    }
   } catch (error) {
     // Release the partial write. Must wrap the EXTRACTION, not merely trail the function: the
     // ~250 MiB this reclaims is written before the throw, not after it.
