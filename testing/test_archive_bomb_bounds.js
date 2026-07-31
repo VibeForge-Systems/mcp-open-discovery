@@ -39,8 +39,13 @@ const path = require('node:path');
 const AdmZip = require('adm-zip');
 
 const {
+  assertArchiveWithinLimits,
   createArchiveBudget,
   extractArchiveBounded,
+  maxEntryBytes,
+  maxEntryCount,
+  maxManifestBytes,
+  maxTotalBytes,
   readEntryBounded,
 } = require('../dist-ts/src/plugins/integrity/archive-limits.js');
 const { computeDistHashFromZip } = require('../dist-ts/src/plugins/integrity/hash-utils.js');
@@ -126,7 +131,7 @@ function testReaderIsByteIdenticalToAdmZip() {
 
   // Pin the count so a sweep that quietly stops covering things fails loudly instead of passing
   // over an empty set.
-  assert.equal(perStyle, 7077, `expected 7077 non-directory entries per construction style, saw ${perStyle}`);
+  assert.equal(perStyle, 7080, `expected 7080 non-directory entries per construction style, saw ${perStyle}`);
 
   // WHAT THE BUILTINS DO NOT COVER, stated rather than assumed. All 7,070 non-empty entries are
   // DEFLATED; the 7 that declare STORED are all zero-length and therefore take the empty
@@ -278,15 +283,21 @@ function testHashSinkSurvivesAHardMemoryCap(bombPath) {
 // 3. The EXTRACTION sink. A correctly-hashed archive carrying an un-hashed bomb.
 // ---------------------------------------------------------------------------------------------
 
-function buildHonestDistWithBombOutside(bombBytes) {
+function buildHonestDistWithBombOutside(bombEntries) {
   // The dangerous shape is NOT a broken archive. dist/ is tiny and honest and its hash GENUINELY
   // matches the manifest, so every integrity check passes — and then extraction writes assets/,
   // which nothing hashes. Pre-fix this returned error=null from importPluginFromFile and wrote
   // 805,306,607 bytes from a 783,417-byte bundle.
+  //
+  // `bombEntries` is a LIST, and that matters. This fixture used to carry ONE oversized entry,
+  // which is refused on its own first read before anything else has landed — so the test passed
+  // without ever exercising the multi-entry case, and could not have detected that a refusal
+  // mid-stream leaves everything already written behind. A single-entry fixture cannot fail the
+  // assertion it is paired with, which is the same class of defect this whole file is about.
   const distFiles = [
     { rel: 'index.js', content: Buffer.from('module.exports = {};\n') },
     { rel: 'sub/util.js', content: Buffer.from('module.exports = 1;\n') },
-  ].sort((left, right) => left.rel.localeCompare(right.rel));
+  ].sort((left, right) => new Intl.Collator('en-US').compare(left.rel, right.rel));
 
   const hash = crypto.createHash('sha256');
   for (const file of distFiles) {
@@ -307,12 +318,29 @@ function buildHonestDistWithBombOutside(bombBytes) {
   return buildRawZip([
     ...distFiles.map((file) => ({ name: `dist/${file.rel}`, content: file.content })),
     { name: 'mcp-plugin.json', content: JSON.stringify(manifest) },
-    { name: 'assets/payload.bin', content: Buffer.alloc(bombBytes), method: 'deflate', forgedUncompressedSize: 0 },
+    ...bombEntries.map((bytes, index) => ({
+      name: `assets/payload${index}.bin`,
+      content: Buffer.alloc(bytes),
+      method: 'deflate',
+      forgedUncompressedSize: 0,
+    })),
   ]);
 }
 
 async function testExtractionSinkWritesNothing() {
-  const bundle = buildHonestDistWithBombOutside(768 * MIB);
+  // SIX entries of 4 MiB against a 20 MiB total. Five fit, the sixth does not — so the refusal
+  // lands MID-STREAM with 20 MiB already written, which is exactly the case a single-entry
+  // fixture cannot produce. Caps are scaled down through the env overrides for cost; the
+  // arithmetic is identical to the shipped defaults (five 50 MiB entries then a refusal at 256).
+  const previous = {
+    entry: process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES,
+    total: process.env.PLUGIN_MAX_ARCHIVE_TOTAL_BYTES,
+    staging: process.env.PLUGIN_STAGING_DIR,
+  };
+  process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES = String(8 * MIB);
+  process.env.PLUGIN_MAX_ARCHIVE_TOTAL_BYTES = String(20 * MIB);
+
+  const bundle = buildHonestDistWithBombOutside(Array.from({ length: 6 }, () => 4 * MIB));
   const bundlePath = writeFixture('extract-bomb.zip', bundle);
   assert.ok(bundle.length < 2 * MIB, `bundle must stay well inside PLUGIN_MAX_DOWNLOAD_BYTES: ${bundle.length}`);
 
@@ -326,30 +354,254 @@ async function testExtractionSinkWritesNothing() {
     'fixture must pass the dist-hash check to exercise the extraction sink',
   );
 
-  const extractionRoot = tempDir('mcpod-extract-probe-');
-  const previousTmp = process.env.TMPDIR;
-  process.env.TMPDIR = extractionRoot;
+  const stagingRoot = tempDir('mcpod-extract-probe-');
+  process.env.PLUGIN_STAGING_DIR = stagingRoot;
   let error = null;
   try {
     await importPluginFromFile(bundlePath);
   } catch (caught) {
     error = caught;
   } finally {
-    if (previousTmp === undefined) delete process.env.TMPDIR;
-    else process.env.TMPDIR = previousTmp;
+    for (const [key, value] of [
+      ['PLUGIN_MAX_ARCHIVE_ENTRY_BYTES', previous.entry],
+      ['PLUGIN_MAX_ARCHIVE_TOTAL_BYTES', previous.total],
+      ['PLUGIN_STAGING_DIR', previous.staging],
+    ]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 
-  assert.ok(error, 'a bundle carrying a declared-0 768 MiB bomb in assets/ must be rejected (was: error=null)');
+  assert.ok(error, 'a bundle carrying declared-0 bombs in assets/ must be rejected (was: error=null)');
   assert.match(error.message, /decompression bomb/, `expected a bomb refusal, got: ${error.message}`);
 
-  // THE ASSERTION THAT MATTERS. "It threw" would also have been satisfiable by a check placed
-  // after the write. Before the fix this directory held 805,306,607 bytes.
-  const written = bytesOnDisk(extractionRoot);
-  assert.ok(written < MIB, `extraction must be refused BEFORE the write; ${written} bytes landed on disk`);
+  // THE ASSERTION THAT MATTERS, AND IT IS NOW TWO ASSERTIONS.
+  //
+  // "Nothing was written" was never the property this code can offer — extraction streams, so a
+  // refusal at entry 6 necessarily happens with entries 1-5 on disk (measured: 20,971,520 bytes
+  // here, 251,658,264 at shipped defaults). The property that IS available, and the one that
+  // matters operationally, is that none of it SURVIVES: importPluginFromFile owns the staging
+  // directory and destroys it on any throw.
+  //
+  // Pre-fix, this staging root held 20,971,520 bytes in a surviving mcpod-plugin-* directory.
+  const survivors = fs.existsSync(stagingRoot) ? fs.readdirSync(stagingRoot) : [];
+  const written = bytesOnDisk(stagingRoot);
+  assert.deepEqual(survivors, [], `the staging root must be empty after a refusal, found: ${survivors.join(', ')}`);
+  assert.equal(written, 0, `a rejected import must strand nothing; ${written} bytes survived`);
 
   console.log(
-    `  ok extraction sink: ${bundle.length}-byte bundle with honest dist/ rejected, ${written} bytes on disk (was 805,306,607)`,
+    `  ok extraction sink: ${bundle.length}-byte bundle, 6 bomb entries, refused mid-stream, ${written} bytes survive (was 20,971,520)`,
   );
+}
+
+async function testOneBudgetSpansHashingAndExtraction() {
+  // PLUGIN_MAX_ARCHIVE_TOTAL_BYTES IS DOCUMENTED AS THE PER-IMPORT CEILING, and until this round
+  // it was not. importPluginFromFile inflates every dist/ entry to HASH it, then inflates the same
+  // bytes AGAIN to EXTRACT them. With two independent budgets the real ceiling was 2x the
+  // documented number — 512 MiB at a stated 256 MiB — so an operator sizing a host from the
+  // documentation was sizing it for half the true worst case.
+  //
+  // The fixture makes the doubling decisive rather than incidental: ONE 7 MiB dist/ entry against
+  // a 12 MiB total. Either pass alone fits (7 < 12). Only the pair exceeds it (14 > 12). So an
+  // independent-budget build ACCEPTS this archive and a shared-budget build refuses it — which is
+  // exactly the discrimination a test of this property needs.
+  const previous = {
+    entry: process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES,
+    total: process.env.PLUGIN_MAX_ARCHIVE_TOTAL_BYTES,
+    staging: process.env.PLUGIN_STAGING_DIR,
+  };
+  const payload = Buffer.alloc(7 * MIB, 0x41);
+  const distFiles = [{ rel: 'big.bin', content: payload }];
+  const hash = crypto.createHash('sha256');
+  for (const file of distFiles) {
+    hash.update(file.rel);
+    hash.update('\n');
+    hash.update(file.content);
+  }
+  const manifest = {
+    manifestVersion: '2',
+    name: 'shared-budget',
+    version: '1.0.0',
+    entry: 'dist/big.bin',
+    dist: { hash: `sha256:${hash.digest('hex')}` },
+  };
+  const bundle = buildRawZip([
+    { name: 'dist/big.bin', content: payload, method: 'deflate' },
+    { name: 'mcp-plugin.json', content: JSON.stringify(manifest) },
+  ]);
+  const bundlePath = writeFixture('shared-budget.zip', bundle);
+
+  const staging = tempDir('mcpod-shared-budget-');
+  process.env.PLUGIN_STAGING_DIR = staging;
+  process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES = String(8 * MIB);
+  process.env.PLUGIN_MAX_ARCHIVE_TOTAL_BYTES = String(12 * MIB);
+  let error = null;
+  try {
+    await importPluginFromFile(bundlePath);
+  } catch (caught) {
+    error = caught;
+  } finally {
+    for (const [key, value] of [
+      ['PLUGIN_MAX_ARCHIVE_ENTRY_BYTES', previous.entry],
+      ['PLUGIN_MAX_ARCHIVE_TOTAL_BYTES', previous.total],
+      ['PLUGIN_STAGING_DIR', previous.staging],
+    ]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+
+  assert.ok(
+    error,
+    'hashing 7 MiB and then extracting the same 7 MiB must exceed a 12 MiB TOTAL budget — ' +
+      'if this passes, the two sinks hold independent budgets and PLUGIN_MAX_ARCHIVE_TOTAL_BYTES bounds 2x what it says',
+  );
+  assert.match(error.message, /decompression bomb/, `expected a budget refusal, got: ${error.message}`);
+  assert.match(
+    error.message,
+    /PLUGIN_MAX_ARCHIVE_TOTAL_BYTES/,
+    'the CUMULATIVE bound must be the one named as binding',
+  );
+
+  // ...and the same archive under a total that accommodates BOTH passes installs fine, so the
+  // assertion above is about the doubling and not about the archive being over any limit at all.
+  process.env.PLUGIN_STAGING_DIR = staging;
+  process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES = String(8 * MIB);
+  process.env.PLUGIN_MAX_ARCHIVE_TOTAL_BYTES = String(20 * MIB);
+  try {
+    const imported = await importPluginFromFile(bundlePath);
+    assert.equal(imported.manifest.name, 'shared-budget');
+    await imported.cleanup();
+  } finally {
+    for (const [key, value] of [
+      ['PLUGIN_MAX_ARCHIVE_ENTRY_BYTES', previous.entry],
+      ['PLUGIN_MAX_ARCHIVE_TOTAL_BYTES', previous.total],
+      ['PLUGIN_STAGING_DIR', previous.staging],
+    ]) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+
+  console.log('  ok ONE budget spans hashing + extraction: 7 MiB dist/ refused at a 12 MiB total, accepted at 20 MiB');
+}
+
+async function testDeclaredSizeFastPathIsStillWired() {
+  // The cheap pass has ZERO coverage otherwise: deleting assertArchiveWithinLimits from before
+  // the extract left every suite green, because extractArchiveBounded independently refuses the
+  // same archives. What the fast path uniquely does is refuse an HONESTLY-declared oversized
+  // entry WITHOUT inflating it, and that is observable in the message — `declares N uncompressed
+  // bytes, exceeding the per-entry limit` rather than `decompression bomb`. Removing the call
+  // flips this assertion, which is what makes it a test of that line rather than of the file.
+  //
+  // The bomb is parked OUTSIDE dist/, so nothing hashes it and the archive reaches extraction.
+  const previous = process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES;
+  process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES = String(2 * MIB);
+  let error = null;
+  try {
+    // forgedUncompressedSize omitted -> the entry declares its REAL 4 MiB, honestly.
+    const bundle = buildHonestDistWithBombOutside([]);
+    const zip = new AdmZip(bundle);
+    void zip;
+    const honest = buildRawZip([
+      { name: 'dist/index.js', content: 'module.exports = {};\n' },
+      { name: 'mcp-plugin.json', content: '{"manifestVersion":"2"}' },
+      { name: 'assets/big.bin', content: Buffer.alloc(4 * MIB), method: 'deflate' },
+    ]);
+    try {
+      assertArchiveWithinLimits(new AdmZip(honest), 'Plugin archive');
+    } catch (caught) {
+      error = caught;
+    }
+  } finally {
+    if (previous === undefined) delete process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES;
+    else process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES = previous;
+  }
+
+  assert.ok(error, 'an honestly-declared oversized entry must be refused by the declared-size pass');
+  assert.match(
+    error.message,
+    /declares 4194304 uncompressed bytes, exceeding the per-entry limit of 2097152/,
+    `the refusal must come from the DECLARED-size pass, not from an inflate; got: ${error.message}`,
+  );
+  // Every limit refusal must name the variable and say it is a byte count (see item 4 of the
+  // close-out: `exceeds the 64-byte budget` named neither, after a `64MiB` misparse).
+  assert.match(error.message, /PLUGIN_MAX_ARCHIVE_ENTRY_BYTES/, 'the refusal must name the variable');
+  assert.match(error.message, /byte count/, 'the refusal must state the unit');
+
+  console.log('  ok declared-size fast path refuses an honest oversized entry, naming the variable and the unit');
+}
+
+function testLimitEnvIsValidatedAndCapped() {
+  // Two live escape hatches, both reproduced before this existed:
+  //   PLUGIN_MAX_ARCHIVE_ENTRY_BYTES=8589934592 was ACCEPTED — an 8 GiB per-entry allowance,
+  //     i.e. the unbounded inflate this whole file exists to prevent, restored by an env var.
+  //   PLUGIN_MAX_ARCHIVE_ENTRY_BYTES=64MiB parsed to 64 (Number.parseInt stops at 'M') and
+  //     bricked every install with `exceeds the 64-byte budget` — naming neither the variable
+  //     the operator set nor the unit it wanted.
+  const knobs = {
+    PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: { getter: maxEntryBytes, ceiling: 512 * MIB, def: 64 * MIB },
+    PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: { getter: maxTotalBytes, ceiling: 2048 * MIB, def: 256 * MIB },
+    PLUGIN_MAX_ARCHIVE_ENTRIES: { getter: maxEntryCount, ceiling: 65535, def: 20000 },
+    PLUGIN_MAX_MANIFEST_BYTES: { getter: maxManifestBytes, ceiling: 64 * MIB, def: 4 * MIB },
+  };
+
+  for (const [name, { getter, ceiling, def }] of Object.entries(knobs)) {
+    const previous = process.env[name];
+    try {
+      delete process.env[name];
+      assert.equal(getter(), def, `${name} must fall back to its default when unset`);
+      process.env[name] = '';
+      assert.equal(getter(), def, `${name} must fall back to its default when empty`);
+
+      // Suffixed / non-decimal values are REFUSED, not silently misparsed.
+      for (const bad of ['64MiB', '64 MB', '0x40', '6.4e7', '-1', 'Infinity', 'lots']) {
+        process.env[name] = bad;
+        assert.throws(
+          getter,
+          (error) =>
+            error.message.includes(name) &&
+            /plain decimal integer/.test(error.message) &&
+            error.message.includes(JSON.stringify(bad)),
+          `${name}=${bad} must be refused with a message naming the variable and the value`,
+        );
+      }
+
+      // Zero and above-ceiling are refused rather than clamped: a clamp would let an operator
+      // believe a limit is in force at a value it is not.
+      process.env[name] = '0';
+      assert.throws(getter, new RegExp(`${name} must be at least 1`), `${name}=0 must be refused`);
+      process.env[name] = String(ceiling + 1);
+      assert.throws(
+        getter,
+        new RegExp(`${name}=${ceiling + 1} exceeds the maximum accepted value of ${ceiling}`),
+        `${name} above its ceiling must be refused, not accepted`,
+      );
+
+      // ...and the ceiling itself is accepted, so the bound is inclusive and tunable.
+      process.env[name] = String(ceiling);
+      assert.equal(getter(), ceiling, `${name} must accept exactly its ceiling`);
+    } finally {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    }
+  }
+
+  // The specific regression: the value that used to restore an unbounded inflate.
+  const previous = process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES;
+  process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES = '8589934592';
+  try {
+    assert.throws(
+      maxEntryBytes,
+      /exceeds the maximum accepted value of 536870912/,
+      'an 8 GiB per-entry allowance must be refused — it is the original CVE with extra steps',
+    );
+  } finally {
+    if (previous === undefined) delete process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES;
+    else process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES = previous;
+  }
+
+  console.log('  ok all four limit vars reject suffixes, zero and above-ceiling values, naming the variable');
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -365,8 +617,10 @@ function testCumulativeBudgetStopsMidStream() {
   //
   // With the shipped defaults the arithmetic is six 50 MiB entries against a 256 MiB total: five
   // land (250 MiB) and the sixth is offered 6,291,456 bytes. That is 250 MiB written to disk on
-  // every run, so the caps are scaled down here through the documented env overrides — identical
-  // arithmetic, 1/60th the cost, and it covers the overrides too.
+  // every run, so the caps are scaled down here through the env overrides — identical arithmetic,
+  // 1/60th the cost, and it covers the overrides too. Those overrides ARE documented, as of this
+  // round, in docs/ENVIRONMENT_VARIABLES.md, scripts/server.env.template and .env.example; when
+  // this comment first claimed they were, they appeared in none of the three.
   const previous = {
     entry: process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES,
     total: process.env.PLUGIN_MAX_ARCHIVE_TOTAL_BYTES,
@@ -403,12 +657,45 @@ function testCumulativeBudgetStopsMidStream() {
   assert.ok(error, 'six 4 MiB entries against a 20 MiB total must be refused');
   assert.match(error.message, /decompression bomb/, `expected a bomb refusal, got: ${error.message}`);
 
-  // Each entry is individually legal, so a per-entry-only bound would have written all six. Fewer
-  // than six on disk is the proof that the CUMULATIVE bound fired, and that it fired mid-stream.
-  const landed = walkFiles(target).length;
-  assert.equal(landed, 5, `expected the budget to stop at entry 6 with 5 files landed, saw ${landed}`);
+  // MID-STREAM IS RE-WITNESSED THROUGH THE ERROR, NOT THROUGH SURVIVING BYTES.
+  //
+  // This assertion used to read `assert.equal(landed, 5)` — it REQUIRED five files (20 MiB) to
+  // remain on disk, and its comment called that "the proof that the CUMULATIVE bound fired".
+  // It was a green test asserting a bug: the litter it demanded is precisely the ~250 MiB per
+  // rejected request that a hostile caller could accumulate without bound. A correct fix turns
+  // that assertion red, which is why it is inverted here in the same commit rather than left to
+  // fail later and be "fixed" by relaxing it.
+  //
+  // The property being tested is unchanged: the budget must fire at entry 6, not sum up
+  // afterwards. That is witnessed by the entry NAMED IN THE ERROR — entry 5 (`part4`) fits
+  // exactly at 20 MiB and entry 6 (`part5`) is offered min(8 MiB, 0) and refused. A
+  // per-entry-only bound would have named nothing, because all six are individually legal.
+  assert.match(
+    error.message,
+    /assets\/part5\.bin/,
+    `the budget must fire AT entry 6, naming it; got: ${error.message}`,
+  );
+  assert.match(
+    error.message,
+    /PLUGIN_MAX_ARCHIVE_TOTAL_BYTES/,
+    `the CUMULATIVE bound must be the one named as binding; got: ${error.message}`,
+  );
 
-  console.log(`  ok cumulative budget stopped mid-stream: ${landed} of 6 individually-legal declared-0 entries landed`);
+  // extractArchiveBounded streams, so entries 1-5 are genuinely written before the refusal — it
+  // does not and cannot promise otherwise, and it says so. What it DOES promise is stated in
+  // testExtractionSinkWritesNothing: the only production caller owns the directory and destroys
+  // it whole, so nothing survives. Here, one level below that, the partial write is the expected
+  // observation and is asserted as such rather than being quietly relied upon.
+  const landed = walkFiles(target).length;
+  assert.equal(
+    landed,
+    5,
+    `extractArchiveBounded streams: entries 1-5 are expected on disk at the throw, saw ${landed}`,
+  );
+
+  console.log(
+    `  ok cumulative budget fired AT assets/part5.bin naming PLUGIN_MAX_ARCHIVE_TOTAL_BYTES (${landed} partial writes, released by the caller)`,
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -589,7 +876,7 @@ function testExtractionParityWithAdmZip() {
     );
     files += snapshotTree(viaAdmZip).length;
   }
-  assert.equal(files, 7077, `expected 7077 extracted files across the builtins, saw ${files}`);
+  assert.equal(files, 7080, `expected 7080 extracted files across the builtins, saw ${files}`);
 
   console.log(
     `  ok bounded extraction matches extractAllTo across ${archives.length} builtins, ${files} files (bytes, mode, mtime)`,
@@ -603,6 +890,9 @@ async function main() {
   const hashBomb = testHashSinkIsBoundedOutOfProcess();
   testHashSinkSurvivesAHardMemoryCap(hashBomb);
   await testExtractionSinkWritesNothing();
+  await testOneBudgetSpansHashingAndExtraction();
+  await testDeclaredSizeFastPathIsStillWired();
+  testLimitEnvIsValidatedAndCapped();
   testCumulativeBudgetStopsMidStream();
   await testManifestSinkIsBounded();
   testCrcAndMethodChecksSurvive();

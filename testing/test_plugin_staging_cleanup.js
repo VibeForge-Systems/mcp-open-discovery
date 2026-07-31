@@ -1,0 +1,630 @@
+'use strict';
+
+// Regression tests for the PARTIAL-WRITE LITTER and the temp-directory leak, and — more
+// importantly — for the ownership trap that a naive fix walks straight into.
+//
+// THE LEAK. Nothing in src/plugins/ contained a single fs.rm / rmSync / rmdir. Every
+// importPluginFromFile created an mkdtemp and left it, on failure AND on success. Reproduced on
+// this build before the fix: three REJECTED imports of a ~16 KB hostile bundle left three
+// mcpod-plugin-* directories and 12,601,081 bytes stranded (at a shrunk 8 MiB budget); a fourth,
+// CLEAN, SUCCEEDING import left a fourth directory. At shipped defaults one rejected request
+// strands up to 256 MiB — measured, a 612,884-byte archive left 251,658,264 bytes across 6 files
+// — and it ACCUMULATES, so N sequential requests cost N x that. Separately, the mcpod-remote-*
+// download directory leaked on every remote install regardless of outcome.
+//
+// THE TRAP, WHICH IS WHAT MOST OF THIS FILE IS ABOUT. `extractedPath` is sometimes OWNED and
+// sometimes BORROWED. importPluginFromDirectory returns the CALLER'S OWN directory, and
+// install() then writes it into the extraction record — the plugin loads and executes from that
+// directory forever after. A `finally { rm(artifact.extractedPath) }` in install() therefore
+// deletes the operator's plugin directory on a directory install, and in-repo plugin source on
+// the builtin/dev path. There is no undo.
+//
+// So cleanup is a CLOSURE returned by whichever function performed the mkdtemp, defaulting to a
+// no-op chosen at the site that knows it created nothing. Tests 4-7 below are the ones that catch
+// the catastrophic edit; they are the reason this file exists as much as the leak is.
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const {
+  createStagingDir,
+  removeStagingDir,
+  stagingRoot,
+  sweepStagingRoot,
+} = require('../dist-ts/src/plugins/marketplace/staging.js');
+const { importPluginFromFile } = require('../dist-ts/src/plugins/marketplace/local-import.js');
+const { buildRawZip } = require('./helpers/raw-zip.js');
+
+const MIB = 1024 * 1024;
+const REPO_ROOT = path.join(__dirname, '..');
+
+const tempRoots = [];
+function tempDir(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempRoots.push(dir);
+  return dir;
+}
+function cleanup() {
+  for (const dir of tempRoots.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function walkFiles(root) {
+  const found = [];
+  if (!fs.existsSync(root)) return found;
+  (function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) found.push(full);
+    }
+  })(root);
+  return found;
+}
+function bytesOnDisk(root) {
+  return walkFiles(root).reduce((total, file) => total + fs.statSync(file).size, 0);
+}
+function stagingDirs(root) {
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root).filter((name) => name.startsWith('mcpod-plugin-') || name.startsWith('mcpod-remote-'));
+}
+
+async function withEnv(overrides, run) {
+  const previous = {};
+  for (const [key, value] of Object.entries(overrides)) {
+    previous[key] = process.env[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = String(value);
+  }
+  try {
+    return await run();
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+// --- fixtures ---------------------------------------------------------------------------------
+
+function distHash(files) {
+  const hash = crypto.createHash('sha256');
+  for (const file of files) {
+    hash.update(file.rel);
+    hash.update('\n');
+    hash.update(file.content);
+  }
+  return `sha256:${hash.digest('hex')}`;
+}
+
+/** A bundle whose dist/ hash is HONEST — so it passes integrity and reaches the extraction sink. */
+function hostileBundle(name = 'leak-probe', bombCount = 6, bombBytes = 4 * MIB) {
+  const distFiles = [{ rel: 'index.js', content: Buffer.from('module.exports = {};\n') }];
+  const manifest = {
+    manifestVersion: '2',
+    name,
+    version: '1.0.0',
+    entry: 'dist/index.js',
+    dist: { hash: distHash(distFiles) },
+  };
+  return buildRawZip([
+    ...distFiles.map((file) => ({ name: `dist/${file.rel}`, content: file.content })),
+    { name: 'mcp-plugin.json', content: JSON.stringify(manifest) },
+    ...Array.from({ length: bombCount }, (_, index) => ({
+      name: `assets/b${index}.bin`,
+      content: Buffer.alloc(bombBytes),
+      method: 'deflate',
+      forgedUncompressedSize: 0,
+    })),
+  ]);
+}
+
+/** A bundle that installs cleanly. The SUCCESS path is where a failure-only fix silently leaks. */
+function cleanBundle(name = 'clean-probe') {
+  const distFiles = [
+    { rel: 'index.js', content: Buffer.from('module.exports = { handlers: {} };\n') },
+    { rel: 'sub/util.js', content: Buffer.from('module.exports = 1;\n') },
+  ];
+  const manifest = {
+    manifestVersion: '2',
+    name,
+    version: '1.0.0',
+    entry: 'dist/index.js',
+    dist: { hash: distHash(distFiles) },
+    capabilities: { tools: [], resources: [], prompts: [] },
+  };
+  return buildRawZip([
+    ...distFiles.map((file) => ({ name: `dist/${file.rel}`, content: file.content })),
+    { name: 'mcp-plugin.json', content: JSON.stringify(manifest) },
+  ]);
+}
+
+/** A valid plugin as a DIRECTORY on disk, outside any staging root. The borrowed-path case. */
+function writePluginDirectory(root, name = 'dir-probe') {
+  const distDir = path.join(root, 'dist');
+  fs.mkdirSync(path.join(distDir, 'sub'), { recursive: true });
+  const files = [
+    { rel: 'index.js', content: Buffer.from('module.exports = { handlers: {} };\n') },
+    { rel: 'sub/util.js', content: Buffer.from('module.exports = 1;\n') },
+  ];
+  for (const file of files) {
+    fs.writeFileSync(path.join(distDir, file.rel), file.content);
+  }
+  const manifest = {
+    manifestVersion: '2',
+    name,
+    version: '1.0.0',
+    entry: 'dist/index.js',
+    dist: { hash: distHash(files) },
+    capabilities: { tools: [], resources: [], prompts: [] },
+  };
+  fs.writeFileSync(path.join(root, 'mcp-plugin.json'), JSON.stringify(manifest, null, 2));
+  return root;
+}
+
+/** Run a script against a fresh DB / plugins root, the way test_manifest_identity does. */
+function runInstall(script, env = {}) {
+  const preamble = Object.entries(env)
+    .map(([key, value]) => `process.env[${JSON.stringify(key)}] = ${JSON.stringify(String(value))};`)
+    .join('\n');
+  const out = execFileSync(process.execPath, ['-e', `${preamble}\n${script}`], {
+    encoding: 'utf8',
+    cwd: REPO_ROOT,
+    maxBuffer: 8 * MIB,
+  });
+  return JSON.parse(out.trim().split('\n').pop());
+}
+
+function freshWorkspace(prefix) {
+  const workspace = tempDir(prefix);
+  const dataDir = path.join(workspace, 'data');
+  const pluginsRoot = path.join(workspace, 'plugins');
+  const staging = path.join(workspace, 'staging');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(pluginsRoot, { recursive: true });
+  fs.mkdirSync(staging, { recursive: true });
+  return {
+    workspace,
+    staging,
+    env: {
+      DATA_DIR: dataDir,
+      PLUGIN_DB_PATH: path.join(dataDir, 'plugin_store.db'),
+      PLUGINS_ROOT: pluginsRoot,
+      PLUGIN_STAGING_DIR: staging,
+    },
+  };
+}
+
+const PM = JSON.stringify(path.join(REPO_ROOT, 'dist-ts/src/plugins/plugin-manager.js'));
+const DB = JSON.stringify(path.join(REPO_ROOT, 'dist-ts/src/plugins/db/plugin-db.js'));
+
+// ---------------------------------------------------------------------------------------------
+// 1. Partial-write release: the ~250 MiB case, scaled.
+// ---------------------------------------------------------------------------------------------
+
+async function testRejectedImportStrandsNothing() {
+  const staging = tempDir('mcpod-staging-');
+  const fixture = tempDir('mcpod-fixture-');
+  const bundlePath = path.join(fixture, 'hostile.zip');
+  const bundle = hostileBundle();
+  fs.writeFileSync(bundlePath, bundle);
+
+  await withEnv(
+    {
+      PLUGIN_STAGING_DIR: staging,
+      PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: 8 * MIB,
+      PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 20 * MIB,
+    },
+    async () => {
+      let error = null;
+      try {
+        await importPluginFromFile(bundlePath);
+      } catch (caught) {
+        error = caught;
+      }
+      assert.ok(error, 'a bundle whose assets/ exceed the budget must be refused');
+      assert.match(error.message, /decompression bomb/, error.message);
+    },
+  );
+
+  // Pre-fix: one surviving mcpod-plugin-* directory holding 20,971,520 bytes (251,658,264 at
+  // shipped defaults, from a 612,884-byte archive).
+  assert.deepEqual(stagingDirs(staging), [], 'a rejected import must leave no staging directory');
+  assert.equal(bytesOnDisk(staging), 0, `a rejected import must strand 0 bytes, found ${bytesOnDisk(staging)}`);
+
+  console.log(
+    `  ok rejected import (${bundle.length} B bundle) strands 0 bytes, 0 directories (was 20,971,520 B in 1 dir)`,
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 2. Leak on failure across REPEATED attempts, and 3. leak on SUCCESS.
+// ---------------------------------------------------------------------------------------------
+
+async function testRepeatedFailuresAndSuccessBothClean() {
+  const staging = tempDir('mcpod-staging-repeat-');
+  const fixture = tempDir('mcpod-fixture-repeat-');
+  const hostilePath = path.join(fixture, 'hostile.zip');
+  const cleanPath = path.join(fixture, 'clean.zip');
+  fs.writeFileSync(hostilePath, hostileBundle());
+  fs.writeFileSync(cleanPath, cleanBundle());
+
+  await withEnv(
+    {
+      PLUGIN_STAGING_DIR: staging,
+      PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: 8 * MIB,
+      PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 20 * MIB,
+    },
+    async () => {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await assert.rejects(() => importPluginFromFile(hostilePath), /decompression bomb/);
+      }
+      assert.deepEqual(stagingDirs(staging), [], 'three rejected imports must leave zero directories (was 3)');
+      assert.equal(bytesOnDisk(staging), 0, 'three rejected imports must strand zero bytes');
+
+      // THE CASE A FAILURE-ONLY FIX MISSES. A clean import creates the same staging directory and
+      // returns successfully — pre-fix that directory survived too, so even a perfectly healthy
+      // marketplace leaked one directory per install.
+      const imported = await importPluginFromFile(cleanPath);
+      assert.equal(
+        stagingDirs(staging).length,
+        1,
+        'a successful import holds its staging dir until cleanup() is called',
+      );
+      assert.ok(fs.existsSync(path.join(imported.extractedPath, 'dist', 'index.js')), 'extraction must have happened');
+
+      await imported.cleanup();
+      assert.deepEqual(stagingDirs(staging), [], 'cleanup() on a SUCCESSFUL import must release it too (was 1 dir)');
+      assert.equal(bytesOnDisk(staging), 0, 'nothing may survive a successful import');
+
+      // Idempotent: install() calls it in a finally, and a second call must not throw.
+      await imported.cleanup();
+    },
+  );
+
+  console.log('  ok 3 rejected + 1 SUCCESSFUL import leave 0 staging dirs (was 3 then 4), cleanup() is idempotent');
+}
+
+// ---------------------------------------------------------------------------------------------
+// 4-7. THE OWNERSHIP TRAP. These catch the catastrophic edit.
+// ---------------------------------------------------------------------------------------------
+
+function testDirectoryInstallDoesNotDeleteItsSource() {
+  // A valid plugin directory OUTSIDE any staging root, installed as a directory source. If
+  // cleanup were wired to artifact.extractedPath rather than to an ownership-carrying closure,
+  // this rm -rf's the operator's own directory — and the extraction record points AT IT, so the
+  // plugin would then fail to load forever after.
+  const { staging, env } = freshWorkspace('mcpod-dirinstall-');
+  const source = writePluginDirectory(tempDir('mcpod-plugin-source-'));
+  const before = walkFiles(source)
+    .map((file) => path.relative(source, file))
+    .sort();
+  assert.ok(before.length >= 3, 'fixture must have real content to lose');
+
+  const result = runInstall(
+    `
+    const pm = require(${PM});
+    const db = require(${DB});
+    pm.install(${JSON.stringify(source)}, { actor: 'test' })
+      .then((r) => {
+        const extraction = db.getCurrentExtraction(r.pluginId);
+        console.log(JSON.stringify({ ok: true, pluginId: r.pluginId, extractionPath: extraction && extraction.extraction_path }));
+      })
+      .catch((e) => { console.log(JSON.stringify({ ok: false, error: e.message })); });
+  `,
+    env,
+  );
+
+  assert.equal(result.ok, true, `directory install must succeed: ${result.error}`);
+
+  // (a) THE SOURCE SURVIVES, with every file intact.
+  assert.ok(fs.existsSync(source), 'the operator source directory must still exist after install');
+  const after = walkFiles(source)
+    .map((file) => path.relative(source, file))
+    .sort();
+  assert.deepEqual(after, before, 'every file in the source directory must survive install');
+
+  // (b) ...and the extraction record still resolves to it, which is what makes (a) load-bearing:
+  // this directory IS where the plugin executes from.
+  assert.equal(
+    result.extractionPath && fs.realpathSync(result.extractionPath),
+    fs.realpathSync(source),
+    'a directory install records the SOURCE as its extraction root — deleting it breaks every later load',
+  );
+
+  // (c) no staging directory was created or left behind for a directory install.
+  assert.deepEqual(stagingDirs(staging), [], 'a directory install stages nothing');
+
+  console.log('  ok directory install leaves its source intact and still recorded as the extraction root');
+}
+
+function testDirectoryInstallSurvivesAFailingInstall() {
+  // Same assertion on the THROW path. install() fails after loadInstallArtifact has already
+  // returned the borrowed path — here via the "Plugin already installed" branch, which is reached
+  // after the artifact exists and therefore after cleanup() would be armed.
+  const { env } = freshWorkspace('mcpod-dirinstall-fail-');
+  const source = writePluginDirectory(tempDir('mcpod-plugin-source-fail-'), 'dir-twice');
+  const before = walkFiles(source)
+    .map((file) => path.relative(source, file))
+    .sort();
+
+  const result = runInstall(
+    `
+    const pm = require(${PM});
+    pm.install(${JSON.stringify(source)}, { actor: 'test' })
+      .then(() => pm.install(${JSON.stringify(source)}, { actor: 'test' }))
+      .then(() => { console.log(JSON.stringify({ ok: true })); })
+      .catch((e) => { console.log(JSON.stringify({ ok: false, error: e.message })); });
+  `,
+    env,
+  );
+
+  assert.equal(result.ok, false, 'the second install must fail');
+  assert.match(result.error, /already installed/i, `expected the duplicate-id refusal, got: ${result.error}`);
+  assert.ok(fs.existsSync(source), 'a FAILED directory install must not delete the source either');
+  assert.deepEqual(
+    walkFiles(source)
+      .map((file) => path.relative(source, file))
+      .sort(),
+    before,
+    'every file must survive a failed install',
+  );
+
+  console.log('  ok a FAILING directory install leaves the operator source untouched');
+}
+
+function testBuiltinBootstrapDoesNotDeleteRepoSource() {
+  // The most expensive version of the same mistake: builtins install from plugins/src/<name>/,
+  // which is IN-REPO SOURCE. A cleanup keyed off extractedPath deletes the repository.
+  const { env } = freshWorkspace('mcpod-builtin-');
+  const builtinSource = path.join(REPO_ROOT, 'plugins', 'src', 'net-utils');
+  const before = walkFiles(builtinSource).length;
+  assert.ok(before > 5, 'fixture precondition: the builtin source tree has content');
+
+  const result = runInstall(
+    `
+    const pm = require(${PM});
+    pm.install(${JSON.stringify(builtinSource)}, { actor: 'test', isBuiltin: true })
+      .then((r) => { console.log(JSON.stringify({ ok: true, pluginId: r.pluginId })); })
+      .catch((e) => { console.log(JSON.stringify({ ok: false, error: e.message })); });
+  `,
+    env,
+  );
+
+  assert.equal(result.ok, true, `builtin install must succeed: ${result.error}`);
+  assert.ok(fs.existsSync(builtinSource), 'plugins/src/net-utils must still exist');
+  assert.equal(walkFiles(builtinSource).length, before, 'no file under plugins/src/net-utils may be removed');
+  assert.ok(
+    fs.existsSync(path.join(builtinSource, 'mcp-plugin.json')),
+    'the builtin manifest must survive a builtin bootstrap install',
+  );
+
+  console.log(`  ok builtin bootstrap leaves plugins/src/net-utils intact (${before} files)`);
+}
+
+async function testCleanupRefusesPathsItDoesNotOwn() {
+  // rm -rf on a path derived from mkdtemp is safe; on anything else it is not, and there is no
+  // undo. Every one of these must be REFUSED rather than deleted.
+  const staging = tempDir('mcpod-guard-');
+  const sibling = tempDir('mcpod-sibling-');
+  fs.writeFileSync(path.join(sibling, 'precious.txt'), 'do not delete me');
+
+  await withEnv({ PLUGIN_STAGING_DIR: staging }, async () => {
+    for (const [label, candidate] of [
+      ['filesystem root', '/'],
+      ['a sibling temp dir', sibling],
+      ['the staging root itself', staging],
+      ['the staging root parent', path.dirname(staging)],
+      ['home', os.homedir()],
+    ]) {
+      await assert.rejects(
+        () => removeStagingDir(candidate),
+        /escapes its root/,
+        `${label} must be refused, not deleted`,
+      );
+    }
+    assert.ok(fs.existsSync(path.join(sibling, 'precious.txt')), 'the sibling directory must be untouched');
+    assert.ok(fs.existsSync(staging), 'the staging root itself must be untouched');
+
+    // A SYMLINK planted inside the staging root that points OUTSIDE it must not redirect the
+    // delete. The path is real-pathed before the containment decision, so this refuses.
+    const link = path.join(staging, 'mcpod-plugin-symlink');
+    fs.symlinkSync(sibling, link);
+    await assert.rejects(
+      () => removeStagingDir(link),
+      /escapes its root/,
+      'a symlink out of the staging root must be refused, not followed',
+    );
+    assert.ok(fs.existsSync(path.join(sibling, 'precious.txt')), 'the symlink target must be untouched');
+
+    // ...and a genuine staging directory IS deleted, so the guard is not simply refusing
+    // everything. Without this the four assertions above would pass on a no-op.
+    fs.unlinkSync(link);
+    const real = await createStagingDir('mcpod-plugin-');
+    fs.writeFileSync(path.join(real, 'payload.bin'), Buffer.alloc(1024));
+    assert.ok(fs.existsSync(real));
+    await removeStagingDir(real);
+    assert.equal(fs.existsSync(real), false, 'a real staging directory must actually be deleted');
+  });
+
+  console.log(
+    '  ok cleanup refuses /, siblings, the staging root, home and out-of-root symlinks — and still deletes real staging dirs',
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 7b. The REMOTE download directory — a second, independent leak on every network install.
+// ---------------------------------------------------------------------------------------------
+
+function testRemoteDownloadDirectoryIsReleased() {
+  // loadInstallArtifact wrote the downloaded bundle into its own mcpod-remote-* mkdtemp and never
+  // removed it — on success OR failure, so every remote install leaked one directory holding a
+  // full copy of the bundle. It is disposable the moment importPluginFromFile returns, because the
+  // bytes are already in memory.
+  //
+  // Driven over a REAL loopback HTTP server rather than a stubbed axios: the content-type check,
+  // the size cap and the temp-file write are all part of the path under test, and a stub that
+  // replaced axios would skip them.
+  const { staging, env } = freshWorkspace('mcpod-remote-');
+  const good = cleanBundle('remote-clean');
+  const bad = hostileBundle('remote-hostile');
+
+  const script = `
+    const http = require('node:http');
+    const fs = require('node:fs');
+    const pm = require(${PM});
+    const bodies = {
+      '/good.zip': Buffer.from(${JSON.stringify(good.toString('base64'))}, 'base64'),
+      '/bad.zip': Buffer.from(${JSON.stringify(bad.toString('base64'))}, 'base64'),
+    };
+    const server = http.createServer((req, res) => {
+      const body = bodies[req.url];
+      if (!body) { res.writeHead(404).end(); return; }
+      res.writeHead(200, { 'content-type': 'application/zip', 'content-length': String(body.length) });
+      res.end(body);
+    });
+    server.listen(0, '127.0.0.1', async () => {
+      const base = 'http://127.0.0.1:' + server.address().port;
+      const outcomes = {};
+      try { const r = await pm.install(base + '/good.zip', { actor: 'test' }); outcomes.good = 'ok:' + r.pluginId; }
+      catch (e) { outcomes.good = 'threw:' + e.message; }
+      try { await pm.install(base + '/bad.zip', { actor: 'test' }); outcomes.bad = 'ok'; }
+      catch (e) { outcomes.bad = 'threw:' + e.message; }
+      server.close();
+      console.log(JSON.stringify(outcomes));
+    });
+  `;
+
+  const result = runInstall(script, {
+    ...env,
+    PLUGIN_ALLOW_UNSIGNED_NETWORK: 'true',
+    PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: String(8 * MIB),
+    PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: String(20 * MIB),
+  });
+
+  assert.match(result.good, /^ok:remote-clean@1\.0\.0$/, `the clean remote install must succeed: ${result.good}`);
+  assert.match(result.bad, /decompression bomb/, `the hostile remote install must be refused: ${result.bad}`);
+
+  // Pre-fix: two surviving mcpod-remote-* directories (one per install, success and failure) plus
+  // two mcpod-plugin-* extraction directories.
+  const survivors = stagingDirs(staging);
+  assert.deepEqual(
+    survivors,
+    [],
+    `no staging directory may survive either remote install, found: ${survivors.join(', ')}`,
+  );
+  assert.equal(bytesOnDisk(staging), 0, 'remote installs must strand no bytes on either path');
+
+  console.log(
+    '  ok remote install releases its mcpod-remote-* download dir on BOTH success and failure (was 2 leaked)',
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 8. The boot sweep. Required because try/finally does not survive SIGKILL.
+// ---------------------------------------------------------------------------------------------
+
+async function testBootSweepReclaimsOrphans() {
+  const staging = tempDir('mcpod-sweep-');
+  await withEnv({ PLUGIN_STAGING_DIR: staging }, async () => {
+    assert.equal(stagingRoot(), fs.realpathSync(staging), 'PLUGIN_STAGING_DIR must select the staging root');
+
+    // Two orphans of each kind, as a SIGKILL mid-install would leave them.
+    for (const prefix of ['mcpod-plugin-', 'mcpod-remote-']) {
+      for (let i = 0; i < 2; i += 1) {
+        const orphan = await createStagingDir(prefix);
+        fs.mkdirSync(path.join(orphan, 'dist'), { recursive: true });
+        fs.writeFileSync(path.join(orphan, 'dist', 'blob.bin'), Buffer.alloc(64 * 1024));
+      }
+    }
+    // ...and an operator file that must NOT be swept. A sweep that deletes everything in the
+    // directory is a different bug wearing the same shape.
+    fs.writeFileSync(path.join(staging, 'README-do-not-delete'), 'operator note');
+    fs.mkdirSync(path.join(staging, 'operator-scratch'), { recursive: true });
+
+    assert.equal(stagingDirs(staging).length, 4, 'fixture must have four orphans');
+    const reclaimed = await sweepStagingRoot();
+
+    assert.equal(reclaimed, 4, `the sweep must reclaim all four orphans, reclaimed ${reclaimed}`);
+    assert.deepEqual(stagingDirs(staging), [], 'no orphan may survive the sweep');
+    assert.equal(bytesOnDisk(path.join(staging)), 'operator note'.length, 'only the operator file may remain');
+    assert.ok(fs.existsSync(path.join(staging, 'README-do-not-delete')), 'the sweep must not touch operator files');
+    assert.ok(fs.existsSync(path.join(staging, 'operator-scratch')), 'the sweep must not touch unrelated directories');
+
+    // Idempotent, and safe on a missing root.
+    assert.equal(await sweepStagingRoot(), 0, 'a second sweep must find nothing');
+  });
+
+  await withEnv({ PLUGIN_STAGING_DIR: path.join(staging, 'does-not-exist') }, async () => {
+    assert.equal(await sweepStagingRoot(), 0, 'a missing staging root must not throw at boot');
+  });
+
+  console.log(
+    '  ok boot sweep reclaims 4 SIGKILL orphans, leaves operator files, is idempotent and safe on a missing root',
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 9. Soak: the property that actually matters operationally is NON-ACCUMULATION.
+// ---------------------------------------------------------------------------------------------
+
+async function testSequentialRejectionsDoNotAccumulate() {
+  // 32 sequential rejected imports rather than the 128 the finding describes, at 1/12th the caps —
+  // same arithmetic, cheap enough to gate on. The pre-fix cost of this loop at shipped defaults is
+  // the ~8 GB fill the finding describes; the property asserted is that it is FLAT, not merely
+  // smaller.
+  const staging = tempDir('mcpod-soak-');
+  const fixture = tempDir('mcpod-soak-fixture-');
+  const bundlePath = path.join(fixture, 'hostile.zip');
+  fs.writeFileSync(bundlePath, hostileBundle('soak-probe', 4, 2 * MIB));
+
+  let peakDirs = 0;
+  await withEnv(
+    {
+      PLUGIN_STAGING_DIR: staging,
+      PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: 4 * MIB,
+      PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 5 * MIB,
+    },
+    async () => {
+      for (let attempt = 0; attempt < 32; attempt += 1) {
+        await assert.rejects(() => importPluginFromFile(bundlePath), /decompression bomb/);
+        peakDirs = Math.max(peakDirs, stagingDirs(staging).length);
+      }
+    },
+  );
+
+  assert.equal(peakDirs, 0, `staging must return to empty after every attempt, peak was ${peakDirs}`);
+  assert.equal(bytesOnDisk(staging), 0, `32 rejected imports must leave 0 bytes, found ${bytesOnDisk(staging)}`);
+
+  console.log('  ok 32 sequential rejected imports leave 0 bytes and 0 directories (cost is flat, not merely smaller)');
+}
+
+// ---------------------------------------------------------------------------------------------
+
+async function main() {
+  await testRejectedImportStrandsNothing();
+  await testRepeatedFailuresAndSuccessBothClean();
+  testDirectoryInstallDoesNotDeleteItsSource();
+  testDirectoryInstallSurvivesAFailingInstall();
+  testBuiltinBootstrapDoesNotDeleteRepoSource();
+  testRemoteDownloadDirectoryIsReleased();
+  await testCleanupRefusesPathsItDoesNotOwn();
+  await testBootSweepReclaimsOrphans();
+  await testSequentialRejectionsDoNotAccumulate();
+
+  console.log('PASS test_plugin_staging_cleanup');
+}
+
+main()
+  .then(cleanup)
+  .catch((error) => {
+    cleanup();
+    console.error(error);
+    process.exit(1);
+  });

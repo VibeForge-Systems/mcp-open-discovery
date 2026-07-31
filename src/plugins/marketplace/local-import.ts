@@ -1,23 +1,46 @@
 import fsSync from 'fs';
 import fs from 'fs/promises';
-import os from 'os';
 import path from 'path';
-import AdmZip from 'adm-zip';
 
 import type { PluginManifestV2 } from '../../types';
 import {
   assertArchiveWithinLimits,
+  createArchiveBudget,
   extractArchiveBounded,
   maxManifestBytes,
+  openArchiveBounded,
   readEntryBounded,
 } from '../integrity/archive-limits';
 import { computeDistHash, computeDistHashFromZip } from '../integrity/hash-utils';
 import { assertValidPluginIdentity } from '../manifest-identity';
+import { createStagingDir, removeStagingDir } from './staging';
 
 export interface LocalImportResult {
   manifest: PluginManifestV2;
   archiveData: Buffer;
   extractedPath: string;
+  /**
+   * Release whatever this import allocated on disk. Idempotent, safe in a finally, never throws
+   * for the caller.
+   *
+   * OWNERSHIP TRAVELS WITH THE VALUE, and that is the whole point of the shape.
+   * `extractedPath` is sometimes OWNED and sometimes BORROWED: importPluginFromDirectory returns
+   * the CALLER'S own directory, which install() then records as the extraction root and the
+   * plugin executes from forever after. A sink that inferred ownership from the path — or from
+   * the `archiveData.byteLength > 0` heuristic install() already uses to decide whether to copy —
+   * would rm -rf the operator's plugin source on a directory install, and in-repo plugin source
+   * on the builtin/dev path. There is no undo for that.
+   *
+   * So the no-op is chosen HERE, at the site that knows it created nothing, rather than
+   * reconstructed at the sink. A caller cannot get it wrong by construction; it can only forget
+   * to call it, which leaks disk rather than destroying data.
+   */
+  cleanup(): Promise<void>;
+}
+
+/** The cleanup for a result that owns nothing. Named so its intent is not a mystery at the call site. */
+async function noCleanup(): Promise<void> {
+  // Deliberately empty: importPluginFromDirectory borrows the caller's directory.
 }
 
 export interface LocalImportOptions {
@@ -59,12 +82,16 @@ async function importPluginFromDirectory(
     manifest,
     archiveData: Buffer.alloc(0),
     extractedPath: directoryPath,
+    // NOTHING WAS CREATED, so nothing may be destroyed. `directoryPath` is the operator's own
+    // plugin directory (or, for a builtin, in-repo source under plugins/src/), and install()
+    // records it as the permanent extraction root — the plugin loads from it on every activate.
+    cleanup: noCleanup,
   };
 }
 
 function findPluginRoot(entries: string[]): string {
   const topLevel = Array.from(new Set(entries.map((entry) => entry.split('/')[0]).filter(Boolean)));
-  return topLevel.length === 1 ? topLevel[0] ?? '' : '';
+  return topLevel.length === 1 ? (topLevel[0] ?? '') : '';
 }
 
 export async function importPluginFromFile(
@@ -77,13 +104,19 @@ export async function importPluginFromFile(
   }
 
   const archiveData = await fs.readFile(filePath);
-  const zip = new AdmZip(archiveData);
+  // openArchiveBounded, NOT `new AdmZip(...)`. The constructor is lazy in adm-zip 0.6.0 (EOCD
+  // only), but the very next line materialises the entry list — and a 150,000-entry central
+  // directory costs 1.29 GB there. The factory applies the entry-COUNT bound using
+  // getEntryCount(), the one accessor that does not materialise, so the bomb is refused before
+  // the allocation rather than by a check that has to survive it. See archive-limits.ts.
+  const zip = openArchiveBounded(archiveData, 'Plugin archive');
   // Reject zip-slip (path traversal / absolute-path) entries up front, before any archive
   // content is read or extracted, so a malicious archive is rejected before extraction.
   for (const entry of zip.getEntries()) {
     assertSafeZipEntry(entry.entryName);
   }
   const entryNames = zip.getEntries().map((entry) => entry.entryName);
+  assertNoCaseCollidingEntries(entryNames);
   const rootPrefix = findPluginRoot(entryNames);
   const manifestEntry = zip.getEntry(rootPrefix ? `${rootPrefix}/mcp-plugin.json` : 'mcp-plugin.json');
   if (!manifestEntry) {
@@ -102,34 +135,91 @@ export async function importPluginFromFile(
   // Both install paths funnel through here — the URL path (plugin-manager loadInstallArtifact
   // writes the download to a temp file and calls this) and the local-file path — so this is
   // the one place identity has to be right. Deliberately BEFORE computeDistHashFromZip and
-  // before extractAllTo: it is the earliest point the manifest exists, and it precedes every
-  // expensive and every filesystem operation.
+  // before extractArchiveBounded (this used to say "extractAllTo", which has not been the call
+  // here since the extractor was replaced): it is the earliest point the manifest exists, and it
+  // precedes every expensive and every filesystem operation.
   assertValidPluginIdentity(manifest);
 
-  const computedHash = computeDistHashFromZip(zip);
+  // ONE budget for the whole import. computeDistHashFromZip inflates every dist/ entry, then
+  // extractArchiveBounded inflates the same bytes AGAIN — with two independent budgets,
+  // PLUGIN_MAX_ARCHIVE_TOTAL_BYTES bounded twice what it documented (a real 512 MiB per-import
+  // ceiling described as 256 MiB). Sharing it makes the documented number the true number.
+  const budget = createArchiveBudget('Plugin archive');
+
+  const computedHash = computeDistHashFromZip(zip, budget);
   if (computedHash.toLowerCase() !== manifest.dist.hash.toLowerCase()) {
     throw new Error(`dist hash mismatch: manifest=${manifest.dist.hash} computed=${computedHash}`);
   }
 
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mcpod-plugin-'));
-  // Extraction is a separate hazard with a separate blast radius from hashing: it writes to DISK,
-  // and it writes EVERY entry, not just dist/ ones. A bomb parked in `assets/` is invisible to the
-  // dist-only hashing loop, so an archive whose dist/ hash genuinely matches its manifest still
-  // gets here with an arbitrary payload in tow — measured at 805,306,607 bytes written from a
-  // 783,417-byte bundle, with error=null.
-  //
-  // assertArchiveWithinLimits is kept as the cheap fast path (it also carries the entry-COUNT
-  // bound, which nothing else enforces), but it reads declared sizes and a bomb simply declares 0.
-  // extractArchiveBounded is what actually holds: one bounded inflate per entry against a shared
-  // cumulative budget, refusing before the allocation and therefore before the write.
-  // zip.extractAllTo cannot be made safe from out here — it calls entry.getData() internally.
-  assertArchiveWithinLimits(zip, 'Plugin archive');
-  extractArchiveBounded(zip, tempRoot, 'Plugin archive');
+  // Everything from here to the return is wrapped, because everything from here on WRITES.
+  // Before this existed, a refusal mid-extraction left the partial write behind: measured, a
+  // 612,884-byte archive with ten declared-0 60 MiB entries threw at assets/blob4.bin and left
+  // 251,658,264 bytes across 6 files, with the directory itself surviving. The bug was never that
+  // bytes touch disk — the budget already bounds how many — it is that they STAYED, on every path
+  // including success, so N sequential rejected requests cost N x the budget.
+  const tempRoot = await createStagingDir('mcpod-plugin-');
+  try {
+    // Extraction is a separate hazard with a separate blast radius from hashing: it writes to
+    // DISK, and it writes EVERY entry, not just dist/ ones. A bomb parked in `assets/` is
+    // invisible to the dist-only hashing loop, so an archive whose dist/ hash genuinely matches
+    // its manifest still gets here with an arbitrary payload in tow — measured at 805,306,607
+    // bytes written from a 783,417-byte bundle, with error=null.
+    //
+    // assertArchiveWithinLimits is kept as the cheap fast path, but it reads declared sizes and a
+    // bomb simply declares 0. extractArchiveBounded is what actually holds: one bounded inflate
+    // per entry against the SHARED cumulative budget above, refusing before it can allocate past
+    // the limit and therefore before the write. zip.extractAllTo cannot be made safe from out
+    // here — it calls entry.getData() internally.
+    assertArchiveWithinLimits(zip, 'Plugin archive');
+    extractArchiveBounded(zip, tempRoot, 'Plugin archive', budget);
+  } catch (error) {
+    // Release the partial write. Must wrap the EXTRACTION, not merely trail the function: the
+    // ~250 MiB this reclaims is written before the throw, not after it.
+    await removeStagingDir(tempRoot).catch(() => {
+      // A cleanup failure must not replace the error that caused it.
+    });
+    throw error;
+  }
   return {
     manifest,
     archiveData,
     extractedPath: rootPrefix ? path.join(tempRoot, rootPrefix) : tempRoot,
+    // This import OWNS tempRoot, so this one really deletes. install() calls it in a finally,
+    // after copyDirectory has taken what it needs — which is why the leak on the SUCCESS path
+    // closes too, and a failure-only fix would have missed it.
+    cleanup: () => removeStagingDir(tempRoot),
   };
+}
+
+// Reject an archive holding two entry names that differ only by case.
+//
+// THE HAZARD IS A COLLISION WITH A HASHED PATH, not case as such. computeDistHashFromZip matches
+// `dist/` case-sensitively, so {dist/index.js: benign, DIST/index.js: EVIL} hashes byte-identically
+// to the benign archive alone (reproduced: both
+// sha256:18d96289990d2f9a0c604e05621b5e5564ba2bed92f01909bd0931af95971012) while extraction writes
+// both names. On a case-insensitive filesystem — macOS and Windows by default — those are ONE file
+// and the unhashed entry wins. Same shape as the `dist\index.js` backslash bypass and closed the
+// same way: REJECT, never rewrite, because a rewritten path differs from the path the integrity
+// hash and the signature covered.
+//
+// Rejecting is free on conforming input: all 7,077 entries across the 11 committed builtins were
+// scanned and contain zero case collisions. It is also strictly a superset of the exact-duplicate
+// check, which matters because the raw-zip writer this repo tests with emits duplicate names
+// verbatim where AdmZip.addFile would have collapsed them.
+export function assertNoCaseCollidingEntries(entryNames: string[]): void {
+  const seen = new Map<string, string>();
+  for (const name of entryNames) {
+    const folded = name.toLowerCase();
+    const previous = seen.get(folded);
+    if (previous !== undefined) {
+      throw new Error(
+        `Unsafe zip entry (case-colliding paths ${JSON.stringify(previous)} and ${JSON.stringify(name)}): ` +
+          'these are one file on a case-insensitive filesystem, so the integrity hash could cover ' +
+          'one of them while the other is what lands on disk',
+      );
+    }
+    seen.set(folded, name);
+  }
 }
 
 // Guard against zip-slip. A crafted entry name (../../evil.js, an absolute path, or a Windows

@@ -16,14 +16,25 @@
 // forges: the central-directory uncompressed size (the CVE-2026-39244 lever)
 // and the external file attributes (the symlink lever).
 //
-// Deliberately not a general-purpose zip library: no zip64, no encryption, no
-// data descriptors. Enough to build a hostile fixture and nothing more.
+// It also exposes the END-OF-CENTRAL-DIRECTORY record, which is what a reader
+// consults to decide how much to allocate before it has parsed anything. That
+// capability was added for the entry-count pre-flight: the flood fixture is
+// unconstructible without ZIP64 (a classic EOCD's count field is 16 bits), and
+// the field that DRIVES adm-zip's allocation is this-volume entries, not the
+// total-entries field beside it — so a fixture that can forge the two
+// independently is the only way to test that the pre-flight reads the right one.
+//
+// Deliberately not a general-purpose zip library: no encryption, no data
+// descriptors, and ZIP64 only to the extent the EOCD needs it (records
+// themselves stay 32-bit). Enough to build a hostile fixture and nothing more.
 
 const zlib = require('node:zlib');
 
 const LOCAL_SIG = 0x04034b50;
 const CENTRAL_SIG = 0x02014b50;
 const EOCD_SIG = 0x06054b50;
+const ZIP64_EOCD_SIG = 0x06064b50;
+const ZIP64_LOCATOR_SIG = 0x07064b50;
 
 // Fixed DOS timestamp so fixture bytes are byte-reproducible across runs; a
 // wall-clock time would make any golden-hash pin depend on when it was built.
@@ -43,9 +54,23 @@ function crc32(buffer) {
  *   externalAttr?: number,
  *   forgedUncompressedSize?: number,
  * }>} entries
+ * @param {{
+ *   zip64?: boolean,
+ *   comment?: Buffer | string,
+ *   forgedVolumeEntries?: number,
+ *   forgedTotalEntries?: number,
+ *   breakZip64Locator?: boolean,
+ * }} [options]
+ *   zip64                append a ZIP64 EOCD record + locator and set the classic
+ *                        EOCD counts to the 0xFFFF escape sentinel.
+ *   comment              trailing archive comment, so the backwards EOCD scan is exercised.
+ *   forgedVolumeEntries  EOCD "entries on this disk" — the field adm-zip ALLOCATES on.
+ *   forgedTotalEntries   EOCD "total entries" — the field a naive parser reads instead.
+ *   breakZip64Locator    corrupt the ZIP64 locator signature, so the classic 0xFFFF is
+ *                        read literally as 65535. Documents the masked-sentinel case.
  * @returns {Buffer}
  */
-function buildRawZip(entries) {
+function buildRawZip(entries, options = {}) {
   const locals = [];
   const centrals = [];
   let offset = 0;
@@ -101,17 +126,59 @@ function buildRawZip(entries) {
   }
 
   const centralBuf = Buffer.concat(centrals);
-  const eocd = Buffer.alloc(22);
+  const centralOffset = offset;
+
+  // The two counts are separate on purpose. Offset 8 is "entries in the central directory on
+  // THIS DISK", offset 10 is "total entries in the central directory". adm-zip sizes its entry
+  // array from the FIRST of those (`new Array(mainHeader.diskEntries)`, zipFile.js:64), and a
+  // pre-flight that read the second would be confidently wrong on exactly the archive it exists
+  // to refuse. Forging them independently is what lets a test prove which one is read.
+  const volumeEntries = options.forgedVolumeEntries ?? entries.length;
+  const totalEntries = options.forgedTotalEntries ?? entries.length;
+
+  const tail = [];
+  if (options.zip64) {
+    // ZIP64 EOCD record (56 bytes, no extensible data).
+    const z64 = Buffer.alloc(56);
+    z64.writeUInt32LE(ZIP64_EOCD_SIG, 0);
+    z64.writeBigUInt64LE(44n, 4); // size of this record minus 12
+    z64.writeUInt16LE(45, 12); // version made by
+    z64.writeUInt16LE(45, 14); // version needed
+    z64.writeUInt32LE(0, 16); // this disk
+    z64.writeUInt32LE(0, 20); // disk with central directory
+    z64.writeBigUInt64LE(BigInt(volumeEntries), 24); // entries on this disk
+    z64.writeBigUInt64LE(BigInt(totalEntries), 32); // total entries
+    z64.writeBigUInt64LE(BigInt(centralBuf.length), 40);
+    z64.writeBigUInt64LE(BigInt(centralOffset), 48);
+
+    const locator = Buffer.alloc(20);
+    locator.writeUInt32LE(options.breakZip64Locator ? 0xdeadbeef : ZIP64_LOCATOR_SIG, 0);
+    locator.writeUInt32LE(0, 4);
+    locator.writeBigUInt64LE(BigInt(centralOffset + centralBuf.length), 8);
+    locator.writeUInt32LE(1, 16);
+
+    tail.push(z64, locator);
+  }
+
+  const comment = options.comment === undefined
+    ? Buffer.alloc(0)
+    : Buffer.isBuffer(options.comment)
+      ? options.comment
+      : Buffer.from(options.comment, 'utf8');
+
+  const eocd = Buffer.alloc(22 + comment.length);
   eocd.writeUInt32LE(EOCD_SIG, 0);
   eocd.writeUInt16LE(0, 4);
   eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
+  // 0xFFFF is the ZIP64 escape: it tells a reader "the real count is in the ZIP64 record".
+  eocd.writeUInt16LE(options.zip64 ? 0xffff : volumeEntries, 8);
+  eocd.writeUInt16LE(options.zip64 ? 0xffff : totalEntries, 10);
   eocd.writeUInt32LE(centralBuf.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
+  eocd.writeUInt32LE(centralOffset, 16);
+  eocd.writeUInt16LE(comment.length, 20);
+  comment.copy(eocd, 22);
 
-  return Buffer.concat([...locals, centralBuf, eocd]);
+  return Buffer.concat([...locals, centralBuf, ...tail, eocd]);
 }
 
 module.exports = { buildRawZip };

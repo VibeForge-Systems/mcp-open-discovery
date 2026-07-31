@@ -6,6 +6,10 @@ import type { PluginLoaderResult, PluginManifestV2, PluginRegistryStats } from '
 import { getActivePlugins, getActiveToolNames, getDb, getPlugin, getPromptCounts } from './db/plugin-db';
 import { pluginId as buildPluginId } from './manifest-identity';
 import { activate, install, setMcpServer } from './plugin-manager';
+import { sweepStagingRoot } from './marketplace/staging';
+import { createLogger } from '../utils';
+
+const logger = createLogger('PLUGIN_REGISTRY');
 
 let stats: PluginRegistryStats = {
   totalPlugins: 0,
@@ -71,6 +75,19 @@ export async function initialize(server: McpServer): Promise<PluginLoaderResult>
 }
 
 export async function bootstrapBuiltinPlugins(): Promise<void> {
+  // Reclaim staging directories orphaned by a crash, BEFORE anything creates a new one.
+  //
+  // Not optional, and not a tidy-up. Plugin staging moved off /tmp to DATA_DIR so that transient
+  // archive bytes are real disk rather than unreclaimable tmpfs RAM inside PrivateTmp — but
+  // PrivateTmp was also what silently reclaimed an orphan when the unit stopped, and this
+  // process's documented failure mode is OOM-kill (SIGKILL, exit 137), which no try/finally
+  // survives. Without this sweep the move trades a RAM leak for a permanent disk leak.
+  const reclaimed = await sweepStagingRoot();
+  if (reclaimed > 0) {
+    // Worth a line in the journal: it means the previous run died mid-install.
+    logger.warn('Reclaimed orphaned plugin staging directories', { count: reclaimed });
+  }
+
   if (!fs.existsSync(BUILTIN_SOURCE_ROOT)) {
     return;
   }

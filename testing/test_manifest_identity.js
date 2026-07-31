@@ -29,12 +29,11 @@ const {
   assertValidPluginIdentity,
   pluginId,
 } = require('../dist-ts/src/plugins/manifest-identity.js');
+// Exported specifically so this file can call it. See testFindBuiltinRootIsNotAnEscape.
+const { findBuiltinPluginRoot } = require('../dist-ts/src/plugins/plugin-manager.js');
 
 const REPO_ROOT = path.join(__dirname, '..');
-const SCHEMA_PATH = path.join(
-  REPO_ROOT,
-  'docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json',
-);
+const SCHEMA_PATH = path.join(REPO_ROOT, 'docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json');
 
 function tmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -119,11 +118,7 @@ async function testInstallRejectsEscapingIdentity() {
       .filter((entryName) => entryName !== 'data' && entryName !== 'plugins')
       .sort();
     assert.deepEqual(strays, [], `install wrote outside its roots: ${strays.join(', ')}`);
-    assert.equal(
-      fs.existsSync(path.join(workspace, testCase.victim)),
-      false,
-      'the victim directory must not exist',
-    );
+    assert.equal(fs.existsSync(path.join(workspace, testCase.victim)), false, 'the victim directory must not exist');
 
     // (d) no DB row. This is why the containment assert sits before insertPlugin, not just
     // before copyDirectory: a rejected install must leave no trace to clean up.
@@ -165,10 +160,7 @@ function testCommittedBuiltinsStillPass() {
     const entry = new AdmZip(path.join(zipRoot, file)).getEntry('mcp-plugin.json');
     assert.ok(entry, `${file} must carry a manifest`);
     const manifest = JSON.parse(entry.getData().toString('utf8'));
-    assert.doesNotThrow(
-      () => assertValidPluginIdentity(manifest),
-      `archived builtin ${file} must still validate`,
-    );
+    assert.doesNotThrow(() => assertValidPluginIdentity(manifest), `archived builtin ${file} must still validate`);
     // Pins `id === name@version`. If anyone ever replaces reject-with-slugify, the id stops
     // matching the archive name and two other files that rebuild it independently
     // (plugin-registry.ts, validate-typed-plugin-manager.ts) silently desynchronise.
@@ -324,30 +316,58 @@ function testFindBuiltinRootIsNotAnEscape() {
   // The read-side twin: findBuiltinPluginRoot(name) feeds rootDir to loadAndRegisterPlugin, i.e.
   // arbitrary code load, and it is called with the DB's `name` column — which for a row written
   // before this fix was never validated. It must answer "not a builtin", not throw and not escape.
-  // findBuiltinPluginRoot is module-private, so assert on the primitive it now uses, with the
-  // real BUILTIN_SOURCE_ROOT shape.
+  //
+  // THIS TEST USED TO LIE. It printed "ok builtin-root lookup cannot escape plugins/src" while
+  // never calling findBuiltinPluginRoot — the function was module-private, so it asserted on
+  // assertContainedIn instead and called that equivalent. It is not: reverting
+  // findBuiltinPluginRoot to its unguarded body (a bare path.join) left this test, and every other
+  // suite, green. The function is now exported, and this calls it.
   const builtinRoot = path.join(REPO_ROOT, 'plugins', 'src');
+
   for (const hostile of ['../../etc', '..', '../src', 'a/../../..', '../../../../../../etc']) {
+    // (a) THE REAL FUNCTION. Must answer "not a builtin" — null — rather than throwing, because a
+    //     pre-existing DB row with an unchecked name must still resolve through its extraction
+    //     record instead of bricking the server at boot.
+    assert.equal(
+      findBuiltinPluginRoot(hostile),
+      null,
+      `findBuiltinPluginRoot must return null for the escaping name ${hostile}, not a path`,
+    );
+    // (b) ...and the primitive underneath, so a failure points at which layer moved.
     assert.throws(
       () => assertContainedIn(builtinRoot, path.join(builtinRoot, hostile), 'Builtin plugin root'),
       /escapes its root/,
       `builtin lookup must not escape for ${hostile}`,
     );
   }
+
+  // MUST NOT OVER-REJECT: a real builtin still resolves, or bootstrap breaks.
+  assert.equal(
+    findBuiltinPluginRoot('net-utils'),
+    path.join(builtinRoot, 'net-utils'),
+    'a genuine builtin must still resolve — otherwise the guard has bricked bootstrap',
+  );
   assert.equal(
     assertContainedIn(builtinRoot, path.join(builtinRoot, 'net-utils'), 'Builtin plugin root'),
     path.join(builtinRoot, 'net-utils'),
   );
 
+  // A name that is contained but simply absent is "not a builtin" too, and must not throw.
+  assert.equal(findBuiltinPluginRoot('no-such-plugin'), null, 'an absent-but-contained name is simply not a builtin');
+
   // Worth pinning because it looks like an escape and is not: path.join CONCATENATES its
   // second argument, so a leading-slash name yields <root>/etc — contained. The escape is
-  // upward traversal, not a leading separator.
+  // upward traversal, not a leading separator. findBuiltinPluginRoot still returns null here
+  // because <root>/etc does not exist, which is the right answer for a different reason.
   assert.equal(
     assertContainedIn(builtinRoot, path.join(builtinRoot, '/etc'), 'Builtin plugin root'),
     path.join(builtinRoot, 'etc'),
   );
+  assert.equal(findBuiltinPluginRoot('/etc'), null);
 
-  console.log('  ok builtin-root lookup cannot escape plugins/src');
+  console.log(
+    '  ok findBuiltinPluginRoot itself (not just its primitive) refuses escapes and still resolves real builtins',
+  );
 }
 
 async function main() {

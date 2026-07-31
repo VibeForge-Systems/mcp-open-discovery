@@ -41,26 +41,26 @@ export function assertValidPluginIdentity(manifest: PluginManifestV2): void {
   const { name, version } = manifest;
 
   if (
-    typeof name !== 'string'
-    || name.length === 0
-    || name.length > PLUGIN_NAME_MAX_LENGTH
-    || !PLUGIN_NAME_PATTERN.test(name)
+    typeof name !== 'string' ||
+    name.length === 0 ||
+    name.length > PLUGIN_NAME_MAX_LENGTH ||
+    !PLUGIN_NAME_PATTERN.test(name)
   ) {
     throw new Error(
-      `Invalid plugin manifest name: ${JSON.stringify(name)}. `
-      + `Must match ${PLUGIN_NAME_PATTERN.source} and be 1-${PLUGIN_NAME_MAX_LENGTH} characters.`,
+      `Invalid plugin manifest name: ${JSON.stringify(name)}. ` +
+        `Must match ${PLUGIN_NAME_PATTERN.source} and be 1-${PLUGIN_NAME_MAX_LENGTH} characters.`,
     );
   }
 
   if (
-    typeof version !== 'string'
-    || version.length === 0
-    || version.length > PLUGIN_VERSION_MAX_LENGTH
-    || !PLUGIN_VERSION_PATTERN.test(version)
+    typeof version !== 'string' ||
+    version.length === 0 ||
+    version.length > PLUGIN_VERSION_MAX_LENGTH ||
+    !PLUGIN_VERSION_PATTERN.test(version)
   ) {
     throw new Error(
-      `Invalid plugin manifest version: ${JSON.stringify(version)}. `
-      + `Must match ${PLUGIN_VERSION_PATTERN.source} and be at most ${PLUGIN_VERSION_MAX_LENGTH} characters.`,
+      `Invalid plugin manifest version: ${JSON.stringify(version)}. ` +
+        `Must match ${PLUGIN_VERSION_PATTERN.source} and be at most ${PLUGIN_VERSION_MAX_LENGTH} characters.`,
     );
   }
 }

@@ -167,6 +167,74 @@ async function testBackslashShadowEntryRejected() {
   console.log('  ok backslash shadow entry (hash-invisible, extraction-colliding) is rejected at import');
 }
 
+async function testCaseCollidingShadowEntryRejected() {
+  // THE SAME BYPASS THROUGH A DIFFERENT DOOR, and the one the backslash fix did not close.
+  // computeDistHashFromZip's dist marker `/(?:^|\/)dist\//` is CASE-SENSITIVE, so an archive
+  // carrying both `dist/index.js` and `DIST/index.js`:
+  //   - hashes byte-identically to the benign archive, because DIST/ never matches the marker;
+  //   - extracts BOTH names, which on a case-insensitive filesystem (macOS and Windows by
+  //     default, ciopfs on Linux) are ONE file — and the unhashed one wins.
+  // Reproduced: both hash to
+  // sha256:18d96289990d2f9a0c604e05621b5e5564ba2bed92f01909bd0931af95971012.
+  //
+  // Closed by REJECTING the archive, exactly as the backslash case was, rather than by folding
+  // case in the marker. Folding would silently change WHICH BYTES are hashed, and a path that
+  // differs from the one the signature covered is the thing the backslash finding warned about.
+  const evil = [
+    { name: 'dist/index.js', content: 'LEGIT' },
+    { name: 'DIST/index.js', content: 'EVIL' },
+    { name: 'mcp-plugin.json', content: '{"manifestVersion":"2"}' },
+  ];
+  const benign = [evil[0], evil[2]];
+
+  // The bypass premise, asserted so a future hash change that closes it differently is noticed.
+  assert.strictEqual(
+    computeDistHashFromZip(new AdmZip(buildRawZip(evil))),
+    computeDistHashFromZip(new AdmZip(buildRawZip(benign))),
+    'premise: the DIST/ entry is invisible to the case-sensitive dist-hash marker',
+  );
+
+  // ...and both names really are written, which is what makes them collide on a
+  // case-insensitive filesystem. (On this case-SENSITIVE runner they land as two directories,
+  // which is why the hazard needs stating rather than demonstrating locally.)
+  const dest = tmpDir('mcpod-case-');
+  new AdmZip(buildRawZip(evil)).extractAllTo(dest, true);
+  assert.deepStrictEqual(
+    fs.readdirSync(dest).sort(),
+    ['DIST', 'dist', 'mcp-plugin.json'],
+    'premise: extraction writes both spellings',
+  );
+
+  // Therefore the archive must be refused at import.
+  await assert.rejects(
+    () => importPluginFromFile(writeArchive(evil)),
+    /case-colliding paths/i,
+    'an archive with two entry names differing only by case must be rejected at import',
+  );
+
+  // MUST NOT OVER-REJECT. All 7,080 entries across the 11 committed builtins were scanned and
+  // contain zero case collisions, so this costs conforming archives nothing — the same argument
+  // the backslash rejection rests on, asserted rather than assumed.
+  const builtinDir = path.join(__dirname, '..', 'plugins', 'builtin');
+  let scanned = 0;
+  for (const file of fs.readdirSync(builtinDir).filter((name) => name.endsWith('.zip'))) {
+    const seen = new Map();
+    for (const entry of new AdmZip(path.join(builtinDir, file)).getEntries()) {
+      scanned += 1;
+      const folded = entry.entryName.toLowerCase();
+      assert.ok(
+        !seen.has(folded),
+        `${file}: committed builtin contains a case collision (${seen.get(folded)} vs ${entry.entryName}) — rejecting is no longer free`,
+      );
+      seen.set(folded, entry.entryName);
+    }
+  }
+
+  console.log(
+    `  ok case-colliding shadow entry (hash-invisible, one file on a case-insensitive FS) rejected at import; ${scanned} builtin entries unaffected`,
+  );
+}
+
 async function testHostileArchiveRejectedEndToEnd() {
   // The string-predicate test above never builds an archive. This one does, and drives the
   // real entry point, so it also covers the ordering that makes the guard meaningful: the
@@ -191,12 +259,30 @@ async function testHostileArchiveRejectedEndToEnd() {
   // like a check and enforces nothing.
   //
   // The fix is to give the escape somewhere to land that we also look at. Extract into a
-  // SUBDIRECTORY of a fresh parent, then assert the parent contains that subdirectory and
+  // subdirectory of a fresh parent, then assert the parent contains that subdirectory and
   // nothing else — a `../` escape from the extraction root lands in the parent, which is
   // enumerated, so the assertion can actually fail. Verified by construction below.
-  const parent = fs.realpathSync(tmpDir('mcpod-contain-'));
-  const dest = path.join(parent, 'root');
-  fs.mkdirSync(dest);
+  //
+  // AND THE NESTING HAS TO MATCH THE FIXTURE, which is where the previous rewrite still fell
+  // short. The extraction root was ONE level deep (`<parent>/root`) while the fixture traverses
+  // TWO (`../../evil.js`) — so the escape landed in the GRANDPARENT, which `readdirSync(parent)`
+  // never enumerates. The probe was unfalsifiable for the fixture it was paired with, and its
+  // falsifiability check planted a file at ONE level up, i.e. at a depth the fixture never
+  // reaches. Same class of defect as the walk-rooted-at-dest version it replaced.
+  //
+  // So: nest the extraction root at least as deep as the deepest traversal, watch the OUTERMOST
+  // directory, and additionally assert realpath containment of every file actually written.
+  const deepestTraversal = Math.max(
+    ...hostile.map((entry) => (entry.name.match(/\.\.\//g) || []).length),
+    1,
+  );
+  assert.equal(deepestTraversal, 2, 'fixture precondition: ../../evil.js traverses two levels');
+
+  const sentinel = fs.realpathSync(tmpDir('mcpod-contain-'));
+  // <sentinel>/a/b/root — three levels, so a two-level escape still lands inside `sentinel`.
+  const dest = path.join(sentinel, 'a', 'b', 'root');
+  fs.mkdirSync(dest, { recursive: true });
+  const before = walkTree(sentinel);
   try {
     new AdmZip(buildRawZip(hostile)).extractAllTo(dest, true);
   } catch {
@@ -204,34 +290,54 @@ async function testHostileArchiveRejectedEndToEnd() {
     // both 0.5.18 and 0.6.0). The assertion is about where bytes landed, not completion.
   }
 
-  const landed = [];
+  const landed = walkTree(dest);
+  assert.ok(landed.length > 0, 'the containment probe must actually have extracted something');
+
+  // (a) Every file written anywhere under the SENTINEL must resolve inside `dest`. This is the
+  //     direct statement of the property, and unlike a readdir of one directory it cannot miss a
+  //     file by being pointed at the wrong depth.
+  const realDest = fs.realpathSync(dest);
+  const escaped = walkTree(sentinel)
+    .filter((file) => !before.includes(file))
+    .filter((file) => {
+      const rel = path.relative(realDest, fs.realpathSync(file));
+      return rel.startsWith('..') || path.isAbsolute(rel);
+    });
+  assert.deepEqual(escaped, [], `extraction escaped the root: ${escaped.join(', ')}`);
+
+  // (b) ...and prove (a) is falsifiable at the depth the FIXTURE actually reaches — two levels
+  //     up, which is where `../../evil.js` would have put it. The old probe planted at one level
+  //     and so proved falsifiability for a traversal the fixture does not perform.
+  const planted = path.join(dest, '..', '..', 'evil.js');
+  fs.writeFileSync(planted, 'ESCAPED');
+  const nowEscaped = walkTree(sentinel)
+    .filter((file) => !before.includes(file))
+    .filter((file) => {
+      const rel = path.relative(realDest, fs.realpathSync(file));
+      return rel.startsWith('..') || path.isAbsolute(rel);
+    });
+  assert.ok(
+    nowEscaped.some((file) => file.endsWith('evil.js')),
+    'the containment probe must FAIL when a file escapes two levels — otherwise it asserts nothing',
+  );
+  fs.unlinkSync(planted);
+
+  console.log(
+    '  ok hostile archive rejected at import; containment probe is nested deeper than the fixture traverses AND is falsifiable at that depth',
+  );
+}
+
+function walkTree(root) {
+  const found = [];
+  if (!fs.existsSync(root)) return found;
   (function walk(dir) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
-      else landed.push(full);
+      else found.push(full);
     }
-  })(dest);
-  assert.ok(landed.length > 0, 'the containment probe must actually have extracted something');
-
-  assert.deepEqual(
-    fs.readdirSync(parent).sort(),
-    ['root'],
-    'extraction escaped the root: something landed beside it in the parent',
-  );
-
-  // And prove the probe above is falsifiable, rather than trusting that it is. Drop a file
-  // where a `../` escape would put it and confirm the same assertion now fails. Without this,
-  // the rewrite would be just as unfalsifiable as what it replaced — only less obviously so.
-  const planted = path.join(parent, 'escaped.js');
-  fs.writeFileSync(planted, 'ESCAPED');
-  assert.throws(
-    () => assert.deepEqual(fs.readdirSync(parent).sort(), ['root']),
-    'the containment probe must fail when a file escapes — otherwise it asserts nothing',
-  );
-  fs.unlinkSync(planted);
-
-  console.log('  ok hostile archive rejected at import; extraction containment probe holds AND is falsifiable');
+  })(root);
+  return found.sort();
 }
 
 function testSymlinkEntryIsNotMaterialised() {
@@ -352,6 +458,7 @@ async function main() {
   testZipSlipRejected();
   testAdmZipSurfacesRawEntryNames();
   await testBackslashShadowEntryRejected();
+  await testCaseCollidingShadowEntryRejected();
   await testHostileArchiveRejectedEndToEnd();
   testSymlinkEntryIsNotMaterialised();
   await testMemoryCmdbRegexSafety();

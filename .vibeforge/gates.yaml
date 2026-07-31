@@ -225,7 +225,14 @@ checks:
       compiles the runtime and all eleven built-in plugins, then runs the
       transport/OAuth smoke tests and the typed policy suite — the latter
       holds the security regressions: plugin signature verification, DATA_DIR
-      resolution, env template parity, dist integrity hashes.
+      resolution, env template parity, dist integrity hashes, the archive
+      expansion and entry-count bounds, plugin staging cleanup, the dist-hash
+      path ordering, and mcp_od_store_verify containment.
+
+      Every one of those runs through `test:policy` and is therefore BLOCKING,
+      not advisory. The `security-suites-wired` check below exists because that
+      is a property of a package.json script string, which is easy to shorten
+      by accident.
 
       Run as one check rather than split, because `test:ci` performs its own
       build; declaring the build separately would compile everything a second
@@ -234,6 +241,55 @@ checks:
       It is the slow part of the bar. Iterate with
       `.vibeforge/gate.sh --stage commit`, which skips it.
     run: npm run test:ci
+
+  - id: security-suites-wired
+    desc: every security regression suite is reachable from test:policy
+    stage: commit
+    why: |
+      A test that nothing runs is a test that does not exist. This repo has
+      already shipped that exact failure twice: test_plugin_deactivate_unregisters.js
+      ran NOWHERE until it was noticed during the adm-zip bump, and the
+      extraction-sink bound had zero coverage because the only suite that could
+      have caught it was never wired in.
+
+      Cheap and offline: it greps the `test:policy` script for each suite name
+      rather than running anything, so it belongs at commit stage and catches a
+      dropped entry before the slow `ci-suite` check would.
+
+      Add a suite here when you add one. If a suite is deliberately removed,
+      delete it from BOTH lists in the same commit — that is the point where
+      somebody has to say out loud that the coverage is going away.
+    run: |
+      node -e '
+        const pkg = require("./package.json");
+        const script = pkg.scripts["test:policy"] || "";
+        const required = [
+          "test_integrity_dist_hash.js",
+          "test_archive_bomb_bounds.js",
+          "test_archive_entry_count.js",
+          "test_plugin_staging_cleanup.js",
+          "test_dist_hash_path_order.js",
+          "test_marketplace_verify_containment.js",
+          "test_manifest_identity.js",
+          "test_plugin_security.js",
+          "test_plugin_deactivate_unregisters.js",
+          "test_signature_verifier.js",
+          "test_env_template_parity.js",
+          "test_env_docs_parity.js",
+        ];
+        const fs = require("fs");
+        const missing = required.filter((name) => !script.includes(name));
+        const absent = required.filter((name) => !fs.existsSync("testing/" + name));
+        if (absent.length) {
+          console.error("security suites referenced but missing from testing/: " + absent.join(", "));
+          process.exit(1);
+        }
+        if (missing.length) {
+          console.error("security suites not wired into test:policy (they would never run): " + missing.join(", "));
+          process.exit(1);
+        }
+        console.log(required.length + " security suites present and wired into test:policy");
+      '
 
   - id: no-large-files
     desc: no oversized files added to git
@@ -363,6 +419,14 @@ checks:
       docs/LAUNCH_READINESS_AUDIT_2026-07.md and
       testing/test_archive_bomb_bounds.js.
 
+      Nor does the upgrade bound OBJECT count. adm-zip allocates one entry per
+      central-directory record on getEntries(); a 14.6 MB ZIP64 archive
+      declaring 150,000 entries cost 1,500,404 KB peak RSS and 5,392 ms, and
+      aborted on a V8 heap OOM under a 1200 MB cap. That bound is also ours —
+      openArchiveBounded pre-flights the declared count through
+      getEntryCount(), the one accessor that does not materialise the list —
+      and it is gated by testing/test_archive_entry_count.js.
+
       Two MODERATE advisories remain and are deliberately out of scope:
       @hono/node-server (GHSA-frvp-7c67-39w9, a Windows-only serve-static path
       traversal) reached through @modelcontextprotocol/sdk. Clearing them means
@@ -387,10 +451,21 @@ checks:
     stage: push
     enforce: false
     why: |
-      ADVISORY BECAUSE IT FAILS TODAY: 175 files are unformatted. CI never ran
+      ADVISORY BECAUSE IT FAILS TODAY: 175 files are unformatted, measured with
+      `npx prettier --list-different .` at this commit. CI never ran
       `format:check` — .github/workflows/ci.yml runs build, typecheck, lint and
       tests only — so prettier has never actually gated anything here and the
       tree drifted accordingly.
+
+      That number had gone stale, and this branch is what made it stale: the
+      count read 175 while the tree held 179, because four files this branch
+      itself added (src/plugins/integrity/archive-limits.ts,
+      src/plugins/manifest-identity.ts, testing/test_integrity_dist_hash.js,
+      testing/test_manifest_identity.js) went in unformatted. Documenting a
+      backlog and then quietly growing it is how a number in prose becomes
+      decoration. Those four are now formatted, along with every file this
+      close-out round adds or touches, which is what brings the real count back
+      to the documented 175. New code does not join the backlog.
 
       Do not promote this by reformatting 175 files in one commit: that rewrites
       the blame of nearly every file in the repo and buries the real history.

@@ -217,7 +217,47 @@ These control authentication, credential storage, and plugin-trust behavior. Rev
 - `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` — Off by default. When `true`, the `mcp_od_registry_add_signing_key` tool may insert a trusted signing key at runtime. Prefer provisioning trust anchors out of band; leave this off in production.
 - `PLUGIN_ALLOW_UNSIGNED_NETWORK` — Off by default. When `true`, plugins installed from a URL are NOT required to be signature-verified (network installs are otherwise fail-closed).
 - `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` — Off by default. When `true`, an unsigned plugin installed from a URL may be auto-activated; otherwise such installs are left inactive for manual review.
-- `PLUGIN_MAX_DOWNLOAD_BYTES` — Maximum size (bytes) accepted for a plugin downloaded from a URL. Defaults to 50 MB.
+- `PLUGIN_MAX_DOWNLOAD_BYTES` — Maximum size (bytes) accepted for a plugin downloaded from a URL. Defaults to 50 MB. This bounds the **compressed** bundle only; the four limits below bound what it is allowed to expand to.
+
+### Plugin archive expansion limits
+
+These four bound decompression of an untrusted plugin archive. They are read at
+`src/plugins/integrity/archive-limits.ts` and enforced at every sink that expands an archive: the
+manifest read, the dist-hash pass, and extraction. All are enforced *pre-authentication* — an
+http(s) install reads the manifest, hashes and extracts strictly before signature verification, so
+an unauthenticated remote party picks the bytes that drive the allocation.
+
+Every value is a **plain decimal integer, in the stated unit, with no suffix**. `64MiB` is not
+accepted (it used to parse as 64 *bytes* and brick installs with a message naming neither the
+variable nor the unit). A value outside the accepted range is refused rather than clamped: these
+are security controls and may be tuned, not removed.
+
+| Variable | Unit | Default | Maximum | Bounds |
+| --- | --- | --- | --- | --- |
+| `PLUGIN_MAX_ARCHIVE_ENTRY_BYTES` | bytes | `67108864` (64 MiB) | `536870912` (512 MiB) | Largest single uncompressed entry. Also the peak memory one inflate may reach, so it is the number that decides whether a hostile archive can exhaust the host. |
+| `PLUGIN_MAX_ARCHIVE_TOTAL_BYTES` | bytes | `268435456` (256 MiB) | `2147483648` (2 GiB) | Largest total uncompressed payload **per import**. One budget spans hashing *and* extraction, so this is also the ceiling on peak transient staging disk. |
+| `PLUGIN_MAX_ARCHIVE_ENTRIES` | entries | `20000` | `65535` | Central-directory record count, **directories included**. Checked before the entry list is materialised. |
+| `PLUGIN_MAX_MANIFEST_BYTES` | bytes | `4194304` (4 MiB) | `67108864` (64 MiB) | Largest `mcp-plugin.json`. Read before identity validation and before every other limit, so it carries its own bound. |
+
+Headroom against real content, measured across the 11 committed built-ins: largest single entry
+9,391,389 B (7x under the per-entry default), largest archive total 16,777,296 B, largest entry
+count 969 (20x under the entry-count default).
+
+Two notes an operator tuning these needs:
+
+- `PLUGIN_MAX_ARCHIVE_ENTRIES` counts **directory** records as well as files. An archive produced
+  by `zip -r`, Info-ZIP or most GUI zip tools emits a record per directory and so roughly doubles
+  its counted entries; the built-ins carry zero directory records because the producer uses
+  `addLocalFile`. If you have tuned this close to your actual usage, a previously-working
+  third-party plugin may start failing.
+- `65535` is the maximum for `PLUGIN_MAX_ARCHIVE_ENTRIES` for a specific reason: it is the value a
+  classic end-of-central-directory record holds when the real count lives in a ZIP64 record. A
+  limit above it would let that escape sentinel through the pre-flight as though it were a literal
+  count.
+- `PLUGIN_STAGING_DIR` — Where a plugin archive unpacks before it is copied to its install
+  directory. Defaults to `<DATA_DIR>/plugin-staging`. It is deliberately **not** under `/tmp`: the
+  systemd unit sets `PrivateTmp=yes`, so `/tmp` is a per-unit tmpfs and staging there consumes RAM
+  invisible to `df`. Orphans left by a crash are swept at startup.
 - `VIBEFORGE_PUBLIC_KEY_PEM` — Optional PEM public key seeded into the trusted-key store at startup.
 
 ## Credential & Persistence Paths

@@ -301,7 +301,9 @@ else
 	ok "created system user ${APP_USER}"
 fi
 
-mkdir -p "$APP_DIR" "$DATA_DIR/plugins" "$ENV_DIR"
+# plugin-staging is where an archive unpacks before it is copied into place. Created here so it
+# exists with the right owner before the first install rather than being made at runtime.
+mkdir -p "$APP_DIR" "$DATA_DIR/plugins" "$DATA_DIR/plugin-staging" "$ENV_DIR"
 chown -R "$APP_USER:$APP_USER" "$DATA_DIR"
 chmod 750 "$DATA_DIR"
 ok "prepared ${APP_DIR}, ${DATA_DIR}, ${ENV_DIR}"
@@ -878,6 +880,46 @@ ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
+
+# DEFENCE IN DEPTH ON THE ARCHIVE LIMITS, not a substitute for them.
+#
+# A plugin install decompresses attacker-chosen bytes BEFORE the signature is
+# verified. src/plugins/integrity/archive-limits.ts bounds that in-process at
+# PLUGIN_MAX_ARCHIVE_ENTRY_BYTES per inflate, one entry live at a time.
+#
+# MEASURED, not estimated — peak RSS driving a max-budget hostile archive
+# (ten declared-0 60 MiB entries against the 256 MiB total) through the real
+# import path on node v22.22.1:
+#
+#     per-entry cap   peak RSS
+#     10 MiB          120,868 KB
+#     30 MiB          194,572 KB
+#     64 MiB (default)  262,052 KB
+#
+# Peak tracks the PER-ENTRY cap and is flat in the number of entries (60 MiB x4
+# and 60 MiB x10 both peak at ~258 MB), which is the streaming bound working.
+# It is ~3.3x the per-entry cap rather than 1x because the allocator does not
+# return freed multi-megabyte pages promptly. An earlier estimate of "~114 MiB"
+# was arithmetic on the cap alone and was wrong by a factor of two.
+#
+# So 1G is ~4x headroom over the measured 262 MB default worst case. It is a
+# backstop, not the primary bound: if the in-process bound is ever lost, the
+# failure becomes a cgroup kill of one unit that systemd restarts, instead of
+# the OOM killer picking a victim elsewhere on the host.
+#
+# RAISE THIS IF YOU RAISE PLUGIN_MAX_ARCHIVE_ENTRY_BYTES, by roughly
+# 3.3 x the new cap plus 60 MB. At that variable's own 512 MiB ceiling the peak
+# would be ~1.7 GB and this 1G limit would kill legitimate installs.
+MemoryMax=1G
+
+# Plugin archives unpack HERE, not in /tmp. PrivateTmp=yes above gives this unit
+# a private tmpfs — RAM — so staging there means a 256 MiB archive is 256 MiB of
+# unreclaimable memory that df cannot see, on top of the process's own heap.
+# Under ProtectSystem=strict, DATA_DIR is the one writable volume, so pointing
+# staging at it makes those bytes real, visible, bounded disk. Orphans left by a
+# SIGKILL are swept at startup — try/finally does not survive a kill, and moving
+# off tmpfs removed the accidental cleanup PrivateTmp used to provide.
+Environment=PLUGIN_STAGING_DIR=${DATA_DIR}/plugin-staging
 
 StandardOutput=journal
 StandardError=journal

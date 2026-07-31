@@ -243,7 +243,9 @@ function testDecompressionBombDoesNotPreallocate() {
   );
   assert.ok(largest > 0, 'at least one allocation must have been observed — otherwise nothing ran');
 
-  console.log(`  ok forged uncompressed size does not pre-allocate (largest alloc ${largest} bytes, real payload hashed)`);
+  console.log(
+    `  ok forged uncompressed size does not pre-allocate (largest alloc ${largest} bytes, real payload hashed)`,
+  );
 }
 
 function testGenuineDecompressionBombIsRejected() {
@@ -287,10 +289,11 @@ function testGenuineDecompressionBombIsRejected() {
   const realAlloc = Buffer.alloc;
   const realAllocUnsafe = Buffer.allocUnsafe;
   let largest = 0;
-  const watch = (fn) => function watched(size, ...rest) {
-    if (typeof size === 'number' && size > largest) largest = size;
-    return fn.call(Buffer, size, ...rest);
-  };
+  const watch = (fn) =>
+    function watched(size, ...rest) {
+      if (typeof size === 'number' && size > largest) largest = size;
+      return fn.call(Buffer, size, ...rest);
+    };
   Buffer.alloc = watch(realAlloc);
   Buffer.allocUnsafe = watch(realAllocUnsafe);
   try {
@@ -333,7 +336,9 @@ function testGenuineDecompressionBombIsRejected() {
     );
   }
 
-  console.log(`  ok genuine ${Math.round((2 * ENTRY) / bomb.length)}:1 bomb refused before expansion; honest form, and the nonzero-understated form in both methods`);
+  console.log(
+    `  ok genuine ${Math.round((2 * ENTRY) / bomb.length)}:1 bomb refused before expansion; honest form, and the nonzero-understated form in both methods`,
+  );
 }
 
 function testLegitimateArchivesAreNotOverRejected() {
@@ -351,10 +356,24 @@ function testLegitimateArchivesAreNotOverRejected() {
   for (const file of archives) {
     const zip = new AdmZip(path.join(builtinDir, file));
     const hash = computeDistHashFromZip(zip);
+
+    // THIS USED TO BE A SHAPE REGEX — `/^sha256:[a-f0-9]{64}$/` — which passes on ANY value,
+    // including a drifted one. It asserted that hashing produced a hash, not that it produced the
+    // RIGHT hash, so the branch's central claim ("no committed artifact moves") had no standing
+    // guard at all. Two lines turn it into one: compare against the dist.hash inside that
+    // archive's OWN mcp-plugin.json, which is the value a verifying host checks.
+    const declared = JSON.parse(zip.getEntry('mcp-plugin.json').getData().toString('utf8')).dist.hash;
     assert.match(hash, /^sha256:[a-f0-9]{64}$/, `${file} must still hash`);
+    assert.strictEqual(
+      hash,
+      declared,
+      `${file}: computeDistHashFromZip must equal the archive's own embedded manifest hash`,
+    );
   }
 
-  console.log(`  ok golden fixture and all ${archives.length} committed builtins still hash under the limits`);
+  console.log(
+    `  ok golden fixture hashes unchanged, and all ${archives.length} builtins match their OWN embedded manifest hash`,
+  );
 }
 
 function testDeclaredSizeIsNotHashed() {
