@@ -141,12 +141,20 @@ function vendorRuntimeDependencies(distDir, packageMap) {
   return Array.from(packageMap.keys()).sort();
 }
 
+// THE PRODUCER'S SORT SITE. Pinned to en-US for the same reason as the two verifier sites in
+// src/plugins/integrity/path-order.ts (which this cannot import: it is plain CommonJS and runs
+// before dist-ts/ necessarily exists). A bare localeCompare() here meant the hash a builtin was
+// BUILT with depended on the builder's LC_ALL, while the hash it is VERIFIED against depended on
+// the operator's — producer/verifier divergence with no symptom until an install fails.
+// testing/test_dist_hash_path_order.js asserts this site and the other three agree.
+const PATH_COLLATOR = new Intl.Collator('en-US');
+
 /**
  * Compute sha256 over (relPath + '\n' + fileBytes) for every file in distDir,
  * files sorted by relative POSIX path (matches src/plugins/integrity/hash-utils.ts exactly).
  */
 function computeDistHash(distDir) {
-  const files = collectFiles(distDir).sort((left, right) => left.rel.localeCompare(right.rel));
+  const files = collectFiles(distDir).sort((left, right) => PATH_COLLATOR.compare(left.rel, right.rel));
   const h = crypto.createHash('sha256');
   for (const file of files) {
     h.update(file.rel + '\n');

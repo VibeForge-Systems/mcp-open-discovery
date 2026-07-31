@@ -2,9 +2,14 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import fs from 'fs';
 import path from 'path';
 
-import type { PluginLoaderResult, PluginRegistryStats } from '../types';
+import type { PluginLoaderResult, PluginManifestV2, PluginRegistryStats } from '../types';
 import { getActivePlugins, getActiveToolNames, getDb, getPlugin, getPromptCounts } from './db/plugin-db';
+import { pluginId as buildPluginId } from './manifest-identity';
 import { activate, install, setMcpServer } from './plugin-manager';
+import { sweepStagingRoot } from './marketplace/staging';
+import { createLogger } from '../utils';
+
+const logger = createLogger('PLUGIN_REGISTRY');
 
 let stats: PluginRegistryStats = {
   totalPlugins: 0,
@@ -70,6 +75,19 @@ export async function initialize(server: McpServer): Promise<PluginLoaderResult>
 }
 
 export async function bootstrapBuiltinPlugins(): Promise<void> {
+  // Reclaim staging directories orphaned by a crash, BEFORE anything creates a new one.
+  //
+  // Not optional, and not a tidy-up. Plugin staging moved off /tmp to DATA_DIR so that transient
+  // archive bytes are real disk rather than unreclaimable tmpfs RAM inside PrivateTmp — but
+  // PrivateTmp was also what silently reclaimed an orphan when the unit stopped, and this
+  // process's documented failure mode is OOM-kill (SIGKILL, exit 137), which no try/finally
+  // survives. Without this sweep the move trades a RAM leak for a permanent disk leak.
+  const reclaimed = await sweepStagingRoot();
+  if (reclaimed > 0) {
+    // Worth a line in the journal: it means the previous run died mid-install.
+    logger.warn('Reclaimed orphaned plugin staging directories', { count: reclaimed });
+  }
+
   if (!fs.existsSync(BUILTIN_SOURCE_ROOT)) {
     return;
   }
@@ -85,8 +103,14 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
       continue;
     }
 
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as { name: string; version: string };
-    const pluginId = `${manifest.name}@${manifest.version}`;
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as PluginManifestV2;
+    // Must be the SAME construction install() uses. Reconstructing it inline here is how the
+    // two drift: if this said `name@version` while install() said something else, every boot
+    // would miss on getPlugin, reinstall, and then collide on the plugins.id PRIMARY KEY.
+    // A malformed in-repo manifest now aborts bootstrap, which matches how this loop already
+    // treats any other install() failure — and first-party content is exactly what should
+    // fail loudly rather than be quietly skipped.
+    const pluginId = buildPluginId(manifest);
     const existing = getPlugin(pluginId);
 
     if (!existing) {

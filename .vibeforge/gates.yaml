@@ -17,8 +17,10 @@
 #
 # NOT COVERED BY THIS GATE — keep this current:
 #   - Node version. CI pins node-version '24'; this runs on whatever node is
-#     on PATH (package.json declares engines.node >=22). A break that only
-#     appears on 24 is not caught here.
+#     on PATH (package.json declares engines.node "^22.15.0 || >=24" — the
+#     22.15 floor is the systemd unit's `node --use-system-ca`, a flag that
+#     only reached the 22.x line in 22.15.0). A break that only appears on 24,
+#     or only on 22, is not caught here.
 #   - Cross-platform matrix. One machine, one OS, one architecture.
 #   - The container image build. Declared `stage: manual` below because it is
 #     slow and needs a docker daemon; it is NOT in the default bar.
@@ -223,7 +225,14 @@ checks:
       compiles the runtime and all eleven built-in plugins, then runs the
       transport/OAuth smoke tests and the typed policy suite — the latter
       holds the security regressions: plugin signature verification, DATA_DIR
-      resolution, env template parity, dist integrity hashes.
+      resolution, env template parity, dist integrity hashes, the archive
+      expansion and entry-count bounds, plugin staging cleanup, the dist-hash
+      path ordering, and mcp_od_store_verify containment.
+
+      Every one of those runs through `test:policy` and is therefore BLOCKING,
+      not advisory. The `security-suites-wired` check below exists because that
+      is a property of a package.json script string, which is easy to shorten
+      by accident.
 
       Run as one check rather than split, because `test:ci` performs its own
       build; declaring the build separately would compile everything a second
@@ -232,6 +241,56 @@ checks:
       It is the slow part of the bar. Iterate with
       `.vibeforge/gate.sh --stage commit`, which skips it.
     run: npm run test:ci
+
+  - id: security-suites-wired
+    desc: every security regression suite is reachable from test:policy
+    stage: commit
+    why: |
+      A test that nothing runs is a test that does not exist. This repo has
+      already shipped that exact failure twice: test_plugin_deactivate_unregisters.js
+      ran NOWHERE until it was noticed during the adm-zip bump, and the
+      extraction-sink bound had zero coverage because the only suite that could
+      have caught it was never wired in.
+
+      Cheap and offline: it greps the `test:policy` script for each suite name
+      rather than running anything, so it belongs at commit stage and catches a
+      dropped entry before the slow `ci-suite` check would.
+
+      Add a suite here when you add one. If a suite is deliberately removed,
+      delete it from BOTH lists in the same commit — that is the point where
+      somebody has to say out loud that the coverage is going away.
+    run: |
+      node -e '
+        const pkg = require("./package.json");
+        const script = pkg.scripts["test:policy"] || "";
+        const required = [
+          "test_integrity_dist_hash.js",
+          "test_archive_bomb_bounds.js",
+          "test_archive_entry_count.js",
+          "test_archive_path_shape.js",
+          "test_plugin_staging_cleanup.js",
+          "test_dist_hash_path_order.js",
+          "test_marketplace_verify_containment.js",
+          "test_manifest_identity.js",
+          "test_plugin_security.js",
+          "test_plugin_deactivate_unregisters.js",
+          "test_signature_verifier.js",
+          "test_env_template_parity.js",
+          "test_env_docs_parity.js",
+        ];
+        const fs = require("fs");
+        const missing = required.filter((name) => !script.includes(name));
+        const absent = required.filter((name) => !fs.existsSync("testing/" + name));
+        if (absent.length) {
+          console.error("security suites referenced but missing from testing/: " + absent.join(", "));
+          process.exit(1);
+        }
+        if (missing.length) {
+          console.error("security suites not wired into test:policy (they would never run): " + missing.join(", "));
+          process.exit(1);
+        }
+        console.log(required.length + " security suites present and wired into test:policy");
+      '
 
   - id: no-large-files
     desc: no oversized files added to git
@@ -288,38 +347,138 @@ checks:
       "$VF_TOOL" detect --source "$VF_ROOT" --no-git \
         --config "$VF_ROOT/.gitleaks.toml" --redact --no-banner
 
-  # --- shadow mode — running, reporting, not yet blocking --------------------
-  # Both of these fail on the tree as it stands today. They ship advisory so
-  # the gate is adoptable now; promote each by deleting its `enforce: false`
-  # once the backlog behind it is cleared. A check that lives here forever is
-  # decoration, so each one carries what has to happen first.
-
   - id: vuln-scan
     desc: no known-vulnerable npm dependencies at high or above
     stage: push
-    enforce: false
+    skip_env: VF_SKIP_VULN_SCAN
     why: |
       The dependency-review equivalent, using npm's own advisory data so there
       is nothing to install.
 
-      ADVISORY BECAUSE IT FAILS TODAY: 8 advisories (6 high, 2 moderate), in
-      two chains — adm-zip, and minimatch/brace-expansion reached through
-      eslint. Both need a breaking major bump, which is why they are still
-      here. Promote this to blocking once those two are resolved; until then it
-      reports the count on every push so the number cannot quietly grow.
-    run: npm audit --audit-level=high
+      REQUIRES NETWORK. `npm audit` posts the dependency tree to the configured
+      registry and needs a reply; there is no offline advisory database. On a
+      disconnected machine, behind a proxy, or against a registry that is down,
+      this check FAILS with a message about ENOTFOUND/ECONNREFUSED/E503 rather
+      than about a vulnerability — indistinguishable at a glance from a real
+      advisory, and it will block a push that has nothing wrong with it.
+
+      WHICH IS WHY THE COMMAND PASSES `--no-offline`. Without it, npm's offline
+      mode turns this check into a vacuous pass rather than a failure: with
+      `npm_config_offline=true` in the environment, or `offline=true` in any
+      .npmrc npm reads, `npm audit --audit-level=high` prints "found 0
+      vulnerabilities" and exits 0 having contacted nothing. Measured on this
+      tree, which has two real (moderate) advisories: offline reported 0 and
+      exited 0; with --no-offline the same command found both. Going GREEN while
+      auditing nothing is strictly worse than going red — red is visible. The
+      flag forces the request, so a disconnected run fails loudly as described
+      above instead of quietly certifying the tree.
+
+      This is also the one check whose result can change with no diff at all.
+      A fresh advisory published against any transitive dependency turns every
+      open branch red simultaneously, including branches that predate it.
+
+      WHEN THIS GOES RED, in order:
+        1. Read the advisory. `npm audit` names the package, the severity and
+           the path. If it is genuinely reachable from this code, fix it —
+           that is the check working.
+        2. If a fixed version exists, take it: `npm audit fix`, or bump the
+           direct dependency that pulls it in, then `npm install
+           --package-lock-only` and re-run.
+        3. If no fix is published yet, or the fix means moving a pinned
+           dependency (see the SDK note below), do NOT weaken the check and do
+           NOT reach for --no-verify, which drops the whole bar. Skip this one
+           check for the one push:
+
+             VF_SKIP_VULN_SCAN=1 git push
+
+           A deliberate skip is reported as such and does not count as a pass.
+           Then file the advisory so the skip does not become permanent.
+        4. If it failed for the network rather than an advisory, the same
+           escape applies — but re-run the check once connectivity is back,
+           because an offline run proves nothing about the tree.
+
+      The narrow skip is the point. Without it the only escape from a
+      third-party advisory landing mid-stream was `git push --no-verify`,
+      which also drops typecheck, lint, the test suite and the secret scan.
+
+      BLOCKING as of the adm-zip 0.6.0 bump. Both chains that kept this
+      advisory are cleared: minimatch/brace-expansion via eslint went in
+      PR #22, and adm-zip — GHSA-xcpc-8h2w-3j85 / CVE-2026-39244, an unbounded
+      allocation driven by the archive's own declared uncompressed size — is
+      fixed in 0.6.0. That one was not academic here: computeDistHashFromZip
+      calls entry.getData() on every dist/ entry BEFORE the manifest-hash
+      comparison and before signature verification, so a ~1 KB archive
+      declaring 500 MB was reachable pre-authentication from a downloaded
+      plugin archive. Reproduced, and pinned by a regression test in
+      testing/test_integrity_dist_hash.js.
+
+      That upgrade fixed the CVE and nothing more. adm-zip 0.6.0 still inflates
+      an entry UNBOUNDED when it declares size 0 (inflater.js applies
+      maxOutputLength only when expectedLength > 0), so the archive bounds this
+      repo relies on are its own, in src/plugins/integrity/archive-limits.ts —
+      not the dependency's. See dist-hash-decompression-bomb in
+      docs/LAUNCH_READINESS_AUDIT_2026-07.md and
+      testing/test_archive_bomb_bounds.js.
+
+      Nor does the upgrade bound OBJECT count. adm-zip allocates one entry per
+      central-directory record on getEntries(); a 14.6 MB ZIP64 archive
+      declaring 150,000 entries cost 1,500,404 KB peak RSS and 5,392 ms, and
+      aborted on a V8 heap OOM under a 1200 MB cap. That bound is also ours —
+      openArchiveBounded pre-flights the declared count through
+      getEntryCount(), the one accessor that does not materialise the list —
+      and it is gated by testing/test_archive_entry_count.js.
+
+      And the count bound alone is not enough, because adm-zip bypasses it from
+      the inside: readEntries() calls makeTemporaryFolders() AFTER its bounded
+      loop, allocating one hidden ZipEntry per distinct path PREFIX and then
+      filtering them back out of getEntries(). 62 declared records carrying
+      194-segment paths — 270,322 bytes, 372 declared uncompressed bytes —
+      reached 12,090 objects and 158.8 MB; 500 records x 200 segments aborted
+      on a V8 heap OOM under a 1200 MB cap. Entry-name SHAPE is bounded by
+      three further limits of ours and gated by
+      testing/test_archive_path_shape.js.
+
+      Two MODERATE advisories remain and are deliberately out of scope:
+      @hono/node-server (GHSA-frvp-7c67-39w9, a Windows-only serve-static path
+      traversal) reached through @modelcontextprotocol/sdk. Clearing them means
+      moving the SDK outside its pinned range, which is a deliberate decision
+      and not one to make by way of an audit fix. `--audit-level=high` does not
+      fail on moderate, so this check is green with them present — that is the
+      intent, not an oversight. If either is ever re-rated high this gate goes
+      red and the SDK pin has to be revisited, which is the behaviour we want.
+
+      What this does NOT cover: vendored or non-npm code, and anything nobody
+      has reported yet. npm audit only knows the advisory database.
+    run: npm audit --audit-level=high --no-offline
+
+  # --- shadow mode — running, reporting, not yet blocking --------------------
+  # Fails on the tree as it stands today. Ships advisory so the gate is
+  # adoptable now; promote it by deleting `enforce: false` once the backlog
+  # behind it is cleared. A check that lives here forever is decoration, so it
+  # carries what has to happen first.
 
   - id: format
     desc: prettier formatting
     stage: push
     enforce: false
     why: |
-      ADVISORY BECAUSE IT FAILS TODAY: 173 files are unformatted. CI never ran
+      ADVISORY BECAUSE IT FAILS TODAY: 175 files are unformatted, measured with
+      `npx prettier --list-different .` at this commit. CI never ran
       `format:check` — .github/workflows/ci.yml runs build, typecheck, lint and
       tests only — so prettier has never actually gated anything here and the
       tree drifted accordingly.
 
-      Do not promote this by reformatting 173 files in one commit: that rewrites
+      That number had gone stale, and this branch is what made it stale: the
+      count read 175 while the tree held 179, because four files this branch
+      itself added (src/plugins/integrity/archive-limits.ts,
+      src/plugins/manifest-identity.ts, testing/test_integrity_dist_hash.js,
+      testing/test_manifest_identity.js) went in unformatted. Documenting a
+      backlog and then quietly growing it is how a number in prose becomes
+      decoration. Those four are now formatted, along with every file this
+      close-out round adds or touches, which is what brings the real count back
+      to the documented 175. New code does not join the backlog.
+
+      Do not promote this by reformatting 175 files in one commit: that rewrites
       the blame of nearly every file in the repo and buries the real history.
       Either accept one deliberate normalisation commit and add it to
       .git-blame-ignore-revs, or narrow .prettierignore to the source tree and

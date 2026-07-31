@@ -3,7 +3,6 @@ import axios from 'axios';
 import crypto from 'crypto';
 import fsSync from 'fs';
 import fs from 'fs/promises';
-import os from 'os';
 import path from 'path';
 
 import type {
@@ -40,9 +39,11 @@ import {
   type TrackedRegistration,
 } from './plugin-loader';
 import { createLogger } from '../utils';
+import { assertContainedIn, pluginId } from './manifest-identity';
 import { verifySignatures } from './integrity/signature-verifier';
 import { MarketplaceClient } from './marketplace/marketplace-client';
 import { importPluginFromFile } from './marketplace/local-import';
+import { createStagingDir, removeStagingDir } from './marketplace/staging';
 import {
   publishPromptsListChanged,
   publishResourcesListChanged,
@@ -82,6 +83,16 @@ interface InstalledArtifact {
   payloadSignatureVerified: boolean;
   sourceUrl: string | null;
   sourceType: 'marketplace' | 'local';
+  /**
+   * Release the disk this artifact allocated. Carried FROM the importer, never reconstructed here.
+   *
+   * `extractedPath` is borrowed on the directory-install path (it is the operator's own directory,
+   * and install() records it as the permanent extraction root), so keying cleanup off the path —
+   * or off `bundle.byteLength > 0`, the heuristic a few lines below already uses to decide whether
+   * to COPY — would rm -rf the operator's plugin source, and in-repo source on the builtin path.
+   * The importer returns a no-op in that case; this field just carries it.
+   */
+  cleanup(): Promise<void>;
 }
 
 interface RegistrationRemovalOutcome {
@@ -277,10 +288,6 @@ function registrationTargets(): McpServer[] {
   return targets;
 }
 
-function pluginId(manifest: PluginManifestV2): string {
-  return `${manifest.name}@${manifest.version}`;
-}
-
 async function publishCapabilityListChanged(manifest: PluginManifestV2): Promise<void> {
   const tasks: Array<Promise<boolean>> = [];
 
@@ -318,8 +325,32 @@ async function copyDirectory(sourceDir: string, destinationDir: string): Promise
   }
 }
 
-function findBuiltinPluginRoot(pluginName: string): string | null {
-  const candidate = path.join(BUILTIN_SOURCE_ROOT, pluginName);
+// The READ-side twin of the install-target traversal. This is reached from
+// resolvePluginRoot for EVERY plugin (not only builtins) and from loadBuiltinManifest with
+// the `name` column read back out of the DB — and whatever it returns becomes the rootDir
+// that loadAndRegisterPlugin executes code from. A row written before manifest identity was
+// validated still carries an unchecked name, so validation alone does not cover this.
+//
+// Returns null rather than throwing on a hostile name: "not a builtin" is the truthful
+// answer, and it keeps such a pre-existing row resolvable through its extraction record
+// (exactly as today) while denying it the escape.
+//
+// EXPORTED FOR TEST, and that is not a compromise — it is the fix for a test that was lying.
+// testFindBuiltinRootIsNotAnEscape printed "ok builtin-root lookup cannot escape plugins/src"
+// while never calling this function: it asserted on assertContainedIn directly, so reverting
+// THIS body to its unguarded form left every suite green. A guard whose test does not call it is
+// not covered, however carefully the primitive underneath is exercised.
+export function findBuiltinPluginRoot(pluginName: string): string | null {
+  let candidate: string;
+  try {
+    candidate = assertContainedIn(
+      BUILTIN_SOURCE_ROOT,
+      path.join(BUILTIN_SOURCE_ROOT, pluginName),
+      'Builtin plugin root',
+    );
+  } catch {
+    return null;
+  }
   return fsSync.existsSync(candidate) ? candidate : null;
 }
 
@@ -482,9 +513,22 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
       verifyPayloadSignature(bundle, options.signature, options.publicKey, options.signatureAlgorithm ?? 'RSA-SHA256');
     }
     const payloadSignatureVerified = false;
-    const tempFile = path.join(await fs.mkdtemp(path.join(os.tmpdir(), 'mcpod-remote-')), 'plugin.zip');
-    await fs.writeFile(tempFile, bundle);
-    const imported = await importPluginFromFile(tempFile);
+    // A SECOND, INDEPENDENT LEAK, and it fired on every remote install regardless of outcome: the
+    // mcpod-remote-* directory holding plugin.zip was created and never removed. It is disposable
+    // the moment importPluginFromFile returns — `bundle` is already in memory and
+    // imported.archiveData is the same bytes — so it is released here rather than deferred to
+    // install(), and released on the throw path too.
+    const downloadDir = await createStagingDir('mcpod-remote-');
+    let imported: Awaited<ReturnType<typeof importPluginFromFile>>;
+    try {
+      const tempFile = path.join(downloadDir, 'plugin.zip');
+      await fs.writeFile(tempFile, bundle);
+      imported = await importPluginFromFile(tempFile);
+    } finally {
+      await removeStagingDir(downloadDir).catch(() => {
+        // Never mask the import error with a cleanup error.
+      });
+    }
     return {
       manifest: imported.manifest,
       bundle: imported.archiveData,
@@ -493,6 +537,7 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
       payloadSignatureVerified,
       sourceUrl: source,
       sourceType: 'marketplace',
+      cleanup: imported.cleanup,
     };
   }
 
@@ -515,6 +560,9 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
       payloadSignatureVerified: false,
       sourceUrl: null,
       sourceType: 'local',
+      // A no-op, chosen by the importer. THIS is the line that would delete the operator's plugin
+      // directory if cleanup were derived from extractedPath instead of carried.
+      cleanup: imported.cleanup,
     };
   }
 
@@ -534,6 +582,7 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
     payloadSignatureVerified,
     sourceUrl: null,
     sourceType: 'local',
+    cleanup: imported.cleanup,
   };
 }
 
@@ -589,6 +638,32 @@ export function getSessionServerCount(): number {
 
 export async function install(source: string, options: PluginInstallOptions = {}): Promise<PluginInstallResult> {
   const artifact = await loadInstallArtifact(source, options);
+  try {
+    return await performInstall(artifact, options);
+  } finally {
+    // Release the staging directory on EVERY path — success, refusal, or throw. Placed here, at
+    // the end of the whole body, because the consumers are inside it: copyDirectory reads from
+    // extractedPath, and activate() below it loads through resolvePluginRoot. A finally any
+    // earlier — or an early `return` added inside performInstall later — deletes the tree out
+    // from under a consumer and produces a load-time ENOENT on a plugin that installed
+    // "successfully".
+    //
+    // Safe for a DIRECTORY install because artifact.cleanup is the importer's no-op there, not
+    // an rm -rf of artifact.extractedPath. That distinction is the single highest-risk edit in
+    // this change: the extraction record for a directory install points AT THE SOURCE, which the
+    // plugin executes from forever after.
+    await artifact.cleanup().catch((error: unknown) => {
+      logger.warn('Failed to release plugin staging directory', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
+}
+
+async function performInstall(
+  artifact: InstalledArtifact,
+  options: PluginInstallOptions,
+): Promise<PluginInstallResult> {
   const manifest = artifact.manifest;
   const id = pluginId(manifest);
   if (options.pluginId && options.pluginId !== id) {
@@ -613,7 +688,12 @@ export async function install(source: string, options: PluginInstallOptions = {}
     throw new Error(`Signature verification failed for plugin ${id}: ${signatureStatus.error ?? 'No valid signature found'}`);
   }
 
-  const installTarget = path.join(EXTRACT_ROOT, id);
+  // Belt and braces. assertValidPluginIdentity in local-import already makes an escaping id
+  // unreachable, but this is the sink, and a future change to how the id is built must not be
+  // able to silently reopen the hole. Asserted HERE — before ensureDirectory and before
+  // insertPlugin — rather than immediately before copyDirectory, so a rejected install leaves
+  // no DB row behind.
+  const installTarget = assertContainedIn(EXTRACT_ROOT, path.join(EXTRACT_ROOT, id), 'Plugin install target');
   await ensureDirectory(EXTRACT_ROOT);
 
   insertPlugin({

@@ -6,6 +6,7 @@ import type { ZodRawShape } from 'zod';
 
 import { computeDistHashDetailed } from './hash-utils';
 import { getPluginDb, getPluginManager } from './host-adapter';
+import { assertContainedIn } from './path-safety';
 import { buildErrorResponse, buildJsonResponse, buildTextResponse, getErrorMessage, type ToolResponse } from './shared';
 import {
   InstallAnnotations,
@@ -215,7 +216,18 @@ const toolDefinitions: ToolRegistration[] = [
             continue;
           }
           const normalizedPath = entry.path.replace(/^dist\//, '').replace(/^\.\//, '');
-          const absolutePath = path.join(distDir, normalizedPath);
+          // NORMALISATION IS NOT CONTAINMENT. Stripping a `dist/` or `./` prefix does nothing to
+          // `dist/../../../../../../etc/passwd`, and the next two statements read the file and
+          // return its sha256 to the caller — an arbitrary-file confirmation oracle over
+          // attacker-controlled manifest JSON. Reproduced. Contained here, at the sink, before
+          // existsSync so the refusal does not itself leak whether the path exists.
+          let absolutePath: string;
+          try {
+            absolutePath = assertContainedIn(distDir, path.join(distDir, normalizedPath), 'Checksum path');
+          } catch {
+            issues.push(`Checksum path escapes dist/: ${entry.path}`);
+            continue;
+          }
           if (!fs.existsSync(absolutePath)) {
             issues.push(`Checksum path missing: ${entry.path}`);
             continue;

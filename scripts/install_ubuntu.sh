@@ -200,10 +200,63 @@ ok "installed ${#APT_PACKAGES[@]} package groups"
 
 node_version="$(node --version)"
 info "node ${node_version} / npm $(npm --version)"
-# package.json requires >=22; Ubuntu 26.04 ships 22.x, so the distro build is
-# sufficient and no third-party Node repository is needed.
-if ! node -e 'process.exit(parseInt(process.versions.node,10) >= 22 ? 0 : 1)'; then
-	die "node ${node_version} is too old; MCP Open Discovery 3.0 requires >= 22"
+# This gates the DEPLOYED server, so it must enforce what package.json actually
+# declares — currently "^22.15.0 || >=24".
+#
+# The 22.15 floor is THIS SCRIPT'S, not a tool's. The unit written below runs
+# `node --use-system-ca`, and that flag only reached the 22.x line in 22.15.0.
+# The range said "^22.13.0" for one release (eslint 10's floor), which let a host
+# on 22.13.0 or 22.14.x pass this check, build cleanly, and then fail at ExecStart
+# with "bad option: --use-system-ca" — restart-looping under Restart=on-failure
+# with nothing pointing back here. apt installs whatever nodejs the distro has,
+# with no pinning, so that window was reachable. The flag is kept rather than
+# dropped because docker/Dockerfile runs with it too: removing it here alone
+# would leave bare-metal installs quietly NOT trusting the system CA store while
+# the container does, and a silent divergence in TLS trust is worse than a floor.
+#
+# It used to say ">=22" and enforce it with a major-only comparison:
+#
+#     parseInt(process.versions.node, 10) >= 22
+#
+# which accepts every 22.0.0 through 22.12.x — precisely the window the engines
+# range excludes. A host on 22.4 passed this check and then broke later, at
+# install or at runtime, with nothing pointing back here. Read the range out of
+# package.json rather than restating it, so the two cannot drift again. semver is
+# not installed yet at this point in the script, so the comparison is done on the
+# version triple directly; it understands the two clause forms this project uses.
+node_engines_source="${SCRIPT_DIR}/../package.json"
+if [[ ! -f "$node_engines_source" ]]; then
+	# Only reachable when the script is run detached from its checkout (curl-piped).
+	# Fall back to the literal range so the check still bites; the local-checkout
+	# path above is the one that keeps it honest.
+	warn "package.json not found next to the script; using the built-in engines range"
+	node_engines_source=""
+fi
+if ! ENGINES_FALLBACK='^22.15.0 || >=24' node -e '
+	const fs = require("fs");
+	const file = process.argv[1];
+	const range = file
+		? ((JSON.parse(fs.readFileSync(file, "utf8")).engines || {}).node)
+		: process.env.ENGINES_FALLBACK;
+	if (!range) { console.error("no engines.node range to check against"); process.exit(1); }
+	const [maj, min, pat] = process.versions.node.split(".").map(Number);
+	const ok = range.split("||").map((s) => s.trim()).some((clause) => {
+		let m = /^\^(\d+)\.(\d+)\.(\d+)$/.exec(clause);
+		if (m) {
+			const a = Number(m[1]), b = Number(m[2]), c = Number(m[3]);
+			return maj === a && (min > b || (min === b && pat >= c));
+		}
+		m = /^>=\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(clause);
+		if (m) {
+			const a = Number(m[1]), b = Number(m[2] || 0), c = Number(m[3] || 0);
+			return maj > a || (maj === a && (min > b || (min === b && pat >= c)));
+		}
+		console.error("unsupported engines.node clause: " + clause);
+		process.exit(1);
+	});
+	process.exit(ok ? 0 : 1);
+' ${node_engines_source:+"$node_engines_source"}; then
+	die "node ${node_version} does not satisfy package.json engines.node (^22.15.0 || >=24)"
 fi
 
 # nmap's SYN scan (-sS --privileged) needs raw sockets. File capabilities let
@@ -248,7 +301,9 @@ else
 	ok "created system user ${APP_USER}"
 fi
 
-mkdir -p "$APP_DIR" "$DATA_DIR/plugins" "$ENV_DIR"
+# plugin-staging is where an archive unpacks before it is copied into place. Created here so it
+# exists with the right owner before the first install rather than being made at runtime.
+mkdir -p "$APP_DIR" "$DATA_DIR/plugins" "$DATA_DIR/plugin-staging" "$ENV_DIR"
 chown -R "$APP_USER:$APP_USER" "$DATA_DIR"
 chmod 750 "$DATA_DIR"
 ok "prepared ${APP_DIR}, ${DATA_DIR}, ${ENV_DIR}"
@@ -825,6 +880,46 @@ ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
+
+# DEFENCE IN DEPTH ON THE ARCHIVE LIMITS, not a substitute for them.
+#
+# A plugin install decompresses attacker-chosen bytes BEFORE the signature is
+# verified. src/plugins/integrity/archive-limits.ts bounds that in-process at
+# PLUGIN_MAX_ARCHIVE_ENTRY_BYTES per inflate, one entry live at a time.
+#
+# MEASURED, not estimated — peak RSS driving a max-budget hostile archive
+# (ten declared-0 60 MiB entries against the 256 MiB total) through the real
+# import path on node v22.22.1:
+#
+#     per-entry cap   peak RSS
+#     10 MiB          120,868 KB
+#     30 MiB          194,572 KB
+#     64 MiB (default)  262,052 KB
+#
+# Peak tracks the PER-ENTRY cap and is flat in the number of entries (60 MiB x4
+# and 60 MiB x10 both peak at ~258 MB), which is the streaming bound working.
+# It is ~3.3x the per-entry cap rather than 1x because the allocator does not
+# return freed multi-megabyte pages promptly. An earlier estimate of "~114 MiB"
+# was arithmetic on the cap alone and was wrong by a factor of two.
+#
+# So 1G is ~4x headroom over the measured 262 MB default worst case. It is a
+# backstop, not the primary bound: if the in-process bound is ever lost, the
+# failure becomes a cgroup kill of one unit that systemd restarts, instead of
+# the OOM killer picking a victim elsewhere on the host.
+#
+# RAISE THIS IF YOU RAISE PLUGIN_MAX_ARCHIVE_ENTRY_BYTES, by roughly
+# 3.3 x the new cap plus 60 MB. At that variable's own 512 MiB ceiling the peak
+# would be ~1.7 GB and this 1G limit would kill legitimate installs.
+MemoryMax=1G
+
+# Plugin archives unpack HERE, not in /tmp. PrivateTmp=yes above gives this unit
+# a private tmpfs — RAM — so staging there means a 256 MiB archive is 256 MiB of
+# unreclaimable memory that df cannot see, on top of the process's own heap.
+# Under ProtectSystem=strict, DATA_DIR is the one writable volume, so pointing
+# staging at it makes those bytes real, visible, bounded disk. Orphans left by a
+# SIGKILL are swept at startup — try/finally does not survive a kill, and moving
+# off tmpfs removed the accidental cleanup PrivateTmp used to provide.
+Environment=PLUGIN_STAGING_DIR=${DATA_DIR}/plugin-staging
 
 StandardOutput=journal
 StandardError=journal

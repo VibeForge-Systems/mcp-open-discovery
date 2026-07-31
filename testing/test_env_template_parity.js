@@ -40,6 +40,30 @@ const SECURITY_RELEVANT = [
   'PLUGIN_ALLOW_NETWORK_AUTOACTIVATE',
   'PLUGIN_ALLOW_RUNTIME_DEPS',
   'PLUGIN_MAX_DOWNLOAD_BYTES',
+  // The four archive-expansion limits. PLUGIN_MAX_DOWNLOAD_BYTES above bounds only the
+  // COMPRESSED bundle; these bound what it expands to, and they are enforced BEFORE signature
+  // verification, which makes them the outermost control an operator has over a hostile archive.
+  // They shipped in no doc, no template and no example — the same way NODE_ENV and the trust
+  // gates above did, and for the same reason: this list is hand-curated, so a limit that nobody
+  // adds here is a limit nobody can discover. The rule this file states is "anything which grants
+  // or removes a security guarantee"; a knob whose value decides whether a 16 KB request can
+  // exhaust the host qualifies.
+  'PLUGIN_MAX_ARCHIVE_ENTRY_BYTES',
+  'PLUGIN_MAX_ARCHIVE_TOTAL_BYTES',
+  'PLUGIN_MAX_ARCHIVE_ENTRIES',
+  'PLUGIN_MAX_MANIFEST_BYTES',
+  // The three entry-NAME shape limits. They belong on this list for the same reason as the four
+  // above and one more: the entry-COUNT limit is bypassable from inside adm-zip, which allocates
+  // one hidden entry object per distinct path prefix AFTER its bounded loop and reports none of
+  // them. These are the only bound on that, they are enforced pre-authentication, and an operator
+  // whose legitimate plugin has an unusually wide directory tree needs to be able to find them.
+  'PLUGIN_MAX_ARCHIVE_PATH_DEPTH',
+  'PLUGIN_MAX_ARCHIVE_PATH_PREFIXES',
+  'PLUGIN_MAX_ARCHIVE_PATH_WORK',
+  // Where archives unpack. Security-relevant because it decides whether transient plugin bytes
+  // land on a bounded, visible disk volume or in PrivateTmp's tmpfs (RAM) on a unit with a
+  // MemoryMax.
+  'PLUGIN_STAGING_DIR',
   'TRUST_PROXY',
   'NODE_ENV',
   'HTTP_HOST',
