@@ -10,9 +10,23 @@
 // in ReadWritePaths. A module that hardcodes cwd/data fails every write with
 // EROFS there while passing every test here.
 //
-// It shipped that way: credentials and proxmox hardcoded cwd/data while
-// plugin-db and memory-cmdb read the variable, so the credentials store was
-// unwritable on a hardened install even though the CMDB worked.
+// It shipped that way twice. First: credentials and proxmox hardcoded cwd/data
+// while plugin-db and memory-cmdb read the variable, so the credentials store
+// was unwritable on a hardened install even though the CMDB worked.
+//
+// Then it shipped AGAIN, past this very test, because the pattern below used to
+// end in `\)` — which required 'data' to be the LAST argument to path.join.
+// Anything with a further path segment was invisible:
+//
+//   CAUGHT   path.join(process.cwd(), 'data')
+//   MISSED   path.join(process.cwd(), 'data', 'plugin_extractions', ...)
+//   MISSED   path.join(process.cwd(), 'data', 'mcp_memory.db')
+//
+// Both MISSED forms were real, in marketplace and memory-cmdb, and had to be
+// found by hand (61f4a46) while this file reported green. A guard that only
+// recognises the narrowest spelling of a bug is a guard that certifies the
+// others. The trailing paren is gone deliberately — match the prefix, not a
+// complete call.
 //
 // Static check by design — reproducing it at runtime needs a read-only mount.
 
@@ -24,7 +38,8 @@ const REPO = path.join(__dirname, '..');
 const ROOTS = [path.join(REPO, 'src'), path.join(REPO, 'plugins', 'src')];
 
 // cwd/data as a *fallback* is fine; as the only source it is the bug.
-const HARDCODED = /path\.join\(\s*process\.cwd\(\)\s*,\s*['"]data['"]\s*\)/;
+// No closing paren: this must match however many segments follow 'data'.
+const HARDCODED = /path\.join\(\s*process\.cwd\(\)\s*,\s*['"]data['"]/;
 const HONOURS_ENV = /process\.env\.DATA_DIR/;
 
 function* sourceFiles(dir) {
