@@ -13,6 +13,14 @@ export default tseslint.config(
       'plugins/builtin/',
       'node_modules/',
       'coverage/',
+      // Agent worktrees live here. Each is a full checkout of this repository,
+      // so without this eslint lints a second, stale copy of the tree and
+      // reports findings against files that are not in the working tree at all.
+      // Observed on 2026-07-31: `lint` failed on a leftover
+      // .claude/worktrees/<id>/src/plugins/plugin-loader.ts while the real
+      // source was clean. It is gitignored, but flat config does not read
+      // .gitignore — that has to be declared here.
+      '.claude/',
       '**/*.js',
       '**/*.d.ts',
     ],

@@ -5,4 +5,10 @@ plugins/builtin/
 node_modules/
 coverage/
 package-lock.json
+
+# Agent worktrees — each is a full checkout of this repository, so without this
+# prettier walks a second, stale copy of the tree. Gitignored, but prettier
+# reads this file rather than .gitignore.
+.claude/
+
 **/*.d.ts
