@@ -533,11 +533,23 @@ async function testOneBudgetSpansTheImportAndChargesEachEntryOnce() {
 async function testBudgetUsedEqualsTheTruePayload() {
   // The arithmetic behind the test above, stated directly against the extractor so a future
   // change cannot restore the doubling while still passing the end-to-end assertions by widening
-  // a limit. Pinned on the largest committed builtin: memory-cmdb's true uncompressed payload is
-  // 16,777,296 B, which is also the "largest archive total" figure archive-limits.ts documents.
-  // The two-pass form charged 33,552,848.
+  // a limit. Run on the largest committed builtin, memory-cmdb.
+  //
+  // The expected total is DERIVED from the archive, not pinned. It used to be the literal
+  // 16,777,296, and that broke the moment memory-cmdb's source legitimately changed — a DATA_DIR
+  // fix moved it by 106 bytes and this went red for a reason that had nothing to do with the
+  // property under test. A magic number tied to one build of one plugin is a tripwire on every
+  // future rebuild, and the interesting claim was never the number: it is that the extractor
+  // charges the payload ONCE. The two-pass form charged exactly double.
   const buffer = fs.readFileSync(path.join(BUILTIN_DIR, 'memory-cmdb@1.0.0.zip'));
   const zip = new AdmZip(buffer);
+
+  // Independent of the extractor: the real decompressed size of every entry it will write.
+  const truePayload = zip
+    .getEntries()
+    .filter((entry) => !entry.isDirectory)
+    .reduce((total, entry) => total + entry.getData().length, 0);
+
   const target = tempDir('mcpod-budget-exact-');
   const budget = createArchiveBudget('Plugin archive');
   const { bytes } = extractArchiveWithDistHash(zip, target, 'Plugin archive', budget);
@@ -551,11 +563,26 @@ async function testBudgetUsedEqualsTheTruePayload() {
     }
   })(target);
 
-  assert.equal(bytes, 16777296, `memory-cmdb must charge its true payload once, saw ${bytes} (two-pass: 33,552,848)`);
+  assert.equal(
+    bytes,
+    truePayload,
+    `memory-cmdb must charge its true payload once, saw ${bytes} against a real payload of ${truePayload}` +
+      ` (the two-pass form charged ${truePayload * 2})`,
+  );
   assert.equal(budget.used, bytes, 'the returned byte count must be the budget charge');
   assert.equal(onDisk, bytes, `every charged byte must be a byte written: ${onDisk} on disk vs ${bytes} charged`);
 
-  console.log(`  ok budget.used == true payload == bytes on disk (${bytes}); the second inflate is gone`);
+  // Belt and braces on the actual regression: doubling would satisfy all three assertions above
+  // if the independent measurement were ever derived from the extractor itself. It is not — it
+  // comes from adm-zip directly — but state the bound anyway so the intent survives a refactor.
+  assert.ok(
+    bytes < truePayload * 2,
+    `the charge must not be the two-pass total: ${bytes} vs ${truePayload * 2}`,
+  );
+
+  console.log(
+    `  ok budget.used == true payload == bytes on disk (${bytes}, derived not pinned); the second inflate is gone`,
+  );
 }
 
 async function testSinglePassMatchesTheTwoPassHashAndTree() {

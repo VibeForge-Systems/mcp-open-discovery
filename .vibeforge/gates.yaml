@@ -16,11 +16,20 @@
 # never counted as a pass. Keep it that way.
 #
 # NOT COVERED BY THIS GATE — keep this current:
-#   - Node version. CI pins node-version '24'; this runs on whatever node is
-#     on PATH (package.json declares engines.node "^22.15.0 || >=24" — the
-#     22.15 floor is the systemd unit's `node --use-system-ca`, a flag that
-#     only reached the 22.x line in 22.15.0). A break that only appears on 24,
-#     or only on 22, is not caught here.
+#   - Node version, and as of 2026-08-01 NOTHING ELSE COVERS IT EITHER. GitHub
+#     Actions is disabled for this repository (actions/permissions reports
+#     enabled=false), so this bar is the only gate that runs at all. It runs on
+#     whatever node is on PATH — 22.x locally — while package.json declares
+#     engines.node "^22.15.0 || >=24". A break that appears only on 24 is now
+#     caught by nothing. Until Actions comes back, that is the single largest
+#     hole in this bar; do not read a green run as node-24 coverage.
+#     (The 22.15 floor is the systemd unit's `node --use-system-ca`, a flag that
+#     only reached the 22.x line in 22.15.0.)
+#     .github/workflows/ci.yml is left in place and invokes this manifest, so
+#     re-enabling Actions restores that coverage with no work.
+#   - A clean checkout. CI ran against a fresh clone; this runs in a working
+#     tree with untracked files, local config and a warm cache, so a check can
+#     pass here for reasons that will not exist elsewhere.
 #   - Cross-platform matrix. One machine, one OS, one architecture.
 #   - The container image build. Declared `stage: manual` below because it is
 #     slow and needs a docker daemon; it is NOT in the default bar.
