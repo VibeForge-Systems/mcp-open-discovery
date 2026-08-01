@@ -33,7 +33,7 @@ services:
       ZABBIX_USERNAME: ${ZABBIX_USERNAME:-Admin}
       ZABBIX_PASSWORD: ${ZABBIX_PASSWORD:-zabbix}
     volumes:
-      - ../data:/home/mcpuser/app/data
+      - mcp_data:/home/mcpuser/app/data
       - ../logs:/home/mcpuser/app/logs
       - mcp_plugins:/home/mcpuser/plugins
     restart: unless-stopped
@@ -447,6 +447,7 @@ networks:
           gateway: ${MCP_NETWORK_PREFIX:-10.253.0}.1
 
 volumes:
+  mcp_data:
   keycloak_postgres_data:
   mcp_plugins:
   rabbitmq_data:

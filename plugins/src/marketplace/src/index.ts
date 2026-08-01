@@ -68,7 +68,7 @@ function getExtractionPath(pluginId: string, pluginName: string, pluginVersion: 
     return extraction.extraction_path;
   }
 
-  return path.join(process.cwd(), 'data', 'plugin_extractions', `${pluginName}_at_${pluginVersion}`);
+  return path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'plugin_extractions', `${pluginName}_at_${pluginVersion}`);
 }
 
 function toMarkdownTable(headers: string[], rows: string[][]): string {

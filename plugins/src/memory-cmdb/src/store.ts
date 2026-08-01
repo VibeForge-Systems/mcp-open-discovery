@@ -74,7 +74,7 @@ class MemoryDB {
   private readonly db: SQLiteDatabase;
 
   constructor() {
-    const dbPath = process.env.MEMORY_DB_PATH || path.join(process.cwd(), 'data', 'mcp_memory.db');
+    const dbPath = process.env.MEMORY_DB_PATH || path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'mcp_memory.db');
     const dataDir = path.dirname(dbPath);
 
     if (!fs.existsSync(dataDir)) {
