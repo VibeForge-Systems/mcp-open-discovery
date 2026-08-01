@@ -282,6 +282,7 @@ checks:
           "test_marketplace_verify_containment.js",
           "test_manifest_identity.js",
           "test_plugin_security.js",
+          "test_credentials_failure_modes.js",
           "test_plugin_deactivate_unregisters.js",
           "test_signature_verifier.js",
           "test_env_template_parity.js",

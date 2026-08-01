@@ -29,9 +29,29 @@ function ensureDataDir(): void {
   }
 }
 
+// AES-256 needs exactly 32 bytes. Buffer.from(x, 'base64') NEVER throws — it discards
+// non-base64 characters and returns whatever it can — so a truncated value, or one that picked
+// up a trailing newline from a systemd EnvironmentFile, silently yields a wrong-length key.
+// Node then fails somewhere downstream with a message about the cipher rather than about the
+// key, which is a long way from telling the operator their key is malformed.
+//
+// Note for anyone editing the comments in this file: plugins/scripts/build-blessed-plugins.js
+// scans the COMPILED output for module specifiers with a regex that does not skip comments, so
+// a quoted phrase in a comment here is read as a dependency and the bundle fails to build with
+// `Cannot find module '<your phrase>/package.json'`. Keep prose unquoted.
+const AES_256_KEY_BYTES = 32;
+
 function getCredsKey(): Buffer {
   if (process.env.MCP_CREDS_KEY) {
-    return Buffer.from(process.env.MCP_CREDS_KEY, 'base64');
+    const key = Buffer.from(process.env.MCP_CREDS_KEY, 'base64');
+    if (key.length !== AES_256_KEY_BYTES) {
+      throw new Error(
+        `MCP_CREDS_KEY must be ${AES_256_KEY_BYTES} bytes base64-encoded, but decoded to ` +
+          `${key.length}. Generate one with: openssl rand -base64 32. ` +
+          `(A trailing newline or a truncated copy decodes to the wrong length without error.)`,
+      );
+    }
+    return key;
   }
 
   if (!fs.existsSync(CREDS_KEY_PATH)) {
@@ -44,6 +64,10 @@ function getCredsKey(): Buffer {
 
   return fs.readFileSync(CREDS_KEY_PATH);
 }
+
+// AES-256-CBC used a 16-byte IV. Named so the legacy read path can state what it expected
+// instead of letting Node reject the length with a message about the cipher.
+const CBC_IV_BYTES = 16;
 
 // AES-256-GCM (authenticated) with a version prefix so ciphertext tampering is detected.
 // Format: gcm:<iv_b64>:<authTag_b64>:<ciphertext_b64>. Base64 contains no ':', so split is safe.
@@ -76,11 +100,32 @@ function decryptWith(data: string, key: Buffer): string {
 
   // Legacy AES-256-CBC format (iv_b64:ciphertext_b64) — read for back-compat; values are
   // re-encrypted as GCM on the next write/rotate. No re-entry required.
+  //
+  // This branch used to be a CATCH-ALL: anything without a `gcm:` prefix was assumed to be CBC.
+  // Because Buffer.from(x, 'base64') never throws, a value in neither format decoded to some
+  // arbitrary length and createDecipheriv rejected it with Node's verbatim
+  // "Invalid initialization vector" — a message describing this fallback's assumption rather
+  // than the actual fault. Four reproductions of that error on a live server told us only that
+  // segment 0 was not 16 bytes; they could not distinguish a corrupt record from a foreign one
+  // from a plaintext one. So: validate the shape here and say what was actually wrong.
   const parts = data.split(':');
   if (parts.length < 2 || parts[0] === undefined) {
-    throw new Error('Invalid encrypted data format');
+    throw new Error(
+      'Unrecognised credential format: expected `gcm:<iv>:<tag>:<ciphertext>` (current) or ' +
+        '`<iv>:<ciphertext>` (legacy CBC), but the value contains no separator. ' +
+        'This value was not written by this store.',
+    );
   }
   const iv = Buffer.from(parts[0], 'base64');
+  if (iv.length !== CBC_IV_BYTES) {
+    throw new Error(
+      `Unrecognised credential format: no \`gcm:\` prefix, so this was read as legacy CBC, but ` +
+        `its first segment decodes to ${iv.length} bytes rather than ${CBC_IV_BYTES}. ` +
+        `The value is in neither supported format — it is not merely encrypted with a ` +
+        `different key, which would fail later with a decrypt error instead. Check that ` +
+        `DATA_DIR resolves to the same store this credential was written to.`,
+    );
+  }
   const encrypted = parts.slice(1).join(':');
   const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
   let plain = decipher.update(encrypted, 'base64', 'utf8');
@@ -175,6 +220,32 @@ export function addCredential(input: AddCredentialInput): AddCredentialResult {
 
   store[input.id] = entry;
   saveCredsStore(store);
+
+  // READ IT BACK BEFORE CLAIMING SUCCESS. This returned success:true for writes that could not
+  // subsequently be decrypted — the store was left holding an unreadable record and the operator
+  // learned about it later, from an unrelated tool, as a bare crypto error. A write whose value
+  // cannot be recovered is a failed write, and it should say so at the point of writing.
+  //
+  // Re-reads from disk rather than trusting the in-memory object, so this also catches a store
+  // that did not persist where it was expected — the DATA_DIR class of failure.
+  try {
+    const persisted = loadCredsStore()[input.id];
+    if (!persisted) {
+      throw new Error('the record is absent from the store after saving');
+    }
+    toRetrievedCredential(persisted);
+  } catch (error) {
+    delete store[input.id];
+    saveCredsStore(store);
+    auditLog('add-failed', input.id, input.type);
+    throw new Error(
+      `Credential '${input.id}' was written but could not be read back, so it has been ` +
+        `removed rather than left unreadable in the store: ` +
+        `${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+
   auditLog('add', input.id, input.type);
 
   return {
