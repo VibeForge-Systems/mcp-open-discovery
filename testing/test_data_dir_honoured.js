@@ -38,9 +38,39 @@ const REPO = path.join(__dirname, '..');
 const ROOTS = [path.join(REPO, 'src'), path.join(REPO, 'plugins', 'src')];
 
 // cwd/data as a *fallback* is fine; as the only source it is the bug.
-// No closing paren: this must match however many segments follow 'data'.
-const HARDCODED = /path\.join\(\s*process\.cwd\(\)\s*,\s*['"]data['"]/;
+//
+// No closing paren: this must match however many segments follow 'data'. The
+// closing QUOTE stays, so `path.join(process.cwd(), 'database', ...)` is not a
+// false positive.
+//
+// path.resolve as well as path.join. They are interchangeable here — both root
+// a relative segment at cwd — so a guard that knows only one spelling is the
+// same trap as the one that knew only one argument count.
+const HARDCODED = /path\.(?:join|resolve)\(\s*process\.cwd\(\)\s*,\s*(['"])data\1/g;
 const HONOURS_ENV = /process\.env\.DATA_DIR/;
+
+// Scanned over the whole file rather than line by line, because \s* spans
+// newlines and a wrapped call would otherwise be invisible:
+//
+//   path.join(
+//     process.cwd(),
+//     'data',
+//     'mcp_memory.db',
+//   );
+//
+// That is not hypothetical here. `format` is advisory (enforce: false in
+// .vibeforge/gates.yaml) and both offending lines were over 100 characters, so
+// a future `npm run format` would wrap exactly these calls and blind a
+// line-based check — the guard would go green at the moment the code got
+// tidier.
+//
+// HONOURS_ENV is then checked against the text immediately BEFORE the match
+// rather than the whole line, since the fix puts the env read a couple of dozen
+// characters ahead of the fallback:
+//
+//   path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'x')
+//                                     ^ match starts here, guard is behind it
+const ENV_LOOKBEHIND = 200;
 
 function* sourceFiles(dir) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -61,11 +91,11 @@ function main() {
     if (!fs.existsSync(root)) continue;
     for (const file of sourceFiles(root)) {
       const text = fs.readFileSync(file, 'utf8');
-      for (const [index, line] of text.split('\n').entries()) {
-        if (!HARDCODED.test(line)) continue;
-        // Same line, or the assignment it belongs to, must consult the env var.
-        if (HONOURS_ENV.test(line)) continue;
-        offenders.push(`${path.relative(REPO, file)}:${index + 1}`);
+      for (const match of text.matchAll(HARDCODED)) {
+        const before = text.slice(Math.max(0, match.index - ENV_LOOKBEHIND), match.index);
+        if (HONOURS_ENV.test(before)) continue;
+        const lineNumber = text.slice(0, match.index).split('\n').length;
+        offenders.push(`${path.relative(REPO, file)}:${lineNumber}`);
       }
     }
   }
