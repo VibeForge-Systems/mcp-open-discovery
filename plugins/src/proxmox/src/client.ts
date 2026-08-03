@@ -1,9 +1,14 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
-import path from 'node:path';
 import { URL } from 'node:url';
 
+// This plugin used to carry its own copy of the credential crypto. It kept reading every stored
+// value as AES-256-CBC after the credentials store moved to authenticated AES-256-GCM, so it
+// split gcm:<iv>:<tag>:<ciphertext> on the colon, base64-decoded the literal text gcm into a
+// 2-byte buffer and passed it as an IV — Node answered with Invalid initialization vector and
+// EVERY proxmox tool was dead for EVERY credential. One canonical implementation, vendored:
+// plugins/scripts/creds-crypto-canonical.ts.
+import { AUDIT_LOG_PATH, CREDS_STORE_PATH, decrypt, ensureDataDir } from './creds-crypto';
 import type {
   CredentialStore,
   ProxmoxApiEnvelope,
@@ -11,52 +16,6 @@ import type {
   ProxmoxTicket,
   RetrievedCredential,
 } from './types';
-
-// DATA_DIR must be honoured, not assumed to be cwd/data. The systemd unit runs
-// with WorkingDirectory=/opt/mcp-open-discovery under ProtectSystem=strict, so
-// cwd is READ-ONLY and only DATA_DIR (/var/lib/mcp-open-discovery) is writable.
-// Hardcoding cwd made every write here fail with EROFS on a hardened install.
-const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
-const CREDS_STORE_PATH = path.join(DATA_DIR, 'mcp_creds_store.json');
-const CREDS_KEY_PATH = path.join(DATA_DIR, 'mcp_creds_key');
-const AUDIT_LOG_PATH = path.join(DATA_DIR, 'mcp_creds_audit.log');
-
-function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-}
-
-function getCredsKey(): Buffer {
-  if (process.env.MCP_CREDS_KEY) {
-    return Buffer.from(process.env.MCP_CREDS_KEY, 'base64');
-  }
-
-  if (!fs.existsSync(CREDS_KEY_PATH)) {
-    ensureDataDir();
-    const key = crypto.randomBytes(32);
-    fs.writeFileSync(CREDS_KEY_PATH, key);
-    return key;
-  }
-
-  return fs.readFileSync(CREDS_KEY_PATH);
-}
-
-function decrypt(value: string): string {
-  const parts = value.split(':');
-  const ivPart = parts[0];
-  if (parts.length < 2 || !ivPart) {
-    throw new Error('Invalid encrypted credential format');
-  }
-
-  const key = getCredsKey();
-  const iv = Buffer.from(ivPart, 'base64');
-  const encrypted = parts.slice(1).join(':');
-  const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
-  let plainText = decipher.update(encrypted, 'base64', 'utf8');
-  plainText += decipher.final('utf8');
-  return plainText;
-}
 
 function loadCredsStore(): CredentialStore {
   if (!fs.existsSync(CREDS_STORE_PATH)) {
