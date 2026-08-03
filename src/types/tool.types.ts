@@ -102,18 +102,38 @@ export function paginateResults<T>(
   };
 }
 
+// Host-side twin of plugins/scripts/shared-canonical.ts. Kept semantically identical to the
+// canonical plugin helper — testing/test_response_format_rendering.js asserts the two agree —
+// because this copy is re-exported from the public types barrel and is the version external
+// plugin authors build against.
+//
+// `structuredContent` is attached ONLY for the json format: MCP clients that support structured
+// output render it in preference to content[0].text, which otherwise makes the markdown branch
+// unreachable and returns a JSON object to a caller who asked for markdown.
 export function buildTextResponse<T>(
   data: T,
   markdownText: string,
   format: ResponseFormat,
 ): ToolResponse<T> {
+  if (format === 'json') {
+    return {
+      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+      structuredContent: data,
+    };
+  }
   return {
-    content: [
-      {
-        type: 'text',
-        text: format === 'json' ? JSON.stringify(data, null, 2) : markdownText,
-      },
-    ],
+    content: [{ type: 'text', text: markdownText }],
+  };
+}
+
+/**
+ * Always emits BOTH a caller-supplied text rendering and structuredContent, with no
+ * response_format branch. For passthrough/proxy tools whose text is an upstream response body
+ * rather than a markdown rendering of `data`, and whose structured envelope is load-bearing.
+ */
+export function buildDualResponse<T>(data: T, text: string): ToolResponse<T> {
+  return {
+    content: [{ type: 'text', text }],
     structuredContent: data,
   };
 }

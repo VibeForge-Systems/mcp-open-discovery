@@ -25,14 +25,33 @@ export interface ToolResponse<T = unknown> {
   isError?: boolean;
 }
 
+// `structuredContent` is attached ONLY for the json format. MCP clients that support structured
+// output render structuredContent in preference to content[0].text, so attaching it
+// unconditionally made the markdown branch unreachable in practice: a caller asking for markdown
+// still saw a JSON object. Emitting it only for json is what makes response_format actually
+// control what the caller sees. Tools that must always carry both renderings regardless of
+// format (HTTP passthrough/proxy) use buildDualResponse instead.
 export function buildTextResponse<T>(data: T, markdownText: string, format: ResponseFormat): ToolResponse<T> {
+  if (format === 'json') {
+    return {
+      content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+      structuredContent: data,
+    };
+  }
   return {
-    content: [
-      {
-        type: 'text',
-        text: format === 'json' ? JSON.stringify(data, null, 2) : markdownText,
-      },
-    ],
+    content: [{ type: 'text', text: markdownText }],
+  };
+}
+
+/**
+ * Always emits BOTH a caller-supplied text rendering and structuredContent, with no
+ * response_format branch. For passthrough/proxy tools (e.g. openapi-bridge's HTTP dispatcher)
+ * whose text is an upstream response body rather than a markdown rendering of `data`, and whose
+ * structured envelope (status/headers/body) is load-bearing for callers.
+ */
+export function buildDualResponse<T>(data: T, text: string): ToolResponse<T> {
+  return {
+    content: [{ type: 'text', text }],
     structuredContent: data,
   };
 }
