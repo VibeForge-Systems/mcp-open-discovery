@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -193,6 +192,13 @@ function ensureInitialized(): GlobalMemoryState {
         } catch {
         }
       }, AUTO_SAVE_INTERVAL);
+
+      // unref so a periodic background save cannot, by itself, hold the process open. Without
+      // this the timer is a live handle forever: merely requiring this module made a Node process
+      // unable to exit on its own, which turns any graceful shutdown into a hang and made a
+      // one-shot script that touched memory-cmdb wait for a SIGKILL. The timer still fires
+      // normally for as long as the server is actually running.
+      state.autoSaveTimer.unref?.();
     }
   }
 
@@ -297,15 +303,28 @@ export function getMemoryStats(): MemoryStatsResult {
   };
 }
 
-export function rotateMemoryKey(newKey?: string): MemoryRotateKeyResult {
-  const state = ensureInitialized();
-  const nextKey = newKey ?? crypto.randomBytes(32).toString('hex');
-  state.memoryDb?.storeMemoryKey(nextKey);
-  return {
-    success: true,
-    message: 'Memory encryption key rotated successfully.',
-    keyLength: nextKey.length,
-  };
+export function rotateMemoryKey(_newKey?: string): MemoryRotateKeyResult {
+  // REFUSE rather than claim a rotation that never happens. This used to generate 32 random
+  // bytes, INSERT them into the memory_keys table, and return
+  //   success: true, message: Memory encryption key rotated successfully
+  // — while this plugin performs NO ENCRYPTION AT ALL. There is not one cipher call in it:
+  // storeMemoryData writes JSON.stringify(value) as plaintext into memory_store.ci_data, and
+  // nothing anywhere reads key_data back. The key was write-only decoration.
+  //
+  // That is worse than a missing feature: a CMDB is where infrastructure detail accumulates, and
+  // an operator calling a tool named rotate_key and being told the encryption key was rotated
+  // reasonably concludes the data is encrypted at rest. It is not. Saying so is the fix; adding
+  // real encryption is a separate decision with a migration attached, because every existing
+  // SQLite store on disk is plaintext today.
+  ensureInitialized();
+  throw new Error(
+    'memory-cmdb does not encrypt data at rest, so there is no key to rotate. Memory is stored ' +
+      'as plaintext JSON in the memory_store table of the SQLite database; the key this tool ' +
+      'used to write was never read by anything. This call previously reported success, which ' +
+      'implied an encryption guarantee that does not exist. Protect the database file with ' +
+      'filesystem permissions and disk encryption, and do not place secrets in CMDB memory — ' +
+      'use the credentials plugin, which does encrypt (AES-256-GCM).',
+  );
 }
 
 export function triggerSave(): number {

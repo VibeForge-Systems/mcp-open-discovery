@@ -6,9 +6,9 @@
   "description": "CMDB / Configuration Item memory with SQLite persistence and AES-256 encryption. Stores infrastructure CI objects keyed by ci:type:identifier.",
   "entry": "dist/index.js",
   "dist": {
-    "hash": "sha256:d0f6502967bfb95d06ff44cabe951c1dde3886fc8cd5ae54d0819b063569d4d7",
+    "hash": "sha256:7cf385a696f3b3e0b6022aec8b21045592b3479ee6f0d4bc4233a15f8689559d",
     "fileCount": 12,
-    "totalBytes": 43640
+    "totalBytes": 45646
   },
   "dependenciesPolicy": "bundled-only",
   "permissions": {
