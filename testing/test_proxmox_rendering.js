@@ -1,0 +1,294 @@
+'use strict';
+
+// Regression tests for the proxmox plugin, written after a live diagnosis against a 6-node
+// Proxmox VE 9.2.6 cluster.
+//
+// FIXTURES ARE SYNTHETIC BUT THE SHAPES ARE REAL. Every field name below was captured from that
+// live cluster; every value was replaced. This repository is public, so no real hostname, IP,
+// MAC, SSL fingerprint or VM name appears here — but a renamed or dropped field will still be
+// caught, because the field names are the part that matters.
+//
+// What is guarded:
+//   1. The renderers produce actual markdown. Every handler used to pass
+//      JSON.stringify(result) as its markdownText, making response_format decorative for the
+//      whole plugin — markdown and json both returned JSON.
+//   2. They DEGRADE rather than break. This plugin is pass-through and declares no per-field
+//      types, which is exactly why it survived the Proxmox 8 to 9 upgrade untouched. Rendering
+//      is the first field-level coupling in it, so a future rename must cost one cell, not the
+//      tool. Missing fields must never render as the text undefined, NaN, or throw.
+//   3. realm / verify_ssl precedence: explicit field beats notes fallback beats default. These
+//      were magic substrings in a free-text notes field, where a typo silently meant VERIFY.
+//   4. A non-JSON Proxmox response names the path, status and body instead of surfacing a bare
+//      Unexpected token o ... is not valid JSON.
+
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const DIST = path.join(__dirname, '..', 'plugins', 'src', 'proxmox', 'dist');
+const r = require(path.join(DIST, 'render.js'));
+const client = require(path.join(DIST, 'client.js'));
+
+let failures = 0;
+function check(label, fn) {
+  try {
+    fn();
+    console.log(`  ok ${label}`);
+  } catch (error) {
+    failures += 1;
+    console.error(`  FAIL ${label}: ${error.message}`);
+  }
+}
+
+// --- Fixtures: PVE 9.2 field names, synthetic values ------------------------------------------
+
+const NODES = [
+  { node: 'node-a', id: 'node/node-a', level: '', status: 'online', type: 'node',
+    cpu: 0.0139576195914224, maxcpu: 8, mem: 5820997632, maxmem: 33539874816,
+    disk: 13525012480, maxdisk: 70608257024, uptime: 68313, ssl_fingerprint: 'AA:BB' },
+  { node: 'node-b', id: 'node/node-b', level: '', status: 'offline', type: 'node',
+    cpu: 0, maxcpu: 4, mem: 0, maxmem: 16769937408, disk: 0, maxdisk: 70608257024, uptime: 0 },
+];
+
+const NODE_STATUS = {
+  pveversion: 'pve-manager/9.2.6/7f8d010005bd72cb',
+  kversion: 'Linux 7.0.14-8-pve',
+  'current-kernel': { release: '7.0.14-8-pve' },
+  cpu: 0.0212,
+  cpuinfo: { cpus: 8, model: 'Synthetic CPU @ 3.00GHz' },
+  loadavg: ['0.14', '0.20', '0.18'],
+  memory: { total: 33539874816, used: 5820997632, free: 27718877184 },
+  rootfs: { total: 70608257024, used: 13525012480 },
+  uptime: 68313,
+  ksm: { shared: 0 },
+  idle: 0,
+  'boot-info': { mode: 'efi' },
+};
+
+// qemu and lxc list entries share every column the table renders.
+const GUESTS = [
+  { vmid: 610, name: 'guest-one', status: 'running', cpu: 0.0241, cpus: 2,
+    mem: 2147483648, maxmem: 4294967296, disk: 0, maxdisk: 34359738368, uptime: 68000,
+    netin: 12345678, netout: 8765432, pid: 1234, memhost: 2200000000 },
+  { vmid: 611, name: 'guest-two', status: 'stopped', cpu: 0, cpus: 1,
+    mem: 0, maxmem: 2147483648, disk: 0, maxdisk: 17179869184, uptime: 0 },
+];
+
+const GUEST_CONFIG = {
+  agent: '1', boot: 'order=scsi0', cores: 2, cpu: 'x86-64-v2-AES',
+  digest: 'abc123shouldnotberendered', ide2: 'none,media=cdrom', memory: '4096',
+  meta: 'creation-qemu=9.0.2', name: 'guest-one', net0: 'virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0',
+};
+
+const STORAGE = [
+  { storage: 'local', type: 'dir', active: 1, enabled: 1, shared: 0,
+    total: 70608257024, used: 13525012480, avail: 53884203008, content: 'vztmpl,iso,backup' },
+  { storage: 'pool-inactive', type: 'zfspool', active: 0, enabled: 1, shared: 0,
+    total: 0, used: 0, avail: 0, content: 'rootdir,images' },
+];
+
+const NETWORKS = [
+  { iface: 'vmbr0', type: 'bridge', active: 1, autostart: 1, address: '10.0.0.2',
+    cidr: '10.0.0.2/24', gateway: '10.0.0.1', bridge_ports: 'eno1', families: ['inet'] },
+  { iface: 'eno1', type: 'eth', active: 1, autostart: 0 },
+];
+
+const CLUSTER_RESOURCES = [
+  { type: 'node', id: 'node/node-a', node: 'node-a', status: 'online', cpu: 0.01, maxcpu: 8,
+    mem: 5820997632, maxmem: 33539874816 },
+  { type: 'qemu', id: 'qemu/610', vmid: 610, name: 'guest-one', node: 'node-a',
+    status: 'running', cpu: 0.02, mem: 2147483648, maxmem: 4294967296, template: 0 },
+  { type: 'lxc', id: 'lxc/106', vmid: 106, name: 'ct-one', node: 'node-a',
+    status: 'running', cpu: 0.01, mem: 536870912, maxmem: 1073741824, template: 0 },
+  { type: 'storage', id: 'storage/node-a/local', storage: 'local', node: 'node-a', status: 'available' },
+];
+
+// --- 1. Renderers produce markdown, not JSON --------------------------------------------------
+
+function testRenderersProduceMarkdown() {
+  const cases = [
+    ['nodes', r.renderNodes(NODES)],
+    ['node status', r.renderNodeStatus(NODE_STATUS, 'node-a')],
+    ['guest list', r.renderGuestList(GUESTS, 'node-a', 'VM')],
+    ['guest config', r.renderGuestConfig(GUEST_CONFIG, 'node-a', '610', 'VM')],
+    ['storage', r.renderStorage(STORAGE, 'node-a')],
+    ['networks', r.renderNetworks(NETWORKS, 'node-a')],
+    ['cluster resources', r.renderClusterResources(CLUSTER_RESOURCES)],
+    ['metrics', r.renderMetrics(GUESTS[0], 'node-a', '610')],
+  ];
+  for (const [label, out] of cases) {
+    check(`${label}: renders markdown, not a JSON dump`, () => {
+      assert.match(out, /^## /m, 'must open with a markdown heading');
+      assert.doesNotMatch(out, /^\s*[[{]/, 'must not start with a raw JSON literal');
+      // The old implementation embedded JSON.stringify output verbatim.
+      assert.doesNotMatch(out, /"maxmem":/, 'must not contain raw JSON key syntax');
+      assert.doesNotMatch(out, /\bundefined\b/, 'must never render the text undefined');
+      assert.doesNotMatch(out, /\bNaN\b/, 'must never render NaN');
+    });
+  }
+}
+
+function testTablesAndFormatting() {
+  const nodes = r.renderNodes(NODES);
+  check('nodes: table with a row per node and an online count', () => {
+    assert.match(nodes, /\| Node \| Status \| CPU \|/, 'header row');
+    assert.match(nodes, /\|---\|/, 'separator row');
+    assert.match(nodes, /node-a/);
+    assert.match(nodes, /node-b/);
+    assert.match(nodes, /\(2, 1 online\)/, 'must count online nodes, not just total');
+  });
+
+  check('nodes: bytes and load render at human scale', () => {
+    assert.match(nodes, /GiB/, 'memory must be humanised, not raw bytes');
+    assert.doesNotMatch(nodes, /33539874816/, 'raw byte counts must not leak into the table');
+    assert.match(nodes, /1\.4%/, 'cpu is a 0..1 fraction and must render as a percentage');
+  });
+
+  check('guest list: counts running guests', () => {
+    const out = r.renderGuestList(GUESTS, 'node-a', 'Container');
+    assert.match(out, /## Containers on node-a \(2, 1 running\)/);
+    assert.match(out, /guest-one/);
+  });
+
+  check('guest config: drops digest and keeps settings', () => {
+    const out = r.renderGuestConfig(GUEST_CONFIG, 'node-a', '610', 'VM');
+    assert.doesNotMatch(out, /abc123shouldnotberendered/, 'digest is noise, not configuration');
+    assert.match(out, /`cores`/, 'setting names should be code-formatted');
+    assert.match(out, /guest-one/, 'the guest name belongs in the heading');
+  });
+
+  check('storage: active flag and usage', () => {
+    const out = r.renderStorage(STORAGE, 'node-a');
+    assert.match(out, /\| local \| dir \| active \|/);
+    assert.match(out, /pool-inactive \| zfspool \| inactive \|/, 'inactive storage must say so');
+  });
+
+  check('networks: numeric booleans become yes/no', () => {
+    const out = r.renderNetworks(NETWORKS, 'node-a');
+    assert.match(out, /\| vmbr0 \| bridge \| yes \|/);
+    assert.doesNotMatch(out, /\| 1 \| 1 \|/, 'raw 0/1 flags should not reach the table');
+  });
+
+  check('cluster resources: type summary plus a broken-out guest table', () => {
+    const out = r.renderClusterResources(CLUSTER_RESOURCES);
+    assert.match(out, /### Guests \(2\)/, 'guests are what an operator is looking for');
+    assert.match(out, /guest-one/);
+    assert.match(out, /ct-one/);
+    assert.match(out, /\| storage \| 1 \|/, 'summary counts every type');
+  });
+}
+
+// --- 2. Degradation, not breakage -------------------------------------------------------------
+
+function testDegradesOnUnexpectedShapes() {
+  const shapes = [
+    ['undefined', undefined],
+    ['null', null],
+    ['empty array', []],
+    ['object where a list is expected', { unexpected: true }],
+    ['rows missing every known field', [{}, {}]],
+    ['rows with wrong-typed fields', [{ node: 'x', cpu: 'not-a-number', maxmem: 'huge', uptime: null }]],
+  ];
+  for (const [label, value] of shapes) {
+    check(`renderers survive ${label}`, () => {
+      const outputs = [
+        r.renderNodes(value),
+        r.renderGuestList(value, 'n', 'VM'),
+        r.renderStorage(value, 'n'),
+        r.renderNetworks(value, 'n'),
+        r.renderClusterResources(value),
+        r.renderNodeStatus(value, 'n'),
+        r.renderGuestConfig(value, 'n', '1', 'VM'),
+        r.renderMetrics(value, 'n'),
+      ];
+      for (const out of outputs) {
+        assert.equal(typeof out, 'string');
+        assert.doesNotMatch(out, /\bundefined\b/, 'no undefined may reach the output');
+        assert.doesNotMatch(out, /\bNaN\b/, 'no NaN may reach the output');
+        assert.doesNotMatch(out, /\[object Object\]/, 'no stringified object may reach the output');
+      }
+    });
+  }
+
+  check('a value containing a pipe cannot break the table', () => {
+    const out = r.renderNodes([{ node: 'a|b', status: 'online' }]);
+    assert.match(out, /a\\\|b/, 'pipes in values must be escaped');
+  });
+}
+
+// --- 3. realm / verify_ssl precedence ---------------------------------------------------------
+
+function testRealmAndVerifySslPrecedence() {
+  check('realm: explicit field wins over the notes fallback', () => {
+    assert.equal(client.getRealm({ realm: 'pve', notes: 'realm:pam' }), 'pve');
+  });
+  check('realm: notes fallback still works for older credentials', () => {
+    assert.equal(client.getRealm({ notes: 'host box, realm:pve, whatever' }), 'pve');
+  });
+  check('realm: defaults to pam', () => {
+    assert.equal(client.getRealm({}), 'pam');
+    assert.equal(client.getRealm({ notes: 'no marker here' }), 'pam');
+  });
+
+  check('verify_ssl: explicit false wins over notes', () => {
+    assert.equal(client.getVerifySsl({ verify_ssl: false, notes: '' }), false);
+  });
+  check('verify_ssl: explicit true wins over a notes opt-out', () => {
+    assert.equal(
+      client.getVerifySsl({ verify_ssl: true, notes: 'verify_ssl:false' }),
+      true,
+      'an explicit field must not be overridden by leftover free text',
+    );
+  });
+  check('verify_ssl: notes fallback still disables verification', () => {
+    assert.equal(client.getVerifySsl({ notes: 'lab box, verify_ssl:false' }), false);
+  });
+  check('verify_ssl: defaults to VERIFY when nothing is set', () => {
+    assert.equal(client.getVerifySsl({}), true);
+    // The dangerous historical case: a typo in the free-text marker silently meant verify.
+    assert.equal(client.getVerifySsl({ notes: 'verify_sll:false' }), true);
+  });
+}
+
+// --- 4. Non-JSON responses are named --------------------------------------------------------
+
+function testNonJsonResponseIsNamed() {
+  check('a plain-text Proxmox body names path, status and body', () => {
+    const err = client.describeNonJsonResponse(
+      'Proxmox API',
+      '/nodes',
+      501,
+      "no such file '/nodes'",
+      new SyntaxError('Unexpected token \'o\', "no such fil"... is not valid JSON'),
+    );
+    assert.match(err.message, /\/nodes/, 'must name the path that was requested');
+    assert.match(err.message, /501/, 'must report the HTTP status');
+    assert.match(err.message, /no such file/, 'must include what the server actually said');
+    assert.match(err.message, /api2\/json/, 'must point at the likely cause');
+  });
+
+  check('an empty body is described rather than rendered blank', () => {
+    const err = client.describeNonJsonResponse('Proxmox API', '/x', 204, '', new SyntaxError('boom'));
+    assert.match(err.message, /empty body/);
+  });
+
+  check('a huge body is truncated', () => {
+    const err = client.describeNonJsonResponse('Proxmox API', '/x', 500, 'z'.repeat(5000), new SyntaxError('boom'));
+    assert.ok(err.message.length < 700, `error message must stay readable, was ${err.message.length}`);
+  });
+}
+
+function main() {
+  testRenderersProduceMarkdown();
+  testTablesAndFormatting();
+  testDegradesOnUnexpectedShapes();
+  testRealmAndVerifySslPrecedence();
+  testNonJsonResponseIsNamed();
+
+  if (failures > 0) {
+    console.error(`FAIL test_proxmox_rendering (${failures} assertion(s) failed)`);
+    process.exit(1);
+  }
+  console.log('PASS test_proxmox_rendering');
+}
+
+main();
