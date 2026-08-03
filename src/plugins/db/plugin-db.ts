@@ -288,9 +288,28 @@ export function getPluginByName(name: string): PluginRecord | undefined {
     .get(name) as PluginRecord | undefined;
 }
 
+/**
+ * The plugins to activate at boot, in a fixed sequence.
+ *
+ * This is the other half of deterministic tools/list. The SDK derives the wire order from the
+ * order tools were registered on the McpServer, registration happens inside activate(), and
+ * plugin-registry drives activate() straight off this query — so an unordered result here means
+ * the wire order is whatever SQLite felt like, no matter how well-sorted the DB read is.
+ *
+ * Ordered the same way getAllPlugins already orders (builtins first, then by name) so the two
+ * views of the plugin set do not disagree, with id as the tiebreak. id is the PRIMARY KEY and
+ * name is NOT unique — getPluginByName exists precisely because several rows can share a name —
+ * so name alone would not be a total order.
+ *
+ * Deterministic, not frozen: a plugin activated after boot still registers and still appends to
+ * the wire list, which is what a client re-reading tools/list expects to see.
+ */
 export function getActivePlugins(): ActivePluginRecord[] {
   return getDb()
-    .prepare("SELECT id, name, version, manifest_json FROM plugins WHERE lifecycle_state = 'active'")
+    .prepare(
+      "SELECT id, name, version, manifest_json FROM plugins WHERE lifecycle_state = 'active' " +
+        'ORDER BY is_builtin DESC, name ASC, id ASC',
+    )
     .all() as ActivePluginRecord[];
 }
 
@@ -329,10 +348,30 @@ export function getAllPlugins(filter?: { state?: PluginLifecycleState }): Plugin
   }));
 }
 
+/**
+ * The active tool names, in an order two boots of the same plugin set agree on.
+ *
+ * MCP 2026-07-28 says a server SHOULD return tools deterministically so clients can cache
+ * them. Without an ORDER BY this returned whatever SQLite's scan happened to yield, which is
+ * stable in practice and guaranteed by nothing — a rewritten row or a different page order and
+ * the list reshuffles, defeating exactly the caching the SHOULD exists for.
+ *
+ * The sort key is (tool_name, plugin_id), not tool_name alone. plugin_tools is
+ * UNIQUE(plugin_id, tool_name), so the name is unique only WITHIN a plugin; two plugins may
+ * each hold a row for the same tool_name, and a partial sort leaves those ties back in
+ * arbitrary order. That case is not hypothetical bookkeeping — the rows survive a plugin being
+ * deactivated, so an overlapping name across versions of the same plugin is reachable.
+ *
+ * This is the DB read (it feeds the /health tool count and the registry stats). It is not the
+ * wire order of tools/list, which the SDK derives from registration order; getActivePlugins
+ * below is what makes that half deterministic.
+ */
 export function getActiveToolNames(): string[] {
-  return (getDb().prepare('SELECT tool_name FROM plugin_tools WHERE is_active = 1').all() as Array<{ tool_name: string }>).map(
-    (row) => row.tool_name,
-  );
+  return (
+    getDb()
+      .prepare('SELECT tool_name FROM plugin_tools WHERE is_active = 1 ORDER BY tool_name ASC, plugin_id ASC')
+      .all() as Array<{ tool_name: string }>
+  ).map((row) => row.tool_name);
 }
 
 export function getBundleBlob(pluginId: string): Buffer | null {
