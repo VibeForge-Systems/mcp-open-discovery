@@ -72,6 +72,11 @@ export interface StoredCredentialEntry {
   certificate?: string;
   url?: string;
   notes?: string;
+  // Kept in step with the credentials plugin's StoredCredentialEntry. These are the real fields
+  // that replaced the magic substrings this plugin used to grep out of `notes`; the notes
+  // fallback in client.ts stays for credentials written before they existed.
+  realm?: string;
+  verify_ssl?: boolean;
   customField1?: string;
   customField2?: string;
 }

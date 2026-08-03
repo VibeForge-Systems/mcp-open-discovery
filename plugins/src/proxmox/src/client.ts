@@ -84,17 +84,29 @@ function listCredentials(): RetrievedCredential[] {
   }));
 }
 
-function getRealm(notes?: string): string {
-  if (!notes) {
-    return 'pam';
+// The realm and the TLS switch are REAL FIELDS on the credential now. They used to be magic
+// substrings inside the free-text notes field — undiscoverable, in no schema, and for verify_ssl
+// a typo silently meant the opposite of what the operator intended, i.e. VERIFY. The notes
+// parsing is kept as a fallback so credentials written before the fields existed keep working,
+// but an explicit field always wins.
+// EXPORTED FOR TEST, deliberately. The precedence rule here — explicit field beats notes
+// fallback beats default — is the whole point of promoting these out of free text, and a test
+// that cannot call it would be asserting on a reimplementation rather than on this code.
+export function getRealm(credential: RetrievedCredential): string {
+  if (credential.realm) {
+    return credential.realm;
   }
 
-  const realmMatch = notes.match(/realm:([^,]+)/i);
+  const realmMatch = credential.notes?.match(/realm:([^,]+)/i);
   return realmMatch?.[1]?.trim() || 'pam';
 }
 
-function getVerifySsl(notes?: string): boolean {
-  return !notes?.toLowerCase().includes('verify_ssl:false');
+export function getVerifySsl(credential: RetrievedCredential): boolean {
+  if (typeof credential.verify_ssl === 'boolean') {
+    return credential.verify_ssl;
+  }
+
+  return !credential.notes?.toLowerCase().includes('verify_ssl:false');
 }
 
 function resolveProxmoxCredentials(credentialId: string): ProxmoxCredentials {
@@ -122,8 +134,8 @@ function resolveProxmoxCredentials(credentialId: string): ProxmoxCredentials {
   const result: ProxmoxCredentials = {
     hostname,
     port,
-    realm: getRealm(credential.notes),
-    verify_ssl: getVerifySsl(credential.notes),
+    realm: getRealm(credential),
+    verify_ssl: getVerifySsl(credential),
   };
 
   if (credential.username) {
@@ -154,6 +166,29 @@ function resolveDefaultCredentialId(): string {
   }
 
   return firstCandidate.id;
+}
+
+// Proxmox answers a bad path with PLAIN TEXT, not JSON — a request to /nodes instead of
+// /api2/json/nodes comes back as: no such file /nodes. JSON.parse then throws
+//   Unexpected token o, ... is not valid JSON
+// and that was the entire error an operator saw: a message about the parser's assumption, with
+// no URL, no status code and no body. It is the same failure shape as the IV error fixed in
+// d014a6f, and it cost real time to diagnose. Say what was requested and what came back.
+export function describeNonJsonResponse(
+  what: string,
+  path: string,
+  statusCode: number | undefined,
+  body: string,
+  error: unknown,
+): Error {
+  const snippet = body.trim().slice(0, 200);
+  const parseMessage = error instanceof Error ? error.message : 'could not be parsed';
+  return new Error(
+    `${what} returned a response that is not JSON (HTTP ${statusCode ?? 'unknown'} from ${path}): ` +
+      `${snippet ? snippet : '<empty body>'}${body.length > 200 ? '…' : ''} — ${parseMessage}. ` +
+      `A plain-text body here usually means the request path is wrong; the Proxmox API lives ` +
+      `under /api2/json.`,
+  );
 }
 
 async function fetchProxmoxTicket(credentials: ProxmoxCredentials): Promise<ProxmoxTicket> {
@@ -189,7 +224,15 @@ async function fetchProxmoxTicket(credentials: ProxmoxCredentials): Promise<Prox
 
             resolve(payload.data);
           } catch (error) {
-            reject(new Error(error instanceof Error ? error.message : 'Failed to parse Proxmox auth response'));
+            reject(
+              describeNonJsonResponse(
+                'Proxmox authentication',
+                '/api2/json/access/ticket',
+                response.statusCode,
+                body,
+                error,
+              ),
+            );
           }
         });
       },
@@ -238,7 +281,15 @@ export async function proxmoxApiRequest<T>(endpoint: string, credsId?: string): 
 
             resolve((payload.data ?? payload) as T);
           } catch (error) {
-            reject(new Error(error instanceof Error ? error.message : 'Failed to parse Proxmox API response'));
+            reject(
+              describeNonJsonResponse(
+                'Proxmox API',
+                `${url.pathname}${url.search}`,
+                response.statusCode,
+                body,
+                error,
+              ),
+            );
           }
         });
       },
