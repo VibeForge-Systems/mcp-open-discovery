@@ -38,13 +38,17 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_credentials_get',
-    description: 'Retrieves and decrypts a stored credential.',
+    description:
+      'Retrieves a stored credential. Secrets are MASKED by default; pass reveal=true to decrypt them into the response.',
     inputSchema: GetCredentialInputShape,
     annotations: ReadOnlyAnnotations,
     handler: async ({ response_format, ...args }) => {
       try {
-        const result = getCredential(args.id);
-        const markdown = `## Credential: ${result.id}\n- Type: ${result.type}\n- Username: ${result.username || 'N/A'}\n- URL: ${result.url || 'N/A'}\n- Created: ${result.createdAt}\n\nSecrets are included in the response.`;
+        const result = getCredential(args.id, args.reveal);
+        const secretNote = args.reveal
+          ? 'Secrets are DECRYPTED in this response and are now part of this transcript.'
+          : 'Secrets are masked. Pass reveal=true only if the value itself is needed.';
+        const markdown = `## Credential: ${result.id}\n- Type: ${result.type}\n- Username: ${result.username || 'N/A'}\n- URL: ${result.url || 'N/A'}\n- Created: ${result.createdAt}\n\n${secretNote}`;
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : 'Failed to get credential');

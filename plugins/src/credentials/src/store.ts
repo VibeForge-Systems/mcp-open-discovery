@@ -1,7 +1,21 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import path from 'node:path';
 
+// The crypto and the store paths live in a canonical module vendored into every plugin that
+// reads this store — see plugins/scripts/creds-crypto-canonical.ts. A second private copy here
+// is exactly what killed the proxmox tool family: it kept reading CBC after this side moved to
+// authenticated GCM, and every proxmox tool died on Invalid initialization vector.
+import {
+  AUDIT_LOG_PATH,
+  CREDS_STORE_PATH,
+  decrypt,
+  decryptWith,
+  encrypt,
+  encryptWith,
+  ensureDataDir,
+  getCredsKey,
+  writeCredsKey,
+} from './creds-crypto';
 import type {
   AddCredentialInput,
   AddCredentialResult,
@@ -13,129 +27,6 @@ import type {
   RotateKeyResult,
   StoredCredentialEntry,
 } from './types';
-
-// DATA_DIR must be honoured, not assumed to be cwd/data. The systemd unit runs
-// with WorkingDirectory=/opt/mcp-open-discovery under ProtectSystem=strict, so
-// cwd is READ-ONLY and only DATA_DIR (/var/lib/mcp-open-discovery) is writable.
-// Hardcoding cwd made every write here fail with EROFS on a hardened install.
-const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
-const CREDS_STORE_PATH = path.join(DATA_DIR, 'mcp_creds_store.json');
-const CREDS_KEY_PATH = path.join(DATA_DIR, 'mcp_creds_key');
-const AUDIT_LOG_PATH = path.join(DATA_DIR, 'mcp_creds_audit.log');
-
-function ensureDataDir(): void {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
-}
-
-// AES-256 needs exactly 32 bytes. Buffer.from(x, 'base64') NEVER throws — it discards
-// non-base64 characters and returns whatever it can — so a truncated value, or one that picked
-// up a trailing newline from a systemd EnvironmentFile, silently yields a wrong-length key.
-// Node then fails somewhere downstream with a message about the cipher rather than about the
-// key, which is a long way from telling the operator their key is malformed.
-//
-// Note for anyone editing the comments in this file: plugins/scripts/build-blessed-plugins.js
-// scans the COMPILED output for module specifiers with a regex that does not skip comments, so
-// a quoted phrase in a comment here is read as a dependency and the bundle fails to build with
-// `Cannot find module '<your phrase>/package.json'`. Keep prose unquoted.
-const AES_256_KEY_BYTES = 32;
-
-function getCredsKey(): Buffer {
-  if (process.env.MCP_CREDS_KEY) {
-    const key = Buffer.from(process.env.MCP_CREDS_KEY, 'base64');
-    if (key.length !== AES_256_KEY_BYTES) {
-      throw new Error(
-        `MCP_CREDS_KEY must be ${AES_256_KEY_BYTES} bytes base64-encoded, but decoded to ` +
-          `${key.length}. Generate one with: openssl rand -base64 32. ` +
-          `(A trailing newline or a truncated copy decodes to the wrong length without error.)`,
-      );
-    }
-    return key;
-  }
-
-  if (!fs.existsSync(CREDS_KEY_PATH)) {
-    ensureDataDir();
-    const key = crypto.randomBytes(32);
-    // 0600: only the owner may read the key file (no-op on Windows, harmless).
-    fs.writeFileSync(CREDS_KEY_PATH, key, { mode: 0o600 });
-    return key;
-  }
-
-  return fs.readFileSync(CREDS_KEY_PATH);
-}
-
-// AES-256-CBC used a 16-byte IV. Named so the legacy read path can state what it expected
-// instead of letting Node reject the length with a message about the cipher.
-const CBC_IV_BYTES = 16;
-
-// AES-256-GCM (authenticated) with a version prefix so ciphertext tampering is detected.
-// Format: gcm:<iv_b64>:<authTag_b64>:<ciphertext_b64>. Base64 contains no ':', so split is safe.
-function encryptWith(text: string, key: Buffer): string {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  let encrypted = cipher.update(text, 'utf8', 'base64');
-  encrypted += cipher.final('base64');
-  const authTag = cipher.getAuthTag();
-  return `gcm:${iv.toString('base64')}:${authTag.toString('base64')}:${encrypted}`;
-}
-
-function encrypt(text: string): string {
-  return encryptWith(text, getCredsKey());
-}
-
-function decryptWith(data: string, key: Buffer): string {
-  // New authenticated format.
-  if (data.startsWith('gcm:')) {
-    const [, ivB64, tagB64, ciphertext] = data.split(':');
-    if (!ivB64 || !tagB64 || ciphertext === undefined) {
-      throw new Error('Invalid encrypted data format');
-    }
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
-    decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
-    let plain = decipher.update(ciphertext, 'base64', 'utf8');
-    plain += decipher.final('utf8'); // throws if the auth tag does not verify (tamper detected)
-    return plain;
-  }
-
-  // Legacy AES-256-CBC format (iv_b64:ciphertext_b64) — read for back-compat; values are
-  // re-encrypted as GCM on the next write/rotate. No re-entry required.
-  //
-  // This branch used to be a CATCH-ALL: anything without a `gcm:` prefix was assumed to be CBC.
-  // Because Buffer.from(x, 'base64') never throws, a value in neither format decoded to some
-  // arbitrary length and createDecipheriv rejected it with Node's verbatim
-  // "Invalid initialization vector" — a message describing this fallback's assumption rather
-  // than the actual fault. Four reproductions of that error on a live server told us only that
-  // segment 0 was not 16 bytes; they could not distinguish a corrupt record from a foreign one
-  // from a plaintext one. So: validate the shape here and say what was actually wrong.
-  const parts = data.split(':');
-  if (parts.length < 2 || parts[0] === undefined) {
-    throw new Error(
-      'Unrecognised credential format: expected `gcm:<iv>:<tag>:<ciphertext>` (current) or ' +
-        '`<iv>:<ciphertext>` (legacy CBC), but the value contains no separator. ' +
-        'This value was not written by this store.',
-    );
-  }
-  const iv = Buffer.from(parts[0], 'base64');
-  if (iv.length !== CBC_IV_BYTES) {
-    throw new Error(
-      `Unrecognised credential format: no \`gcm:\` prefix, so this was read as legacy CBC, but ` +
-        `its first segment decodes to ${iv.length} bytes rather than ${CBC_IV_BYTES}. ` +
-        `The value is in neither supported format — it is not merely encrypted with a ` +
-        `different key, which would fail later with a decrypt error instead. Check that ` +
-        `DATA_DIR resolves to the same store this credential was written to.`,
-    );
-  }
-  const encrypted = parts.slice(1).join(':');
-  const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
-  let plain = decipher.update(encrypted, 'base64', 'utf8');
-  plain += decipher.final('utf8');
-  return plain;
-}
-
-function decrypt(data: string): string {
-  return decryptWith(data, getCredsKey());
-}
 
 function loadCredsStore(): CredentialStore {
   if (!fs.existsSync(CREDS_STORE_PATH)) {
@@ -175,6 +66,10 @@ function auditLog(action: string, id: string, type: CredentialType | 'system'): 
   }
 }
 
+// The encrypted-at-rest fields, in one place so the write path, the read path and the key
+// rotation cannot disagree about which fields hold secrets.
+export const SECRET_FIELDS = ['password', 'apiKey', 'sshKey', 'oauthToken', 'certificate'] as const;
+
 function toRetrievedCredential(entry: StoredCredentialEntry): RetrievedCredential {
   return {
     id: entry.id,
@@ -210,12 +105,17 @@ export function addCredential(input: AddCredentialInput): AddCredentialResult {
     createdAt: new Date().toISOString(),
   };
 
-  if (input.password) {
-    entry.password = encrypt(input.password);
-  }
-
-  if (input.type === 'apiKey' && input.url) {
-    entry.apiKey = encrypt(input.url);
+  // Every secret-bearing field is encrypted the same way. This used to read
+  //   if (input.type === 'apiKey' && input.url) entry.apiKey = encrypt(input.url)
+  // which stored the URL — not a secret at all — in the apiKey field, so anything reading
+  // credential.apiKey expecting a key got https://host:8006 back. The other four fields
+  // (apiKey, sshKey, oauthToken, certificate) were decrypted on read but had no input at all,
+  // so they could never be populated by any caller in the first place.
+  for (const field of SECRET_FIELDS) {
+    const value = input[field];
+    if (value) {
+      entry[field] = encrypt(value);
+    }
   }
 
   store[input.id] = entry;
@@ -256,15 +156,36 @@ export function addCredential(input: AddCredentialInput): AddCredentialResult {
   };
 }
 
-export function getCredential(id: string): RetrievedCredential {
+// Keeps the last 4 characters so an operator can still tell two credentials apart or confirm a
+// rotation landed, without the value itself entering the transcript. Short secrets reveal
+// nothing at all rather than most of themselves.
+function maskSecret(value: string): string {
+  return value.length <= 8 ? '********' : `${'*'.repeat(8)}${value.slice(-4)}`;
+}
+
+export function getCredential(id: string, reveal = false): RetrievedCredential {
   const store = loadCredsStore();
   const credential = store[id];
   if (!credential) {
     throw new Error(`Credential '${id}' not found.`);
   }
 
-  auditLog('get', id, credential.type);
-  return toRetrievedCredential(credential);
+  // Distinguish the two in the audit log: a reveal is a materially different event from a
+  // metadata read, and after the fact it is the only record that a secret left the store.
+  auditLog(reveal ? 'get-reveal' : 'get', id, credential.type);
+
+  const retrieved = toRetrievedCredential(credential);
+  if (reveal) {
+    return retrieved;
+  }
+
+  for (const field of SECRET_FIELDS) {
+    const value = retrieved[field];
+    if (value) {
+      retrieved[field] = maskSecret(value);
+    }
+  }
+  return retrieved;
 }
 
 export function listCredentials(type?: CredentialType): ListCredentialsResult {
@@ -299,12 +220,30 @@ export function removeCredential(id: string): RemoveCredentialResult {
 }
 
 export function rotateKey(): RotateKeyResult {
+  // REFUSE rather than destroy the store. Rotation re-encrypts every value under a new key and
+  // writes that key to CREDS_KEY_PATH — but getCredsKey() prefers MCP_CREDS_KEY whenever it is
+  // set, and this process cannot change its own environment. So with MCP_CREDS_KEY configured,
+  // rotation used to re-encrypt everything under a key that would never be read again, write it
+  // to a file nothing consults, and report success. Every credential in the store became
+  // permanently unreadable, and the operator found out later from an unrelated tool.
+  if (process.env.MCP_CREDS_KEY) {
+    throw new Error(
+      'Refusing to rotate: the encryption key comes from MCP_CREDS_KEY, which takes precedence ' +
+        'over the key file, and this process cannot update its own environment. Rotating here ' +
+        'would re-encrypt every credential under a key that is never read again and leave the ' +
+        'store unrecoverable. To rotate: generate a new key (openssl rand -base64 32), then ' +
+        're-add the credentials under it, then set MCP_CREDS_KEY to the new value and restart. ' +
+        'Alternatively unset MCP_CREDS_KEY to manage the key via the key file, where rotation ' +
+        'is safe.',
+    );
+  }
+
   const store = loadCredsStore();
   const oldKey = getCredsKey();
   const newKey = crypto.randomBytes(32);
 
   for (const credential of Object.values(store)) {
-    for (const field of ['password', 'apiKey', 'sshKey', 'oauthToken', 'certificate'] as const) {
+    for (const field of SECRET_FIELDS) {
       const value = credential[field];
       if (!value) {
         continue;
@@ -317,12 +256,7 @@ export function rotateKey(): RotateKeyResult {
     }
   }
 
-  fs.writeFileSync(CREDS_KEY_PATH, newKey, { mode: 0o600 });
-  try {
-    fs.chmodSync(CREDS_KEY_PATH, 0o600);
-  } catch {
-    // best-effort
-  }
+  writeCredsKey(newKey);
   saveCredsStore(store);
   auditLog('rotate', 'ALL', 'system');
   return {

@@ -416,7 +416,9 @@ function testCredentialsCrypto() {
     const storePath = path.join(dir, 'data', 'mcp_creds_store.json');
 
     store.addCredential({ id: 'c1', type: 'password', password: 's3cret' });
-    assert.equal(store.getCredential('c1').password, 's3cret', 'roundtrip decrypt works');
+    // reveal=true: getCredential masks secrets unless explicitly asked, so a plaintext
+    // comparison has to opt in. The masking itself is covered in test_credentials_failure_modes.
+    assert.equal(store.getCredential('c1', true).password, 's3cret', 'roundtrip decrypt works');
 
     const raw = JSON.parse(fs.readFileSync(storePath, 'utf8'));
     assert.ok(raw.c1.password.startsWith('gcm:'), 'stored value uses authenticated gcm: format');
@@ -440,7 +442,7 @@ function testCredentialsCrypto() {
     legacy.c2 = { id: 'c2', type: 'password', password: `${iv.toString('base64')}:${enc}`, createdAt: new Date().toISOString() };
     fs.writeFileSync(storePath, JSON.stringify(legacy));
     // Fresh require to reload the store from disk on next call is not needed; getCredential reads file.
-    assert.equal(store.getCredential('c2').password, 'legacy-secret', 'legacy CBC value still decrypts');
+    assert.equal(store.getCredential('c2', true).password, 'legacy-secret', 'legacy CBC value still decrypts');
 
     console.log('  ok credentials GCM + tamper-detection + legacy-CBC back-compat');
   } finally {

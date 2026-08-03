@@ -17,6 +17,20 @@ const path = require('node:path');
 
 const DIST = path.join(__dirname, '..', 'plugins', 'src', 'credentials', 'dist', 'store.js');
 
+const DIST_DIR = path.dirname(DIST);
+
+// DATA_DIR is captured at module load, and NOT only by store.js — it lives in the vendored
+// creds-crypto.js that store.js imports. Evicting just store.js left creds-crypto.js cached with
+// the previous case's temp dir, so the store wrote to a directory that had already been removed.
+// Purge the whole plugin dist, not one entry point.
+function purgeDist() {
+  for (const key of Object.keys(require.cache)) {
+    if (key.startsWith(DIST_DIR + path.sep)) {
+      delete require.cache[key];
+    }
+  }
+}
+
 // The store reads DATA_DIR at module load, so each case needs a fresh dir AND a fresh require.
 function withStore(env, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-creds-test-'));
@@ -24,7 +38,7 @@ function withStore(env, fn) {
   process.env.DATA_DIR = dir;
   if (env.MCP_CREDS_KEY === undefined) delete process.env.MCP_CREDS_KEY;
   else process.env.MCP_CREDS_KEY = env.MCP_CREDS_KEY;
-  delete require.cache[require.resolve(DIST)];
+  purgeDist();
   try {
     return fn(require(DIST), dir);
   } finally {
@@ -32,7 +46,7 @@ function withStore(env, fn) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
-    delete require.cache[require.resolve(DIST)];
+    purgeDist();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -107,7 +121,8 @@ function testAddVerifiesTheRoundTrip() {
     // The happy path must still work, and must actually be readable.
     const result = store.addCredential({ id: 'ok', type: 'password', password: 'hunter2' });
     assert.equal(result.success, true);
-    assert.equal(store.getCredential('ok').password, 'hunter2', 'the value must round-trip');
+    // reveal=true: getCredential masks secrets by default now.
+    assert.equal(store.getCredential('ok', true).password, 'hunter2', 'the value must round-trip');
 
     // Now make the write unreadable at the moment it lands, by corrupting on save. The store
     // must refuse to report success, and must not leave the bad record behind.
@@ -142,6 +157,106 @@ function testAddVerifiesTheRoundTrip() {
   console.log('  ok addCredential verifies the round-trip and removes what it cannot read back');
 }
 
+// addCredential used to hold `if (input.type === 'apiKey' && input.url) entry.apiKey =
+// encrypt(input.url)`, so a credential stored as an API key read back with the URL in its apiKey
+// field. Anything consuming credential.apiKey as a secret received https://host:port instead.
+function testApiKeyHoldsTheKeyNotTheUrl() {
+  withStore({ MCP_CREDS_KEY: GOOD_KEY }, (store) => {
+    store.addCredential({
+      id: 'k',
+      type: 'apiKey',
+      username: 'root@pam!tok',
+      apiKey: 'token-secret-value',
+      url: 'https://10.0.0.1:8006',
+    });
+    const got = store.getCredential('k', true);
+    assert.equal(got.apiKey, 'token-secret-value', 'apiKey must hold the key that was supplied');
+    assert.notEqual(got.apiKey, got.url, 'apiKey must not be populated with the URL');
+    assert.equal(got.url, 'https://10.0.0.1:8006', 'url must still be the url');
+  });
+  console.log('  ok apiKey stores the key rather than the URL');
+}
+
+// All five encrypted-at-rest fields were decrypted on read, but only password and the bogus
+// apiKey-from-url were ever written — the input schema had no field for the other four, so no
+// caller could populate them. Rotation must carry all of them too.
+function testEverySecretFieldPersistsAndRotates() {
+  const fields = {
+    password: 'p-value',
+    apiKey: 'k-value',
+    sshKey: 's-value',
+    oauthToken: 'o-value',
+    certificate: 'c-value',
+  };
+  // No MCP_CREDS_KEY: the key lives in the key file, which is the only mode where rotation can
+  // actually take effect (see testRotateRefusesWhenTheKeyComesFromTheEnvironment).
+  withStore({}, (store) => {
+    store.addCredential({ id: 'all', type: 'custom', ...fields });
+    for (const [field, value] of Object.entries(fields)) {
+      assert.equal(store.getCredential('all', true)[field], value, `${field} must persist`);
+    }
+
+    store.rotateKey();
+    for (const [field, value] of Object.entries(fields)) {
+      assert.equal(store.getCredential('all', true)[field], value, `${field} must survive key rotation`);
+    }
+  });
+  console.log('  ok every secret field persists and survives key rotation');
+}
+
+// Rotation re-encrypts under a new key and writes it to the key file, but getCredsKey prefers
+// MCP_CREDS_KEY whenever it is set. Rotating in that mode re-encrypted every credential under a
+// key the process would never read again and reported success — silently destroying the store.
+function testRotateRefusesWhenTheKeyComesFromTheEnvironment() {
+  withStore({ MCP_CREDS_KEY: GOOD_KEY }, (store) => {
+    store.addCredential({ id: 'r', type: 'password', password: 'still-here' });
+
+    assert.throws(
+      () => store.rotateKey(),
+      (err) => {
+        assert.match(err.message, /MCP_CREDS_KEY/, 'must name the variable that takes precedence');
+        assert.match(err.message, /Refusing to rotate/, 'must say it declined rather than half-acted');
+        return true;
+      },
+      'rotating while the key is supplied by the environment must be refused, not performed',
+    );
+
+    assert.equal(
+      store.getCredential('r', true).password,
+      'still-here',
+      'the refused rotation must leave every credential readable',
+    );
+  });
+  console.log('  ok rotate_key refuses when MCP_CREDS_KEY would make it destroy the store');
+}
+
+// A tool result is persisted into model context and the conversation transcript, so returning
+// plaintext by default meant one diagnostic call permanently materialised a secret. Masked is
+// the default; reveal is explicit and separately audited.
+function testSecretsAreMaskedUnlessRevealed() {
+  withStore({ MCP_CREDS_KEY: GOOD_KEY }, (store, dir) => {
+    const secret = 'super-secret-token-abcd';
+    store.addCredential({ id: 'm', type: 'password', password: secret });
+
+    const masked = store.getCredential('m');
+    assert.notEqual(masked.password, secret, 'the default read must not return plaintext');
+    assert.doesNotMatch(
+      JSON.stringify(masked),
+      /super-secret-token/,
+      'no part of the plaintext may appear anywhere in the default response',
+    );
+    assert.match(masked.password, /^\*+abcd$/, 'the mask should keep the last 4 characters');
+
+    assert.equal(store.getCredential('m', true).password, secret, 'reveal=true must return the value');
+
+    // The audit log has to distinguish them, or there is no record a secret ever left the store.
+    const audit = fs.readFileSync(path.join(dir, 'mcp_creds_audit.log'), 'utf8');
+    assert.match(audit, /"action":"get-reveal"/, 'a reveal must be audited distinctly');
+    assert.doesNotMatch(audit, /super-secret-token/, 'the audit log must never contain the secret');
+  });
+  console.log('  ok secrets are masked by default, revealed only on request, and reveals are audited');
+}
+
 function main() {
   if (!fs.existsSync(DIST)) {
     throw new Error(`build the credentials plugin first: ${DIST} is missing`);
@@ -150,6 +265,10 @@ function main() {
   testUnrecognisedFormatIsNotReportedAsAnIvProblem();
   testValueWithNoSeparatorIsNamed();
   testAddVerifiesTheRoundTrip();
+  testApiKeyHoldsTheKeyNotTheUrl();
+  testEverySecretFieldPersistsAndRotates();
+  testRotateRefusesWhenTheKeyComesFromTheEnvironment();
+  testSecretsAreMaskedUnlessRevealed();
   console.log('PASS test_credentials_failure_modes');
 }
 
