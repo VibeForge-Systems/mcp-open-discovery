@@ -4,6 +4,16 @@ import type { ZodRawShape } from 'zod';
 import { proxmoxApiRequest } from './client';
 import { buildErrorResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
+  renderClusterResources,
+  renderGuestConfig,
+  renderGuestList,
+  renderMetrics,
+  renderNetworks,
+  renderNodeStatus,
+  renderNodes,
+  renderStorage,
+} from './render';
+import {
   ClusterResourcesInputShape,
   ListNodesInputShape,
   MetricsInputShape,
@@ -30,7 +40,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ creds_id, response_format }) => {
       try {
         const result = await proxmoxApiRequest('/api2/json/nodes', creds_id);
-        return buildTextResponse(result, `Proxmox Cluster Nodes:\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(result, renderNodes(result), response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : 'Failed to list Proxmox nodes');
       }
@@ -44,7 +54,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ creds_id, node, response_format }) => {
       try {
         const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/status`, creds_id);
-        return buildTextResponse(result, `Node Details for ${node}:\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(result, renderNodeStatus(result, node), response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : `Failed to get node details for ${node}`);
       }
@@ -58,7 +68,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ creds_id, node, response_format }) => {
       try {
         const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/qemu`, creds_id);
-        return buildTextResponse(result, `VMs on node ${node}:\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(result, renderGuestList(result, node, 'VM'), response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : `Failed to list VMs for ${node}`);
       }
@@ -72,7 +82,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ creds_id, node, response_format, vmid }) => {
       try {
         const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/qemu/${vmid}/config`, creds_id);
-        return buildTextResponse(result, `VM ${vmid} details on node ${node}:\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(result, renderGuestConfig(result, node, vmid, 'VM'), response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : `Failed to get VM ${vmid} details`);
       }
@@ -86,7 +96,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ creds_id, node, response_format }) => {
       try {
         const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/lxc`, creds_id);
-        return buildTextResponse(result, `LXC containers on node ${node}:\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(result, renderGuestList(result, node, 'Container'), response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : `Failed to list containers for ${node}`);
       }
@@ -100,7 +110,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ creds_id, node, response_format, vmid }) => {
       try {
         const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/lxc/${vmid}/config`, creds_id);
-        return buildTextResponse(result, `Container ${vmid} details on node ${node}:\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(result, renderGuestConfig(result, node, vmid, 'Container'), response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : `Failed to get container ${vmid} details`);
       }
@@ -114,7 +124,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ creds_id, node, response_format }) => {
       try {
         const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/storage`, creds_id);
-        return buildTextResponse(result, `Storage on node ${node}:\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(result, renderStorage(result, node), response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : `Failed to list storage for ${node}`);
       }
@@ -128,7 +138,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ creds_id, node, response_format }) => {
       try {
         const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/network`, creds_id);
-        return buildTextResponse(result, `Network config for node ${node}:\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(result, renderNetworks(result, node), response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : `Failed to list networks for ${node}`);
       }
@@ -142,7 +152,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ creds_id, response_format }) => {
       try {
         const result = await proxmoxApiRequest('/api2/json/cluster/resources', creds_id);
-        return buildTextResponse(result, `Proxmox Cluster Resources:\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(result, renderClusterResources(result), response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : 'Failed to get cluster resources');
       }
@@ -158,11 +168,8 @@ const toolDefinitions: ToolRegistration[] = [
         const endpoint = vmid
           ? `/api2/json/nodes/${node}/qemu/${vmid}/status/current`
           : `/api2/json/nodes/${node}/status`;
-        const description = vmid
-          ? `Metrics for VM ${vmid} on node ${node}:`
-          : `Metrics for node ${node}:`;
         const result = await proxmoxApiRequest(endpoint, creds_id);
-        return buildTextResponse(result, `${description}\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(result, renderMetrics(result, node, vmid), response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : `Failed to get metrics for ${node}`);
       }
