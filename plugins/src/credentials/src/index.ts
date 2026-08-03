@@ -23,6 +23,25 @@ type ToolRegistration = {
   annotations: Record<string, unknown>;
 };
 
+// An UNSET realm or TLS flag must not render as a blank cell. The whole point of promoting these
+// out of a free-text notes field was making the posture visible, and a blank column reads as
+// "off" — which for verify_ssl is the opposite of what actually happens, since an unset value
+// means verification is ON. State the effective default instead of leaving a gap.
+//
+// These describe only what is STORED. The consumer-side fallback (proxmox reads a legacy
+// verify_ssl:false / realm:x marker out of notes when the field is absent) deliberately is not
+// reimplemented here: one rule, one implementation. A credential showing the default here may
+// still be overridden by a legacy notes marker, and mcp_od_credentials_get shows the notes.
+function describeRealm(realm: string | undefined): string {
+  return realm ? realm : '_unset (default: pam)_';
+}
+
+function describeVerifySsl(verifySsl: boolean | undefined): string {
+  if (verifySsl === true) return 'yes';
+  if (verifySsl === false) return '**no**';
+  return '_unset (default: verify)_';
+}
+
 const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_credentials_add',
@@ -65,9 +84,14 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         const result = listCredentials(args.type);
         const rows = result.credentials.length
-          ? result.credentials.map((credential) => `| ${credential.id} | ${credential.type} | ${credential.username || ''} | ${credential.url || ''} |`).join('\n')
-          : '| | | | |';
-        const markdown = `## Stored Credentials (${result.credentials.length})\n\n| ID | Type | Username | URL |\n|---|---|---|---|\n${rows}`;
+          ? result.credentials
+              .map(
+                (credential) =>
+                  `| ${credential.id} | ${credential.type} | ${credential.username || ''} | ${credential.url || ''} | ${describeRealm(credential.realm)} | ${describeVerifySsl(credential.verify_ssl)} |`,
+              )
+              .join('\n')
+          : '| | | | | | |';
+        const markdown = `## Stored Credentials (${result.credentials.length})\n\n| ID | Type | Username | URL | Realm | Verify TLS |\n|---|---|---|---|---|---|\n${rows}`;
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : 'Failed to list credentials');
