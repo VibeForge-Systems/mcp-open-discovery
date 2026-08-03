@@ -799,7 +799,7 @@ async function registerOnTemplate(
 function capabilityCounts(
   captured: CapturedRegistrations | undefined,
   manifest: PluginManifestV2,
-): { toolCount?: number; resourceCount?: number; promptCount?: number } {
+): { toolCount?: number | undefined; resourceCount?: number | undefined; promptCount?: number | undefined } {
   return {
     toolCount: captured ? captured.tools.length : manifest.capabilities?.tools?.length,
     resourceCount: captured ? captured.resources.length : manifest.capabilities?.resources?.length,
