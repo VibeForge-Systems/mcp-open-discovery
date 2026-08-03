@@ -50,6 +50,31 @@ export const AddCredentialInputShape = {
   certificate: z.string().optional().describe('Client certificate to encrypt'),
   url: z.string().optional().describe('Service URL (https://hostname:port)'),
   notes: z.string().optional().describe('Free-form notes'),
+  // These were previously magic substrings parsed out of `notes` (realm:xxx, verify_ssl:false).
+  // Nothing declared them, nothing validated them, and a typo silently meant the opposite — for
+  // verify_ssl, silently meaning VERIFY. A TLS switch is not free text.
+  realm: z.string().optional().describe('Authentication realm for the target system (Proxmox: pam, pve, ...). Defaults to pam.'),
+  verify_ssl: z
+    .boolean()
+    .optional()
+    .describe('Verify the TLS certificate of the target system. Defaults to true; set false only for self-signed certificates you accept.'),
+} satisfies z.ZodRawShape;
+
+// Only the fields it makes sense to correct after the fact. `id` and `type` are identity, and
+// changing a secret is a separate, deliberate act — so secrets are updatable here but every
+// field is optional, and an omitted field is left ALONE rather than cleared.
+export const UpdateCredentialInputShape = {
+  id: z.string().min(1).describe('Credential identifier to update'),
+  username: z.string().optional().describe('Username or account name'),
+  password: z.string().optional().describe('Replacement password or secret value'),
+  apiKey: z.string().optional().describe('Replacement API key or token'),
+  sshKey: z.string().optional().describe('Replacement SSH private key'),
+  oauthToken: z.string().optional().describe('Replacement OAuth token'),
+  certificate: z.string().optional().describe('Replacement client certificate'),
+  url: z.string().optional().describe('Service URL (https://hostname:port)'),
+  notes: z.string().optional().describe('Free-form notes'),
+  realm: z.string().optional().describe('Authentication realm for the target system'),
+  verify_ssl: z.boolean().optional().describe('Verify the TLS certificate of the target system'),
 } satisfies z.ZodRawShape;
 
 export const GetCredentialInputShape = {
@@ -93,7 +118,10 @@ export interface StoredCredentialEntry {
   username?: string | undefined;
   url?: string | undefined;
   notes?: string | undefined;
+  realm?: string | undefined;
+  verify_ssl?: boolean | undefined;
   createdAt: string;
+  updatedAt?: string | undefined;
   password?: string | undefined;
   apiKey?: string | undefined;
   sshKey?: string | undefined;
@@ -115,7 +143,16 @@ export interface ListedCredential {
   type: CredentialType;
   username?: string | undefined;
   url?: string | undefined;
+  realm?: string | undefined;
+  verify_ssl?: boolean | undefined;
   createdAt: string;
+}
+
+export interface UpdateCredentialResult {
+  success: true;
+  message: string;
+  id: string;
+  updated: string[];
 }
 
 export interface ListCredentialsResult {
@@ -138,10 +175,15 @@ export interface RetrievedCredential {
   username?: string | undefined;
   url?: string | undefined;
   notes?: string | undefined;
+  realm?: string | undefined;
+  verify_ssl?: boolean | undefined;
   createdAt: string;
+  updatedAt?: string | undefined;
   password?: string | undefined;
   apiKey?: string | undefined;
   sshKey?: string | undefined;
   oauthToken?: string | undefined;
   certificate?: string | undefined;
 }
+export const UpdateCredentialInputSchema = z.object(UpdateCredentialInputShape);
+export type UpdateCredentialInput = z.infer<typeof UpdateCredentialInputSchema>;

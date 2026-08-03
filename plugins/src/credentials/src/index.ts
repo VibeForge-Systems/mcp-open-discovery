@@ -10,9 +10,10 @@ import {
   RemoveAnnotations,
   RemoveCredentialInputShape,
   RotateKeyInputShape,
+  UpdateCredentialInputShape,
   WriteAnnotations,
 } from './types';
-import { addCredential, getCredential, listCredentials, removeCredential, rotateKey } from './store';
+import { addCredential, getCredential, listCredentials, removeCredential, rotateKey, updateCredential } from './store';
 
 type ToolRegistration = {
   name: string;
@@ -70,6 +71,20 @@ const toolDefinitions: ToolRegistration[] = [
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
         return buildErrorResponse(error instanceof Error ? error.message : 'Failed to list credentials');
+      }
+    },
+  },
+  {
+    name: 'mcp_od_credentials_update',
+    description:
+      'Updates fields on an existing credential in place. Omitted fields are left unchanged, so a URL or TLS setting can be corrected without re-entering secrets.',
+    inputSchema: UpdateCredentialInputShape,
+    annotations: WriteAnnotations,
+    handler: async (args) => {
+      try {
+        return buildJsonResponse(updateCredential(args));
+      } catch (error) {
+        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to update credential');
       }
     },
   },

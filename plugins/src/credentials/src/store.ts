@@ -26,6 +26,8 @@ import type {
   RetrievedCredential,
   RotateKeyResult,
   StoredCredentialEntry,
+  UpdateCredentialInput,
+  UpdateCredentialResult,
 } from './types';
 
 function loadCredsStore(): CredentialStore {
@@ -77,7 +79,10 @@ function toRetrievedCredential(entry: StoredCredentialEntry): RetrievedCredentia
     username: entry.username,
     url: entry.url,
     notes: entry.notes,
+    realm: entry.realm,
+    verify_ssl: entry.verify_ssl,
     createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
     password: entry.password ? decrypt(entry.password) : undefined,
     apiKey: entry.apiKey ? decrypt(entry.apiKey) : undefined,
     sshKey: entry.sshKey ? decrypt(entry.sshKey) : undefined,
@@ -102,6 +107,8 @@ export function addCredential(input: AddCredentialInput): AddCredentialResult {
     username: input.username,
     url: input.url,
     notes: input.notes,
+    realm: input.realm,
+    verify_ssl: input.verify_ssl,
     createdAt: new Date().toISOString(),
   };
 
@@ -198,8 +205,69 @@ export function listCredentials(type?: CredentialType): ListCredentialsResult {
         type: credential.type,
         username: credential.username,
         url: credential.url,
+        realm: credential.realm,
+        verify_ssl: credential.verify_ssl,
         createdAt: credential.createdAt,
       })),
+  };
+}
+
+// Correcting a credential used to be impossible: addCredential refuses an existing id and
+// nothing else could write, so changing one flag meant remove-and-re-add — which forced the
+// operator to re-enter every secret just to fix a URL or a TLS setting. An OMITTED field is left
+// alone rather than cleared, so a caller fixing verify_ssl cannot accidentally blank the notes.
+export function updateCredential(input: UpdateCredentialInput): UpdateCredentialResult {
+  const store = loadCredsStore();
+  const credential = store[input.id];
+  if (!credential) {
+    throw new Error(`Credential '${input.id}' not found.`);
+  }
+
+  const updated: string[] = [];
+
+  for (const field of ['username', 'url', 'notes', 'realm'] as const) {
+    if (input[field] !== undefined) {
+      credential[field] = input[field];
+      updated.push(field);
+    }
+  }
+  if (input.verify_ssl !== undefined) {
+    credential.verify_ssl = input.verify_ssl;
+    updated.push('verify_ssl');
+  }
+  for (const field of SECRET_FIELDS) {
+    const value = input[field];
+    if (value !== undefined) {
+      credential[field] = encrypt(value);
+      updated.push(field);
+    }
+  }
+
+  if (updated.length === 0) {
+    throw new Error(
+      `No fields given to update for '${input.id}'. Supply at least one of: username, url, notes, ` +
+        `realm, verify_ssl, ${SECRET_FIELDS.join(', ')}.`,
+    );
+  }
+
+  credential.updatedAt = new Date().toISOString();
+  store[input.id] = credential;
+  saveCredsStore(store);
+
+  // Same read-back guarantee addCredential makes: a write whose value cannot be recovered is a
+  // failed write, and the operator should learn that here rather than from an unrelated tool.
+  const persisted = loadCredsStore()[input.id];
+  if (!persisted) {
+    throw new Error(`Credential '${input.id}' vanished from the store after saving.`);
+  }
+  toRetrievedCredential(persisted);
+
+  auditLog('update', input.id, credential.type);
+  return {
+    success: true,
+    message: `Credential '${input.id}' updated (${updated.join(', ')}).`,
+    id: input.id,
+    updated,
   };
 }
 
