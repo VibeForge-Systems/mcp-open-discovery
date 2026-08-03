@@ -3,7 +3,7 @@
 // Handlers RETURN ToolResponse; this module never throws across the boundary.
 
 import type { ParsedOperation, SpecConfig } from './types';
-import { buildTextResponse, buildErrorResponse, type ToolResponse } from './shared';
+import { buildDualResponse, buildErrorResponse, type ToolResponse } from './shared';
 
 const DEFAULT_TIMEOUT_MS = 30000;
 
@@ -122,7 +122,11 @@ export async function dispatchOperation(
         typeof responseBody === 'string'
           ? responseBody
           : JSON.stringify(responseBody, null, 2);
-      return buildTextResponse(payload, text);
+      // buildDualResponse, not buildTextResponse: `text` here is the upstream response body, not a
+      // markdown rendering of `payload`, and the structured envelope (status/headers/body) is
+      // load-bearing for callers. Dynamic tools are generated from the OpenAPI spec and have no
+      // response_format input to branch on.
+      return buildDualResponse(payload, text);
     }
 
     const errText =

@@ -6,7 +6,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { BridgeState } from './types';
-import { buildTextResponse } from './shared';
+import { buildTextResponse, ResponseFormatSchema, type ResponseFormat } from './shared';
 import { MANAGEMENT_TOOL_NAMES, computeRegisteredTools, reconcileCapabilities } from './capabilities';
 
 const READ_ONLY = {
@@ -26,10 +26,10 @@ export function registerManagementTools(server: McpServer, getState: () => Bridg
     {
       description:
         'Report openapi-bridge status: loaded specs, registered tool counts, and the manifest capability reconciliation (registered vs declared).',
-      inputSchema: {},
+      inputSchema: { response_format: ResponseFormatSchema },
       annotations: READ_ONLY,
     },
-    (async () => {
+    (async (args: { response_format: ResponseFormat }) => {
       const state = getState();
       const registered = computeRegisteredTools(state);
       const dynamicCount = registered.length - MANAGEMENT_TOOL_NAMES.length;
@@ -69,6 +69,7 @@ export function registerManagementTools(server: McpServer, getState: () => Bridg
           reconciliation,
         },
         lines.join('\n'),
+        args.response_format,
       );
     }) as never,
   );
@@ -77,16 +78,16 @@ export function registerManagementTools(server: McpServer, getState: () => Bridg
     'openapi_bridge_list_specs',
     {
       description: 'List the OpenAPI specs currently loaded by openapi-bridge.',
-      inputSchema: {},
+      inputSchema: { response_format: ResponseFormatSchema },
       annotations: READ_ONLY,
     },
-    (async () => {
+    (async (args: { response_format: ResponseFormat }) => {
       const state = getState();
       const text =
         state.specs.length === 0
           ? 'openapi-bridge: no specs loaded.'
           : state.specs.map((s) => `- ${s.apiId} (${s.toolCount} tools, ${s.source})`).join('\n');
-      return buildTextResponse({ specs: state.specs }, text);
+      return buildTextResponse({ specs: state.specs }, text, args.response_format);
     }) as never,
   );
 }
