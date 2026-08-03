@@ -26,6 +26,7 @@ import {
   getPlugin,
   getPluginByName,
   insertPlugin,
+  reconcilePluginCapabilities,
   saveExtractionRecord,
   setPluginCapabilityActiveState,
   setPluginLifecycleState,
@@ -750,7 +751,7 @@ async function registerOnTemplate(
   pluginIdValue: string,
   manifest: PluginManifestV2,
   isBuiltin: boolean,
-): Promise<void> {
+): Promise<CapturedRegistrations> {
   const rootDir = resolvePluginRoot(pluginIdValue, manifest, isBuiltin);
   const applied = beginTracking(template, pluginIdValue);
   if (!applied) {
@@ -772,6 +773,38 @@ async function registerOnTemplate(
 
   activeRegistrations.set(pluginIdValue, loadResult.captured);
   await fanOutCaptured(pluginIdValue, loadResult.captured);
+
+  // Bring the database in line with what actually registered. Doing it here, rather than at
+  // install time from the manifest, is the whole point: this is the only moment the real set is
+  // known, and it is reached on every activation including an upgrade of an existing builtin.
+  const changed = reconcilePluginCapabilities(pluginIdValue, {
+    tools: loadResult.captured.tools.map((tool) => tool.name),
+    resources: loadResult.captured.resources.map((resource) => resource.name),
+    prompts: loadResult.captured.prompts.map((prompt) => prompt.name),
+  });
+  if (changed.toolsAdded.length || changed.toolsRemoved.length) {
+    logger.info('Reconciled plugin capability rows against what actually registered', {
+      pluginId: pluginIdValue,
+      added: changed.toolsAdded,
+      removed: changed.toolsRemoved,
+    });
+  }
+
+  return loadResult.captured;
+}
+
+// What registered, falling back to what was declared only when there is no server to register
+// onto. Reporting the declared count as though it were the real one is how a plugin could claim
+// five tools while serving two.
+function capabilityCounts(
+  captured: CapturedRegistrations | undefined,
+  manifest: PluginManifestV2,
+): { toolCount?: number | undefined; resourceCount?: number | undefined; promptCount?: number | undefined } {
+  return {
+    toolCount: captured ? captured.tools.length : manifest.capabilities?.tools?.length,
+    resourceCount: captured ? captured.resources.length : manifest.capabilities?.resources?.length,
+    promptCount: captured ? captured.prompts.length : manifest.capabilities?.prompts?.length,
+  };
 }
 
 export async function activate(pluginIdValue: string, options: PluginActivateOptions = {}): Promise<PluginActivateResult> {
@@ -784,8 +817,9 @@ export async function activate(pluginIdValue: string, options: PluginActivateOpt
     : (JSON.parse(plugin.manifest_json) as PluginManifestV2);
 
   if (plugin.lifecycle_state === 'active') {
-    if (mcpServerRef && !activeRegistrations.has(pluginIdValue)) {
-      await registerOnTemplate(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
+    let captured = activeRegistrations.get(pluginIdValue);
+    if (mcpServerRef && !captured) {
+      captured = await registerOnTemplate(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
     }
 
     setPluginCapabilityActiveState(pluginIdValue, true);
@@ -793,15 +827,14 @@ export async function activate(pluginIdValue: string, options: PluginActivateOpt
     return {
       activated: true,
       pluginId: pluginIdValue,
-      toolCount: manifest.capabilities?.tools?.length,
-      resourceCount: manifest.capabilities?.resources?.length,
-      promptCount: manifest.capabilities?.prompts?.length,
+      ...capabilityCounts(captured, manifest),
       alreadyActive: true,
     };
   }
 
+  let captured: CapturedRegistrations | undefined;
   if (mcpServerRef) {
-    await registerOnTemplate(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
+    captured = await registerOnTemplate(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
   }
   setPluginLifecycleState(pluginIdValue, 'active');
   auditLog(plugin.id, plugin.name, plugin.version, 'activated', options.actor ?? 'system');
@@ -809,9 +842,7 @@ export async function activate(pluginIdValue: string, options: PluginActivateOpt
   return {
     activated: true,
     pluginId: pluginIdValue,
-    toolCount: manifest.capabilities?.tools?.length,
-    resourceCount: manifest.capabilities?.resources?.length,
-    promptCount: manifest.capabilities?.prompts?.length,
+    ...capabilityCounts(captured, manifest),
   };
 }
 

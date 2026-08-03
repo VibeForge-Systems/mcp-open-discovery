@@ -198,6 +198,71 @@ export function setPluginLifecycleState(
   transaction();
 }
 
+/**
+ * Replace a plugin's capability rows with what it ACTUALLY registered.
+ *
+ * The rows used to be written once, by insertPlugin, from manifest.capabilities — what a plugin
+ * DECLARES, never what it registers — with INSERT OR IGNORE, so nothing was ever removed or
+ * corrected. Both directions of that were wrong at once on a live server:
+ *
+ *   - UNDER-COUNT. An already-installed builtin that gains a tool in an upgrade runs no insert,
+ *     because insertPlugin does not run again. mcp_od_credentials_update was registered and
+ *     callable while having no row at all.
+ *   - OVER-COUNT. openapi-bridge declares three petstore_* tools that only exist when
+ *     OPENAPI_BRIDGE_CONFIG points at a spec. Unset, they never register — but they were written
+ *     at install and sat there is_active = 1 forever.
+ *
+ * Everything reading getActiveToolNames() inherited both errors, including the /health tool
+ * count, which looked measured and was not.
+ *
+ * Called from the one place that holds the truth: the captured registration set produced when the
+ * plugin is loaded onto the template server.
+ */
+export function reconcilePluginCapabilities(
+  pluginId: string,
+  registered: { tools: string[]; resources: string[]; prompts: string[] },
+): { toolsAdded: string[]; toolsRemoved: string[] } {
+  const database = getDb();
+
+  const before = (
+    database.prepare('SELECT tool_name FROM plugin_tools WHERE plugin_id = ?').all(pluginId) as Array<{
+      tool_name: string;
+    }>
+  ).map((row) => row.tool_name);
+
+  const reconcile = (table: string, column: string, names: string[]): void => {
+    // Drop rows the plugin no longer registers. An empty set must clear the table for this
+    // plugin, so the NOT IN clause is skipped rather than built with zero placeholders — a bare
+    // `NOT IN ()` is a syntax error and would leave stale rows behind.
+    if (names.length === 0) {
+      database.prepare(`DELETE FROM ${table} WHERE plugin_id = ?`).run(pluginId);
+    } else {
+      const placeholders = names.map(() => '?').join(', ');
+      database
+        .prepare(`DELETE FROM ${table} WHERE plugin_id = ? AND ${column} NOT IN (${placeholders})`)
+        .run(pluginId, ...names);
+    }
+
+    for (const name of names) {
+      database.prepare(`INSERT OR IGNORE INTO ${table} (plugin_id, ${column}) VALUES (?, ?)`).run(pluginId, name);
+    }
+    database.prepare(`UPDATE ${table} SET is_active = 1 WHERE plugin_id = ?`).run(pluginId);
+  };
+
+  const transaction = database.transaction(() => {
+    reconcile('plugin_tools', 'tool_name', registered.tools);
+    reconcile('plugin_resources', 'resource_name', registered.resources);
+    reconcile('plugin_prompts', 'prompt_name', registered.prompts);
+  });
+
+  transaction();
+
+  return {
+    toolsAdded: registered.tools.filter((name) => !before.includes(name)),
+    toolsRemoved: before.filter((name) => !registered.tools.includes(name)),
+  };
+}
+
 export function setPluginCapabilityActiveState(pluginId: string, isActive: boolean): void {
   const database = getDb();
   const activeValue = isActive ? 1 : 0;
