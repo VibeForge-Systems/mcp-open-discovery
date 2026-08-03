@@ -133,9 +133,23 @@ function testReaderIsByteIdenticalToAdmZip() {
   }
   const perStyle = comparisons / 2;
 
-  // Pin the count so a sweep that quietly stops covering things fails loudly instead of passing
-  // over an empty set.
-  assert.equal(perStyle, 7080, `expected 7080 non-directory entries per construction style, saw ${perStyle}`);
+  // The count is DERIVED, not pinned. It used to be the literal 7080, which made every legitimate
+  // source change red for a reason unrelated to the property under test — adding one vendored
+  // module to two plugins moved it by 6. The claim worth guarding is not the number: it is that
+  // the sweep visited EVERY non-directory entry rather than quietly skipping some or passing over
+  // an empty set. So measure the population independently and require the sweep to have covered
+  // all of it, with a floor so a truncated or empty builtin set still fails loudly.
+  const population = archives.reduce(
+    (total, file) =>
+      total + new AdmZip(path.join(BUILTIN_DIR, file)).getEntries().filter((entry) => !entry.isDirectory).length,
+    0,
+  );
+  assert.ok(population > 1000, `the committed builtins hold only ${population} entries — the sweep is near-vacuous`);
+  assert.equal(
+    perStyle,
+    population,
+    `the sweep visited ${perStyle} of ${population} non-directory entries — it is skipping entries`,
+  );
 
   // WHAT THE BUILTINS DO NOT COVER, stated rather than assumed. All 7,070 non-empty entries are
   // DEFLATED; the 7 that declare STORED are all zero-length and therefore take the empty
@@ -1088,7 +1102,17 @@ function testExtractionParityWithAdmZip() {
     );
     files += snapshotTree(viaAdmZip).length;
   }
-  assert.equal(files, 7080, `expected 7080 extracted files across the builtins, saw ${files}`);
+  // Derived rather than pinned, for the same reason as the sweep above: the property is that
+  // parity was checked against a real, non-trivial population, not that it equals a number
+  // frozen at one build.
+  const population = archives.reduce(
+    (total, archive) =>
+      total +
+      new AdmZip(path.join(BUILTIN_DIR, archive)).getEntries().filter((entry) => !entry.isDirectory).length,
+    0,
+  );
+  assert.ok(files > 1000, `only ${files} files extracted across the builtins — parity is near-vacuous`);
+  assert.equal(files, population, `extracted ${files} files against a population of ${population}`);
 
   console.log(
     `  ok bounded extraction matches extractAllTo across ${archives.length} builtins, ${files} files (bytes, mode, mtime)`,

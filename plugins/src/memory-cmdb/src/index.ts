@@ -125,7 +125,8 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_memory_rotate_key',
-    description: 'Rotate the memory encryption key.',
+    description:
+      'Not supported: memory-cmdb stores data as plaintext and has no encryption key to rotate. This tool reports that plainly rather than claiming a rotation it never performed. Use the credentials plugin for anything secret.',
     inputSchema: RotateKeyInputShape,
     annotations: WriteAnnotations,
     handler: async ({ newKey }) => {
