@@ -1,10 +1,18 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
-import { getPluginDb, getPluginManager } from './host-adapter';
-import { buildErrorResponse, buildJsonResponse, buildTextResponse, getErrorMessage, type ToolResponse } from './shared';
+import { getPluginDb, getPluginManager, type CapabilityKind } from './host-adapter';
+import {
+  buildErrorResponse,
+  buildJsonResponse,
+  buildTextResponse,
+  getErrorMessage,
+  type ResponseFormat,
+  type ToolResponse,
+} from './shared';
 import {
   AuditLogInputShape,
+  CapabilityGateInputShape,
   InstallInputShape,
   ListPluginsInputShape,
   OpenReadAnnotations,
@@ -46,6 +54,55 @@ function paginateResults<T>(items: T[], limit = 50, offset = 0): {
     next_offset: hasMore ? offset + limit : null,
     items: page,
   };
+}
+
+function renderDisabled(label: string, names: string[]): string {
+  return names.length ? `- ${label}: ${names.join(', ')}` : `- ${label}: none`;
+}
+
+/**
+ * Both gate tools, so the enable and disable paths cannot drift in how they report.
+ *
+ * The markdown deliberately leads with what is still SERVED rather than a bare success line. A
+ * gate change that no live server could honour still returns `enabled: false` from the database —
+ * the row really was written — and a caller reading only that would believe the tool is off while
+ * clients keep calling it. gateFailures names every target that is still serving it.
+ */
+async function gateCapability(
+  pluginId: string,
+  kind: CapabilityKind,
+  name: string,
+  isEnabled: boolean,
+  responseFormat: ResponseFormat,
+): Promise<ToolResponse> {
+  try {
+    const result = await getPluginManager().setCapabilityEnabled(pluginId, kind, name, isEnabled, { actor: 'agent' });
+    const verb = isEnabled ? 'Enabled' : 'Disabled';
+    const failureLines = result.gateFailures.length
+      ? [
+          '',
+          `### ⚠ Still not honoured on ${result.gateFailures.length} target(s)`,
+          ...result.gateFailures.map((failure) => `- **${failure.target}** ${failure.kind} \`${failure.name}\`: ${failure.error}`),
+        ]
+      : [];
+
+    const markdown = [
+      `## ${verb} ${kind} \`${name}\``,
+      '',
+      `- Plugin: **${result.pluginId}**`,
+      `- Live registrations changed: ${result.registrationsGated}`,
+      '',
+      `### Currently disabled in ${result.pluginId}`,
+      renderDisabled('Tools', result.disabled.tools),
+      renderDisabled('Resources', result.disabled.resources),
+      renderDisabled('Prompts', result.disabled.prompts),
+      ...failureLines,
+    ].join('\n');
+
+    return buildTextResponse(result, markdown, responseFormat);
+  } catch (error) {
+    return buildErrorResponse(getErrorMessage(error));
+  }
 }
 
 const toolDefinitions: ToolRegistration[] = [
@@ -134,6 +191,25 @@ const toolDefinitions: ToolRegistration[] = [
         return buildErrorResponse(getErrorMessage(error));
       }
     },
+  },
+  {
+    name: 'mcp_od_registry_disable_capability',
+    description:
+      'Stop serving ONE named tool, resource or prompt while the rest of its plugin keeps running. ' +
+      'The capability disappears from tools/list and calls to it are rejected, on every connected ' +
+      'session and on sessions that connect later. Persisted, so it survives a restart.',
+    inputSchema: CapabilityGateInputShape,
+    annotations: RemoveAnnotations,
+    handler: async ({ kind, name, plugin_id, response_format }) =>
+      gateCapability(plugin_id, kind, name, false, response_format),
+  },
+  {
+    name: 'mcp_od_registry_enable_capability',
+    description: 'Serve a tool, resource or prompt that was previously disabled with mcp_od_registry_disable_capability.',
+    inputSchema: CapabilityGateInputShape,
+    annotations: WriteAnnotations,
+    handler: async ({ kind, name, plugin_id, response_format }) =>
+      gateCapability(plugin_id, kind, name, true, response_format),
   },
   {
     name: 'mcp_od_registry_update',

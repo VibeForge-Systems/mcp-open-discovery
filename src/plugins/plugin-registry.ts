@@ -28,7 +28,13 @@ function refreshStats(): void {
     totalPlugins: (database.prepare('SELECT COUNT(*) AS count FROM plugins').get() as { count: number }).count,
     activePlugins: (database.prepare("SELECT COUNT(*) AS count FROM plugins WHERE lifecycle_state = 'active'").get() as { count: number }).count,
     activeTools: getActiveToolNames().length,
-    activeResources: (database.prepare('SELECT COUNT(*) AS count FROM plugin_resources WHERE is_active = 1').get() as { count: number }).count,
+    // is_enabled = 1 matches getActiveToolNames and getPromptCounts: these are counts of what is
+    // SERVED, and a capability an operator gated off is not served.
+    activeResources: (
+      database
+        .prepare('SELECT COUNT(*) AS count FROM plugin_resources WHERE is_active = 1 AND is_enabled = 1')
+        .get() as { count: number }
+    ).count,
     activePrompts: getPromptCounts(),
   };
 }

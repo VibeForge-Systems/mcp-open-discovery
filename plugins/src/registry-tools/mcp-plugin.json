@@ -18,6 +18,8 @@
       "mcp_od_registry_install",
       "mcp_od_registry_activate",
       "mcp_od_registry_deactivate",
+      "mcp_od_registry_disable_capability",
+      "mcp_od_registry_enable_capability",
       "mcp_od_registry_update",
       "mcp_od_registry_audit_log",
       "mcp_od_registry_add_signing_key"
@@ -28,8 +30,8 @@
   "dependencies": [],
   "dependenciesPolicy": "bundled-only",
   "dist": {
-    "hash": "sha256:e3c67b4aa3ca071412d5bb478de674bc670cd418f40d7bad4c331964456769c4",
+    "hash": "sha256:18cb47b8d8fce0451d63ca196d56bee0e5ede49b2330609e3c238b4513c89c1f",
     "fileCount": 12,
-    "totalBytes": 33290
+    "totalBytes": 40464
   }
 }

@@ -91,6 +91,32 @@ function seedBuiltinSigningKeys(database: Database.Database): void {
     .run(vibeforgeKeyId, publicKeyPem, new Date().toISOString());
 }
 
+/**
+ * Add the per-capability gate column to databases created before it existed.
+ *
+ * schema.sql is applied on every open, but every statement in it is CREATE TABLE IF NOT EXISTS —
+ * which is a no-op against a table that already exists, columns and all. A server upgraded in
+ * place therefore keeps the old three-column plugin_tools and every read of is_enabled throws
+ * `no such column`, taking the whole plugin subsystem down on boot. Adding the column to
+ * schema.sql covers a FRESH install and nothing else; this covers the upgrade.
+ *
+ * DEFAULT 1 is what makes the backfill free: SQLite fills existing rows with it, so an upgraded
+ * server serves exactly the capabilities it served before. A NULL-defaulted column would have
+ * silently gated everything off.
+ *
+ * Reads the actual columns rather than trying the ALTER and catching the error — `duplicate
+ * column name` is indistinguishable by type from a real failure, and swallowing it would hide a
+ * genuinely broken migration behind a passing boot.
+ */
+function ensureCapabilityGateColumns(database: Database.Database): void {
+  for (const table of ['plugin_tools', 'plugin_resources', 'plugin_prompts']) {
+    const columns = database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!columns.some((column) => column.name === 'is_enabled')) {
+      database.exec(`ALTER TABLE ${table} ADD COLUMN is_enabled INTEGER NOT NULL DEFAULT 1`);
+    }
+  }
+}
+
 export function getDb(): Database.Database {
   if (db) {
     return db;
@@ -99,6 +125,7 @@ export function getDb(): Database.Database {
   ensureParentDirectory(DB_PATH);
   db = new Database(DB_PATH);
   db.exec(fs.readFileSync(resolveSchemaPath(), 'utf8'));
+  ensureCapabilityGateColumns(db);
   seedBuiltinSigningKeys(db);
   return db;
 }
@@ -263,6 +290,89 @@ export function reconcilePluginCapabilities(
   };
 }
 
+export type CapabilityKind = 'tool' | 'resource' | 'prompt';
+
+/**
+ * The one place a capability kind becomes a table and a column.
+ *
+ * A frozen lookup, not string interpolation from the caller: `kind` arrives from a tool argument,
+ * and every one of these values reaches SQL as raw text because SQLite cannot bind an identifier.
+ * Anything not a key here is not a kind, and getCapabilityTable throws rather than building a
+ * statement out of whatever was passed.
+ */
+const CAPABILITY_TABLES: Readonly<Record<CapabilityKind, { table: string; column: string }>> = Object.freeze({
+  tool: { table: 'plugin_tools', column: 'tool_name' },
+  resource: { table: 'plugin_resources', column: 'resource_name' },
+  prompt: { table: 'plugin_prompts', column: 'prompt_name' },
+});
+
+function getCapabilityTable(kind: CapabilityKind): { table: string; column: string } {
+  const mapping = CAPABILITY_TABLES[kind];
+  if (!mapping) {
+    throw new Error(`Unknown capability kind: ${JSON.stringify(kind)}. Expected tool, resource or prompt.`);
+  }
+  return mapping;
+}
+
+export interface DisabledCapabilities {
+  tools: string[];
+  resources: string[];
+  prompts: string[];
+}
+
+/**
+ * Record an operator's decision to serve, or stop serving, ONE named capability.
+ *
+ * Returns false when no row matched, and the caller must treat that as a refusal rather than a
+ * silent success. Every existing write in this file is `UPDATE ... WHERE plugin_id = ?` — wholesale
+ * per plugin — so a mistyped tool name in a per-row setter would otherwise update zero rows and
+ * report exactly what a real disable reports, leaving the tool live and the operator certain it
+ * was off.
+ *
+ * Deliberately does NOT create a row. A name with no row is a name the plugin never registered
+ * (rows are reconciled against the captured registration set on every activation), so inventing
+ * one would be inventing a capability.
+ *
+ * Named ...RowEnabled, not setCapabilityEnabled, because plugin-manager exports the latter for the
+ * complete operation: persist AND toggle the handles on every live server. Both are re-exported
+ * from src/plugins/index.ts, so one name would be an ambiguous barrel export — and worse, a caller
+ * reaching for the short name would get a gate that survives a restart but does nothing to the
+ * clients connected right now.
+ */
+export function setCapabilityRowEnabled(
+  pluginId: string,
+  kind: CapabilityKind,
+  name: string,
+  isEnabled: boolean,
+): boolean {
+  const { table, column } = getCapabilityTable(kind);
+  const result = getDb()
+    .prepare(`UPDATE ${table} SET is_enabled = ? WHERE plugin_id = ? AND ${column} = ?`)
+    .run(isEnabled ? 1 : 0, pluginId, name);
+  return result.changes > 0;
+}
+
+/**
+ * The names an operator has gated off, per kind.
+ *
+ * Read at every apply and every replay, not only when the operator acts: a session that connects
+ * later replays the captured registration set from scratch onto a brand-new server whose handles
+ * default to enabled, so without consulting this the disabled tool comes straight back for the
+ * next client. Sorted for the same reason the rest of this file now sorts.
+ */
+export function getDisabledCapabilities(pluginId: string): DisabledCapabilities {
+  const database = getDb();
+  const read = (kind: CapabilityKind): string[] => {
+    const { table, column } = getCapabilityTable(kind);
+    return (
+      database
+        .prepare(`SELECT ${column} AS name FROM ${table} WHERE plugin_id = ? AND is_enabled = 0 ORDER BY name ASC`)
+        .all(pluginId) as Array<{ name: string }>
+    ).map((row) => row.name);
+  };
+  return { tools: read('tool'), resources: read('resource'), prompts: read('prompt') };
+}
+
 export function setPluginCapabilityActiveState(pluginId: string, isActive: boolean): void {
   const database = getDb();
   const activeValue = isActive ? 1 : 0;
@@ -365,11 +475,18 @@ export function getAllPlugins(filter?: { state?: PluginLifecycleState }): Plugin
  * This is the DB read (it feeds the /health tool count and the registry stats). It is not the
  * wire order of tools/list, which the SDK derives from registration order; getActivePlugins
  * below is what makes that half deterministic.
+ *
+ * Excludes is_enabled = 0 because this feeds a count of what is SERVED, and a tool an operator
+ * gated off is not served — the SDK drops it from tools/list and rejects tools/call. Counting it
+ * anyway would recreate exactly the defect PR #34 fixed: a number that looks measured, is stale,
+ * and is trusted precisely because it looks measured.
  */
 export function getActiveToolNames(): string[] {
   return (
     getDb()
-      .prepare('SELECT tool_name FROM plugin_tools WHERE is_active = 1 ORDER BY tool_name ASC, plugin_id ASC')
+      .prepare(
+        'SELECT tool_name FROM plugin_tools WHERE is_active = 1 AND is_enabled = 1 ORDER BY tool_name ASC, plugin_id ASC',
+      )
       .all() as Array<{ tool_name: string }>
   ).map((row) => row.tool_name);
 }
@@ -464,7 +581,11 @@ export function deletePlugin(pluginId: string): void {
   auditLog(pluginId, plugin.name, plugin.version, 'uninstalled', 'operator');
 }
 
+// is_enabled = 1 for the same reason getActiveToolNames applies it: this is a count of what is
+// served, and a gated-off prompt is not served.
 export function getPromptCounts(): number {
-  const row = getDb().prepare('SELECT COUNT(*) AS count FROM plugin_prompts WHERE is_active = 1').get() as { count: number };
+  const row = getDb()
+    .prepare('SELECT COUNT(*) AS count FROM plugin_prompts WHERE is_active = 1 AND is_enabled = 1')
+    .get() as { count: number };
   return row.count;
 }
