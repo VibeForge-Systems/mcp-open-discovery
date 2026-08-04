@@ -19,10 +19,24 @@ export interface TextContent {
   text: string;
 }
 
+/**
+ * MCP 2026-07-28 requires a resultType on every result: 'complete' for an ordinary one, and
+ * 'input_required' for a Multi Round-Trip Request that needs more from the client before it can
+ * finish.
+ *
+ * Only 'complete' is emitted here, and that is not an oversight. MRTR is what produces the other
+ * value, this server implements none of it, and inventing an 'input_required' path with nothing
+ * behind it would be a lie told in a type. When MRTR arrives, this union is where it starts.
+ */
+export type ResultType = 'complete' | 'input_required';
+
+export const RESULT_TYPE_COMPLETE: ResultType = 'complete';
+
 export interface ToolResponse<T = unknown> {
   content: TextContent[];
   structuredContent?: T;
   isError?: boolean;
+  resultType?: ResultType;
 }
 
 // `structuredContent` is attached ONLY for the json format. MCP clients that support structured
@@ -34,11 +48,13 @@ export interface ToolResponse<T = unknown> {
 export function buildTextResponse<T>(data: T, markdownText: string, format: ResponseFormat): ToolResponse<T> {
   if (format === 'json') {
     return {
+      resultType: RESULT_TYPE_COMPLETE,
       content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
       structuredContent: data,
     };
   }
   return {
+    resultType: RESULT_TYPE_COMPLETE,
     content: [{ type: 'text', text: markdownText }],
   };
 }
@@ -51,6 +67,7 @@ export function buildTextResponse<T>(data: T, markdownText: string, format: Resp
  */
 export function buildDualResponse<T>(data: T, text: string): ToolResponse<T> {
   return {
+    resultType: RESULT_TYPE_COMPLETE,
     content: [{ type: 'text', text }],
     structuredContent: data,
   };
@@ -58,6 +75,7 @@ export function buildDualResponse<T>(data: T, text: string): ToolResponse<T> {
 
 export function buildJsonResponse<T>(data: T): ToolResponse<T> {
   return {
+    resultType: RESULT_TYPE_COMPLETE,
     content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
     structuredContent: data,
   };
@@ -65,6 +83,7 @@ export function buildJsonResponse<T>(data: T): ToolResponse<T> {
 
 export function buildErrorResponse(message: string): ToolResponse<{ error: string }> {
   return {
+    resultType: RESULT_TYPE_COMPLETE,
     isError: true,
     content: [{ type: 'text', text: message }],
     structuredContent: { error: message },
