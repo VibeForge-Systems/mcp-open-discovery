@@ -61,6 +61,16 @@ export const PluginIdInputShape = {
   plugin_id: z.string().describe('Plugin ID in format name@version'),
 } satisfies z.ZodRawShape;
 
+// The SDK gates tools, resources and prompts identically (each RegisteredX carries
+// enable()/disable()), so the operator surface covers all three rather than tools alone.
+// Defaults to 'tool' because that is what an operator reaching for this almost always means.
+export const CapabilityGateInputShape = {
+  plugin_id: z.string().describe('Plugin ID in format name@version'),
+  name: z.string().describe('Exact name of the capability, as registered'),
+  kind: z.enum(['tool', 'resource', 'prompt']).default('tool').describe('Which kind of capability the name refers to'),
+  response_format: ResponseFormatSchema,
+} satisfies z.ZodRawShape;
+
 export const UpdateInputShape = {
   plugin_name: z.string().describe('Plugin name without version'),
   source: z.string().describe('Marketplace URL or local file path to new version zip'),

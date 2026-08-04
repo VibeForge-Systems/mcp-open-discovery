@@ -34,6 +34,12 @@ CREATE TABLE IF NOT EXISTS plugin_tools (
   tool_name   TEXT NOT NULL,
   tool_title  TEXT,
   is_active   INTEGER NOT NULL DEFAULT 0,
+  -- is_active mirrors the PLUGIN's lifecycle and is rewritten wholesale on every activation.
+  -- is_enabled is the OPERATOR's per-capability gate and is never touched by activation, which is
+  -- why it cannot share a column: a per-tool disable would vanish the next time its plugin
+  -- activated. Defaults to 1 so every existing and future row is served unless someone says
+  -- otherwise. See ensureCapabilityGateColumns in plugin-db.ts for the migration.
+  is_enabled  INTEGER NOT NULL DEFAULT 1,
   UNIQUE(plugin_id, tool_name)
 );
 
@@ -43,6 +49,7 @@ CREATE TABLE IF NOT EXISTS plugin_resources (
   resource_name  TEXT NOT NULL,
   uri_template   TEXT,
   is_active      INTEGER NOT NULL DEFAULT 0,
+  is_enabled     INTEGER NOT NULL DEFAULT 1,
   UNIQUE(plugin_id, resource_name)
 );
 
@@ -51,6 +58,7 @@ CREATE TABLE IF NOT EXISTS plugin_prompts (
   plugin_id    TEXT NOT NULL REFERENCES plugins(id) ON DELETE CASCADE,
   prompt_name  TEXT NOT NULL,
   is_active    INTEGER NOT NULL DEFAULT 0,
+  is_enabled   INTEGER NOT NULL DEFAULT 1,
   UNIQUE(plugin_id, prompt_name)
 );
 

@@ -5,12 +5,31 @@ import type { AuditEntry, MarketplacePlugin, PluginSummaryRecord } from './types
 
 type UnknownRecord = Record<string, unknown>;
 
+export type CapabilityKind = 'tool' | 'resource' | 'prompt';
+
+export interface CapabilityGateResult {
+  pluginId: string;
+  kind: CapabilityKind;
+  name: string;
+  enabled: boolean;
+  registrationsGated: number;
+  gateFailures: Array<{ target: string; kind: CapabilityKind; name: string; error: string }>;
+  disabled: { tools: string[]; resources: string[]; prompts: string[] };
+}
+
 type TypedPluginManager = {
   list(filter?: { state?: string }): PluginSummaryRecord[];
   listAvailableFromMarketplace(): Promise<MarketplacePlugin[]>;
   install(source: string, options?: { actor?: string; autoActivate?: boolean }): Promise<UnknownRecord>;
   activate(pluginId: string, options?: { actor?: string }): Promise<UnknownRecord>;
   deactivate(pluginId: string, options?: { actor?: string }): Promise<UnknownRecord>;
+  setCapabilityEnabled(
+    pluginId: string,
+    kind: CapabilityKind,
+    name: string,
+    isEnabled: boolean,
+    options?: { actor?: string },
+  ): Promise<CapabilityGateResult>;
   update(pluginName: string, source: string, options?: { actor?: string }): Promise<UnknownRecord>;
 };
 
@@ -60,6 +79,15 @@ export function getPluginManager(): TypedPluginManager {
     },
     deactivate(pluginId: string, options?: { actor?: string }): Promise<UnknownRecord> {
       return module.deactivate(pluginId, options);
+    },
+    setCapabilityEnabled(
+      pluginId: string,
+      kind: CapabilityKind,
+      name: string,
+      isEnabled: boolean,
+      options?: { actor?: string },
+    ): Promise<CapabilityGateResult> {
+      return module.setCapabilityEnabled(pluginId, kind, name, isEnabled, options);
     },
     update(pluginName: string, source: string, options?: { actor?: string }): Promise<UnknownRecord> {
       return module.update(pluginName, source, options);

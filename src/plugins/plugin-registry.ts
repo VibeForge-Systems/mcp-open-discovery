@@ -28,7 +28,13 @@ function refreshStats(): void {
     totalPlugins: (database.prepare('SELECT COUNT(*) AS count FROM plugins').get() as { count: number }).count,
     activePlugins: (database.prepare("SELECT COUNT(*) AS count FROM plugins WHERE lifecycle_state = 'active'").get() as { count: number }).count,
     activeTools: getActiveToolNames().length,
-    activeResources: (database.prepare('SELECT COUNT(*) AS count FROM plugin_resources WHERE is_active = 1').get() as { count: number }).count,
+    // is_enabled = 1 matches getActiveToolNames and getPromptCounts: these are counts of what is
+    // SERVED, and a capability an operator gated off is not served.
+    activeResources: (
+      database
+        .prepare('SELECT COUNT(*) AS count FROM plugin_resources WHERE is_active = 1 AND is_enabled = 1')
+        .get() as { count: number }
+    ).count,
     activePrompts: getPromptCounts(),
   };
 }
@@ -92,10 +98,27 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
     return;
   }
 
+  // Sorted, because readdirSync returns filesystem order — ext4 hands back directory-hash order,
+  // which is neither alphabetical nor reproducible across machines.
+  //
+  // This is load-bearing on a FRESH database specifically. server.ts runs initialize() before this
+  // function, so on first boot initialize() finds nothing active and registers nothing; the loop
+  // below is what installs, activates and therefore first registers every builtin, and the SDK
+  // derives the tools/list order from that registration sequence. On a warm boot the reverse
+  // holds: initialize() registers everything in getActivePlugins() order and each plugin here is
+  // already active, so activate() returns early without re-registering.
+  //
+  // The two paths agree only because every builtin's directory name equals its manifest name,
+  // which makes this sort and getActivePlugins' `name ASC` the same sequence.
+  // testing/test_deterministic_capability_order.js asserts that, so the day someone renames a
+  // directory without renaming the manifest, the split shows up as a failing test rather than as
+  // a first-boot tool order that quietly differs from every subsequent boot.
   const pluginRoots = fs
     .readdirSync(BUILTIN_SOURCE_ROOT, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
-    .map((entry) => path.join(BUILTIN_SOURCE_ROOT, entry.name));
+    .map((entry) => entry.name)
+    .sort()
+    .map((name) => path.join(BUILTIN_SOURCE_ROOT, name));
 
   for (const pluginRoot of pluginRoots) {
     const manifestPath = path.join(pluginRoot, 'mcp-plugin.json');

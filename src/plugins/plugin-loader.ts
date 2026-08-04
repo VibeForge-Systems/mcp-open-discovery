@@ -298,6 +298,20 @@ export interface CapturedRegistrations {
  */
 export interface RegistrationHandle {
   remove(): void;
+  /**
+   * The SDK's per-capability gate, when the server hands one back.
+   *
+   * RegisteredTool/RegisteredResource/RegisteredPrompt each carry enable()/disable(), and the SDK
+   * ENFORCES the flag on both paths — a disabled tool is filtered out of tools/list AND rejected
+   * by tools/call, so it is a real control rather than list cosmetics.
+   *
+   * Optional for the same reason `handle` itself is nullable: the legacy tool()/resource()/prompt()
+   * shims and stub servers in tests return something that is not a RegisteredX. A handle that can
+   * be removed but not disabled is not a contradiction, and a caller that cannot disable must
+   * REPORT it — the capability is still being served while the operator has been told it is off.
+   */
+  enable?(): void;
+  disable?(): void;
 }
 
 /**

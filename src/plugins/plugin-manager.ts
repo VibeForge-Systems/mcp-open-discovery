@@ -9,6 +9,9 @@ import type {
   MarketplacePlugin,
   PluginActivateOptions,
   PluginActivateResult,
+  PluginCapabilityGateFailure,
+  PluginCapabilityGateResult,
+  PluginCapabilityKind,
   PluginDeactivateResult,
   PluginHotSwapResult,
   PluginInstallOptions,
@@ -23,11 +26,13 @@ import {
   deletePlugin,
   getAllPlugins,
   getCurrentExtraction,
+  getDisabledCapabilities,
   getPlugin,
   getPluginByName,
   insertPlugin,
   reconcilePluginCapabilities,
   saveExtractionRecord,
+  setCapabilityRowEnabled,
   setPluginCapabilityActiveState,
   setPluginLifecycleState,
 } from './db/plugin-db';
@@ -222,6 +227,108 @@ function removeTracked(server: McpServer, pluginIdValue: string): RegistrationRe
   return removeApplied(applied, pluginIdValue, describeTarget(server));
 }
 
+// Which tracked list holds a given kind, so the gate code can walk one kind at a time without
+// three near-identical branches.
+function trackedListFor(applied: AppliedRegistrations, kind: PluginCapabilityKind): TrackedRegistration[] {
+  if (kind === 'tool') return applied.tools;
+  if (kind === 'resource') return applied.resources;
+  return applied.prompts;
+}
+
+/**
+ * Switch one kind's matching registrations on or off on ONE server.
+ *
+ * Every match is toggled, not the first: a name is not a unique key (see AppliedRegistrations —
+ * the SDK keys static resources by URI, so one plugin may legally register 'report' twice and
+ * again as a template). Disabling only the first would leave the others live under a name the
+ * operator believes is off.
+ *
+ * A handle with no disable() is a FAILURE, not a non-event, for exactly the reason a handle with
+ * no remove() is: the capability is still being served and nothing else would say so.
+ */
+function gateOnServer(
+  server: McpServer,
+  pluginIdValue: string,
+  kind: PluginCapabilityKind,
+  names: Iterable<string>,
+  isEnabled: boolean,
+): { gated: number; failures: PluginCapabilityGateFailure[] } {
+  const applied = appliedRegistrations.get(server)?.get(pluginIdValue);
+  const failures: PluginCapabilityGateFailure[] = [];
+  let gated = 0;
+  if (!applied) {
+    return { gated, failures };
+  }
+
+  const target = describeTarget(server);
+  const wanted = new Set(names);
+
+  for (const { name, handle } of trackedListFor(applied, kind)) {
+    if (!wanted.has(name)) {
+      continue;
+    }
+    const toggle = isEnabled ? handle?.enable : handle?.disable;
+    if (!handle || typeof toggle !== 'function') {
+      failures.push({
+        target,
+        kind,
+        name,
+        error: isEnabled
+          ? 'Registration exposes no enable(); this target is still withholding the capability'
+          : 'Registration exposes no disable(); this target is still serving the capability',
+      });
+      logger.warn('A live server cannot honour a capability gate change', { pluginId: pluginIdValue, target, kind, name });
+      continue;
+    }
+    try {
+      toggle.call(handle);
+      gated += 1;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push({ target, kind, name, error: message });
+      logger.warn('Failed to change a capability gate on a live server', {
+        pluginId: pluginIdValue,
+        target,
+        kind,
+        name,
+        error: message,
+      });
+    }
+  }
+
+  return { gated, failures };
+}
+
+/**
+ * Re-apply the operator's gates to a server that has just received a plugin.
+ *
+ * THE REPLAY PROBLEM, and the whole reason this exists. A registration handle belongs to the
+ * server that issued it, and every fresh application — the fan-out to a live session, the replay
+ * onto a session that connects later, a re-activation — creates brand-new handles that default to
+ * ENABLED. Disabling only the servers that happened to be connected when the operator acted means
+ * the tool silently comes back for the next client, which is indistinguishable from the gate never
+ * having worked.
+ *
+ * So the database is the authority and this is consulted at every apply, not only when someone
+ * flips a switch.
+ */
+function applyCapabilityGates(server: McpServer, pluginIdValue: string): void {
+  const disabled = getDisabledCapabilities(pluginIdValue);
+  if (!disabled.tools.length && !disabled.resources.length && !disabled.prompts.length) {
+    return;
+  }
+
+  for (const [kind, names] of [
+    ['tool', disabled.tools],
+    ['resource', disabled.resources],
+    ['prompt', disabled.prompts],
+  ] as Array<[PluginCapabilityKind, string[]]>) {
+    if (names.length > 0) {
+      gateOnServer(server, pluginIdValue, kind, names, false);
+    }
+  }
+}
+
 // Apply a captured set to one server and keep the handles that reverse it.
 async function applyTracked(server: McpServer, pluginIdValue: string, captured: CapturedRegistrations): Promise<void> {
   const applied = beginTracking(server, pluginIdValue);
@@ -242,6 +349,9 @@ async function applyTracked(server: McpServer, pluginIdValue: string, captured: 
   }
   try {
     await applyCapturedRegistrations(server, captured, applied);
+    // Before this server can serve anyone: these registrations are brand new and default to
+    // enabled, so a capability the operator gated off would otherwise be live here.
+    applyCapabilityGates(server, pluginIdValue);
   } finally {
     // A deactivation that ran while this apply was in flight swept a table that
     // was still being filled, so it only saw part of the set. It also detached
@@ -771,6 +881,17 @@ async function registerOnTemplate(
     throw error;
   }
 
+  // The template registers through loadAndRegisterPlugin rather than applyTracked, so the gate has
+  // to be re-applied here too or activation would leave its handles disagreeing with the database.
+  //
+  // Consistency of the canonical state, NOT the mechanism that gates clients — no client is served
+  // from the template. It is never connected to a transport, and every transport (stdio, HTTP,
+  // AMQP) builds its own session server; attachSessionServer replays from activeRegistrations,
+  // which holds the CAPTURED set, not the template's handles. Sessions are covered by the
+  // applyCapabilityGates call in applyTracked. This line is what keeps the server that
+  // registrationTargets() reports as 'template' from being the one target out of step.
+  applyCapabilityGates(template, pluginIdValue);
+
   activeRegistrations.set(pluginIdValue, loadResult.captured);
   await fanOutCaptured(pluginIdValue, loadResult.captured);
 
@@ -844,6 +965,87 @@ export async function activate(pluginIdValue: string, options: PluginActivateOpt
     pluginId: pluginIdValue,
     ...capabilityCounts(captured, manifest),
   };
+}
+
+/**
+ * Serve, or stop serving, ONE named capability without disturbing its plugin.
+ *
+ * The gap this closes: activate/deactivate is all-or-nothing per plugin, so silencing a single
+ * risky tool meant withdrawing the ten beside it. The SDK has always supported the finer control —
+ * RegisteredTool/RegisteredResource/RegisteredPrompt each carry enable()/disable(), and the SDK
+ * enforces the flag on tools/list AND tools/call, so this is a real gate rather than hiding a row.
+ *
+ * The database write comes FIRST and is the authority. Toggling only the live handles would work
+ * until the next session connected, replayed the plugin onto a fresh server and got enabled
+ * handles back; persisting first means applyCapabilityGates can re-apply the decision at every
+ * subsequent apply, replay and re-activation. It is also what makes the gate survive a restart,
+ * which is the behaviour an operator who disabled a dangerous tool is entitled to expect.
+ *
+ * A name with no row is refused rather than recorded. Rows are reconciled against what actually
+ * registered on every activation, so a name that has none is a name this plugin does not serve —
+ * accepting it would let a typo report success while the real tool stayed live.
+ */
+export async function setCapabilityEnabled(
+  pluginIdValue: string,
+  kind: PluginCapabilityKind,
+  name: string,
+  isEnabled: boolean,
+  options: PluginActivateOptions = {},
+): Promise<PluginCapabilityGateResult> {
+  const plugin = getPlugin(pluginIdValue);
+  if (!plugin) {
+    throw new Error(`Plugin not found: ${pluginIdValue}`);
+  }
+
+  if (!setCapabilityRowEnabled(pluginIdValue, kind, name, isEnabled)) {
+    throw new Error(
+      `${kind} '${name}' is not registered by ${pluginIdValue}. ` +
+        'Capability rows are reconciled against what the plugin actually registers, so a name with no row is not served.',
+    );
+  }
+
+  const failures: PluginCapabilityGateFailure[] = [];
+  let registrationsGated = 0;
+  for (const server of registrationTargets()) {
+    const outcome = gateOnServer(server, pluginIdValue, kind, [name], isEnabled);
+    registrationsGated += outcome.gated;
+    failures.push(...outcome.failures);
+  }
+
+  auditLog(
+    plugin.id,
+    plugin.name,
+    plugin.version,
+    isEnabled ? 'capability_enabled' : 'capability_disabled',
+    options.actor ?? 'system',
+    { kind, name },
+  );
+
+  // The SDK's update() already fires a list-changed notification on each server it touched, but
+  // only on servers that HAD a handle. Publishing here covers the ones that did not.
+  await publishListChangedFor(kind);
+
+  return {
+    pluginId: pluginIdValue,
+    kind,
+    name,
+    enabled: isEnabled,
+    registrationsGated,
+    gateFailures: failures,
+    disabled: getDisabledCapabilities(pluginIdValue),
+  };
+}
+
+async function publishListChangedFor(kind: PluginCapabilityKind): Promise<void> {
+  if (kind === 'tool') {
+    await publishToolsListChanged();
+    return;
+  }
+  if (kind === 'resource') {
+    await publishResourcesListChanged();
+    return;
+  }
+  await publishPromptsListChanged();
 }
 
 export async function deactivate(

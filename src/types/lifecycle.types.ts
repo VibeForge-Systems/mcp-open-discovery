@@ -123,6 +123,39 @@ export interface PluginHotSwapResult {
   newVersion: string;
 }
 
+export type PluginCapabilityKind = 'tool' | 'resource' | 'prompt';
+
+/**
+ * One live server that could not be made to honour a gate change.
+ *
+ * The same shape and the same reasoning as PluginRegistrationRemovalFailure, kept separate
+ * because it means something different: a target listed here is still SERVING a capability the
+ * operator just switched off (or still withholding one they switched on). Reporting `gated: true`
+ * with this list non-empty is the honest answer; reporting it empty when a handle refused would be
+ * the same silence that once let a deactivate claim success while clients kept the tool.
+ */
+export interface PluginCapabilityGateFailure {
+  /** 'template' for the canonical server, 'session-N' for a live connection. */
+  target: string;
+  kind: PluginCapabilityKind;
+  name: string;
+  error: string;
+}
+
+export interface PluginCapabilityGateResult {
+  pluginId: string;
+  kind: PluginCapabilityKind;
+  name: string;
+  /** What the operator asked for, and what the database now records. */
+  enabled: boolean;
+  /** Live registrations actually toggled, summed across the template and every session. */
+  registrationsGated: number;
+  /** Empty when every live server honoured the change. */
+  gateFailures: PluginCapabilityGateFailure[];
+  /** Every capability of this plugin currently gated off, so the caller sees the whole picture. */
+  disabled: { tools: string[]; resources: string[]; prompts: string[] };
+}
+
 export type PluginAuditEvent =
   | 'installed'
   | 'activated'
@@ -136,7 +169,12 @@ export type PluginAuditEvent =
   | 'hash_failed'
   | 'hot_swap_started'
   | 'hot_swap_completed'
-  | 'hot_swap_failed';
+  | 'hot_swap_failed'
+  // Distinct from activated/deactivated on purpose: those withdraw a whole plugin, these gate one
+  // named capability while the rest of it keeps serving. Collapsing them would make the audit log
+  // unable to answer why a single tool stopped answering.
+  | 'capability_enabled'
+  | 'capability_disabled';
 
 export interface PluginAuditEntry {
   id: number;
