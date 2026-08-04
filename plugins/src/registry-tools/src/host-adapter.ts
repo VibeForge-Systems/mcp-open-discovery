@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { AuditEntry, MarketplacePlugin, PluginSummaryRecord } from './types';
+import type { AuditEntry, CapabilityStateRecord, MarketplacePlugin, PluginSummaryRecord } from './types';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -35,6 +35,7 @@ type TypedPluginManager = {
 
 type TypedPluginDb = {
   getAuditLog(pluginId: string, limit?: number): AuditEntry[];
+  getCapabilityStates(pluginIds: string[]): CapabilityStateRecord[];
   insertTrustedKey(keyData: UnknownRecord): void;
 };
 

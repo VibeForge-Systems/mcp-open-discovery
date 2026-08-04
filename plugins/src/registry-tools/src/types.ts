@@ -41,10 +41,18 @@ export const RemoveAnnotations: ToolAnnotationHints = {
   openWorldHint: false,
 };
 
+// include_capabilities defaults to FALSE deliberately. Expanding all 11 plugins lists ~85
+// capabilities on every call to report that nothing is unusual; the gated ones are surfaced
+// unconditionally by the deviation line instead. Turn it on to get the capability -> plugin
+// ownership mapping that disable/enable_capability need for their plugin_id and name arguments.
 export const ListPluginsInputShape = {
   filter_state: z.enum(['all', 'active', 'inactive', 'installed', 'error']).default('all').describe('Filter by lifecycle state'),
   limit: z.number().int().min(1).max(200).default(50).describe('Results per page'),
   offset: z.number().int().min(0).default(0).describe('Skip N results for pagination'),
+  include_capabilities: z
+    .boolean()
+    .default(false)
+    .describe("List every tool, resource and prompt each plugin registers, with its on/off state. Disabled ones are always shown regardless of this flag."),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
@@ -96,6 +104,16 @@ export interface PluginSummaryRecord {
   version: string;
   lifecycle_state: string;
   is_builtin: boolean;
+}
+
+export interface CapabilityStateRecord {
+  pluginId: string;
+  kind: 'tool' | 'resource' | 'prompt';
+  name: string;
+  /** The operator's gate. */
+  enabled: boolean;
+  /** The plugin's lifecycle. A capability is only SERVED when both are true. */
+  active: boolean;
 }
 
 export interface AuditEntry {

@@ -373,6 +373,64 @@ export function getDisabledCapabilities(pluginId: string): DisabledCapabilities 
   return { tools: read('tool'), resources: read('resource'), prompts: read('prompt') };
 }
 
+export interface PluginCapabilityState {
+  pluginId: string;
+  kind: CapabilityKind;
+  name: string;
+  /** The OPERATOR's gate. False means someone deliberately switched this capability off. */
+  enabled: boolean;
+  /** Mirrors the plugin's lifecycle. False means the plugin itself is not loaded. */
+  active: boolean;
+}
+
+/**
+ * Every capability of the named plugins, with both state flags.
+ *
+ * Returns the two flags separately rather than collapsing them into one `served` boolean, because
+ * they answer different questions and the renderer needs both. is_enabled is the operator's gate;
+ * is_active mirrors plugin lifecycle. A capability of an INACTIVE plugin is not served no matter
+ * what the gate says, so a caller shown only `enabled` would tick a tool that nobody can call —
+ * and a caller shown only the conjunction could not distinguish "the operator turned this off"
+ * from "the whole plugin is down", which is the one thing this view exists to reveal.
+ *
+ * Takes an explicit id list rather than defaulting to every plugin: the caller is paginating, and
+ * an empty filter silently meaning ALL is the kind of default that turns an empty page into a
+ * full-table scan.
+ */
+export function getCapabilityStates(pluginIds: string[]): PluginCapabilityState[] {
+  if (pluginIds.length === 0) {
+    return [];
+  }
+
+  const database = getDb();
+  const placeholders = pluginIds.map(() => '?').join(', ');
+  const states: PluginCapabilityState[] = [];
+
+  // Kinds in a fixed sequence, rows sorted within each, so this view is as deterministic as the
+  // rest of the registry reads.
+  for (const kind of ['tool', 'resource', 'prompt'] as CapabilityKind[]) {
+    const { table, column } = getCapabilityTable(kind);
+    const rows = database
+      .prepare(
+        `SELECT plugin_id, ${column} AS name, is_enabled, is_active FROM ${table} ` +
+          `WHERE plugin_id IN (${placeholders}) ORDER BY plugin_id ASC, name ASC`,
+      )
+      .all(...pluginIds) as Array<{ plugin_id: string; name: string; is_enabled: number; is_active: number }>;
+
+    for (const row of rows) {
+      states.push({
+        pluginId: row.plugin_id,
+        kind,
+        name: row.name,
+        enabled: row.is_enabled === 1,
+        active: row.is_active === 1,
+      });
+    }
+  }
+
+  return states;
+}
+
 export function setPluginCapabilityActiveState(pluginId: string, isActive: boolean): void {
   const database = getDb();
   const activeValue = isActive ? 1 : 0;
