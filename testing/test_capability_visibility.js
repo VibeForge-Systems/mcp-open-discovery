@@ -28,6 +28,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { captureTypedPlugin } = require('./helpers/typed_plugin_harness');
+const { assertDeterministic, assertSortedBy } = require('./helpers/ordering');
 
 const REPO = path.resolve(__dirname, '..');
 const DB_DIST = path.join(REPO, 'dist-ts', 'src', 'plugins', 'db');
@@ -171,21 +172,24 @@ async function main() {
     });
 
     check('the capability read is deterministic — fixed kind sequence, sorted within', () => {
-      // DETERMINISTIC, not alphabetical. The contract is tools then resources then prompts, each
-      // sorted by (pluginId, name). A naive `list === list.sort()` fails here and looks like a
-      // defect, because 'prompt' sorts before 'tool' while prompts are emitted last — the same
-      // trap that makes tools/list look unsorted when it is perfectly deterministic.
+      // DETERMINISTIC, not alphabetical, and asserted through the shared vocabulary so the
+      // distinction is not re-litigated at every call site. testing/test_ordering_contract.js
+      // holds the declared contract for this query; see helpers/ordering.js for why there is no
+      // generic assertOrdered().
       const key = (c) => `${c.kind}:${c.pluginId}:${c.name}`;
-      const first = db.getCapabilityStates(['gated@1.0.0', 'quiet@1.0.0']).map(key);
-      const again = db.getCapabilityStates(['quiet@1.0.0', 'gated@1.0.0']).map(key);
-      assert.deepEqual(first, again, 'the argument order must not change the result order');
+      const first = assertDeterministic(
+        () => db.getCapabilityStates(['gated@1.0.0', 'quiet@1.0.0']).map(key),
+        'getCapabilityStates',
+      );
+      const swapped = db.getCapabilityStates(['quiet@1.0.0', 'gated@1.0.0']).map(key);
+      assert.deepEqual(swapped, first, 'the argument order must not change the result order');
 
       const kinds = first.map((entry) => entry.split(':')[0]);
       assert.deepEqual([...new Set(kinds)], ['tool', 'prompt'], 'kinds must appear in their fixed sequence');
 
       for (const kind of new Set(kinds)) {
         const ofKind = first.filter((entry) => entry.startsWith(`${kind}:`));
-        assert.deepEqual(ofKind, [...ofKind].sort(), `${kind} rows must be sorted by plugin then name`);
+        assertSortedBy(ofKind, (entry) => entry, `${kind} rows`);
       }
     });
 
