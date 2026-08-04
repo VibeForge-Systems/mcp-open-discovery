@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
 import { getPluginDb, getPluginManager, type CapabilityKind } from './host-adapter';
+import type { CapabilityStateRecord } from './types';
 import {
   buildErrorResponse,
   buildJsonResponse,
@@ -54,6 +55,61 @@ function paginateResults<T>(items: T[], limit = 50, offset = 0): {
     next_offset: hasMore ? offset + limit : null,
     items: page,
   };
+}
+
+/**
+ * One plugin's line, plus whatever the operator needs to see under it.
+ *
+ * Two rules, and the first is the reason this exists at all:
+ *
+ * A GATED capability is ALWAYS shown, flag or no flag. Disabling a tool used to leave no trace in
+ * any listing — the same invisibility that once hid a credential's TLS posture. State nobody can
+ * see where they would look for it might as well not be recorded.
+ *
+ * An UNGATED plugin adds nothing unless asked. Expanding all eleven prints ~85 capabilities to
+ * say that nothing is unusual, which buries the one line that matters. No deviation, no output —
+ * so a plugin carrying a deviation is the only thing that grows.
+ */
+function renderPluginEntry(
+  plugin: { id: string; name: string; version: string; lifecycle_state: string; is_builtin: boolean },
+  capabilities: CapabilityStateRecord[],
+  includeCapabilities: boolean,
+): string {
+  const header = `**${plugin.name}@${plugin.version}** [${plugin.lifecycle_state}]${plugin.is_builtin ? ' *(built-in)*' : ''}`;
+  const mine = capabilities.filter((capability) => capability.pluginId === plugin.id);
+  const gated = mine.filter((capability) => !capability.enabled);
+  const lines: string[] = [];
+
+  if (gated.length > 0) {
+    const byKind = ['tool', 'resource', 'prompt']
+      .map((kind) => {
+        const names = gated.filter((capability) => capability.kind === kind).map((capability) => capability.name);
+        return names.length ? `${names.length} ${kind}${names.length === 1 ? '' : 's'} disabled: ${names.join(', ')}` : null;
+      })
+      .filter((entry): entry is string => entry !== null);
+    lines.push(`  - ⚠ ${byKind.join('; ')}`);
+  }
+
+  if (includeCapabilities && mine.length > 0) {
+    for (const kind of ['tool', 'resource', 'prompt']) {
+      const ofKind = mine.filter((capability) => capability.kind === kind);
+      if (ofKind.length === 0) {
+        continue;
+      }
+      // `active` is the plugin's lifecycle, not the gate. Ticking a capability of an inactive
+      // plugin would claim it is served when nothing can call it, so the two flags stay distinct
+      // right through to the glyph.
+      const rendered = ofKind
+        .map((capability) => `${capability.name} ${!capability.enabled ? '✗' : capability.active ? '✓' : '—'}`)
+        .join(' · ');
+      lines.push(`  - ${kind}s: ${rendered}`);
+    }
+    if (mine.some((capability) => !capability.active)) {
+      lines.push('  - _— = registered but not currently served: the plugin itself is not active_');
+    }
+  }
+
+  return [header, ...lines].join('\n');
 }
 
 function renderDisabled(label: string, names: string[]): string {
@@ -111,15 +167,21 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'List all installed plugins and their lifecycle state.',
     inputSchema: ListPluginsInputShape,
     annotations: ReadAnnotations,
-    handler: async ({ filter_state, limit, offset, response_format }) => {
+    handler: async ({ filter_state, include_capabilities, limit, offset, response_format }) => {
       try {
         const plugins = getPluginManager().list(filter_state === 'all' ? {} : { state: filter_state });
         const paginated = paginateResults(plugins, limit, offset);
+        // Only the page's plugins, and only one query for all of them — not one per plugin.
+        const capabilities = getPluginDb().getCapabilityStates(paginated.items.map((plugin) => plugin.id));
         const markdownLines = paginated.items.map((plugin) =>
-          `**${plugin.name}@${plugin.version}** [${plugin.lifecycle_state}]${plugin.is_builtin ? ' *(built-in)*' : ''}`,
+          renderPluginEntry(plugin, capabilities, Boolean(include_capabilities)),
         );
+
+        // The structured half carries the capability states unconditionally. The flag governs how
+        // much MARKDOWN an operator has to read; withholding the data from a machine consumer that
+        // asked for json would just make it issue a second call.
         return buildTextResponse(
-          paginated,
+          { ...paginated, capabilities },
           `## Installed Plugins (${paginated.total_count})\n${markdownLines.join('\n') || 'No plugins installed'}`,
           response_format,
         );
