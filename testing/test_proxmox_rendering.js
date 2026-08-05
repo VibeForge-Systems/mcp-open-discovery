@@ -277,12 +277,61 @@ function testNonJsonResponseIsNamed() {
   });
 }
 
+// A rejected login must say it was REJECTED, and by whom.
+//
+// The old branch threw a bare "Authentication failed: invalid Proxmox ticket response" — it parsed
+// the body successfully and then discarded both it and the status code, while the non-JSON branch
+// beside it reported both. Every distinct cause arrived as one indistinguishable sentence, and it
+// cost a real audit real time: someone had to reason from Proxmox's auth design to work out that
+// their credential held an API token, because the message could not tell them.
+function testTicketRejectionIsDiagnosable() {
+  check('a 401 says the credentials were REFUSED, not that the response was invalid', () => {
+    const err = client.describeTicketRejection('root@pam', 401, '{"data":null}');
+    assert.match(err.message, /REFUSED/, 'must name what actually happened');
+    assert.match(err.message, /401/, 'must carry the status code it had in hand');
+    assert.doesNotMatch(
+      err.message,
+      /invalid Proxmox ticket response/,
+      'must not blame the response shape for an authentication rejection',
+    );
+  });
+
+  check('the identity presented is named, because a wrong realm is invisible otherwise', () => {
+    // root@pam and root@pve are DIFFERENT logins. Without this, a realm mistake looks identical
+    // to a wrong password.
+    const err = client.describeTicketRejection('auditor@pve', 401, '{"data":null}');
+    assert.match(err.message, /auditor@pve/);
+    assert.match(err.message, /realm/i, 'must point at the realm as a candidate cause');
+  });
+
+  check('the API-token trap is called out by name', () => {
+    // The exact confusion hit during a live audit: an API token stored as a password can never
+    // produce a ticket, because tokens authenticate via a header and not /access/ticket at all.
+    const err = client.describeTicketRejection('root@pam', 401, '{"data":null}');
+    assert.match(err.message, /PVEAPIToken/, 'must name the header a token actually uses');
+    assert.match(err.message, /token/i);
+  });
+
+  check('a non-401 with no ticket is reported differently from a refusal', () => {
+    const err = client.describeTicketRejection('root@pam', 200, '{"data":{}}');
+    assert.doesNotMatch(err.message, /REFUSED/, '200 with no ticket is not a credential rejection');
+    assert.match(err.message, /200/);
+  });
+
+  check('the secret never appears, and the message stays readable', () => {
+    const err = client.describeTicketRejection('root@pam', 401, 'x'.repeat(5000));
+    assert.ok(err.message.length < 900, `must stay readable, was ${err.message.length}`);
+    assert.doesNotMatch(err.message, /password=/i, 'must never echo credential material');
+  });
+}
+
 function main() {
   testRenderersProduceMarkdown();
   testTablesAndFormatting();
   testDegradesOnUnexpectedShapes();
   testRealmAndVerifySslPrecedence();
   testNonJsonResponseIsNamed();
+  testTicketRejectionIsDiagnosable();
 
   if (failures > 0) {
     console.error(`FAIL test_proxmox_rendering (${failures} assertion(s) failed)`);
