@@ -6,7 +6,11 @@ import { bootstrapBuiltinPlugins, getStats, initialize } from './plugins/plugin-
 import { attachSessionServer, detachSessionServer } from './plugins/plugin-manager';
 import { APP_DESCRIPTION, APP_PACKAGE_NAME, APP_VERSION } from './runtime/metadata';
 import { createSetLevelHandler, logAndNotify } from './runtime/logging';
-import { createOauthMiddlewareFactory, createProtectedResourceMetadataHandler } from './runtime/oauth';
+import {
+  createOauthMiddlewareFactory,
+  createProtectedResourceMetadataHandler,
+  logTokenValidationPosture,
+} from './runtime/oauth';
 import { clearManagedTransports } from './runtime/transport-state';
 import { startConfiguredTransports, stopConfiguredTransports, type ManagedTransports } from './transports';
 import { createLogger } from './utils';
@@ -103,6 +107,13 @@ export function createAppConfig(): AppConfig {
       clientId: process.env.OAUTH_CLIENT_ID || null,
       clientSecret: process.env.OAUTH_CLIENT_SECRET || null,
       resourceServerUri: process.env.OAUTH_RESOURCE_SERVER_URI || `http://localhost:${port}`,
+      // UNSET means the audience is not checked. It deliberately does NOT default to
+      // resourceServerUri: Keycloak omits the resource URI from `aud` unless an audience mapper is
+      // configured, so inferring it would reject every real token. See validateAudience.
+      audience: process.env.OAUTH_AUDIENCE || null,
+      // On by default — the issuer needs no upstream configuration and equals authorizationServer
+      // by definition. Escape hatch for an AS whose introspection reports a different issuer form.
+      validateIssuer: !/^(0|false|no|off)$/i.test(process.env.OAUTH_VALIDATE_ISSUER || ''),
       tokenCacheTtl: parseIntEnv(process.env.OAUTH_TOKEN_CACHE_TTL, 300),
       requireHttps: process.env.NODE_ENV === 'production',
     },
@@ -214,6 +225,9 @@ export async function startServer(config: AppConfig = createAppConfig()): Promis
     oauthEnabled: config.oauth.enabled,
     amqpEnabled: config.amqp.enabled,
   });
+  // Which token checks are actually in force, stated once. A gap nobody can see is one nobody
+  // closes, and "audience is not validated" is exactly that kind of gap.
+  logTokenValidationPosture(config.oauth);
 
   // Bootstrap plugins once. The returned template carries the canonical
   // registration state; transports get a factory so each connection gets its

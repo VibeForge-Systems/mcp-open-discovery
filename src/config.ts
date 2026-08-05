@@ -10,6 +10,13 @@ export interface OAuthConfig {
   clientId: string | null;
   clientSecret: string | null;
   resourceServerUri: string;
+  /**
+   * Expected audience. UNSET means audience is not checked — see validateAudience in
+   * src/runtime/oauth.ts for why that cannot simply default to resourceServerUri.
+   */
+  audience: string | null;
+  /** Expected issuer. Defaults to authorizationServer, which is the same value by definition. */
+  validateIssuer: boolean;
   tokenCacheTtl: number;
   requireHttps: boolean;
 }

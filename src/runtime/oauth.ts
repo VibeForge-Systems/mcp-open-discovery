@@ -88,6 +88,83 @@ function hasRequiredScope(tokenData: OAuthIntrospectionResult, requiredScope?: s
   return tokenData.scope.split(' ').includes(requiredScope);
 }
 
+/**
+ * Is this token addressed to THIS server?
+ *
+ * MCP has required audience validation since 2025-06-18: a server MUST verify a token was issued
+ * for it. Without it, any token the same authorization server minted for a DIFFERENT resource is
+ * accepted here — the confused-deputy shape RFC 8707 resource indicators exist to prevent.
+ *
+ * WHY THIS CANNOT DEFAULT TO resourceServerUri, which is the trap. Keycloak does not put the
+ * resource URI in `aud` unless an audience mapper is configured; by default `aud` is `account`.
+ * Turning this on by inference would therefore reject EVERY real token and take the server off the
+ * air, which is a worse outcome than the gap it closes. So it is opt-in, and the installer
+ * provisions the matching Keycloak mapper — configuration and enforcement land together or not
+ * at all.
+ *
+ * `aud` is a string OR an array per RFC 7662, and both shapes are real.
+ */
+/**
+ * Say out loud which token checks are actually in force.
+ *
+ * An unset OAUTH_AUDIENCE is a real gap, and a gap nobody can see is one nobody closes — this
+ * codebase's recurring failure has been components reporting a posture nobody verified. Stating it
+ * once at startup costs nothing and makes the difference between a deliberate choice and an
+ * accident visible in the journal.
+ */
+export function logTokenValidationPosture(config: OAuthConfig): void {
+  if (!config.enabled) {
+    return;
+  }
+  logger.info('OAuth token validation posture', {
+    issuer: config.validateIssuer ? `enforced (${config.authorizationServer})` : 'DISABLED by OAUTH_VALIDATE_ISSUER',
+    audience: config.audience ? `enforced (${config.audience})` : 'NOT CHECKED — set OAUTH_AUDIENCE to enable',
+    scope: 'enforced per endpoint',
+  });
+  if (!config.audience) {
+    logger.warn(
+      'OAUTH_AUDIENCE is unset, so token audience is NOT validated. Any token this authorization ' +
+        'server issued for another resource will be accepted here. Requires a matching Keycloak ' +
+        'audience mapper, which scripts/install_ubuntu.sh provisions.',
+    );
+  }
+}
+
+export function validateAudience(tokenData: { aud?: string | string[] }, expected: string | null): boolean {
+  if (!expected) {
+    return true;
+  }
+  const actual = tokenData.aud;
+  if (typeof actual === 'string') {
+    return actual === expected;
+  }
+  if (Array.isArray(actual)) {
+    return actual.includes(expected);
+  }
+  // Configured to check, but the token carries no audience at all. Fail CLOSED: an operator who
+  // asked for this check gets it, rather than silently getting nothing.
+  return false;
+}
+
+/**
+ * Was this token minted by the authorization server we actually trust?
+ *
+ * Unlike audience, this needs no upstream configuration — the issuer is whatever the AS already
+ * puts in `iss`, and it equals OAUTH_AUTHORIZATION_SERVER by definition. Verified against the live
+ * deployment before enabling: the configured value and Keycloak's published issuer matched exactly.
+ *
+ * ABSENT is tolerated, and that is a deliberate, narrow concession. RFC 7662 makes `iss` OPTIONAL
+ * in an introspection response, so failing closed on absence would break a conformant AS that
+ * simply omits it. A PRESENT-and-WRONG issuer is the actual attack — a token from another realm
+ * or another Keycloak — and that is refused.
+ */
+export function validateIssuer(tokenData: { iss?: string }, expected: string | null, enabled: boolean): boolean {
+  if (!enabled || !expected || !tokenData.iss) {
+    return true;
+  }
+  return tokenData.iss === expected;
+}
+
 function generateWWWAuthenticateHeader(config: OAuthConfig, error?: string, errorDescription?: string): string {
   let challenge = `Bearer realm="${config.realm}"`;
   if (error) {
@@ -274,6 +351,31 @@ export function createOauthMiddlewareFactory(config: OAuthConfig): (options: { r
           error: 'invalid_token',
           error_description: 'Token has expired',
         });
+        return;
+      }
+
+      // Identity of the token BEFORE its permissions: a token from the wrong issuer or addressed
+      // to another resource must be refused regardless of what scopes it claims.
+      if (!validateIssuer(tokenData, config.authorizationServer, config.validateIssuer)) {
+        // Logged with both values because a bare 401 here is undiagnosable — the operator cannot
+        // see the token and would be left guessing which of five checks refused it.
+        logger.warn('Rejecting a token minted by an unexpected issuer', {
+          expected: config.authorizationServer,
+          received: tokenData.iss,
+        });
+        response.set('WWW-Authenticate', generateWWWAuthenticateHeader(config, 'invalid_token', 'Token issuer not accepted'));
+        response.status(401).json({ error: 'invalid_token', error_description: 'Token issuer not accepted' });
+        return;
+      }
+
+      if (!validateAudience(tokenData, config.audience)) {
+        logger.warn('Rejecting a token addressed to a different audience', {
+          expected: config.audience,
+          received: tokenData.aud ?? '<none>',
+          hint: 'If every token is being rejected here, Keycloak is not emitting this audience — check the audience mapper, or unset OAUTH_AUDIENCE to disable the check.',
+        });
+        response.set('WWW-Authenticate', generateWWWAuthenticateHeader(config, 'invalid_token', 'Token audience not accepted'));
+        response.status(401).json({ error: 'invalid_token', error_description: 'Token audience not accepted' });
         return;
       }
 
