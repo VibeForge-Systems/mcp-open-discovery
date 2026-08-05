@@ -174,6 +174,46 @@ function resolveDefaultCredentialId(): string {
 // and that was the entire error an operator saw: a message about the parser's assumption, with
 // no URL, no status code and no body. It is the same failure shape as the IV error fixed in
 // d014a6f, and it cost real time to diagnose. Say what was requested and what came back.
+/**
+ * The sibling of describeNonJsonResponse, for the case where the body parsed FINE and simply
+ * carries no ticket.
+ *
+ * That branch used to throw a bare "Authentication failed: invalid Proxmox ticket response",
+ * discarding the status code and the body it had just parsed — while the non-JSON branch three
+ * lines below carefully reported both. The asymmetry was the bug: every distinct cause arrived as
+ * one indistinguishable sentence.
+ *
+ * It cost real diagnostic time. Someone auditing this server hit it with a credential holding a
+ * Proxmox API TOKEN stored as a password, and had to reason from Proxmox's auth design to explain
+ * the failure, because the message itself could not tell them whether the password was wrong, the
+ * realm was wrong, or the response was malformed. Worse, the message names the wrong party: it
+ * says the RESPONSE was invalid when a 401 means the CREDENTIALS were refused.
+ *
+ * Reports the username@realm actually presented, because a wrong realm is the most common cause
+ * and is invisible otherwise. Never the secret.
+ */
+export function describeTicketRejection(
+  usernameWithRealm: string,
+  statusCode: number | undefined,
+  body: string,
+): Error {
+  const snippet = body.trim().slice(0, 200);
+  const rejected = statusCode === 401 || statusCode === 403;
+
+  const cause = rejected
+    ? `Proxmox REFUSED these credentials (HTTP ${statusCode}). It did not return a ticket.`
+    : `Proxmox answered HTTP ${statusCode ?? 'unknown'} with no ticket in the body.`;
+
+  return new Error(
+    `Proxmox authentication failed for '${usernameWithRealm}'. ${cause} ` +
+      `Body: ${snippet ? snippet : '<empty>'}${body.length > 200 ? '…' : ''}. ` +
+      `Common causes: the wrong realm (the realm is part of the identity — root@pam and root@pve ` +
+      `are different logins), a wrong password, or an API TOKEN stored as a password. ` +
+      `An API token cannot authenticate here: tokens use the PVEAPIToken authorization header, ` +
+      `not /access/ticket, and these tools only speak ticket auth.`,
+  );
+}
+
 export function describeNonJsonResponse(
   what: string,
   path: string,
@@ -218,7 +258,7 @@ async function fetchProxmoxTicket(credentials: ProxmoxCredentials): Promise<Prox
           try {
             const payload = JSON.parse(body) as ProxmoxApiEnvelope<ProxmoxTicket>;
             if (!payload.data?.ticket) {
-              reject(new Error('Authentication failed: invalid Proxmox ticket response'));
+              reject(describeTicketRejection(username, response.statusCode, body));
               return;
             }
 
