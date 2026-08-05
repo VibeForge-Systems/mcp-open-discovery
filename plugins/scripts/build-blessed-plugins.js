@@ -65,6 +65,30 @@ function getPackageNameFromSpecifier(specifier) {
   return specifier.split('/')[0];
 }
 
+/**
+ * Remove comments before hunting for module specifiers.
+ *
+ * The scan below is regex over compiled JavaScript, and a comment is JavaScript too. Prose
+ * containing a quoted phrase after the word "from" was read as an import: a comment reading
+ * `...became indistinguishable from "no credentials stored"` made the build die with
+ *
+ *   [FAIL] credentials: Cannot find module 'no credentials\n * stored/package.json'
+ *
+ * because the scanner resolved that sentence fragment as a package. The failure is at least LOUD,
+ * but it is a landmine under every plugin comment, and "avoid quoting things near the word from"
+ * is not a rule anyone can be expected to remember. Strip the comments instead.
+ *
+ * Same technique, and the same reason, as the ORDER BY discovery in
+ * testing/test_ordering_contract.js: scan what the program says, not what it explains.
+ */
+function stripComments(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    // (?<!:) keeps the // inside a string literal like https://example.com from eating the rest
+    // of the line, which would hide any real import that followed it.
+    .replace(/(?<!:)\/\/[^\n]*/g, ' ');
+}
+
 function scanRuntimeDependencies(distDir) {
   const jsFiles = collectFiles(distDir)
     .map(file => file.full)
@@ -78,7 +102,7 @@ function scanRuntimeDependencies(distDir) {
   ];
 
   for (const file of jsFiles) {
-    const source = fs.readFileSync(file, 'utf8');
+    const source = stripComments(fs.readFileSync(file, 'utf8'));
     for (const pattern of patterns) {
       for (const match of source.matchAll(pattern)) {
         const packageName = getPackageNameFromSpecifier(match[2]);
@@ -187,6 +211,44 @@ function computeDistHashDetailed(distDir) {
   };
 }
 
+/**
+ * Is the bundle already on disk byte-for-byte the bundle we are about to build?
+ *
+ * WHY THIS EXISTS. AdmZip stamps each entry with the staged file's mtime, and staging copies the
+ * tree fresh every run — so an unchanged plugin still produced a DIFFERENT zip on every build.
+ * All eleven bundles therefore showed up as modified in `git status` whenever anyone rebuilt one,
+ * and the usual response was to revert the ten you did not mean to touch. Miss one and it rides
+ * along in a PR; two PRs carrying the same untouched binary cannot be merged, because git cannot
+ * three-way-merge a zip. That is not hypothetical — it happened, and cost a conflict on a
+ * data-loss fix that had nothing to do with the plugin in question.
+ *
+ * THE COMPARISON IS THE EMBEDDED MANIFEST, not the zip bytes, and that is exact rather than
+ * approximate. The zip holds two things: mcp-plugin.json and the staged dist tree. That manifest
+ * carries dist.hash, computed over (relPath + '\n' + bytes) for EVERY staged file including the
+ * vendored runtime dependencies — so an identical manifest means an identical dist. Comparing the
+ * whole manifest rather than only dist.hash also catches a manifest-only edit (a changed
+ * capabilities list, a new bundled dependency) that leaves dist untouched but must still be
+ * republished, since the manifest travels inside the bundle.
+ *
+ * Anything unreadable — missing, truncated, not a zip, no manifest entry — answers "not the same"
+ * and gets rebuilt. Refusing to rebuild on the strength of a bundle we could not parse would be
+ * the same class of mistake as treating an unreadable credential store as an empty one.
+ */
+function bundleAlreadyMatches(zipPath, nextManifestText) {
+  if (!fs.existsSync(zipPath)) {
+    return false;
+  }
+  try {
+    const entry = new AdmZip(zipPath).getEntry('mcp-plugin.json');
+    if (!entry) {
+      return false;
+    }
+    return entry.getData().toString('utf8') === nextManifestText;
+  } catch {
+    return false;
+  }
+}
+
 // ── Build each plugin ──────────────────────────────────────────────────────
 
 if (!fs.existsSync(BUILTIN_DIR)) fs.mkdirSync(BUILTIN_DIR, { recursive: true });
@@ -196,6 +258,7 @@ const pluginDirs = fs.readdirSync(SRC_DIR).filter(d =>
 );
 
 let built = 0;
+let unchanged = 0;
 let failed = 0;
 
 for (const dir of pluginDirs) {
@@ -240,19 +303,29 @@ for (const dir of pluginDirs) {
         },
       };
 
+      const manifestText = JSON.stringify(zippedManifestWithHash, null, 2);
+      const zipName  = `${name}@${version}.zip`;
+      const zipPath  = path.join(BUILTIN_DIR, zipName);
+      const depLabel = bundledDependencies.length ? `, deps=${bundledDependencies.join(',')}` : '';
+
+      // Content-addressed: an unchanged plugin must leave its bundle untouched, or every rebuild
+      // dirties all eleven and the next PR carries binaries it never meant to.
+      if (bundleAlreadyMatches(zipPath, manifestText)) {
+        console.log(`[SAME] ${zipName}  (unchanged, not rewritten)`);
+        unchanged++;
+        continue;
+      }
+
       // 3. Zip: include mcp-plugin.json at root + everything inside staged dist/
-    const zip = new AdmZip();
-      zip.addFile('mcp-plugin.json', Buffer.from(JSON.stringify(zippedManifestWithHash, null, 2), 'utf8'));
+      const zip = new AdmZip();
+      zip.addFile('mcp-plugin.json', Buffer.from(manifestText, 'utf8'));
       for (const { full, rel } of collectFiles(stagedDistDir)) {
         zip.addLocalFile(full, path.dirname(ensurePosixPath(path.join('dist', rel))));
       }
 
-      const zipName  = `${name}@${version}.zip`;
-      const zipPath  = path.join(BUILTIN_DIR, zipName);
       zip.writeZip(zipPath);
 
       const zipSizeKb = (fs.statSync(zipPath).size / 1024).toFixed(1);
-      const depLabel = bundledDependencies.length ? `, deps=${bundledDependencies.join(',')}` : '';
       console.log(`[OK]   ${zipName}  (${zipSizeKb} KB, hash=${zippedManifestWithHash.dist.hash.slice(0, 20)}…${depLabel})`);
       built++;
     } finally {
@@ -264,5 +337,11 @@ for (const dir of pluginDirs) {
   }
 }
 
-console.log(`\nBuilt ${built} plugin(s)${failed ? `, ${failed} failed` : ''} → ${BUILTIN_DIR}`);
+// Report the skips explicitly. A silent no-op build is indistinguishable from a broken one,
+// and this repo has been bitten before by a step that reported success while doing nothing.
+console.log(
+  `\nBuilt ${built} plugin(s)` +
+    `${unchanged ? `, ${unchanged} unchanged` : ''}` +
+    `${failed ? `, ${failed} failed` : ''} → ${BUILTIN_DIR}`,
+);
 if (failed) process.exit(1);
