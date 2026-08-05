@@ -27,6 +27,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { assertSortedBy } = require('./helpers/ordering');
+
 const REPO = path.resolve(__dirname, '..');
 const DB_DIST = path.join(REPO, 'dist-ts', 'src', 'plugins', 'db');
 const BUILTIN_SRC = path.join(REPO, 'plugins', 'src');
@@ -106,6 +108,9 @@ async function main() {
     });
 
     assert.deepEqual(scrambled, ['mcp_od_alpha', 'mcp_od_beta', 'mcp_od_mid', 'mcp_od_yankee', 'mcp_od_zed']);
+    // Stated through the shared vocabulary: this surface's contract really IS sortedness, unlike
+    // the wire order of tools/list. See helpers/ordering.js and test_ordering_contract.js.
+    assertSortedBy(scrambled, (name) => name, 'getActiveToolNames');
 
     // Same set, written alphabetically. Deterministic means these two agree.
     const ordered = withDb((db) => {
