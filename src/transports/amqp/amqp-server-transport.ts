@@ -244,10 +244,46 @@ export class AmqpServerTransport {
     // notifications (self-loopback).
     await this.channel.bindQueue(queueName, exchangeName, 'mcp.client-notification.#');
     await this.channel.consume(queueName, (message) => {
-      if (message) {
-        void this.handleIncomingMessage(message);
+      // A NULL message is not "nothing to do" — it is amqplib telling us the BROKER cancelled our
+      // consumer (basic.cancel), which it sends when the queue is deleted or an operator policy
+      // removes it. amqplib's own source says so: `case defs.BasicCancel: // The broker can send
+      // this if e.g., the queue is deleted.` -> handleCancel -> dispatchMessage(fields, null),
+      // followed by unregisterConsumer.
+      //
+      // This branch used to be a bare `if (message)`, and the silence was the bug. A cancel closes
+      // NEITHER the channel nor the connection, so neither the 'error' nor the 'close' listener
+      // fires, connectionState.connected stays true, and /health kept reporting
+      // `amqp: {connected: true, recovery: {state: 'idle'}}` indefinitely while the server could no
+      // longer receive a single MCP request over AMQP. A health field that says "connected" when
+      // nothing can arrive is worse than no field at all.
+      if (!message) {
+        this.handleConsumerCancelled(queueName);
+        return;
       }
+      void this.handleIncomingMessage(message);
     }, { noAck: false });
+  }
+
+  /**
+   * The broker took our consumer away while leaving the connection up.
+   *
+   * Routed into the SAME path a connection failure takes rather than a bespoke one: the transport
+   * is equally unable to serve requests either way, so it must report itself equally unable and
+   * attempt the same recovery. Reusing handleConnectionError also means the reconnecting/closing
+   * guards and the ontransportclosed notification that drives NativeAmqpRuntimeAdapter's recovery
+   * all keep working, instead of a second half-implemented state machine beside the first.
+   */
+  private handleConsumerCancelled(queueName: string): void {
+    if (this.closing || this.reconnecting) {
+      return;
+    }
+    this.handleConnectionError(
+      new Error(
+        `AMQP broker cancelled the consumer on '${queueName}'. The connection is still open, but no ` +
+          `request can reach this server until the consumer is re-established. This usually means the ` +
+          `queue was deleted or removed by an operator policy.`,
+      ),
+    );
   }
 
   private async handleIncomingMessage(message: ConsumeMessage): Promise<void> {
