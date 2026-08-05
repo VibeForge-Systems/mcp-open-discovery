@@ -257,10 +257,66 @@ function testSecretsAreMaskedUnlessRevealed() {
   console.log('  ok secrets are masked by default, revealed only on request, and reveals are audited');
 }
 
+// An UNREADABLE store must never be mistaken for an EMPTY one.
+//
+// loadCredsStore used to `catch { return {}; }`, which made a truncated write, a permissions
+// change or a half-synced file indistinguishable from a first run. That was a DATA-LOSS path, not
+// merely a false report: addCredential got {} from a store that was actually full, the duplicate
+// guard therefore saw no conflict, and saveCredsStore wrote {} plus one entry OVER the real file.
+// Every credential gone, no error raised, success:true returned.
+//
+// The read-back verification inside addCredential could not catch it either — it re-reads through
+// the same loadCredsStore, so it was checking the corrupted state against another copy of the same
+// assumption and finding it perfectly consistent.
+function testCorruptStoreIsNotTreatedAsEmpty() {
+  withStore({}, (store, dir) => {
+    // A real store with a real credential in it.
+    store.addCredential({ id: 'keep-me', type: 'password', password: 'original-secret', url: 'https://host:8006' });
+    const storePath = path.join(dir, 'mcp_creds_store.json');
+    const before = fs.readFileSync(storePath, 'utf8');
+    assert.match(before, /keep-me/, 'fixture: the credential must be on disk');
+
+    // Corrupt it the way a truncated write would.
+    fs.writeFileSync(storePath, before.slice(0, Math.floor(before.length / 2)));
+
+    assert.throws(
+      () => store.addCredential({ id: 'new-one', type: 'password', password: 'x' }),
+      /not valid JSON|could not be read/i,
+      'adding to an unparseable store must REFUSE, not silently start a new one',
+    );
+
+    const after = fs.readFileSync(storePath, 'utf8');
+    assert.equal(after.length, before.slice(0, Math.floor(before.length / 2)).length,
+      'the corrupt file must be left exactly as found — never overwritten');
+    assert.doesNotMatch(after, /new-one/, 'the refused write must not have landed');
+
+    assert.throws(() => store.listCredentials(), /not valid JSON|could not be read/i,
+      'listing must not report an unreadable store as zero credentials');
+  });
+  console.log('  ok a corrupt store is refused instead of being overwritten as if it were empty');
+
+  withStore({}, (store, dir) => {
+    // A JSON scalar parses fine and would index like an empty record — the same hole by another route.
+    fs.writeFileSync(path.join(dir, 'mcp_creds_store.json'), '"not-an-object"');
+    assert.throws(() => store.listCredentials(), /expected a JSON object/i,
+      'valid JSON that is not an object must also be refused');
+  });
+  console.log('  ok valid JSON of the wrong shape is refused too');
+
+  withStore({}, (store) => {
+    // The legitimate empty case must still work: no file at all is a first run, not an error.
+    assert.deepEqual(store.listCredentials().credentials, [], 'a missing store is genuinely empty');
+    store.addCredential({ id: 'first', type: 'password', password: 'p' });
+    assert.equal(store.listCredentials().credentials.length, 1, 'and a first write still works');
+  });
+  console.log('  ok an absent store is still treated as a legitimate first run');
+}
+
 function main() {
   if (!fs.existsSync(DIST)) {
     throw new Error(`build the credentials plugin first: ${DIST} is missing`);
   }
+  testCorruptStoreIsNotTreatedAsEmpty();
   testMalformedKeyIsNamed();
   testUnrecognisedFormatIsNotReportedAsAnIvProblem();
   testValueWithNoSeparatorIsNamed();

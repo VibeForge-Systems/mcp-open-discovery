@@ -30,15 +30,58 @@ import type {
   UpdateCredentialResult,
 } from './types';
 
+/**
+ * ABSENT and UNREADABLE are not the same answer, and conflating them destroyed data.
+ *
+ * This used to `catch { return {}; }`, so any failure to read or parse the store — a truncated
+ * write, a permissions change, a half-synced file — became indistinguishable from "no credentials
+ * stored". That is not merely a false report. It was a DATA-LOSS path:
+ *
+ *   1. addCredential calls this and gets {} from a store that is actually full.
+ *   2. The duplicate-id guard sees no conflict, because it sees nothing at all.
+ *   3. saveCredsStore then writeFileSync's that {} plus one entry OVER the real file.
+ *
+ * Every stored credential gone, no error, and `success: true` returned. The read-back verification
+ * immediately below addCredential could not catch it either: it re-reads through THIS function, so
+ * it was checking the corrupted state against another copy of the same assumption and finding it
+ * consistent.
+ *
+ * A missing file still legitimately means empty — that is a first run. A file that EXISTS and
+ * cannot be understood is an error, and the only safe thing to do with it is refuse to proceed, so
+ * a human looks at it before anything overwrites it.
+ */
 function loadCredsStore(): CredentialStore {
   if (!fs.existsSync(CREDS_STORE_PATH)) {
     return {};
   }
 
+  let raw: string;
   try {
-    return JSON.parse(fs.readFileSync(CREDS_STORE_PATH, 'utf8')) as CredentialStore;
-  } catch {
-    return {};
+    raw = fs.readFileSync(CREDS_STORE_PATH, 'utf8');
+  } catch (error) {
+    throw new Error(
+      `The credential store at ${CREDS_STORE_PATH} exists but could not be read: ` +
+        `${error instanceof Error ? error.message : String(error)}. ` +
+        `Refusing to continue — treating an unreadable store as empty would let the next write ` +
+        `overwrite every credential in it.`,
+    );
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    // A JSON scalar or array parses fine and would then be indexed like a record, silently
+    // behaving as an empty store — the same hole by another route.
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`expected a JSON object, got ${Array.isArray(parsed) ? 'an array' : typeof parsed}`);
+    }
+    return parsed as CredentialStore;
+  } catch (error) {
+    throw new Error(
+      `The credential store at ${CREDS_STORE_PATH} exists but is not valid JSON: ` +
+        `${error instanceof Error ? error.message : String(error)}. ` +
+        `Refusing to continue so the file is not overwritten. Move it aside to start fresh, ` +
+        `or restore it from a backup.`,
+    );
   }
 }
 
