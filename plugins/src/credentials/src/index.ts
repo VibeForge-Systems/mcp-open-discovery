@@ -32,7 +32,19 @@ type ToolRegistration = {
 // verify_ssl:false / realm:x marker out of notes when the field is absent) deliberately is not
 // reimplemented here: one rule, one implementation. A credential showing the default here may
 // still be overridden by a legacy notes marker, and mcp_od_credentials_get shows the notes.
-function describeRealm(realm: string | undefined): string {
+/**
+ * The realm column has to answer per credential TYPE, not in the abstract.
+ *
+ * For an apiKey credential the realm is not a separate setting at all — it is embedded in the
+ * token identifier (root@pam!mcp-readonly), and consumers parse it out of there. Rendering a
+ * standalone `pam` beside such a credential implied a field that is read and honoured when it is
+ * neither, which is precisely the misleading-by-omission problem this column was added to fix.
+ * Showing the default for a value nobody consults is worse than showing nothing.
+ */
+function describeRealm(realm: string | undefined, type: string): string {
+  if (type === 'apiKey') {
+    return '_in token id_';
+  }
   return realm ? realm : '_unset (default: pam)_';
 }
 
@@ -87,7 +99,7 @@ const toolDefinitions: ToolRegistration[] = [
           ? result.credentials
               .map(
                 (credential) =>
-                  `| ${credential.id} | ${credential.type} | ${credential.username || ''} | ${credential.url || ''} | ${describeRealm(credential.realm)} | ${describeVerifySsl(credential.verify_ssl)} |`,
+                  `| ${credential.id} | ${credential.type} | ${credential.username || ''} | ${credential.url || ''} | ${describeRealm(credential.realm, credential.type)} | ${describeVerifySsl(credential.verify_ssl)} |`,
               )
               .join('\n')
           : '| | | | | | |';

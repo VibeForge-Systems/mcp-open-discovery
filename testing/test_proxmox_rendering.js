@@ -325,7 +325,79 @@ function testTicketRejectionIsDiagnosable() {
   });
 }
 
+// Proxmox speaks two DIFFERENT authentication protocols, not two strengths of one.
+//
+// A ticket (type: password) POSTs to /access/ticket and carries a PVEAuthCookie afterwards. A
+// token (type: apiKey) never touches /access/ticket at all — it sends an Authorization header on
+// every request. That is why storing a token as a password could never work, and why the only
+// working credential against the live cluster was a ROOT PASSWORD while a scoped read-only token
+// sat unusable.
+function testTokenAuthentication() {
+  check('a token identifier is validated, not handed to Proxmox to reject', () => {
+    // A malformed identifier otherwise produces a 401 with an unhelpful body, and the operator
+    // debugs Proxmox instead of their own typo.
+    assert.deepEqual(client.parseProxmoxTokenId('root@pam!mcp-readonly'), {
+      user: 'root',
+      realm: 'pam',
+      name: 'mcp-readonly',
+    });
+    for (const bad of ['root@pam', 'root!mcp-readonly', 'mcp-readonly', 'root@pam!a!b', '']) {
+      assert.throws(() => client.parseProxmoxTokenId(bad), /USER@REALM!TOKENID/, `must reject '${bad}'`);
+    }
+  });
+
+  check('token mode sends PVEAPIToken and no cookie', () => {
+    const headers = client.buildAuthHeaders(
+      { hostname: 'h', port: 8006, authMode: 'token', tokenId: 'root@pam!ro', tokenSecret: 'S3CR3T', realm: 'pam', verify_ssl: true },
+      null,
+    );
+    assert.equal(headers.Authorization, 'PVEAPIToken=root@pam!ro=S3CR3T');
+    assert.ok(!('Cookie' in headers), 'a token must not send a PVEAuthCookie');
+    // CSRFPreventionToken belongs to cookie auth; Proxmox does not expect it with a token.
+    assert.ok(!('CSRFPreventionToken' in headers), 'a token must not send a CSRF token');
+  });
+
+  check('ticket mode is unchanged', () => {
+    const headers = client.buildAuthHeaders(
+      { hostname: 'h', port: 8006, authMode: 'ticket', realm: 'pam', verify_ssl: true },
+      { ticket: 'PVE:tick', CSRFPreventionToken: 'csrf' },
+    );
+    assert.equal(headers.Cookie, 'PVEAuthCookie=PVE:tick');
+    assert.equal(headers.CSRFPreventionToken, 'csrf');
+    assert.ok(!('Authorization' in headers), 'ticket auth must not send an Authorization header');
+  });
+}
+
+// A response whose STATUS says it failed must never resolve as data.
+//
+// Nothing read response.statusCode. Proxmox answers unauthorised/forbidden with valid JSON —
+// typically {"data":null} — so `payload.data ?? payload` resolved happily and every tool returned
+// a normal result. A 401 became "0 nodes"; a 403 became an empty list. For a discovery tool
+// feeding a CMDB that reads as "the cluster is empty" rather than "you were not allowed to look",
+// and a SCOPED token is precisely the credential that gets 403 on some paths and 200 on others.
+function testHttpFailuresAreNotSilentlySuccessful() {
+  check('a 403 explains permission, and mentions token privilege separation', () => {
+    const err = client.describeHttpFailure('/api2/json/nodes', 403, '{"data":null}', 'token');
+    assert.match(err.message, /403/);
+    assert.match(err.message, /not permitted/i);
+    assert.match(err.message, /Privilege Separation/i, 'the most common cause for a scoped token');
+  });
+
+  check('a 401 names the right cause for each auth mode', () => {
+    assert.match(client.describeHttpFailure('/x', 401, '', 'token').message, /token was rejected/i);
+    assert.match(client.describeHttpFailure('/x', 401, '', 'ticket').message, /ticket was rejected|expired/i);
+  });
+
+  check('the failing path and body are carried, and stay readable', () => {
+    const err = client.describeHttpFailure('/api2/json/nodes', 500, 'z'.repeat(5000), 'ticket');
+    assert.match(err.message, /\/api2\/json\/nodes/);
+    assert.ok(err.message.length < 500, `must stay readable, was ${err.message.length}`);
+  });
+}
+
 function main() {
+  testTokenAuthentication();
+  testHttpFailuresAreNotSilentlySuccessful();
   testRenderersProduceMarkdown();
   testTablesAndFormatting();
   testDegradesOnUnexpectedShapes();

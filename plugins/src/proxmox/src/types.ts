@@ -87,11 +87,31 @@ export interface RetrievedCredential extends StoredCredentialEntry {
 
 export type CredentialStore = Record<string, StoredCredentialEntry>;
 
+/**
+ * Proxmox accepts two entirely different authentications, and they share no machinery.
+ *
+ * TICKET (type: password) POSTs to /access/ticket and carries a PVEAuthCookie afterwards.
+ * TOKEN  (type: apiKey)   never touches /access/ticket at all — it sends
+ *                         `Authorization: PVEAPIToken=USER@REALM!TOKENID=SECRET` on every request.
+ *
+ * That is why storing a token as a password could never work: it is not a weaker password, it is a
+ * different protocol. `authMode` makes the choice explicit at the type level so a future reader
+ * does not have to infer it from which optional field happens to be set.
+ *
+ * For a token, `tokenId` holds the WHOLE identifier exactly as Proxmox displays it
+ * (root@pam!mcp-readonly) — the realm is embedded in it, so the separate `realm` field does not
+ * apply and is not consulted.
+ */
 export interface ProxmoxCredentials {
   hostname: string;
   port: number;
+  authMode: 'ticket' | 'token';
   username?: string;
   password?: string;
+  /** Full `USER@REALM!TOKENID`, token mode only. */
+  tokenId?: string;
+  /** The token secret, token mode only. */
+  tokenSecret?: string;
   realm: string;
   verify_ssl: boolean;
 }

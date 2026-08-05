@@ -55,6 +55,8 @@ async function main() {
     store.addCredential({ id: 'verifying', type: 'password', password: 'p', url: 'https://a:8006', verify_ssl: true, realm: 'pve' });
     store.addCredential({ id: 'insecure', type: 'password', password: 'p', url: 'https://b:8006', verify_ssl: false });
     store.addCredential({ id: 'legacy', type: 'password', password: 'p', url: 'https://c:8006' });
+    // A Proxmox API token: identity in username, secret in apiKey, realm embedded in the identity.
+    store.addCredential({ id: 'token', type: 'apiKey', username: 'root@pam!mcp-readonly', apiKey: 's3cr3t', url: 'https://d:8006', verify_ssl: true });
 
     const plugin = await captureTypedPlugin('credentials');
     const list = plugin.tools.find((tool) => tool.name === 'mcp_od_credentials_list');
@@ -91,6 +93,20 @@ async function main() {
       assert.match(row, /default: pam/, 'unset realm must name the default');
       assert.doesNotMatch(row, /\|\s*\|\s*$/, 'no trailing empty cell — blank reads as off');
       assert.doesNotMatch(row, /undefined/, 'must never render the text undefined');
+    });
+
+    check('an apiKey credential does not claim a realm it never consults', () => {
+      // A Proxmox API token carries its realm INSIDE the identifier (root@pam!mcp-readonly), and
+      // nothing reads the standalone realm field for one. Rendering "pam" beside it implied a
+      // setting that is read and honoured when it is neither — the same misleading-by-omission
+      // this column exists to prevent, just inverted: asserting a value rather than hiding one.
+      const row = markdown.split('\n').find((line) => line.includes('| token |'));
+      assert.ok(row, 'the token credential must appear');
+      assert.match(row, /in token id/, 'the realm cell must point at where the realm actually lives');
+      assert.doesNotMatch(row, /default: pam/, 'it must not offer a default for a field nobody reads');
+      assert.match(row, /root@pam!mcp-readonly/, 'the identifier itself stays visible');
+      // verify_ssl DOES apply to a token, so it must still be reported normally.
+      assert.match(row, /\| yes \|/, 'TLS posture is real for a token and must still show');
     });
 
     check('markdown mode carries no structuredContent', () => {

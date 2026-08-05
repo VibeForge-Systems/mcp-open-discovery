@@ -109,10 +109,35 @@ export function getVerifySsl(credential: RetrievedCredential): boolean {
   return !credential.notes?.toLowerCase().includes('verify_ssl:false');
 }
 
+/**
+ * A Proxmox API token identifier is `USER@REALM!TOKENID` — exactly as the Proxmox UI shows it, and
+ * exactly what an operator copies out of it. Validated rather than trusted, because a token
+ * identifier that is missing its realm or its `!` produces a 401 whose body says nothing useful,
+ * and the operator is then debugging Proxmox instead of their own typo.
+ */
+export function parseProxmoxTokenId(tokenId: string): { user: string; realm: string; name: string } {
+  const match = /^([^@!]+)@([^@!]+)!([^@!]+)$/.exec(tokenId.trim());
+  if (!match) {
+    throw new Error(
+      `'${tokenId}' is not a Proxmox API token identifier. Expected USER@REALM!TOKENID, ` +
+        `exactly as shown in the Proxmox UI under Datacenter > Permissions > API Tokens ` +
+        `(for example: root@pam!mcp-readonly).`,
+    );
+  }
+  return { user: match[1] as string, realm: match[2] as string, name: match[3] as string };
+}
+
 function resolveProxmoxCredentials(credentialId: string): ProxmoxCredentials {
   const credential = getCredential(credentialId);
-  if (credential.type !== 'password') {
-    throw new Error(`Credential '${credentialId}' is not a password-type credential.`);
+  // Two supported authentications, and they are different PROTOCOLS rather than different
+  // strengths of the same one — see ProxmoxCredentials. Anything else is refused by name so the
+  // operator learns which types are usable instead of only that theirs is not.
+  if (credential.type !== 'password' && credential.type !== 'apiKey') {
+    throw new Error(
+      `Credential '${credentialId}' has type '${credential.type}', which Proxmox cannot use. ` +
+        `Use type 'password' for ticket authentication (username + password), or type 'apiKey' ` +
+        `for an API token (username = USER@REALM!TOKENID, apiKey = the token secret).`,
+    );
   }
 
   let hostname: string | undefined;
@@ -134,9 +159,31 @@ function resolveProxmoxCredentials(credentialId: string): ProxmoxCredentials {
   const result: ProxmoxCredentials = {
     hostname,
     port,
+    authMode: credential.type === 'apiKey' ? 'token' : 'ticket',
     realm: getRealm(credential),
     verify_ssl: getVerifySsl(credential),
   };
+
+  if (result.authMode === 'token') {
+    // username carries the WHOLE identifier (root@pam!mcp-readonly), because that is the single
+    // string Proxmox shows and the operator copies. Splitting it across fields would invent a
+    // format nobody else uses, and would make `realm` mean one thing for passwords and another
+    // for tokens.
+    if (!credential.username) {
+      throw new Error(
+        `Credential '${credentialId}' is an apiKey credential with no username. For a Proxmox API ` +
+          `token the username must be the full token identifier, USER@REALM!TOKENID.`,
+      );
+    }
+    if (!credential.apiKey) {
+      throw new Error(`Credential '${credentialId}' is an apiKey credential with no apiKey (the token secret).`);
+    }
+    // Validate the shape now rather than letting Proxmox answer 401 with an empty body.
+    parseProxmoxTokenId(credential.username);
+    result.tokenId = credential.username.trim();
+    result.tokenSecret = credential.apiKey;
+    return result;
+  }
 
   if (credential.username) {
     result.username = credential.username;
@@ -150,7 +197,10 @@ function resolveProxmoxCredentials(credentialId: string): ProxmoxCredentials {
 
 function resolveDefaultCredentialId(): string {
   const candidates = listCredentials().filter((credential) => {
-    if (credential.type !== 'password') {
+    // Both authentications are first-class now. Leaving apiKey out here would have made token
+    // credentials invisible to auto-discovery — usable only by explicitly naming them, which is
+    // the kind of half-support that looks like a bug to whoever hits it.
+    if (credential.type !== 'password' && credential.type !== 'apiKey') {
       return false;
     }
 
@@ -286,10 +336,61 @@ async function fetchProxmoxTicket(credentials: ProxmoxCredentials): Promise<Prox
   });
 }
 
+/**
+ * The headers that authenticate one request, for whichever protocol this credential speaks.
+ *
+ * A token needs no round trip at all: the credential IS the authentication, sent on every request.
+ * CSRFPreventionToken is deliberately absent in token mode — it belongs to cookie auth, and
+ * Proxmox does not expect it alongside PVEAPIToken.
+ */
+export function buildAuthHeaders(
+  credentials: ProxmoxCredentials,
+  ticket: ProxmoxTicket | null,
+): Record<string, string> {
+  if (credentials.authMode === 'token') {
+    return {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Authorization: `PVEAPIToken=${credentials.tokenId}=${credentials.tokenSecret}`,
+    };
+  }
+  return {
+    'Content-Type': 'application/x-www-form-urlencoded',
+    Cookie: `PVEAuthCookie=${ticket?.ticket ?? ''}`,
+    CSRFPreventionToken: ticket?.CSRFPreventionToken ?? '',
+  };
+}
+
+/**
+ * A Proxmox response whose STATUS says it failed, however cheerful the body looks.
+ *
+ * Nothing on the data path read response.statusCode. Proxmox answers an unauthorised or forbidden
+ * request with valid JSON — typically {"data":null} — so `payload.data ?? payload` resolved
+ * happily and every tool returned a normal, isError-absent result. A 401 became "0 nodes" and a
+ * 403 became an empty list, which for a discovery tool feeding a CMDB reads as "the cluster is
+ * empty" rather than "you were not allowed to look". Token auth makes this sharper, since a
+ * SCOPED token is exactly the credential that gets 403 on some paths and 200 on others.
+ */
+export function describeHttpFailure(path: string, statusCode: number, body: string, authMode: string): Error {
+  const snippet = body.trim().slice(0, 200);
+  const hint =
+    statusCode === 401
+      ? authMode === 'token'
+        ? ' The API token was rejected — check the token identifier and secret, and that the token has not expired.'
+        : ' The ticket was rejected or has expired.'
+      : statusCode === 403
+        ? ' Authenticated, but not permitted. A scoped API token needs an explicit ACL on this path, and by default a token is further limited by its Privilege Separation setting.'
+        : '';
+  return new Error(
+    `Proxmox API returned HTTP ${statusCode} for ${path}.${hint} Body: ${snippet ? snippet : '<empty>'}` +
+      `${body.length > 200 ? '…' : ''}`,
+  );
+}
+
 export async function proxmoxApiRequest<T>(endpoint: string, credsId?: string): Promise<T> {
   const credentialId = credsId || resolveDefaultCredentialId();
   const credentials = resolveProxmoxCredentials(credentialId);
-  const ticket = await fetchProxmoxTicket(credentials);
+  // Token auth needs no ticket at all — the credential authenticates every request by itself.
+  const ticket = credentials.authMode === 'token' ? null : await fetchProxmoxTicket(credentials);
 
   return new Promise((resolve, reject) => {
     const url = new URL(endpoint, `https://${credentials.hostname}:${credentials.port}`);
@@ -299,11 +400,7 @@ export async function proxmoxApiRequest<T>(endpoint: string, credsId?: string): 
         port: url.port,
         path: `${url.pathname}${url.search}`,
         method: 'GET',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Cookie: `PVEAuthCookie=${ticket.ticket}`,
-          CSRFPreventionToken: ticket.CSRFPreventionToken ?? '',
-        },
+        headers: buildAuthHeaders(credentials, ticket),
         rejectUnauthorized: credentials.verify_ssl,
       },
       (response) => {
@@ -312,6 +409,14 @@ export async function proxmoxApiRequest<T>(endpoint: string, credsId?: string): 
           body += chunk.toString();
         });
         response.on('end', () => {
+          // STATUS FIRST. A failed request must never be resolved as data, whatever the body
+          // parses to — see describeHttpFailure.
+          const statusCode = response.statusCode ?? 0;
+          if (statusCode < 200 || statusCode >= 300) {
+            reject(describeHttpFailure(`${url.pathname}${url.search}`, statusCode, body, credentials.authMode));
+            return;
+          }
+
           try {
             const payload = JSON.parse(body) as ProxmoxApiEnvelope<T>;
             if (payload.errors?.length) {
