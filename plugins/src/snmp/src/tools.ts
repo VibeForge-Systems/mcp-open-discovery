@@ -182,6 +182,73 @@ function parseSnmpResponse(output: string): SnmpResponseItem[] {
   return results;
 }
 
+/**
+ * IF-MIB (RFC 2863) status enumerations. ifAdminStatus is INTEGER 1..3, ifOperStatus is 1..7.
+ *
+ * WHY these tables exist instead of `value === '1' ? 'up' : 'down'`:
+ *
+ * 1. That test collapses EVERY non-1 code onto the positive claim "down". dormant(5),
+ *    notPresent(6), lowerLayerDown(7) and unknown(4) are not "down" — a port with no transceiver
+ *    fitted (notPresent) and a port an operator shut (down) are different facts, and this server
+ *    feeds a CMDB that cannot recover the difference once we have flattened it.
+ * 2. It also mislabels genuinely UP ports. buildSnmpArgs passes no -On/-Oe, so on any host with
+ *    IF-MIB loaded net-snmp prints `INTEGER: up(1)` and parseSnmpResponse hands us the string
+ *    'up(1)' — which is not '1', so a healthy interface was reported down.
+ */
+const IF_ADMIN_STATUS_BY_CODE: Readonly<Record<string, string>> = {
+  '1': 'up',
+  '2': 'down',
+  '3': 'testing',
+};
+
+const IF_OPER_STATUS_BY_CODE: Readonly<Record<string, string>> = {
+  '1': 'up',
+  '2': 'down',
+  '3': 'testing',
+  '4': 'unknown',
+  '5': 'dormant',
+  '6': 'notPresent',
+  '7': 'lowerLayerDown',
+};
+
+/**
+ * Decode ONE IF-MIB status varbind, or return undefined when the device never gave us one.
+ *
+ * ABSENCE IS NOT A NEGATIVE. Returning undefined — rather than falling through to 'down' — is the
+ * whole point of this function. snmpget exits 0, and therefore nothing throws, in at least three
+ * situations where no status was retrieved:
+ *   - stdout is empty or unparseable, so parseSnmpResponse returns [] and there is no varbind;
+ *   - the agent answers noSuchInstance/noSuchObject, which net-snmp prints as the prose
+ *     `... = No Such Instance currently exists at this OID`; parseSnmpResponse's fallback branch
+ *     stores that sentence as the value;
+ *   - the agent simply omits ifAdminStatus/ifOperStatus for an index its ifIndex walk returned.
+ * If this returned 'down' in any of those cases, the tool would publish a CLAIM ABOUT THE DEVICE
+ * ("this port is down") manufactured out of our own missing data, indistinguishable downstream
+ * from a real reading. The caller must be able to tell "we do not know" from "the device said
+ * down", so unknowable stays unknowable and the caller decides.
+ *
+ * An in-range code maps to its enumeration label. A numeric code OUTSIDE the enumeration is still
+ * something the device actually said, so it is surfaced verbatim rather than silently relabelled.
+ */
+function decodeIfMibStatus(
+  varbinds: SnmpResponseItem[],
+  byCode: Readonly<Record<string, string>>,
+): string | undefined {
+  const raw = varbinds[0]?.value?.trim();
+  if (!raw) {
+    return undefined;
+  }
+
+  // net-snmp prints either the bare integer (numeric OIDs, no MIBs loaded) or `label(N)` when the
+  // IF-MIB textual convention resolves. Accept both; anything else is prose, i.e. not a reading.
+  const code = /^(\d+)$/.exec(raw)?.[1] ?? /\((\d+)\)$/.exec(raw)?.[1];
+  if (code === undefined) {
+    return undefined;
+  }
+
+  return byCode[code] ?? `unrecognized(${code})`;
+}
+
 function getSession(sessionId: string): SnmpSessionRecord {
   const session = snmpSessions.get(sessionId);
   if (!session) {
@@ -398,15 +465,34 @@ export async function snmpInterfaceDiscovery(host: string, options: Partial<Snmp
           snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.7.${index}`]),
           snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.8.${index}`]),
         ]);
-        interfaces.push({
+        const adminStatus = decodeIfMibStatus(admin, IF_ADMIN_STATUS_BY_CODE);
+        const operStatus = decodeIfMibStatus(oper, IF_OPER_STATUS_BY_CODE);
+        // null, not 'down', and not a missing key. null says "we asked and got nothing back",
+        // which is distinct from the device's own unknown(4) and distinct from a field this tool
+        // does not emit. statusUnavailable then NAMES the fields we failed to read, so a CMDB
+        // ingest can refuse or quarantine the record instead of quietly treating absent as down —
+        // the silent-omission variant of this bug is only marginally better than the false one.
+        const statusUnavailable: string[] = [];
+        if (adminStatus === undefined) {
+          statusUnavailable.push('adminStatus');
+        }
+        if (operStatus === undefined) {
+          statusUnavailable.push('operStatus');
+        }
+
+        const record: Record<string, unknown> = {
           index,
           name: description[0]?.value,
           type: type[0]?.value,
           speed: speed[0]?.value,
           mac: mac[0]?.value,
-          adminStatus: admin[0]?.value === '1' ? 'up' : 'down',
-          operStatus: oper[0]?.value === '1' ? 'up' : 'down',
-        });
+          adminStatus: adminStatus ?? null,
+          operStatus: operStatus ?? null,
+        };
+        if (statusUnavailable.length > 0) {
+          record.statusUnavailable = statusUnavailable;
+        }
+        interfaces.push(record);
       } catch {
       }
     }
@@ -457,13 +543,21 @@ export async function snmpSystemHealthCheck(host: string, options: Partial<SnmpS
             snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.16.${index}`]),
           ]);
 
-          interfaceList.push({
+          // Same absence-becomes-'down' defect as snmpInterfaceDiscovery above, same OID
+          // (ifOperStatus), same fix. Fixing only the discovery tool would leave the health tool
+          // manufacturing a down interface out of a missing varbind one function away.
+          const operStatus = decodeIfMibStatus(status, IF_OPER_STATUS_BY_CODE);
+          const healthRecord: Record<string, unknown> = {
             index,
             name: name[0]?.value,
-            status: status[0]?.value === '1' ? 'up' : 'down',
+            status: operStatus ?? null,
             inOctets: inbound[0]?.value,
             outOctets: outbound[0]?.value,
-          });
+          };
+          if (operStatus === undefined) {
+            healthRecord.statusUnavailable = ['status'];
+          }
+          interfaceList.push(healthRecord);
         } catch {
         }
       }
@@ -480,6 +574,27 @@ export async function snmpSystemHealthCheck(host: string, options: Partial<SnmpS
   }
 }
 
+// Fields this tool never asks the device for. They are reported as EXPLICITLY NOT COLLECTED
+// instead of as empty arrays.
+//
+// WHY: `tcpPorts: []` is a positive claim — "the listening TCP ports were enumerated and there are
+// none" — manufactured out of a walk that was never issued. This function walks only hrSWRunTable
+// (1.3.6.1.2.1.25.4.2.1); no TCP-MIB or UDP-MIB OID is requested anywhere in this plugin, so those
+// arrays were empty on every successful call, for every host, unconditionally. This server feeds a
+// CMDB, where "host has no listening ports" is indistinguishable from a real finding and therefore
+// undetectable downstream — the absent-vs-negative failure, not a true/false one.
+//
+// WHY NOT just drop the keys: an ingest that treats a missing key as "collected and empty" tells
+// the same lie by a different route. So the absence is stated out loud and names the MIB that
+// would have to be walked to fill it in.
+//
+// WHY NOT throw: the caller asked about a host and the host part answers correctly (`services` is
+// really populated). Erroring would destroy working output over a field nobody supplied.
+const SERVICE_DISCOVERY_NOT_COLLECTED: Record<string, string> = {
+  tcpPorts: 'not retrieved: this tool does not walk TCP-MIB (1.3.6.1.2.1.6), so listening TCP ports are UNKNOWN, not absent',
+  udpPorts: 'not retrieved: this tool does not walk UDP-MIB (1.3.6.1.2.1.7), so listening UDP ports are UNKNOWN, not absent',
+};
+
 export async function snmpServiceDiscovery(host: string, options: Partial<SnmpSessionOptions> = {}): Promise<Record<string, unknown>> {
   const { sessionId } = createSnmpSession(host, options);
 
@@ -487,8 +602,7 @@ export async function snmpServiceDiscovery(host: string, options: Partial<SnmpSe
     const servicesData: Record<string, unknown> = {
       ip: host,
       services: [],
-      tcpPorts: [],
-      udpPorts: [],
+      notCollected: { ...SERVICE_DISCOVERY_NOT_COLLECTED },
     };
 
     try {
@@ -529,7 +643,15 @@ export async function snmpServiceDiscovery(host: string, options: Partial<SnmpSe
           statusText: statusMap[entry.status ?? ''] ?? 'unknown',
         }));
     } catch (error) {
-      servicesData.processError = error instanceof Error ? error.message : 'Failed to discover services';
+      const message = error instanceof Error ? error.message : 'Failed to discover services';
+      servicesData.processError = message;
+      // Same rule as above, one step further in: the hrSWRunTable walk FAILED, so the running
+      // software is unknown. Leaving `services: []` beside processError would report "this host runs
+      // nothing" — a definite finding built from a request that errored. A consumer reading only
+      // `services` would never see processError at all.
+      delete servicesData.services;
+      (servicesData.notCollected as Record<string, string>).services =
+        `not retrieved: the hrSWRunTable (1.3.6.1.2.1.25.4.2.1) walk failed (${message}), so running software is UNKNOWN, not absent`;
     }
 
     return servicesData;
@@ -549,7 +671,14 @@ export async function snmpNetworkTopologyMapper(networkRange: string, options: P
   const topology: Record<string, unknown> = {
     networkRange,
     nodes: [],
-    links: [],
+    // Same absent-vs-negative rule as SERVICE_DISCOVERY_NOT_COLLECTED above. `links: []` asserted
+    // "these devices have no adjacencies" — a strong, actionable topology finding — while this
+    // function walks only the system group (1.3.6.1.2.1.1.x) and ifTable (1.3.6.1.2.1.2.2.1) per
+    // device and never attempts any neighbour discovery at all. In a CMDB an empty link set reads
+    // as a mapped-and-isolated network, which is exactly the wrong-but-confident answer.
+    notCollected: {
+      links: 'not retrieved: this tool does not walk LLDP-MIB (1.0.8802.1.1.2), CDP (1.3.6.1.4.1.9.9.23), BRIDGE-MIB or ipNetToMediaTable, so adjacencies between these nodes are UNKNOWN, not absent',
+    },
   };
   const nodes: Array<Record<string, unknown>> = [];
 

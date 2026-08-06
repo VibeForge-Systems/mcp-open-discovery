@@ -179,7 +179,11 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_snmp_service_discovery',
-    description: 'Discovers running services and listening ports via SNMP.',
+    // The description is part of the wire contract, so it has to match what the walk actually does.
+    // It previously promised "listening ports"; the implementation walks hrSWRunTable only and never
+    // requests TCP-MIB/UDP-MIB, so promising ports moved the same false claim from the data layer to
+    // the schema layer. The result reports those fields under `notCollected`.
+    description: 'Lists running software/processes on a host via SNMP (hrSWRunTable). Does NOT enumerate listening TCP/UDP ports - those are reported as not collected.',
     inputSchema: HostInputShape,
     annotations: SnmpReadAnnotations,
     handler: async ({ community, host, response_format, version }) => {
@@ -193,7 +197,9 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_snmp_network_topology',
-    description: 'Maps network topology using CDP/LLDP and other protocols via SNMP.',
+    // Same reason as service_discovery above: no CDP/LLDP/bridge walk is attempted anywhere in this
+    // plugin, so advertising neighbour discovery made the tool lie in its own schema.
+    description: 'Inventories SNMP-reachable devices and their interfaces across a network range. Does NOT discover adjacencies (no CDP/LLDP) - links are reported as not collected.',
     inputSchema: TopologyInputShape,
     annotations: SnmpReadAnnotations,
     handler: async ({ community, networkRange, response_format, version }) => {
