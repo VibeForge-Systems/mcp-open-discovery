@@ -67,6 +67,40 @@ function getHostAvailabilityError(host: UnknownRecord): string | null {
   return asString(primaryInterface?.error) ?? asString(host.error) ?? null;
 }
 
+type ZabbixApiCaller = { apiRequest<T>(method: string, params?: UnknownRecord): Promise<T> };
+
+const MAX_SUGGESTED_GROUP_NAMES = 25;
+
+/**
+ * Appends the host group names that DO exist to a group-not-found error.
+ *
+ * Reached only on the failure path. hostgroup.get's `filter` is an EXACT, case-sensitive match
+ * while the tool advertises groupFilter as 'Filter hosts by group name', so by far the likeliest
+ * cause of a miss is a spelling or case difference — and the cheapest fix is to show the caller
+ * the real names. Cost is one extra round-trip on a request that is already returning an error.
+ *
+ * Its own failure is swallowed deliberately: the suggestion list is a convenience, and if it
+ * cannot be produced the caller must still receive the not-found error, which is the actual
+ * answer to their question. A diagnostic must never be able to replace the diagnosis.
+ */
+async function describeExistingGroups(client: ZabbixApiCaller): Promise<string> {
+  try {
+    const groups = await client.apiRequest<UnknownRecord[]>('hostgroup.get', { output: ['name'] });
+    const names = groups
+      .map((group) => asString(group.name))
+      .filter((name): name is string => Boolean(name))
+      .sort();
+    if (!names.length) {
+      return ' No host groups are defined on this Zabbix server.';
+    }
+    const shown = names.slice(0, MAX_SUGGESTED_GROUP_NAMES);
+    const more = names.length > shown.length ? `, ... (${names.length} groups total)` : '';
+    return ` Existing groups: ${shown.join(', ')}${more}.`;
+  } catch {
+    return '';
+  }
+}
+
 const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_zabbix_host_discover',
@@ -76,23 +110,62 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ response_format, ...args }) => {
       try {
         const client = getZabbixClient(resolveZabbixConfig(args));
-        const filter: UnknownRecord = {};
-        if (typeof args.groupFilter === 'string' && args.groupFilter) {
-          const groups = await client.apiRequest<UnknownRecord[]>('hostgroup.get', { filter: { name: args.groupFilter } });
-          const firstGroupId = asString(groups[0]?.groupid);
-          if (firstGroupId) {
-            filter.groupids = firstGroupId;
-          }
-        }
-        const hosts = await client.apiRequest<UnknownRecord[]>('host.get', {
+        const options: UnknownRecord = {
           output: ['hostid', 'host', 'name', 'status', 'available', 'error'],
           selectGroups: ['name'],
           selectTemplates: ['name'],
           selectInterfaces: ['type', 'ip', 'dns', 'port', 'available', 'error', 'main'],
           selectTags: ['tag', 'value'],
-          filter,
           limit: typeof args.limit === 'number' ? args.limit : 100,
-        });
+        };
+
+        // A filter the caller SUPPLIED must never be silently dropped.
+        //
+        // This tool feeds a CMDB, where answering a different question than the one asked is
+        // worse than failing: an unresolvable groupFilter used to leave the filter empty, and an
+        // empty filter means "no filtering" to Zabbix, so the caller who asked "which hosts are
+        // in group X" received the first 100 hosts in the estate under the banner
+        // "Successfully discovered 100 hosts". Nothing downstream can tell that apart from a
+        // correct answer — there is no error flag, no warning, and the host list looks plausible.
+        // So an unresolvable filter fails, naming the value that did not match.
+        //
+        // An ABSENT groupFilter is NOT an error: an unfiltered discovery is a legitimate request,
+        // which is why the guard is on "supplied and did not resolve", not on "no group ids".
+        if (typeof args.groupFilter === 'string' && args.groupFilter) {
+          const groups = await client.apiRequest<UnknownRecord[]>('hostgroup.get', { filter: { name: args.groupFilter }, output: ['groupid'] });
+          // Exact-name matching returns at most one group, so first-match is not a narrowing here.
+          const firstGroupId = asString(groups[0]?.groupid);
+          if (!firstGroupId) {
+            throw new Error(`Host group '${args.groupFilter}' not found in Zabbix.${await describeExistingGroups(client)}`);
+          }
+          // groupids is a TOP-LEVEL host.get parameter. It used to be passed inside `filter`,
+          // which Zabbix applies only to columns of the host object itself; groupids is not one,
+          // so even a group that resolved correctly restricted nothing and the whole estate came
+          // back. Same silent-drop failure, one level further in.
+          options.groupids = firstGroupId;
+        }
+
+        // templateFilter was declared in the input schema and then never read by this handler, so
+        // host_discover({ templateFilter: X }) returned every host and reported success for ANY
+        // value, including template names that exist. Accepting a filter and ignoring it is the
+        // same defect as dropping one that fails to resolve, so it is wired up here rather than
+        // left advertised-but-inert. host.get cannot filter by template NAME; it takes
+        // templateids, which is what this lookup resolves.
+        if (typeof args.templateFilter === 'string' && args.templateFilter) {
+          // `host` is a template's TECHNICAL name — the field template.get filters on. A
+          // template's visible `name` can differ, hence the hint in the error below.
+          const templates = await client.apiRequest<UnknownRecord[]>('template.get', { filter: { host: args.templateFilter }, output: ['templateid'] });
+          const firstTemplateId = asString(templates[0]?.templateid);
+          if (!firstTemplateId) {
+            // Groups are enumerated on a miss and templates are not: a stock Zabbix ships
+            // hundreds of templates, so the list would be unreadable rather than helpful. The
+            // matching rule is named instead, because that is the actionable part.
+            throw new Error(`Template '${args.templateFilter}' not found in Zabbix. templateFilter is matched exactly (case-sensitively) against a template's technical name, which can differ from its visible name.`);
+          }
+          options.templateids = firstTemplateId;
+        }
+
+        const hosts = await client.apiRequest<UnknownRecord[]>('host.get', options);
         const result = hosts.map((host) => ({
           hostId: asString(host.hostid),
           hostname: asString(host.host),
@@ -173,14 +246,32 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ response_format, ...args }) => {
       try {
         const client = getZabbixClient(resolveZabbixConfig(args));
+        // OPEN QUESTION, deliberately not changed here: Zabbix's `filter` matches column names
+        // (`actionid`/`eventid`, singular) whereas `actionids`/`eventids` are top-level alert.get
+        // parameters, and Zabbix drops unrecognised filter keys silently — so these two may never
+        // have narrowed anything. Confirming that needs a live Zabbix, and swapping the placement
+        // unverified would trade a silent drop for silently-WRONG results against a CMDB, which is
+        // worse. Tracked apart from the hostFilter fix below; do not "tidy" it in passing.
         const filter: UnknownRecord = {};
-        if (Array.isArray(args.actionIds) && args.actionIds.length) {
+        // An empty ID list is a filter that can match nothing, so honouring it as "unset" turns
+        // `actionIds: []` into "every alert in the estate" — the caller asked to narrow and got
+        // the opposite. The old `&& args.actionIds.length` guard did exactly that, silently.
+        // Erroring is a real behaviour change for any caller that sent [] to mean "no filter",
+        // and that is the point: this server feeds a CMDB, where a confidently wrong answer is
+        // undetectable downstream while an error is not.
+        if (Array.isArray(args.actionIds)) {
+          if (!args.actionIds.length) {
+            throw new Error('actionIds was supplied as an empty array, which cannot match any alert. Omit actionIds to search all actions, or supply at least one action ID.');
+          }
           filter.actionids = args.actionIds;
         }
-        if (Array.isArray(args.eventIds) && args.eventIds.length) {
+        if (Array.isArray(args.eventIds)) {
+          if (!args.eventIds.length) {
+            throw new Error('eventIds was supplied as an empty array, which cannot match any alert. Omit eventIds to search all events, or supply at least one event ID.');
+          }
           filter.eventids = args.eventIds;
         }
-        const alerts = await client.apiRequest<UnknownRecord[]>('alert.get', {
+        const options: UnknownRecord = {
           output: ['alertid', 'actionid', 'eventid', 'clock', 'sendto', 'subject', 'message', 'status', 'alerttype'],
           selectHosts: ['host', 'name'],
           selectUsers: ['userid', 'name'],
@@ -188,7 +279,31 @@ const toolDefinitions: ToolRegistration[] = [
           limit: typeof args.limit === 'number' ? args.limit : 100,
           sortfield: 'clock',
           sortorder: 'DESC',
-        });
+        };
+        // hostFilter has been advertised in AlertsInputShape since this tool was written and was
+        // never read here: alert.get ran unscoped, so "alerts for host X" returned the most
+        // recent alerts for the ENTIRE estate under the heading "Retrieved N alerts from Zabbix"
+        // — success, no warning, no isError. Resolving the host and scoping the query is the
+        // missing half of the feature; failing when it does not resolve is the other half, and
+        // they have to land together. Adding the lookup with a silent-drop else would only move
+        // the defect: the tool would still answer a different question than the one asked.
+        if (typeof args.hostFilter === 'string' && args.hostFilter) {
+          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', { filter: { name: args.hostFilter }, output: ['hostid'] });
+          const hostIds = hosts.map((host) => asString(host.hostid)).filter((hostId): hostId is string => Boolean(hostId));
+          if (!hostIds.length) {
+            // Mirrors get_metrics' "not found in Zabbix". The thrown Error is routed by the catch
+            // below into buildErrorResponse, which sets isError — the caller sees a failure, not
+            // an unfiltered estate dump they have no way to recognise as wrong.
+            //
+            // The offending value is named; valid hostnames are deliberately NOT enumerated. The
+            // only source of candidates would be a second, unbounded host.get, and these errors
+            // land in CMDB logs, so a suggestion list would both cost an estate-wide query and
+            // spill the inventory into them.
+            throw new Error(`Host '${String(args.hostFilter)}' not found in Zabbix: hostFilter matched no host, so no alerts were retrieved. Check the host name, or omit hostFilter to search all hosts.`);
+          }
+          options.hostids = hostIds;
+        }
+        const alerts = await client.apiRequest<UnknownRecord[]>('alert.get', options);
         const statusNames = ['Not sent', 'Sent', 'Failed'];
         const alertTypeNames = ['Message', 'Command'];
         const result = alerts.map((alert) => ({
@@ -260,9 +375,31 @@ const toolDefinitions: ToolRegistration[] = [
         };
         if (typeof args.hostFilter === 'string' && args.hostFilter) {
           const hosts = await client.apiRequest<UnknownRecord[]>('host.get', { filter: { name: args.hostFilter }, output: ['hostid'] });
-          if (hosts.length) {
-            options.hostids = hosts.map((host) => host.hostid);
+          // An unresolvable filter MUST fail. Previously this was `if (hosts.length)` with no else,
+          // so a hostFilter that matched nothing left options.hostids unset and problem.get below
+          // ran with NO host restriction: the caller asked "problems on host X" and got every
+          // active problem in the estate, formatted as `Active problems (N problems):` with
+          // resultType 'complete' and no isError. Nothing in the payload recorded that a filter had
+          // been requested and discarded, so the wrong answer was undetectable downstream — and
+          // this server feeds a CMDB, where a confident wrong answer is worse than an error.
+          //
+          // Failing on [] is safe: apiRequest/post throw on HTTP failure, on a JSON-RPC `error`
+          // member and on a missing `result`, so an empty array means "the lookup succeeded and
+          // matched no host", never "the lookup failed".
+          //
+          // Thrown rather than early-returned so the handler's own catch renders it through
+          // buildErrorResponse (isError: true, structuredContent.error), matching what
+          // mcp_od_zabbix_get_metrics already does for an unknown hostName.
+          //
+          // The valid host names are deliberately NOT enumerated: unlike hostgroup.get, host.get
+          // over an estate can be thousands of rows, and an error message must not dump inventory.
+          // Naming the value and the field it was matched against is the cheap, sufficient error —
+          // note the match is EXACT against the host's visible name, so a substring or a technical
+          // host name legitimately matches nothing and the caller needs to be told which it was.
+          if (!hosts.length) {
+            throw new Error(`No Zabbix host matches hostFilter '${String(args.hostFilter)}' (matched exactly against the host's visible name). Refusing to return problems for every host.`);
           }
+          options.hostids = hosts.map((host) => host.hostid);
         }
         if (typeof args.severityFilter === 'string') {
           options.severities = [severityMap[args.severityFilter]];
