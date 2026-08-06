@@ -507,8 +507,35 @@ if [[ "$WITH_OAUTH" == true ]]; then
 		info "reusing OAuth client secret from the existing install"
 	fi
 
-	keycloak_admin_password="$(existing_env_value KEYCLOAK_ADMIN_PASSWORD)"
-	[[ -n "$keycloak_admin_password" ]] || keycloak_admin_password="$(openssl rand -hex 24)"
+	# Read back from keycloak-admin.env, which is where this password is WRITTEN — not from
+	# server.env, which has never held it.
+	#
+	# This used to call existing_env_value, which reads $ENV_FILE (server.env). KEYCLOAK_ADMIN_PASSWORD
+	# appears there zero times and is not in server.env.template either, so the lookup returned empty
+	# on EVERY run and a fresh password was generated each time. It was then handed to the container
+	# as KC_BOOTSTRAP_ADMIN_PASSWORD — which Keycloak only honours against an EMPTY database, so it
+	# was a no-op, and the database kept the password from the very first install.
+	#
+	# The result was silent and cumulative: admin authentication failed, so `could not obtain a
+	# Keycloak admin token; skipping realm provisioning` fired on every subsequent run and the realm
+	# stopped receiving updates — DCR policy, scope defaults, the audience mapper. Recovering it
+	# needed kc.sh bootstrap-admin against the live database, because the original password was
+	# overwritten long ago.
+	#
+	# Its three siblings above and below (oauth_client_secret, keycloak_db_password,
+	# realm_user_password) all read from keycloak-admin.env correctly. This one line was the odd one
+	# out, and the run still printed reassuring "reusing ..." lines for the others, so nothing ever
+	# looked wrong.
+	keycloak_admin_password=""
+	if [[ -f "${ENV_DIR}/keycloak-admin.env" ]]; then
+		keycloak_admin_password="$(sed -n 's/^KEYCLOAK_ADMIN_PASSWORD=//p' "${ENV_DIR}/keycloak-admin.env" | head -n1)"
+	fi
+	if [[ -z "$keycloak_admin_password" ]]; then
+		keycloak_admin_password="$(openssl rand -hex 24)"
+		info "generated a new Keycloak admin password"
+	else
+		info "reusing Keycloak admin password"
+	fi
 
 	# Keycloak persists to Postgres rather than the container's H2 file, so this
 	# password guards real state. Reuse an existing one: changing it would leave
@@ -672,21 +699,19 @@ for m in json.load(sys.stdin):
 				"${kc_api}/client-scopes/${mcp_read_id}/protocol-mappers/models/${existing_mapper}" \
 				-H "Authorization: Bearer $kc_tok" 2>/dev/null || true
 
-			curl -fsS -o /dev/null -X POST "${kc_api}/client-scopes/${mcp_read_id}/protocol-mappers/models" \
+			# Built with printf, NOT a nested python heredoc inside $(...). The heredoc version
+			# was mangled by the surrounding quoting and POSTed a malformed body; because the
+			# call ended in `|| true` the failure was invisible and only the read-back below
+			# revealed it, as `<none>`. PUBLIC_URL is a plain URL, so %s needs no escaping.
+			mapper_json="$(printf '{"name":"mcp-audience","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper","config":{"included.custom.audience":"%s","access.token.claim":"true","id.token.claim":"false","introspection.token.claim":"true"}}' "${PUBLIC_URL}")"
+			mapper_code="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+				"${kc_api}/client-scopes/${mcp_read_id}/protocol-mappers/models" \
 				-H "Authorization: Bearer $kc_tok" -H 'Content-Type: application/json' \
-				-d "$(python3 -c "
-import json,sys
-print(json.dumps({
-  'name': 'mcp-audience',
-  'protocol': 'openid-connect',
-  'protocolMapper': 'oidc-audience-mapper',
-  'config': {
-    'included.custom.audience': sys.argv[1],
-    'access.token.claim': 'true',
-    'id.token.claim': 'false',
-    'introspection.token.claim': 'true',
-  },
-})" "${PUBLIC_URL}")" 2>/dev/null || true
+				-d "$mapper_json" 2>/dev/null || echo 000)"
+			# Report the status rather than discarding it. A swallowed create is exactly how this
+			# went unnoticed the first time.
+			[[ "$mapper_code" == "201" || "$mapper_code" == "204" ]] \
+				|| warn "audience mapper POST returned HTTP ${mapper_code}"
 
 			# READ IT BACK. This installer has no business reporting a mapper it did not verify —
 			# a claimed audience that Keycloak is not actually emitting would make OAUTH_AUDIENCE
