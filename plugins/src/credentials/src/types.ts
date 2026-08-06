@@ -42,9 +42,18 @@ export const CredentialTypeSchema = z.enum(['password', 'apiKey', 'sshKey', 'oau
 export const AddCredentialInputShape = {
   id: z.string().min(1).describe('Unique identifier for this credential'),
   type: CredentialTypeSchema.describe('Credential type'),
-  username: z.string().optional().describe('Username or account name'),
+  username: z
+    .string()
+    .optional()
+    .describe(
+      'Username or account name. For an apiKey credential used against Proxmox this is the FULL ' +
+        'token identifier as shown in the Proxmox UI, USER@REALM!TOKENID (e.g. root@pam!mcp-readonly).',
+    ),
   password: z.string().optional().describe('Password or secret value to encrypt'),
-  apiKey: z.string().optional().describe('API key or token to encrypt'),
+  apiKey: z
+    .string()
+    .optional()
+    .describe('API key or token SECRET to encrypt. For a Proxmox API token this is the secret alone; its identifier goes in username.'),
   sshKey: z.string().optional().describe('SSH private key to encrypt'),
   oauthToken: z.string().optional().describe('OAuth token to encrypt'),
   certificate: z.string().optional().describe('Client certificate to encrypt'),
@@ -53,7 +62,13 @@ export const AddCredentialInputShape = {
   // These were previously magic substrings parsed out of `notes` (realm:xxx, verify_ssl:false).
   // Nothing declared them, nothing validated them, and a typo silently meant the opposite — for
   // verify_ssl, silently meaning VERIFY. A TLS switch is not free text.
-  realm: z.string().optional().describe('Authentication realm for the target system (Proxmox: pam, pve, ...). Defaults to pam.'),
+  realm: z
+    .string()
+    .optional()
+    .describe(
+      'Authentication realm for the target system (Proxmox: pam, pve, ...). Defaults to pam. ' +
+        'Not used for apiKey credentials — a token carries its realm inside the identifier.',
+    ),
   verify_ssl: z
     .boolean()
     .optional()
