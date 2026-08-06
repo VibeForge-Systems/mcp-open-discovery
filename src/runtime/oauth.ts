@@ -15,39 +15,56 @@ type OAuthIntrospectionResult = {
   client_id?: string;
 };
 
+/**
+ * Cached introspection verdicts, keyed by ISSUER AND TOKEN — not by token alone.
+ *
+ * A bare token key survives a change of authorization server. Repoint
+ * OAUTH_INTROSPECTION_ENDPOINT or OAUTH_AUTHORIZATION_SERVER at a different issuer while the
+ * process is live and verdicts minted under the PREVIOUS one stay valid until the token's own exp
+ * or tokenCacheTtl elapses — the server keeps honouring decisions made by an authority it no
+ * longer trusts. Including the issuer in the key makes that repoint invalidate the cache by
+ * construction rather than by remembering to flush it.
+ */
 class TokenCache {
   private readonly cache = new Map<string, { data: OAuthIntrospectionResult; expiry: number }>();
 
-  set(token: string, data: OAuthIntrospectionResult, ttlSeconds: number): void {
-    this.cache.set(token, {
+  private key(issuer: string | null, token: string): string {
+    // A separator that cannot occur in a bearer token (isValidTokenFormat restricts it to
+    // [A-Za-z0-9-_=.]), so no issuer/token pair can collide with another.
+    return `${issuer ?? '<none>'}|${token}`;
+  }
+
+  set(issuer: string | null, token: string, data: OAuthIntrospectionResult, ttlSeconds: number): void {
+    this.cache.set(this.key(issuer, token), {
       data,
       expiry: Date.now() + ttlSeconds * 1000,
     });
   }
 
-  get(token: string): OAuthIntrospectionResult | null {
-    const entry = this.cache.get(token);
+  get(issuer: string | null, token: string): OAuthIntrospectionResult | null {
+    const entry = this.cache.get(this.key(issuer, token));
     if (!entry) {
       return null;
     }
 
     if (Date.now() > entry.expiry) {
-      this.cache.delete(token);
+      this.cache.delete(this.key(issuer, token));
       return null;
     }
 
     return entry.data;
   }
 
-  delete(token: string): void {
-    this.cache.delete(token);
+  delete(issuer: string | null, token: string): void {
+    this.cache.delete(this.key(issuer, token));
   }
 
   cleanup(): void {
     const now = Date.now();
-    for (const [token, entry] of this.cache.entries()) {
+    // Iterates the COMPOSITE keys, so this stays correct without knowing the issuer.
+    for (const [cacheKey, entry] of this.cache.entries()) {
       if (entry.expiry <= now) {
-        this.cache.delete(token);
+        this.cache.delete(cacheKey);
       }
     }
   }
@@ -180,7 +197,7 @@ function generateWWWAuthenticateHeader(config: OAuthConfig, error?: string, erro
 }
 
 async function introspectToken(config: OAuthConfig, token: string): Promise<OAuthIntrospectionResult | null> {
-  const cached = tokenCache.get(token);
+  const cached = tokenCache.get(config.authorizationServer, token);
   if (cached) {
     return cached;
   }
@@ -212,7 +229,7 @@ async function introspectToken(config: OAuthConfig, token: string): Promise<OAut
         const ttlSeconds = result.exp
           ? Math.max(1, Math.floor(result.exp - Date.now() / 1000))
           : config.tokenCacheTtl;
-        tokenCache.set(token, result, ttlSeconds);
+        tokenCache.set(config.authorizationServer, token, result, ttlSeconds);
         return result;
       }
 
@@ -239,7 +256,7 @@ async function introspectToken(config: OAuthConfig, token: string): Promise<OAut
         iss: config.authorizationServer ?? 'demo-auth-server',
         client_id: 'demo-client',
       };
-      tokenCache.set(token, demoToken, config.tokenCacheTtl);
+      tokenCache.set(config.authorizationServer, token, demoToken, config.tokenCacheTtl);
       return demoToken;
     }
   } catch (error) {
@@ -345,7 +362,7 @@ export function createOauthMiddlewareFactory(config: OAuthConfig): (options: { r
       }
 
       if (tokenData.exp && tokenData.exp < Math.floor(Date.now() / 1000)) {
-        tokenCache.delete(token);
+        tokenCache.delete(config.authorizationServer, token);
         response.set('WWW-Authenticate', generateWWWAuthenticateHeader(config, 'invalid_token', 'Token has expired'));
         response.status(401).json({
           error: 'invalid_token',

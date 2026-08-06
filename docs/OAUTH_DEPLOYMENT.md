@@ -12,12 +12,27 @@ The HTTP transport is an **RFC 7662 resource server**. Every bearer token on
 field in the response decides the request. Verdicts are cached in-process,
 bounded by the token's own `exp`.
 
-It does **not** verify JWT signatures locally. There is no JWKS fetch and no
-issuer/audience validation in the request path. Two consequences:
+It does **not** verify JWT signatures locally — there is no JWKS fetch. Two
+consequences:
 
 - An authorization server with no introspection endpoint cannot be used.
 - The introspection endpoint is fully trusted. Keep it on loopback or a private
   network — anything that can answer it can mint access.
+
+Token **identity** is validated in the request path:
+
+- `iss` is checked against `OAUTH_AUTHORIZATION_SERVER`. On by default; it needs
+  no upstream configuration because the issuer is whatever the AS already emits.
+  An *absent* `iss` is tolerated — RFC 7662 makes it optional — but a present and
+  wrong one is refused.
+- `aud` is checked against `OAUTH_AUDIENCE`, and is **off unless that is set**.
+  Keycloak does not put the resource URI in `aud` without an audience mapper, so
+  enabling this without one rejects every token. `scripts/install_ubuntu.sh`
+  provisions the mapper, verifies it by reading it back, and only then writes
+  `OAUTH_AUDIENCE`.
+
+The server logs which of these are in force at startup, and warns when the
+audience is not among them.
 
 ### Why Cloudflare Access is not the authorization server
 
