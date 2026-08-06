@@ -79,6 +79,8 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
   - Default: unset
 
 - `OAUTH_RESOURCE_SERVER_URI`
+- `OAUTH_AUDIENCE` — expected `aud` on an access token. **Unset means the audience is not validated**, so any token the same authorization server issued for a different resource is accepted. Requires a Keycloak audience mapper; the installer provisions one and verifies it by read-back before setting this.
+- `OAUTH_VALIDATE_ISSUER` — validate `iss` against `OAUTH_AUTHORIZATION_SERVER`. Default `true`; needs no upstream configuration.
   - Default: `http://localhost:<HTTP_PORT>`
 
 - `OAUTH_TOKEN_CACHE_TTL`

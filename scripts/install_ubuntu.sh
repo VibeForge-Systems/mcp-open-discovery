@@ -645,6 +645,68 @@ for s in json.load(sys.stdin):
 		done
 		ok "realm default client scopes include the mcp: scopes"
 
+		# 1b. Audience mapper. Keycloak does NOT put the resource server's URI in `aud` on its
+		#     own — by default an access token's audience is `account`. Without this mapper the
+		#     server cannot validate audience at all, which MCP has required since 2025-06-18
+		#     (a server MUST verify a token was issued for IT, not merely that it is valid).
+		#
+		#     Attached to the mcp:read client scope rather than to one client, because Claude
+		#     registers dynamically: a mapper on a specific client would not reach DCR clients,
+		#     and mcp:read is already a realm default scope every such client inherits.
+		mcp_read_id="$(curl -fsS "${kc_api}/client-scopes" -H "Authorization: Bearer $kc_tok" 2>/dev/null \
+			| python3 -c "
+import json,sys
+for s in json.load(sys.stdin):
+    if s['name'] == 'mcp:read':
+        print(s['id']); break" 2>/dev/null || true)"
+		if [[ -n "$mcp_read_id" ]]; then
+			# Idempotent: the installer is run repeatedly, so a second run must not stack duplicates.
+			existing_mapper="$(curl -fsS "${kc_api}/client-scopes/${mcp_read_id}/protocol-mappers/models" \
+				-H "Authorization: Bearer $kc_tok" 2>/dev/null \
+				| python3 -c "
+import json,sys
+for m in json.load(sys.stdin):
+    if m.get('name') == 'mcp-audience':
+        print(m['id']); break" 2>/dev/null || true)"
+			[[ -z "$existing_mapper" ]] || curl -fsS -o /dev/null -X DELETE \
+				"${kc_api}/client-scopes/${mcp_read_id}/protocol-mappers/models/${existing_mapper}" \
+				-H "Authorization: Bearer $kc_tok" 2>/dev/null || true
+
+			curl -fsS -o /dev/null -X POST "${kc_api}/client-scopes/${mcp_read_id}/protocol-mappers/models" \
+				-H "Authorization: Bearer $kc_tok" -H 'Content-Type: application/json' \
+				-d "$(python3 -c "
+import json,sys
+print(json.dumps({
+  'name': 'mcp-audience',
+  'protocol': 'openid-connect',
+  'protocolMapper': 'oidc-audience-mapper',
+  'config': {
+    'included.custom.audience': sys.argv[1],
+    'access.token.claim': 'true',
+    'id.token.claim': 'false',
+    'introspection.token.claim': 'true',
+  },
+})" "${PUBLIC_URL}")" 2>/dev/null || true
+
+			# READ IT BACK. This installer has no business reporting a mapper it did not verify —
+			# a claimed audience that Keycloak is not actually emitting would make OAUTH_AUDIENCE
+			# reject every token, and the operator would be debugging the server instead of this.
+			verified_audience="$(curl -fsS "${kc_api}/client-scopes/${mcp_read_id}/protocol-mappers/models" \
+				-H "Authorization: Bearer $kc_tok" 2>/dev/null \
+				| python3 -c "
+import json,sys
+for m in json.load(sys.stdin):
+    if m.get('name') == 'mcp-audience':
+        print(m.get('config', {}).get('included.custom.audience', '')); break" 2>/dev/null || true)"
+			if [[ "$verified_audience" == "${PUBLIC_URL}" ]]; then
+				ok "audience mapper emits aud=${PUBLIC_URL} (verified by read-back)"
+			else
+				warn "audience mapper NOT confirmed (read back: '${verified_audience:-<none>}'). Leave OAUTH_AUDIENCE unset until this is resolved, or every token will be rejected."
+			fi
+		else
+			warn "mcp:read client scope not found; skipped the audience mapper"
+		fi
+
 		# 2. Client registration policies. Trusted Hosts is scoped to the MCP
 		#    client's domain: host-sending-registration-request-must-match is
 		#    false because clients register from cloud IPs that cannot be
@@ -820,6 +882,15 @@ rendered="${rendered//\{\{AMQP_ENABLED\}\}/$amqp_enabled}"
 rendered="${rendered//\{\{AMQP_URL\}\}/$amqp_url}"
 rendered="${rendered//\{\{OAUTH_ENABLED\}\}/$oauth_enabled}"
 rendered="${rendered//\{\{OAUTH_RESOURCE_SERVER_URI\}\}/$oauth_resource_server_uri}"
+# Audience enforcement is enabled ONLY when the mapper above was verified by read-back. Setting it
+# on an unverified mapper would 401 every request, and the operator would be debugging this server
+# rather than Keycloak. An empty value disables the check and is the safe default.
+oauth_audience=""
+if [[ "${verified_audience:-}" == "${PUBLIC_URL:-}" && -n "${PUBLIC_URL:-}" ]]; then
+	oauth_audience="${PUBLIC_URL}"
+fi
+rendered="${rendered//\{\{OAUTH_AUDIENCE\}\}/$oauth_audience}"
+rendered="${rendered//\{\{OAUTH_VALIDATE_ISSUER\}\}/true}"
 rendered="${rendered//\{\{OAUTH_AUTHORIZATION_SERVER\}\}/$oauth_authorization_server}"
 rendered="${rendered//\{\{OAUTH_INTROSPECTION_ENDPOINT\}\}/$oauth_introspection_endpoint}"
 rendered="${rendered//\{\{OAUTH_CLIENT_ID\}\}/$oauth_client_id}"
