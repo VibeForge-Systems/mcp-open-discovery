@@ -102,6 +102,31 @@ function main() {
     const zipPath = path.join(BUILTIN, target);
     const saved = fs.readFileSync(zipPath);
 
+    // A `finally` is not enough protection for deliberately corrupting a TRACKED file.
+    //
+    // This test writes 16 bytes of garbage over a real bundle to prove an unreadable one is
+    // rebuilt rather than trusted. A finally covers a thrown error — it does NOT cover the process
+    // being killed, and a timeout killed this run once already, leaving net-utils@1.0.0.zip at 16
+    // bytes in the working tree. That then failed the push gate on an unrelated branch, which is a
+    // confusing way to learn your test is destructive.
+    //
+    // Restore on exit AND on the signals a timeout or Ctrl-C actually sends. Writing the same
+    // bytes twice is harmless; not writing them at all corrupts the repository.
+    const restore = () => {
+      try {
+        if (!fs.readFileSync(zipPath).equals(saved)) fs.writeFileSync(zipPath, saved);
+      } catch {
+        fs.writeFileSync(zipPath, saved);
+      }
+    };
+    process.once('exit', restore);
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+      process.once(signal, () => {
+        restore();
+        process.exit(1);
+      });
+    }
+
     try {
       // Corrupt the bundle so its embedded manifest cannot be read. An unreadable bundle must be
       // REBUILT, never trusted — refusing to rebuild on the strength of something unparseable is
