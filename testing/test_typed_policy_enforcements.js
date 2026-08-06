@@ -253,6 +253,99 @@ async function main() {
     }
   });
 
+  // A SUBMODULE OF A RESTRICTED MODULE IS THAT MODULE. fs/promises is fs.
+  //
+  // Both the static scan and the runtime guard compared the RAW specifier against a list of BARE
+  // names, so require('fs/promises') matched neither — and because Module.builtinModules DOES
+  // contain 'fs/promises', it then sailed through the external-dependency gate as a core module.
+  // A plugin declaring NO fs permission got unrestricted filesystem access, on a server whose data
+  // directory holds the encrypted credential store.
+  //
+  // Driven through a real install+activate so both layers are exercised: whichever one catches it
+  // first, the plugin must not run.
+  for (const specifier of ['fs/promises', 'node:fs', 'node:fs/promises']) {
+    await runCase(`restricted-module gate rejects require('${specifier}')`, async () => {
+      delete process.env.PLUGIN_ALLOW_NATIVE;
+      // Deliberately the PERMISSIVE settings: this must be refused on the permission model alone,
+      // not incidentally by the external-dependency gate.
+      process.env.PLUGIN_ALLOW_RUNTIME_DEPS = 'true';
+      let pluginId;
+      try {
+        const installed = await installCasePlugin(`restricted-submodule-${specifier.replace(/[^a-z]/gi, '-')}`, {
+          name: `restricted-submodule-${specifier.replace(/[^a-z]/gi, '-')}`,
+          entryCode: `module.exports.createPlugin = async () => { require('${specifier}'); };`,
+          manifestExtras: { dependenciesPolicy: 'external-allowed' },
+        });
+        pluginId = installed.pluginId;
+        try {
+          await pluginManager.activate(pluginId, { actor: 'typed_policy_suite' });
+          throw new Error(`Expected require('${specifier}') to be refused without permission`);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          // Must be refused as a RESTRICTED MODULE, not as an unrelated external dependency —
+          // otherwise the permission model is not what stopped it.
+          if (!/restricted core module| import in /i.test(message)) {
+            throw error;
+          }
+        }
+      } finally {
+        delete process.env.PLUGIN_ALLOW_RUNTIME_DEPS;
+        await cleanupPlugin(pluginId);
+      }
+    });
+  }
+
+  // OVER-BLOCKING IS THE OTHER FAILURE MODE, and a prefix match is exactly how you cause it.
+  // 'fs-extra' starts with 'fs' but is an ordinary npm package, not the core module. Splitting on
+  // '/' rather than matching a prefix is what keeps it out of the restricted set — assert that,
+  // because a security fix that breaks legitimate plugins gets reverted rather than kept.
+  await runCase("a package merely NAMED like a core module is not treated as restricted", async () => {
+    delete process.env.PLUGIN_ALLOW_RUNTIME_DEPS;
+    let pluginId;
+    try {
+      const installed = await installCasePlugin('lookalike-package-name', {
+        name: 'lookalike-package-name',
+        entryCode: `module.exports.createPlugin = async () => { require('fs-extra'); };`,
+        manifestExtras: { dependenciesPolicy: 'external-allowed' },
+      });
+      pluginId = installed.pluginId;
+      try {
+        await pluginManager.activate(pluginId, { actor: 'typed_policy_suite' });
+        throw new Error('Expected fs-extra to be refused as an EXTERNAL dependency');
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        // It must be refused by the external-dependency gate, NOT misclassified as core fs.
+        if (/restricted core module/i.test(message)) {
+          throw new Error(`fs-extra was wrongly treated as the core fs module: ${message}`);
+        }
+        if (!/runtime deps are disabled|PLUGIN_ALLOW_RUNTIME_DEPS|External dependency/i.test(message)) {
+          throw error;
+        }
+      }
+    } finally {
+      await cleanupPlugin(pluginId);
+    }
+  });
+
+  // The other direction: a GRANTED permission must still work through a submodule specifier, or
+  // the fix would simply have broken legitimate plugins.
+  await runCase("granted fs permission still allows require('fs/promises')", async () => {
+    process.env.PLUGIN_ALLOW_RUNTIME_DEPS = 'true';
+    let pluginId;
+    try {
+      const installed = await installCasePlugin('restricted-submodule-allowed', {
+        name: 'restricted-submodule-allowed',
+        entryCode: `module.exports.createPlugin = async (server) => { require('fs/promises'); ${'server.registerTool("mcp_od_submodule_ok", { description: "x" }, async () => ({ content: [] }));'} };`,
+        manifestExtras: { dependenciesPolicy: 'external-allowed', permissions: { fsRead: true }, capabilities: { tools: ['mcp_od_submodule_ok'], resources: [], prompts: [] } },
+      });
+      pluginId = installed.pluginId;
+      await pluginManager.activate(pluginId, { actor: 'typed_policy_suite' });
+    } finally {
+      delete process.env.PLUGIN_ALLOW_RUNTIME_DEPS;
+      await cleanupPlugin(pluginId);
+    }
+  });
+
   await runCase('runtime dependency gate rejects external require', async () => {
     delete process.env.PLUGIN_ALLOW_RUNTIME_DEPS;
     let pluginId;

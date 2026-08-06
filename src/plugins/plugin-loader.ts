@@ -23,7 +23,50 @@ function isRelativeRequest(request: string): boolean {
 }
 
 function isCoreModule(request: string): boolean {
-  return Module.builtinModules.includes(request);
+  // Normalised, because Module.builtinModules lists bare names only: 'node:fs' is a perfectly
+  // valid way to require a core module and is NOT in that array. Answering false for it made the
+  // runtime guard treat a core module as an external dependency — the wrong rule, and a message
+  // naming the wrong problem.
+  return Module.builtinModules.includes(normalizeModuleRequest(request));
+}
+
+/**
+ * Strip the node: scheme so a specifier can be compared against a bare module name.
+ *
+ * `node:fs` and `fs` are the same module. Any check that compares the raw request against a list
+ * of bare names silently exempts the prefixed form.
+ */
+function normalizeModuleRequest(request: string): string {
+  return request.replace(/^node:/, '');
+}
+
+/**
+ * Which RESTRICTED core module this specifier actually reaches, or null.
+ *
+ * THE HOLE THIS CLOSES, and it defeated the permission model outright. Both the static scan and
+ * the runtime guard compared the RAW specifier against RESTRICTED_MODULES, which holds bare names.
+ * So:
+ *
+ *   require('fs')             -> matched, blocked.
+ *   require('fs/promises')    -> NOT matched. And because Module.builtinModules DOES contain
+ *                                'fs/promises', it then passed the external-dependency gate as a
+ *                                core module — allowed unconditionally, with no permission needed.
+ *   require('node:fs')        -> NOT matched, and NOT reported as core, so it fell through to the
+ *                                external-dependency rules instead.
+ *
+ * A plugin declaring no fs permission could therefore read and write the filesystem — on a server
+ * whose data directory holds the encrypted credential store. Submodules of a restricted module are
+ * the module: fs/promises is fs.
+ *
+ * Splitting on '/' is deliberate and does not over-block. An npm package named `fs-extra` yields
+ * 'fs-extra', not 'fs'; a scoped package yields '@scope'. Only a true submodule of a restricted
+ * core module resolves to that module's name.
+ */
+function restrictedCoreModuleOf(request: string): (typeof RESTRICTED_MODULES)[number] | null {
+  const root = normalizeModuleRequest(request).split('/')[0] ?? '';
+  return RESTRICTED_MODULES.includes(root as (typeof RESTRICTED_MODULES)[number])
+    ? (root as (typeof RESTRICTED_MODULES)[number])
+    : null;
 }
 
 function getCapabilityNames(values: string[] | undefined): Set<string> {
@@ -121,11 +164,15 @@ function staticSecurityScan(distDir: string, manifest: PluginManifestV2): void {
 
       for (const restrictedModule of RESTRICTED_MODULES) {
         const escaped = restrictedModule.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        // Matches fs, node:fs, fs/promises and node:fs/promises alike. The exact-literal version
+        // matched only the first, so a submodule specifier walked past this scan AND past the
+        // runtime guard — see restrictedCoreModuleOf.
+        const specifier = `(?:node:)?${escaped}(?:/[^'"]*)?`;
         if (!allowedModules.has(restrictedModule)) {
-          if (new RegExp(`require\\(\\s*['"]${escaped}['"]\\s*\\)`).test(source)) {
+          if (new RegExp(`require\\(\\s*['"]${specifier}['"]\\s*\\)`).test(source)) {
             violations.push(`${restrictedModule} import in ${relativePath}`);
           }
-          if (new RegExp(`from\\s+['"]${escaped}['"]`).test(source)) {
+          if (new RegExp(`from\\s+['"]${specifier}['"]`).test(source)) {
             violations.push(`${restrictedModule} import in ${relativePath}`);
           }
         }
@@ -238,8 +285,14 @@ async function runCreatePluginWithRuntimeGuards(
     moduleWithPrivateLoad._load = function patchedLoad(request, parent, isMain) {
       const parentFile = parent?.filename ?? '';
       if (parentFile.startsWith(pluginRoot)) {
-        if (RESTRICTED_MODULES.includes(request as (typeof RESTRICTED_MODULES)[number]) && !allowedRestrictedModules.has(request)) {
-          throw new Error(`Plugin '${manifest.name}' attempted to require restricted core module '${request}' without permission`);
+        // Resolve to the restricted ROOT first. Comparing the raw specifier let fs/promises and
+        // node:fs straight through — see restrictedCoreModuleOf.
+        const restrictedRoot = restrictedCoreModuleOf(request);
+        if (restrictedRoot && !allowedRestrictedModules.has(restrictedRoot)) {
+          throw new Error(
+            `Plugin '${manifest.name}' attempted to require restricted core module '${request}' ` +
+              `(resolves to '${restrictedRoot}') without the matching permission`,
+          );
         }
 
         if (typeof request === 'string' && /\.node$/i.test(request) && !allowNative) {
