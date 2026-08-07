@@ -151,6 +151,7 @@
     },
     "permissions": {
       "type": "object",
+      "description": "DECLARED intent, not an enforced sandbox. The plugin is require()d into the server process and has that process's full privileges. These flags drive a best-effort static scan and a load-time module guard with documented gaps — see the 'Plugin execution' section of SECURITY.md. Use them for review; do not rely on them as a boundary.",
       "additionalProperties": false,
       "properties": {
         "network": {"type": "boolean"},
