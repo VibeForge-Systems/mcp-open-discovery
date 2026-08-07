@@ -11,7 +11,12 @@ import type {
 type UnknownRecord = Record<string, unknown>;
 
 type TypedPluginDb = {
-  getPlugin(pluginId: string): PluginRecord | undefined;
+  /**
+   * The host returns the raw `plugins` row (`SELECT *`), so it is typed as such: booleans arrive
+   * as SQLite 0/1 and the column set is the schema's, not this plugin's view of it.
+   * normalizePluginRecord below is the single place that converts one into the other.
+   */
+  getPlugin(pluginId: string): UnknownRecord | undefined;
   getAllPlugins(filter?: { state?: string }): PluginSummaryRecord[];
   getCurrentExtraction(pluginId: string): PluginExtractionRecord | undefined;
 };
@@ -45,6 +50,17 @@ function normalizeBoolean(value: unknown): boolean {
   return value === true || value === 1 || value === '1';
 }
 
+/**
+ * Project the host's plugin row onto the shape this plugin uses.
+ *
+ * Every field is named and converted here, and that is now a security property rather than
+ * tidiness: `signature_verified` is the authoritative signature verdict (SQLite hands it back as
+ * 0/1, callers want a boolean), and the tools that report signature state read it from this
+ * projection. The previous version of getPlugin() below short-circuited to a raw cast whenever
+ * the row had a `manifest_json` key, which typed away columns it never mentioned — so the one
+ * true source of signature state was invisible to the plugin, and the tools fell back to reading
+ * a file out of the extracted archive instead.
+ */
 function normalizePluginRecord(record: UnknownRecord): PluginRecord {
   return {
     id: String(record.id ?? ''),
@@ -56,6 +72,10 @@ function normalizePluginRecord(record: UnknownRecord): PluginRecord {
     source_type: String(record.source_type ?? ''),
     bundle_size_bytes: Number(record.bundle_size_bytes ?? 0),
     manifest_json: String(record.manifest_json ?? '{}'),
+    // Fail CLOSED. A row missing the column, or carrying anything other than a true/1/'1', is
+    // reported as unverified — "we could not read a verification" must never render as "signed".
+    signature_verified: normalizeBoolean(record.signature_verified),
+    signer_key_id: typeof record.signer_key_id === 'string' && record.signer_key_id ? record.signer_key_id : null,
   };
 }
 
@@ -73,7 +93,7 @@ export function getPluginDb(): {
       if (!record) {
         return undefined;
       }
-      return 'manifest_json' in record ? (record as PluginRecord) : normalizePluginRecord(record as UnknownRecord);
+      return normalizePluginRecord(record);
     },
     getAllPlugins(filter?: { state?: string }): PluginSummaryRecord[] {
       return module.getAllPlugins(filter);
