@@ -6,6 +6,7 @@ import type { ZodRawShape } from 'zod';
 
 import { computeDistHashDetailed } from './hash-utils';
 import { getPluginDb, getPluginManager } from './host-adapter';
+import { describeInstallLock, inspectInstallLock } from './install-lock';
 import { assertContainedIn } from './path-safety';
 import { buildErrorResponse, buildJsonResponse, buildTextResponse, getErrorMessage, type ToolResponse } from './shared';
 import {
@@ -69,6 +70,26 @@ function getExtractionPath(pluginId: string, pluginName: string, pluginVersion: 
   }
 
   return path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'plugin_extractions', `${pluginName}_at_${pluginVersion}`);
+}
+
+/**
+ * The signature verdict, from the ONE source entitled to give one.
+ *
+ * `plugins.signature_verified` / `plugins.signer_key_id` are written by the host's install path
+ * from verifySignatures(). Every operator-facing signature readout in this plugin is built here
+ * so there is a single place to audit, and so `source: 'database'` travels with the answer —
+ * the previous readout came from a file inside the archive being audited and looked identical.
+ */
+function databaseSignatureVerdict(plugin: HostPluginRecord): {
+  source: 'database';
+  verified: boolean;
+  signerKeyId: string | null;
+} {
+  return {
+    source: 'database',
+    verified: plugin.signature_verified,
+    signerKeyId: plugin.signer_key_id,
+  };
 }
 
 function toMarkdownTable(headers: string[], rows: string[][]): string {
@@ -253,19 +274,25 @@ const toolDefinitions: ToolRegistration[] = [
           report.coverage = { required: false };
         }
 
-        let lock: UnknownRecord | null = null;
-        const lockPath = path.join(rootDir, 'install.lock.json');
-        if (fs.existsSync(lockPath)) {
-          try {
-            lock = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as UnknownRecord;
-          } catch {
-            lock = null;
-          }
+        // THE SIGNATURE VERDICT COMES FROM THE DATABASE. It used to come from
+        // `<rootDir>/install.lock.json` — a file nothing in this server writes, sitting inside the
+        // extracted archive, i.e. supplied by the plugin under audit. A plugin shipping
+        // {"signatureVerified": true} in its own zip was reported as signed by the operator's only
+        // signature check. See install-lock.ts.
+        const verdict = databaseSignatureVerdict(plugin);
+        const installLockFile = inspectInstallLock(rootDir, { verified: verdict.verified, signerKeyId: verdict.signerKeyId });
+        report.signature = { ...verdict, installLockFile };
+        // Surfaced as an issue, not swallowed: a file that disagrees with the authority is a
+        // finding in its own right, and the operator reading `issues` is the one who needs it.
+        if (installLockFile.status === 'tampering') {
+          issues.push(
+            `install.lock.json in the extraction root contradicts the database (claims signatureVerified=${String(installLockFile.claimedSignatureVerified)}, signerKeyId=${JSON.stringify(installLockFile.claimedSignerKeyId)}; database says verified=${String(verdict.verified)}, signerKeyId=${JSON.stringify(verdict.signerKeyId)}). Archive-supplied, treat as tampering.`,
+          );
+        } else if (installLockFile.present) {
+          issues.push(
+            `Unexpected install.lock.json in the extraction root (${describeInstallLock(installLockFile)}). Nothing in this server writes that file; it came from the archive and is not a verification result.`,
+          );
         }
-        report.signature = {
-          lockVerified: lock?.signatureVerified === true,
-          lockSignerKeyId: lock?.signerKeyId ?? null,
-        };
         return buildJsonResponse(report);
       } catch (error) {
         return buildErrorResponse(getErrorMessage(error));
@@ -317,7 +344,7 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_store_show',
-    description: 'Show detailed metadata for a plugin: manifest, lock file, and capabilities.',
+    description: 'Show detailed metadata for a plugin: manifest, capabilities, and database-recorded signature status.',
     inputSchema: ShowInputShape,
     annotations: ReadAnnotations,
     handler: async ({ pluginId, response_format }) => {
@@ -327,15 +354,15 @@ const toolDefinitions: ToolRegistration[] = [
           return buildErrorResponse(`Plugin not found: ${pluginId}`);
         }
         const rootDir = getExtractionPath(plugin.id, plugin.name, plugin.version);
-        const lockPath = path.join(rootDir, 'install.lock.json');
-        let lock: UnknownRecord | null = null;
-        if (fs.existsSync(lockPath)) {
-          try {
-            lock = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as UnknownRecord;
-          } catch {
-            lock = null;
-          }
-        }
+        // The `lock` field this used to emit was the raw parse of an archive-supplied
+        // install.lock.json, presented beside the manifest as if it were install provenance. It is
+        // replaced by the database verdict plus a clearly-labelled description of the file, which
+        // reports the claims WITHOUT rendering the attacker's own text back at the operator.
+        const signature = databaseSignatureVerdict(plugin);
+        const installLockFile = inspectInstallLock(rootDir, {
+          verified: signature.verified,
+          signerKeyId: signature.signerKeyId,
+        });
         const data = {
           id: plugin.id,
           name: plugin.name,
@@ -344,7 +371,8 @@ const toolDefinitions: ToolRegistration[] = [
           is_builtin: plugin.is_builtin,
           installed_at: plugin.installed_at,
           manifest: plugin.manifest,
-          lock,
+          signature,
+          installLockFile,
           capabilities: {
             tools: plugin.manifest.capabilities?.tools ?? [],
             resources: plugin.manifest.capabilities?.resources ?? [],
@@ -400,23 +428,24 @@ const toolDefinitions: ToolRegistration[] = [
         const plugins = getAllPlugins();
         const details = plugins.map((plugin) => {
           const rootDir = getExtractionPath(plugin.id, plugin.name, plugin.version);
-          const lockPath = path.join(rootDir, 'install.lock.json');
-          let lockVerified = false;
-          if (fs.existsSync(lockPath)) {
-            try {
-              const lock = JSON.parse(fs.readFileSync(lockPath, 'utf8')) as UnknownRecord;
-              lockVerified = lock.signatureVerified === true;
-            } catch {
-              lockVerified = false;
-            }
-          }
+          // `lockVerified` used to be this report's signed/unsigned column, read out of an
+          // install.lock.json inside the plugin's own extracted archive. A plugin shipping
+          // {"signatureVerified": true} counted itself as signed in the operator's security
+          // report. The column is now the database row; the file is a separate finding.
+          const signature = databaseSignatureVerdict(plugin);
+          const installLockFile = inspectInstallLock(rootDir, {
+            verified: signature.verified,
+            signerKeyId: signature.signerKeyId,
+          });
           return {
             id: plugin.id,
             state: plugin.lifecycle_state,
             dependenciesPolicy: plugin.manifest.dependenciesPolicy || 'unspecified',
             permissions: plugin.manifest.permissions || {},
-            hasLock: fs.existsSync(lockPath),
-            lockVerified,
+            signatureSource: signature.source,
+            signatureVerified: signature.verified,
+            signerKeyId: signature.signerKeyId,
+            installLockFile,
             manifestVersion: plugin.manifest.manifestVersion || 'unknown',
           };
         });
@@ -431,8 +460,15 @@ const toolDefinitions: ToolRegistration[] = [
           },
           pluginDetails: details,
           summary: {
-            unsignedPlugins: details.filter((detail) => !detail.lockVerified).length,
+            signatureSource: 'database' as const,
+            unsignedPlugins: details.filter((detail) => !detail.signatureVerified).length,
             nonV2Plugins: details.filter((detail) => detail.manifestVersion !== '2').length,
+            // The forgery count is a first-class line in this report. An operator scanning the
+            // summary should see "three archives are claiming signatures the database never
+            // recorded" without having to read every plugin's detail block.
+            pluginsWithUnexpectedInstallLock: details.filter((detail) => detail.installLockFile.present).length,
+            pluginsWithContradictoryInstallLock: details.filter((detail) => detail.installLockFile.status === 'tampering')
+              .length,
           },
         };
         return buildTextResponse(data, JSON.stringify(data, null, 2), response_format);

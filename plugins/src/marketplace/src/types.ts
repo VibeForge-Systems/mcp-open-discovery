@@ -112,6 +112,15 @@ export interface PluginSummaryRecord {
 
 export interface PluginRecord extends PluginSummaryRecord {
   manifest_json: string;
+  /**
+   * The `plugins.signature_verified` column, written from verifySignatures() by the host's
+   * install path. THIS is the signature verdict the marketplace tools report. The alternative —
+   * an install.lock.json sitting in the extraction root — is archive content and forgeable; see
+   * install-lock.ts.
+   */
+  signature_verified: boolean;
+  /** The `plugins.signer_key_id` column: the trusted key the install verified against, or null. */
+  signer_key_id: string | null;
 }
 
 export interface PluginExtractionRecord {
