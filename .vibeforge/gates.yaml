@@ -287,7 +287,11 @@ checks:
           "test_signature_verifier.js",
           "test_env_template_parity.js",
           "test_env_docs_parity.js",
+<<<<<<< HEAD
           "test_marketplace_signature_provenance.js",
+=======
+          "test_plugin_sandbox_escapes.js",
+>>>>>>> 8914117 (test(sandbox): a hostile-plugin suite that names every open escape)
         ];
         const fs = require("fs");
         const missing = required.filter((name) => !script.includes(name));
