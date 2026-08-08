@@ -6,9 +6,9 @@
   "description": "SNMP v1/v2c/v3 agent discovery and polling — sessions, GET/WALK/TABLE, device inventory, interface discovery, topology mapping.",
   "entry": "dist/index.js",
   "dist": {
-    "hash": "sha256:1bdcebe099ddf0972035626a4020a7dce55b691a4d898e93f9aee70c406fe2e7",
+    "hash": "sha256:2606d01709b0086c0dadf467406f5aafdbe947dbd2c535dd633af7b29feda868",
     "fileCount": 12,
-    "totalBytes": 88699
+    "totalBytes": 94269
   },
   "dependenciesPolicy": "bundled-only",
   "permissions": {

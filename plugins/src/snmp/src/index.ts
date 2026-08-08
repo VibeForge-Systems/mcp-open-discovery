@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
-import { buildErrorResponse, buildJsonResponse, buildTextResponse, getErrorMessage, type ToolResponse } from './shared';
+import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
   CloseSessionInputShape,
   CreateSessionInputShape,
@@ -48,7 +48,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(createSnmpSession(args.host, args));
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -61,7 +61,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse({ success: closeSnmpSession(sessionId) });
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -75,7 +75,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await snmpGet(sessionId, oids);
         return buildTextResponse(result, `SNMP GET results for ${oids.length} OID(s)\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -89,7 +89,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await snmpGetNext(sessionId, oids);
         return buildTextResponse(result, `SNMP GETNEXT results for ${oids.length} OID(s)\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -103,7 +103,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await snmpWalk(sessionId, oid);
         return buildTextResponse(result, `SNMP WALK results for OID ${oid}\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -117,7 +117,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await snmpTable(sessionId, oid);
         return buildTextResponse(result, `SNMP TABLE results for OID ${oid}\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -131,7 +131,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await snmpDiscover(targetRange, { community, port, timeout, version });
         return buildTextResponse(result, `SNMP Discovery results for ${targetRange}\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -145,7 +145,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await snmpDeviceInventory(host, { community, version });
         return buildTextResponse(result, `Device inventory for ${host}\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -159,7 +159,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await snmpInterfaceDiscovery(host, { community, version });
         return buildTextResponse(result, `Interface discovery for ${host}\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -173,7 +173,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await snmpSystemHealthCheck(host, { community, version });
         return buildTextResponse(result, `System health for ${host}\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -191,7 +191,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await snmpServiceDiscovery(host, { community, version });
         return buildTextResponse(result, `Service discovery for ${host}\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -207,7 +207,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await snmpNetworkTopologyMapper(networkRange, { community, version });
         return buildTextResponse(result, `Network topology for ${networkRange}\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },

@@ -8,7 +8,7 @@ import { computeDistHashDetailed } from './hash-utils';
 import { getPluginDb, getPluginManager } from './host-adapter';
 import { describeInstallLock, inspectInstallLock } from './install-lock';
 import { assertContainedIn } from './path-safety';
-import { buildErrorResponse, buildJsonResponse, buildTextResponse, getErrorMessage, type ToolResponse } from './shared';
+import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
   InstallAnnotations,
   InstallInputShape,
@@ -130,7 +130,7 @@ const toolDefinitions: ToolRegistration[] = [
         const markdown = `## Installed Plugins (${data.stats.total} total, ${data.stats.active} active)\n\n${toMarkdownTable(['ID', 'State', 'Tools', 'Description'], rows)}`;
         return buildTextResponse(data, markdown, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -159,7 +159,7 @@ const toolDefinitions: ToolRegistration[] = [
         const markdown = `## Plugin Security Policies\n\n${toMarkdownTable(['Flag', 'Value'], rows)}`;
         return buildTextResponse(data, markdown, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -193,7 +193,7 @@ const toolDefinitions: ToolRegistration[] = [
         const markdown = `## Search Results (${data.count})\n\n${toMarkdownTable(['ID', 'State', 'Description'], rows)}`;
         return buildTextResponse(data, markdown, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -295,7 +295,7 @@ const toolDefinitions: ToolRegistration[] = [
         }
         return buildJsonResponse(report);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -325,7 +325,7 @@ const toolDefinitions: ToolRegistration[] = [
         });
         return buildJsonResponse(result);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -338,7 +338,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(await getPluginManager().uninstall(pluginId, { actor: 'agent' }));
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -381,7 +381,7 @@ const toolDefinitions: ToolRegistration[] = [
         };
         return buildTextResponse(data, JSON.stringify(data, null, 2), response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -414,7 +414,7 @@ const toolDefinitions: ToolRegistration[] = [
         };
         return buildTextResponse(data, JSON.stringify(data, null, 2), response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -473,7 +473,7 @@ const toolDefinitions: ToolRegistration[] = [
         };
         return buildTextResponse(data, JSON.stringify(data, null, 2), response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },

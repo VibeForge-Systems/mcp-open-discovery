@@ -50,7 +50,7 @@ const toolDefinitions: ToolRegistration[] = [
           : `No CI found for key: ${result.key}`;
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to get memory value');
+        return buildErrorResponse(error, 'Failed to get memory value');
       }
     },
   },
@@ -63,7 +63,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(setMemoryValue(key, value));
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to store memory value');
+        return buildErrorResponse(error, 'Failed to store memory value');
       }
     },
   },
@@ -76,7 +76,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(mergeMemoryValue(key, value));
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to merge memory value');
+        return buildErrorResponse(error, 'Failed to merge memory value');
       }
     },
   },
@@ -91,7 +91,7 @@ const toolDefinitions: ToolRegistration[] = [
         const markdown = `## Matching CIs (${result.count})\n\n\`\`\`json\n${JSON.stringify(result.matches, null, 2)}\n\`\`\``;
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to query memory');
+        return buildErrorResponse(error, 'Failed to query memory');
       }
     },
   },
@@ -104,7 +104,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(clearMemory());
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to clear memory');
+        return buildErrorResponse(error, 'Failed to clear memory');
       }
     },
   },
@@ -119,7 +119,7 @@ const toolDefinitions: ToolRegistration[] = [
         const markdown = `## Memory Statistics\n\n| Metric | Value |\n|---|---|\n| In-Memory CIs | ${result.inMemoryCIs} |\n| SQLite CIs | ${result.sqliteCIs} |\n| Total Size | ${result.totalSizeBytes} bytes |\n| Audit Entries | ${result.auditEntries} |\n| Oldest CI | ${result.oldestCI || 'N/A'} |\n| Newest CI | ${result.newestCI || 'N/A'} |\n| Auto-Save | ${result.autoSave.enabled} (${result.autoSave.intervalMs}ms) |`;
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to get memory stats');
+        return buildErrorResponse(error, 'Failed to get memory stats');
       }
     },
   },
@@ -133,7 +133,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(rotateMemoryKey(newKey));
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to rotate memory key');
+        return buildErrorResponse(error, 'Failed to rotate memory key');
       }
     },
   },
@@ -146,7 +146,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(saveMemory());
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to save memory');
+        return buildErrorResponse(error, 'Failed to save memory');
       }
     },
   },
@@ -159,7 +159,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(migrateMemoryFromFilesystem(oldDataPath));
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to migrate memory from filesystem');
+        return buildErrorResponse(error, 'Failed to migrate memory from filesystem');
       }
     },
   },
