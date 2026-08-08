@@ -13,11 +13,9 @@
     "network": true,
     "fsRead": true
   },
+  "_capabilitiesNote": "Only built-in tools are listed. Spec-derived tools are named at activation from the configured spec's operationIds and must not be declared statically.",
   "capabilities": {
     "tools": [
-      "petstore_listpets",
-      "petstore_createpets",
-      "petstore_showpetbyid",
       "openapi_bridge_status",
       "openapi_bridge_list_specs"
     ],

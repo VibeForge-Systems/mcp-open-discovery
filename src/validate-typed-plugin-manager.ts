@@ -14,10 +14,35 @@ interface PluginManifest {
   };
 }
 
+/**
+ * Capability NAMES, not counts.
+ *
+ * This used to be three numbers compared against `activeRegistration.tools.length`. Counts cannot
+ * tell a correct registration from a plugin that registered the right NUMBER of wrong tools, and
+ * `getActiveRegistrations()` has always carried the names — they were being thrown away by `.length`
+ * at the point of comparison.
+ */
 interface ExpectedCapabilities {
-  prompts: number;
-  resources: number;
-  tools: number;
+  prompts: string[];
+  resources: string[];
+  tools: string[];
+}
+
+/** Report both directions separately: a missing capability and an undeclared one are different bugs. */
+function describeNameMismatch(kind: string, declared: string[], registered: string[]): string | null {
+  const missing = declared.filter((name) => !registered.includes(name));
+  const undeclared = registered.filter((name) => !declared.includes(name));
+  if (missing.length === 0 && undeclared.length === 0) {
+    return null;
+  }
+  const parts: string[] = [];
+  if (missing.length > 0) {
+    parts.push(`declared ${kind} never registered: ${JSON.stringify(missing)}`);
+  }
+  if (undeclared.length > 0) {
+    parts.push(`registered ${kind} not declared in the manifest: ${JSON.stringify(undeclared)}`);
+  }
+  return parts.join('; ');
 }
 
 async function resolvePluginValidationTarget(pluginNameArg?: string): Promise<{
@@ -29,12 +54,12 @@ async function resolvePluginValidationTarget(pluginNameArg?: string): Promise<{
   const manifestPath = path.join(process.cwd(), 'plugins', 'src', pluginName, 'mcp-plugin.json');
   const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as PluginManifest;
   const expectedCapabilities = {
-    tools: manifest.capabilities?.tools?.length ?? 0,
-    resources: manifest.capabilities?.resources?.length ?? 0,
-    prompts: manifest.capabilities?.prompts?.length ?? 0,
+    tools: manifest.capabilities?.tools ?? [],
+    resources: manifest.capabilities?.resources ?? [],
+    prompts: manifest.capabilities?.prompts ?? [],
   };
   const expectedRegistrationTotal =
-    expectedCapabilities.tools + expectedCapabilities.resources + expectedCapabilities.prompts;
+    expectedCapabilities.tools.length + expectedCapabilities.resources.length + expectedCapabilities.prompts.length;
 
   if (!manifest.name || !manifest.version) {
     throw new Error(`Plugin manifest at ${manifestPath} is missing name or version`);
@@ -103,21 +128,41 @@ async function main(): Promise<void> {
       throw new Error(`Expected ${installed.pluginId} to be active after activation`);
     }
 
+    if (!activeRegistration) {
+      throw new Error(`Expected ${installed.pluginId} to have captured registrations after activation, got none`);
+    }
+
+    // The captured entries are objects carrying the handler, not bare names — reducing them to
+    // `.length` (as this did) discarded both the identity and the callability of every capability.
     const actualCapabilities = {
-      tools: activeRegistration?.tools.length ?? 0,
-      resources: activeRegistration?.resources.length ?? 0,
-      prompts: activeRegistration?.prompts.length ?? 0,
+      tools: activeRegistration.tools.map((tool) => tool.name),
+      resources: activeRegistration.resources.map((resource) => resource.name),
+      prompts: activeRegistration.prompts.map((prompt) => prompt.name),
     };
 
-    if (
-      !activeRegistration ||
-      actualCapabilities.tools !== validationTarget.expectedCapabilities.tools ||
-      actualCapabilities.resources !== validationTarget.expectedCapabilities.resources ||
-      actualCapabilities.prompts !== validationTarget.expectedCapabilities.prompts
-    ) {
+    // Registration is not wiring. A tool captured without a callable handler passes every count and
+    // name check, appears in tools/list, and fails on its first call.
+    const unwired = activeRegistration.tools
+      .filter((tool) => typeof tool.handler !== 'function')
+      .map((tool) => tool.name);
+    if (unwired.length > 0) {
       throw new Error(
-        `Expected capabilities ${JSON.stringify(validationTarget.expectedCapabilities)} for ${installed.pluginId}, got ${JSON.stringify(actualCapabilities)}`,
+        `Plugin ${installed.pluginId} registered tool(s) with no callable handler: ${JSON.stringify(unwired)}`,
       );
+    }
+
+    const mismatches = (
+      [
+        ['tools', validationTarget.expectedCapabilities.tools, actualCapabilities.tools],
+        ['resources', validationTarget.expectedCapabilities.resources, actualCapabilities.resources],
+        ['prompts', validationTarget.expectedCapabilities.prompts, actualCapabilities.prompts],
+      ] as const
+    )
+      .map(([kind, declared, registered]) => describeNameMismatch(kind, [...declared], [...registered]))
+      .filter((entry): entry is string => entry !== null);
+
+    if (mismatches.length > 0) {
+      throw new Error(`Capability mismatch for ${installed.pluginId}: ${mismatches.join(' | ')}`);
     }
 
     const deactivated = await deactivate(installed.pluginId, { actor: 'typed_validation' });
