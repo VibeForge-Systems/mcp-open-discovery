@@ -290,6 +290,7 @@ checks:
           "test_marketplace_signature_provenance.js",
           "test_manifest_capability_truth.js",
           "test_permission_denial_classification.js",
+          "test_host_services_injection.js",
         ];
         const fs = require("fs");
         const missing = required.filter((name) => !script.includes(name));

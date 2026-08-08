@@ -39,7 +39,53 @@ type TypedPluginDb = {
   insertTrustedKey(keyData: UnknownRecord): void;
 };
 
-function loadTypedModule<T>(modulePath: string): T {
+/**
+ * Host services supplied by the loader, in preference to reaching into the host build.
+ *
+ * WHY THIS EXISTS. Both getPluginManager() and getPluginDb() below used to require() straight out
+ * of <cwd>/dist-ts at TOOL-CALL time. That drags better-sqlite3, bindings, axios, the database and
+ * schema.sql into this plugin's permission budget — which is the entire reason registry-tools
+ * measured as needing --allow-addons plus read access to <REPO>/node_modules AND <REPO>/dist-ts,
+ * a grant so broad that the sandbox boundary is decorative before the addon bypass even matters.
+ *
+ * The addon requirement was therefore INHERITED, not intrinsic: this plugin does not use a native
+ * addon, it borrows one by reaching for the host's module. Injecting the already-loaded host
+ * objects removes the require, and with it the reason for both grants.
+ */
+export interface HostServices {
+  pluginManager: unknown;
+  pluginDb: unknown;
+}
+
+let injectedServices: HostServices | null = null;
+
+/** Called by createPlugin with what the loader passed. */
+export function setHostServices(services: HostServices | undefined): void {
+  injectedServices = services ?? null;
+}
+
+let warnedAboutFallback = false;
+
+/**
+ * The require() path is kept ONLY so a plugin loaded without injection (older host, a test
+ * harness calling createPlugin(server) with one argument) still works rather than failing
+ * mysteriously. It warns, once, because a silent fallback would quietly restore the wide
+ * permission budget this change exists to remove — and a sandbox that is wide only sometimes,
+ * for reasons nobody can see, is worse than one that is honestly wide.
+ */
+function resolveTypedModule<T>(injected: unknown, modulePath: string): T {
+  // Injected wins. The projections below are applied either way, so injecting the RAW host module
+  // (not an already-projected object) keeps exactly one place that knows the host's row shape.
+  if (injected) {
+    return injected as T;
+  }
+  if (!warnedAboutFallback) {
+    warnedAboutFallback = true;
+    console.warn(
+      `[registry-tools] Host services were not injected; falling back to require(${modulePath}). ` +
+        `This restores the need for --allow-addons and read access to the host build.`,
+    );
+  }
   if (!fs.existsSync(modulePath)) {
     throw new Error(`Unable to locate typed host module at ${modulePath}. Build the typed host before loading this plugin.`);
   }
@@ -57,7 +103,7 @@ function toUnknownRecord(value: unknown): UnknownRecord {
 
 export function getPluginManager(): TypedPluginManager {
   const typedPath = path.join(process.cwd(), 'dist-ts', 'src', 'plugins', 'plugin-manager.js');
-  const module = loadTypedModule<TypedPluginManager>(typedPath);
+  const module = resolveTypedModule<TypedPluginManager>(injectedServices?.pluginManager, typedPath);
 
   return {
     list(filter?: { state?: string }): PluginSummaryRecord[] {
@@ -98,5 +144,5 @@ export function getPluginManager(): TypedPluginManager {
 
 export function getPluginDb(): TypedPluginDb {
   const typedPath = path.join(process.cwd(), 'dist-ts', 'src', 'plugins', 'db', 'plugin-db.js');
-  return loadTypedModule<TypedPluginDb>(typedPath);
+  return resolveTypedModule<TypedPluginDb>(injectedServices?.pluginDb, typedPath);
 }

@@ -5,7 +5,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
 import { computeDistHashDetailed } from './hash-utils';
-import { getPluginDb, getPluginManager } from './host-adapter';
+import { getPluginDb, getPluginManager, setHostServices } from './host-adapter';
+import type { HostServices } from './host-adapter';
 import { describeInstallLock, inspectInstallLock } from './install-lock';
 import { assertContainedIn } from './path-safety';
 import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
@@ -479,7 +480,13 @@ const toolDefinitions: ToolRegistration[] = [
   },
 ];
 
-export async function createPlugin(server: McpServer): Promise<void> {
+/**
+ * `services` is OPTIONAL so the authoring API is unchanged: createPlugin(server) still works, and
+ * the other nine builtins are untouched. When the loader supplies it, this plugin stops reaching
+ * into the host build at tool-call time — which is what removes its --allow-addons requirement.
+ */
+export async function createPlugin(server: McpServer, services?: HostServices): Promise<void> {
+  setHostServices(services);
   for (const tool of toolDefinitions) {
     server.registerTool(
       tool.name,
