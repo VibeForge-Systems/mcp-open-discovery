@@ -8,7 +8,7 @@ import { computeDistHashDetailed } from './hash-utils';
 import { getPluginDb, getPluginManager } from './host-adapter';
 import { describeInstallLock, inspectInstallLock } from './install-lock';
 import { assertContainedIn } from './path-safety';
-import { buildErrorResponse, buildJsonResponse, buildTextResponse, getErrorMessage, type ToolResponse } from './shared';
+import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
   InstallAnnotations,
   InstallInputShape,

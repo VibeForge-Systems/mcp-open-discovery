@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
-import { buildErrorResponse, buildJsonResponse, buildTextResponse, getErrorMessage, type ToolResponse } from './shared';
+import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
   CloseSessionInputShape,
   CreateSessionInputShape,

@@ -2,7 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
 import { getZabbixClient, parseTimeString, resolveZabbixConfig } from './client';
-import { buildErrorResponse, buildTextResponse, getErrorMessage, type ToolResponse } from './shared';
+import { buildErrorResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
   AlertsInputShape,
   EventsInputShape,
