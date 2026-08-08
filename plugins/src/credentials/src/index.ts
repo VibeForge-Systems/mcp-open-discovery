@@ -64,7 +64,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(addCredential(args));
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to add credential');
+        return buildErrorResponse(error, 'Failed to add credential');
       }
     },
   },
@@ -83,7 +83,7 @@ const toolDefinitions: ToolRegistration[] = [
         const markdown = `## Credential: ${result.id}\n- Type: ${result.type}\n- Username: ${result.username || 'N/A'}\n- URL: ${result.url || 'N/A'}\n- Created: ${result.createdAt}\n\n${secretNote}`;
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to get credential');
+        return buildErrorResponse(error, 'Failed to get credential');
       }
     },
   },
@@ -106,7 +106,7 @@ const toolDefinitions: ToolRegistration[] = [
         const markdown = `## Stored Credentials (${result.credentials.length})\n\n| ID | Type | Username | URL | Realm | Verify TLS |\n|---|---|---|---|---|---|\n${rows}`;
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to list credentials');
+        return buildErrorResponse(error, 'Failed to list credentials');
       }
     },
   },
@@ -120,7 +120,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(updateCredential(args));
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to update credential');
+        return buildErrorResponse(error, 'Failed to update credential');
       }
     },
   },
@@ -133,7 +133,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(removeCredential(args.id));
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to remove credential');
+        return buildErrorResponse(error, 'Failed to remove credential');
       }
     },
   },
@@ -146,7 +146,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         return buildJsonResponse(rotateKey());
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Failed to rotate encryption key');
+        return buildErrorResponse(error, 'Failed to rotate encryption key');
       }
     },
   },

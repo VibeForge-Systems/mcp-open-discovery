@@ -81,12 +81,96 @@ export function buildJsonResponse<T>(data: T): ToolResponse<T> {
   };
 }
 
-export function buildErrorResponse(message: string): ToolResponse<{ error: string }> {
+/**
+ * A refusal that came from the RUNTIME rather than from the tool's own logic.
+ *
+ * Node's permission model throws at the syscall boundary with a machine-readable `code` and, for
+ * filesystem denials, the `permission` that was missing and the `resource` that was refused. None
+ * of that survived `buildErrorResponse(getErrorMessage(error))`, which kept only `.message`.
+ *
+ * That mattered more than it looks. On the wire a refusal became a plain `{isError:true}` text
+ * response indistinguishable from "credential not found", so any telemetry reading tool responses
+ * would have reported ZERO permission violations no matter how many actually occurred — and the
+ * enforcement work this exists to support would have shipped unmeasurable.
+ */
+export interface PermissionDenial {
+  code: string;
+  permission?: string;
+  resource?: string;
+}
+
+/**
+ * Codes Node sets when IT refuses, as opposed to when a tool fails.
+ *
+ * ERR_DLOPEN_DISABLED is included because a native addon load refused for want of --allow-addons
+ * is the same class of event as a refused file read, and a plugin that silently degrades when its
+ * addon will not load is exactly as opaque.
+ */
+const RUNTIME_REFUSAL_CODES = new Set(['ERR_ACCESS_DENIED', 'ERR_DLOPEN_DISABLED']);
+
+/**
+ * Matched on `code` ALONE, never on message text. A plugin is free to throw an error whose message
+ * happens to contain "access denied"; treating that as a runtime refusal would manufacture
+ * violations that never happened, which is a worse failure than the silence being fixed here.
+ */
+export function describePermissionDenial(error: unknown): PermissionDenial | null {
+  if (!error || typeof error !== 'object') {
+    return null;
+  }
+  const candidate = error as { code?: unknown; permission?: unknown; resource?: unknown };
+  if (typeof candidate.code !== 'string' || !RUNTIME_REFUSAL_CODES.has(candidate.code)) {
+    return null;
+  }
+  return {
+    code: candidate.code,
+    permission: typeof candidate.permission === 'string' ? candidate.permission : undefined,
+    resource: typeof candidate.resource === 'string' ? candidate.resource : undefined,
+  };
+}
+
+/**
+ * Accepts either a message or the ORIGINAL error.
+ *
+ * Passing the error is strongly preferred: a string has already thrown away the classification,
+ * and no amount of work further down the call chain can recover it. String callers behave exactly
+ * as before, so literal and template-literal messages need no change.
+ *
+ * `fallbackMessage` covers the `error instanceof Error ? error.message : '...'` shape, letting the
+ * error be passed whole while keeping the caller's wording for the non-Error case.
+ */
+export function buildErrorResponse(
+  messageOrError: unknown,
+  fallbackMessage?: string,
+): ToolResponse<{ error: string; denied?: PermissionDenial }> {
+  const message =
+    typeof messageOrError === 'string'
+      ? messageOrError
+      : messageOrError instanceof Error
+        ? messageOrError.message
+        : (fallbackMessage ?? 'Unknown error');
+
+  const denied = describePermissionDenial(messageOrError);
+  if (!denied) {
+    return {
+      resultType: RESULT_TYPE_COMPLETE,
+      isError: true,
+      content: [{ type: 'text', text: message }],
+      structuredContent: { error: message },
+    };
+  }
+
+  // A refusal that does not name what was refused is not actionable. Node usually includes the
+  // resource in its message, so append only when it is genuinely absent rather than duplicating it.
+  const text =
+    denied.resource && !message.includes(denied.resource)
+      ? `${message} (refused: ${denied.resource})`
+      : message;
+
   return {
     resultType: RESULT_TYPE_COMPLETE,
     isError: true,
-    content: [{ type: 'text', text: message }],
-    structuredContent: { error: message },
+    content: [{ type: 'text', text }],
+    structuredContent: { error: text, denied },
   };
 }
 

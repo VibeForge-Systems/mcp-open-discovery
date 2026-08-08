@@ -144,3 +144,40 @@ export function buildErrorResponse(message: string): ToolResponse<null> {
     content: [{ type: 'text', text: message }],
   };
 }
+
+/**
+ * A refusal that came from the RUNTIME rather than from a tool's own logic.
+ *
+ * Deliberately duplicated from plugins/scripts/shared-canonical.ts rather than imported. Plugins
+ * are packaged as isolated dist bundles with their own rootDir, so the host cannot import their
+ * vendored copy and they cannot import the host's — the same constraint that made that module
+ * vendored in the first place. Keep the two definitions in step; testing/test_permission_denial_
+ * classification.js asserts the host and plugin classifiers agree on the same inputs.
+ */
+export interface PermissionDenial {
+  code: string;
+  permission?: string;
+  resource?: string;
+}
+
+const RUNTIME_REFUSAL_CODES = new Set(['ERR_ACCESS_DENIED', 'ERR_DLOPEN_DISABLED']);
+
+/**
+ * Matched on `code` ALONE, never on message text — a tool is free to throw an error whose message
+ * contains "access denied", and manufacturing violations that never happened would be a worse
+ * failure than the silence this exists to fix.
+ */
+export function describePermissionDenial(error: unknown): PermissionDenial | null {
+  if (!error || typeof error !== 'object') {
+    return null;
+  }
+  const candidate = error as { code?: unknown; permission?: unknown; resource?: unknown };
+  if (typeof candidate.code !== 'string' || !RUNTIME_REFUSAL_CODES.has(candidate.code)) {
+    return null;
+  }
+  return {
+    code: candidate.code,
+    permission: typeof candidate.permission === 'string' ? candidate.permission : undefined,
+    resource: typeof candidate.resource === 'string' ? candidate.resource : undefined,
+  };
+}

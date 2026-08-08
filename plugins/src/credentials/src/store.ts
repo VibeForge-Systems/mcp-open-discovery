@@ -96,7 +96,19 @@ function saveCredsStore(store: CredentialStore): void {
   }
 }
 
-function auditLog(action: string, id: string, type: CredentialType | 'system'): void {
+/**
+ * Append one audit entry. Returns whether it was actually written.
+ *
+ * This used to be a bare `catch {}`. Under a read-only filesystem grant that meant a `get` with
+ * reveal=true RETURNED THE PLAINTEXT SECRET AND WROTE NO AUDIT LINE, reporting success — measured,
+ * not hypothetical. "Read-only" is therefore not a safe posture for a credential store: it permits
+ * disclosure while disabling the only record that disclosure happened.
+ *
+ * It does not throw, because a full disk must not take every credential operation offline. It
+ * reports instead, and returns false so a CALLER handling something irreversible can decide to
+ * fail closed. See getCredential.
+ */
+function auditLog(action: string, id: string, type: CredentialType | 'system'): boolean {
   try {
     ensureDataDir();
     const entry = {
@@ -107,7 +119,16 @@ function auditLog(action: string, id: string, type: CredentialType | 'system'): 
       pid: process.pid,
     };
     fs.appendFileSync(AUDIT_LOG_PATH, `${JSON.stringify(entry)}\n`);
-  } catch {
+    return true;
+  } catch (error) {
+    // stderr, never the tool response: an audit failure is an operator problem, and routing it to
+    // the caller would tell whoever triggered it exactly which record is not being kept.
+    console.error(
+      `[credentials] AUDIT WRITE FAILED for action='${action}' id='${id}': ` +
+        `${error instanceof Error ? error.message : String(error)}. ` +
+        `The audit log at ${AUDIT_LOG_PATH} is not recording.`,
+    );
+    return false;
   }
 }
 
@@ -222,7 +243,18 @@ export function getCredential(id: string, reveal = false): RetrievedCredential {
 
   // Distinguish the two in the audit log: a reveal is a materially different event from a
   // metadata read, and after the fact it is the only record that a secret left the store.
-  auditLog(reveal ? 'get-reveal' : 'get', id, credential.type);
+  const audited = auditLog(reveal ? 'get-reveal' : 'get', id, credential.type);
+
+  // FAIL CLOSED on disclosure specifically. Handing back a plaintext secret is irreversible, so if
+  // the one record that it happened cannot be written, the disclosure does not happen either.
+  // Deliberately narrow: a metadata read is not irreversible and stays available with the failure
+  // reported to the operator, because an unwritable log should not take the whole store offline.
+  if (reveal && !audited) {
+    throw new Error(
+      `Refusing to reveal credential '${id}': the audit log could not be written, and a secret ` +
+        `must not leave the store unrecorded. Check write access to the data directory.`,
+    );
+  }
 
   const retrieved = toRetrievedCredential(credential);
   if (reveal) {

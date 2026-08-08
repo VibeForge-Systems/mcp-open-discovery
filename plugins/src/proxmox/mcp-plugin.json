@@ -6,9 +6,9 @@
   "description": "Proxmox VE hypervisor integration — nodes, VMs, containers, storage, networks and cluster resources.",
   "entry": "dist/index.js",
   "dist": {
-    "hash": "sha256:759e5880641e4d2c42a6e302c79681c6866e559c6ede97afb19e3ba9d27cd68d",
+    "hash": "sha256:137eced04d8d93561f971bd08915242373d256f5624ec63da6c821e33c402900",
     "fileCount": 18,
-    "totalBytes": 96306
+    "totalBytes": 102309
   },
   "dependenciesPolicy": "bundled-only",
   "permissions": {

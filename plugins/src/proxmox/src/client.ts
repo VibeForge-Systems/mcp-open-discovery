@@ -29,7 +29,16 @@ function loadCredsStore(): CredentialStore {
   }
 }
 
-function auditLog(action: string, id: string, type: string): void {
+/**
+ * Append one audit entry. Returns whether it was actually written.
+ *
+ * This used to be a bare `catch {}`, the same defect as in the credentials store: under a
+ * read-only filesystem grant the operation succeeded and no audit line was written, with nothing
+ * anywhere reporting it. It does not throw — an unwritable log must not take Proxmox discovery
+ * offline — but it is no longer silent, and the boolean lets a caller fail closed if it is
+ * handling something irreversible.
+ */
+function auditLog(action: string, id: string, type: string): boolean {
   try {
     ensureDataDir();
     const entry = {
@@ -40,7 +49,14 @@ function auditLog(action: string, id: string, type: string): void {
       pid: process.pid,
     };
     fs.appendFileSync(AUDIT_LOG_PATH, `${JSON.stringify(entry)}\n`);
-  } catch {
+    return true;
+  } catch (error) {
+    console.error(
+      `[proxmox] AUDIT WRITE FAILED for action='${action}' id='${id}': ` +
+        `${error instanceof Error ? error.message : String(error)}. ` +
+        `The audit log at ${AUDIT_LOG_PATH} is not recording.`,
+    );
+    return false;
   }
 }
 

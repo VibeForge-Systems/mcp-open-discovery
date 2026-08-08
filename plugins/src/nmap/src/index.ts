@@ -31,7 +31,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await runPingScan(target);
         return buildTextResponse(result, result.output, response_format);
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Nmap ping scan failed');
+        return buildErrorResponse(error, 'Nmap ping scan failed');
       }
     },
   },
@@ -45,7 +45,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await runTcpSynScan(args);
         return buildTextResponse(result, result.output, response_format);
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Nmap TCP SYN scan failed');
+        return buildErrorResponse(error, 'Nmap TCP SYN scan failed');
       }
     },
   },
@@ -59,7 +59,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await runTcpConnectScan(args);
         return buildTextResponse(result, result.output, response_format);
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Nmap TCP connect scan failed');
+        return buildErrorResponse(error, 'Nmap TCP connect scan failed');
       }
     },
   },
@@ -73,7 +73,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await runUdpScan(args);
         return buildTextResponse(result, result.output, response_format);
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Nmap UDP scan failed');
+        return buildErrorResponse(error, 'Nmap UDP scan failed');
       }
     },
   },
@@ -87,7 +87,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await runVersionScan(args);
         return buildTextResponse(result, result.output, response_format);
       } catch (error) {
-        return buildErrorResponse(error instanceof Error ? error.message : 'Nmap version scan failed');
+        return buildErrorResponse(error, 'Nmap version scan failed');
       }
     },
   },

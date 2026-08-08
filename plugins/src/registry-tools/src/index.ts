@@ -157,7 +157,7 @@ async function gateCapability(
 
     return buildTextResponse(result, markdown, responseFormat);
   } catch (error) {
-    return buildErrorResponse(getErrorMessage(error));
+    return buildErrorResponse(error);
   }
 }
 
@@ -186,7 +186,7 @@ const toolDefinitions: ToolRegistration[] = [
           response_format,
         );
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -222,7 +222,7 @@ const toolDefinitions: ToolRegistration[] = [
           ...result,
         });
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -236,7 +236,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await getPluginManager().activate(plugin_id, { actor: 'agent' });
         return buildJsonResponse({ message: `Activated ${plugin_id}`, ...result });
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -250,7 +250,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await getPluginManager().deactivate(plugin_id, { actor: 'agent' });
         return buildJsonResponse({ message: `Deactivated ${plugin_id}`, ...result });
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -283,7 +283,7 @@ const toolDefinitions: ToolRegistration[] = [
         const result = await getPluginManager().update(plugin_name, source, { actor: 'agent' });
         return buildJsonResponse({ message: `Hot-swapped ${plugin_name}`, ...result });
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -304,7 +304,7 @@ const toolDefinitions: ToolRegistration[] = [
           response_format,
         );
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -339,7 +339,7 @@ const toolDefinitions: ToolRegistration[] = [
         });
         return buildJsonResponse({ key_id, key_type: 'enterprise', owner, message: `Trusted signing key added: ${key_id}` });
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },

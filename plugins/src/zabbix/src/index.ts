@@ -185,7 +185,7 @@ const toolDefinitions: ToolRegistration[] = [
         }));
         return buildTextResponse(result, `Successfully discovered ${result.length} hosts from Zabbix:\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -234,7 +234,7 @@ const toolDefinitions: ToolRegistration[] = [
         };
         return buildTextResponse(result, `Successfully retrieved ${result.items.length} metrics from Zabbix host '${String(args.hostName)}':\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -321,7 +321,7 @@ const toolDefinitions: ToolRegistration[] = [
         }));
         return buildTextResponse(result, `Retrieved ${result.length} alerts from Zabbix:\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -355,7 +355,7 @@ const toolDefinitions: ToolRegistration[] = [
         }));
         return buildTextResponse(result, `Host inventory data (${result.length} hosts):\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -428,7 +428,7 @@ const toolDefinitions: ToolRegistration[] = [
         }));
         return buildTextResponse(result, `Active problems (${result.length} problems):\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -486,7 +486,7 @@ const toolDefinitions: ToolRegistration[] = [
         }));
         return buildTextResponse(result, `Historical events (${result.length} events):\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },
@@ -545,7 +545,7 @@ const toolDefinitions: ToolRegistration[] = [
         }));
         return buildTextResponse(result, `Zabbix triggers (${result.length} triggers):\n\n${JSON.stringify(result, null, 2)}`, response_format);
       } catch (error) {
-        return buildErrorResponse(getErrorMessage(error));
+        return buildErrorResponse(error);
       }
     },
   },

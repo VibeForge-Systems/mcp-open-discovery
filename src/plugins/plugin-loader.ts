@@ -6,6 +6,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { PluginManifestV2 } from '../types';
 import { verifyDistHash } from './integrity/hash-utils';
+import { describePermissionDenial } from '../types/tool.types';
 
 const RESTRICTED_MODULES = ['fs', 'child_process', 'net', 'dgram', 'tls', 'http', 'https', 'dns'] as const;
 
@@ -581,6 +582,57 @@ function extractCreatePlugin(moduleExports: Record<string, unknown>): (server: M
  * own reference to it: it is filled in place as each registration lands, so
  * whatever was applied before the throw is still reachable and removable.
  */
+/**
+ * Wrap a tool handler so a runtime REFUSAL that escapes it is classified instead of surfacing as
+ * an anonymous failure.
+ *
+ * This is the one place every plugin tool handler passes through, on every session, so a plugin
+ * written later inherits this without its author doing anything — which is the property that made
+ * it worth doing here rather than in each plugin.
+ *
+ * It covers the THROWN path only, and that limit is worth stating: every current plugin catches
+ * its own errors and returns a response, so the value here is defence in depth plus coverage of
+ * handlers that do not catch. The caught path is handled by buildErrorResponse() in the plugins'
+ * vendored shared module, which is why both halves were needed.
+ *
+ * Ordinary errors are rethrown untouched. Only a refusal is intercepted, so no existing error
+ * behaviour changes shape.
+ */
+function classifyRuntimeRefusals(toolName: string, handler: unknown): unknown {
+  if (typeof handler !== 'function') {
+    return handler;
+  }
+  const original = handler as (...args: unknown[]) => unknown;
+  return async function classifyingHandler(this: unknown, ...args: unknown[]): Promise<unknown> {
+    try {
+      return await original.apply(this, args);
+    } catch (error) {
+      const denied = describePermissionDenial(error);
+      if (!denied) {
+        throw error;
+      }
+      // Log at the throw site. A refusal the operator cannot see is a refusal nobody can act on,
+      // and the client-facing response alone is not somewhere anyone is watching.
+      console.warn(
+        `[Plugin Loader] Tool ${toolName} was refused by the runtime: ${denied.code}` +
+          `${denied.permission ? ` permission=${denied.permission}` : ''}` +
+          `${denied.resource ? ` resource=${denied.resource}` : ''}`,
+      );
+      const message = error instanceof Error ? error.message : String(error);
+      const text =
+        denied.resource && !message.includes(denied.resource)
+          ? `${message} (refused: ${denied.resource})`
+          : message;
+      return {
+        resultType: 'complete',
+        isError: true,
+        content: [{ type: 'text', text }],
+        structuredContent: { error: text, denied },
+      };
+    }
+  };
+}
+
 export async function applyCapturedRegistrations(
   server: McpServer,
   captured: CapturedRegistrations,
@@ -599,11 +651,11 @@ export async function applyCapturedRegistrations(
       const handle = server.registerTool(
         tool.name,
         tool.config as unknown as RegisterToolConfig,
-        tool.handler as unknown as RegisterToolHandler,
+        classifyRuntimeRefusals(tool.name, tool.handler) as unknown as RegisterToolHandler,
       );
       recordHandle(into.tools, tool.name, handle);
     } else if (typeof extendedServer.tool === 'function') {
-      recordHandle(into.tools, tool.name, extendedServer.tool(tool.name, tool.config, tool.handler));
+      recordHandle(into.tools, tool.name, extendedServer.tool(tool.name, tool.config, classifyRuntimeRefusals(tool.name, tool.handler)));
     }
   }
 
