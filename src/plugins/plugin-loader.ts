@@ -351,9 +351,7 @@ async function runCreatePluginWithRuntimeGuards(
  */
 function getHostServices(): { pluginManager: unknown; pluginDb: unknown } | undefined {
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const pluginManager: unknown = require('./plugin-manager');
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     const pluginDb: unknown = require('./db/plugin-db');
     return { pluginManager, pluginDb };
   } catch (error) {
