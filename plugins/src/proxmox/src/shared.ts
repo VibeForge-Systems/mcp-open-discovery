@@ -121,11 +121,17 @@ export function describePermissionDenial(error: unknown): PermissionDenial | nul
   if (typeof candidate.code !== 'string' || !RUNTIME_REFUSAL_CODES.has(candidate.code)) {
     return null;
   }
-  return {
-    code: candidate.code,
-    permission: typeof candidate.permission === 'string' ? candidate.permission : undefined,
-    resource: typeof candidate.resource === 'string' ? candidate.resource : undefined,
-  };
+  // Keys are OMITTED rather than set to undefined: under exactOptionalPropertyTypes an explicit
+  // undefined is not the same as an absent property, and it would also serialise a null-ish field
+  // into the response for a denial that simply carries no resource.
+  const denial: PermissionDenial = { code: candidate.code };
+  if (typeof candidate.permission === 'string') {
+    denial.permission = candidate.permission;
+  }
+  if (typeof candidate.resource === 'string') {
+    denial.resource = candidate.resource;
+  }
+  return denial;
 }
 
 /**
