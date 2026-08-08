@@ -38,7 +38,50 @@ type TypedPluginManager = {
   uninstall(pluginId: string, options?: { actor?: string }): Promise<{ uninstalled: boolean; pluginId: string }>;
 };
 
-function loadTypedModule<T>(modulePath: string): T {
+/**
+ * Host services supplied by the loader, in preference to reaching into the host build.
+ *
+ * getPluginDb() and getPluginManager() below used to require() straight out of <cwd>/dist-ts at
+ * TOOL-CALL time, dragging better-sqlite3, bindings, axios, the database and schema.sql into this
+ * plugin's permission budget. That is why marketplace measured as needing --allow-addons and six
+ * read paths in the host tree. The addon requirement is INHERITED, not intrinsic — this plugin
+ * uses no native addon, it borrows the host's.
+ *
+ * The RAW host module is injected, not an already-projected object, so normalizePluginRecord below
+ * stays the single place that knows the host's row shape. That projection is load-bearing: it is
+ * what carries signature_verified through as the authoritative verdict.
+ */
+export interface HostServices {
+  pluginManager: unknown;
+  pluginDb: unknown;
+}
+
+let injectedServices: HostServices | null = null;
+
+/** Called by createPlugin with what the loader passed. */
+export function setHostServices(services: HostServices | undefined): void {
+  injectedServices = services ?? null;
+}
+
+let warnedAboutFallback = false;
+
+/**
+ * The require() path is kept ONLY so a plugin loaded without injection still works rather than
+ * failing mysteriously. It warns, once: a silent fallback would quietly restore the wide
+ * permission budget this change removes, and a sandbox that is wide only sometimes, for reasons
+ * nobody can see, is worse than one that is honestly wide.
+ */
+function resolveTypedModule<T>(injected: unknown, modulePath: string): T {
+  if (injected) {
+    return injected as T;
+  }
+  if (!warnedAboutFallback) {
+    warnedAboutFallback = true;
+    console.warn(
+      `[marketplace] Host services were not injected; falling back to require(${modulePath}). ` +
+        `This restores the need for --allow-addons and read access to the host build.`,
+    );
+  }
   if (!fs.existsSync(modulePath)) {
     throw new Error(`Unable to locate typed host module at ${modulePath}. Build the typed host before loading this plugin.`);
   }
@@ -85,7 +128,7 @@ export function getPluginDb(): {
   getCurrentExtraction(pluginId: string): PluginExtractionRecord | undefined;
 } {
   const typedPath = path.join(process.cwd(), 'dist-ts', 'src', 'plugins', 'db', 'plugin-db.js');
-  const module = loadTypedModule<TypedPluginDb>(typedPath);
+  const module = resolveTypedModule<TypedPluginDb>(injectedServices?.pluginDb, typedPath);
 
   return {
     getPlugin(pluginId: string): PluginRecord | undefined {
@@ -121,7 +164,7 @@ export function getPluginManager(): {
   uninstall(pluginId: string, options?: { actor?: string }): Promise<{ uninstalled: boolean; pluginId: string }>;
 } {
   const typedPath = path.join(process.cwd(), 'dist-ts', 'src', 'plugins', 'plugin-manager.js');
-  const module = loadTypedModule<TypedPluginManager>(typedPath);
+  const module = resolveTypedModule<TypedPluginManager>(injectedServices?.pluginManager, typedPath);
 
   return {
     async install(

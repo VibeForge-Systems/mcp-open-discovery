@@ -254,7 +254,7 @@ async function runCreatePluginWithRuntimeGuards(
   server: McpServer,
   rootDir: string,
   manifest: PluginManifestV2,
-  createPlugin: (server: McpServer) => Promise<void> | void,
+  createPlugin: (server: McpServer, services?: { pluginManager: unknown; pluginDb: unknown }) => Promise<void> | void,
 ): Promise<CapturedRegistrations> {
   const captured: CapturedRegistrations = { tools: [], resources: [], prompts: [] };
   const proxy = createCaptureProxy(server, captured);
@@ -326,13 +326,44 @@ async function runCreatePluginWithRuntimeGuards(
       return originalLoad.call(this, request, parent, isMain);
     };
 
-    await createPlugin(proxy);
+    // Hand the plugin the host modules THIS PROCESS HAS ALREADY LOADED, rather than letting it
+    // require() them out of <cwd>/dist-ts at tool-call time. Those requires were what dragged
+    // better-sqlite3 and the whole host build into marketplace's and registry-tools' permission
+    // budgets — an addon requirement they inherited rather than needed.
+    //
+    // Resolved lazily and tolerantly: a plugin that does not take a second argument ignores it, so
+    // the authoring API is unchanged and the other nine builtins are untouched.
+    await createPlugin(proxy, getHostServices());
   } finally {
     moduleWithPrivateLoad._load = originalLoad;
   }
 
   reconcileCapabilities(manifest, captured);
   return captured;
+}
+
+/**
+ * The host modules a plugin would otherwise require() out of the build tree.
+ *
+ * Deliberately lazy and non-fatal. This runs during plugin load, and a host module that cannot be
+ * resolved must not turn into a plugin-load failure for the nine plugins that never wanted it —
+ * they simply receive undefined and never look at it.
+ */
+function getHostServices(): { pluginManager: unknown; pluginDb: unknown } | undefined {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const pluginManager: unknown = require('./plugin-manager');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const pluginDb: unknown = require('./db/plugin-db');
+    return { pluginManager, pluginDb };
+  } catch (error) {
+    console.warn(
+      `[Plugin Loader] Could not resolve host services to inject: ` +
+        `${error instanceof Error ? error.message : String(error)}. ` +
+        `Plugins needing them will fall back to requiring the host build themselves.`,
+    );
+    return undefined;
+  }
 }
 
 export interface CapturedRegistrations {
@@ -552,13 +583,13 @@ async function importPluginModule(entryPath: string): Promise<Record<string, unk
   return require(entryPath) as Record<string, unknown>;
 }
 
-function extractCreatePlugin(moduleExports: Record<string, unknown>): (server: McpServer) => Promise<void> | void {
+function extractCreatePlugin(moduleExports: Record<string, unknown>): (server: McpServer, services?: { pluginManager: unknown; pluginDb: unknown }) => Promise<void> | void {
   const defaultExport = moduleExports.default as { createPlugin?: unknown } | undefined;
   const createPlugin =
     typeof moduleExports.createPlugin === 'function'
-      ? (moduleExports.createPlugin as (server: McpServer) => Promise<void> | void)
+      ? (moduleExports.createPlugin as (server: McpServer, services?: { pluginManager: unknown; pluginDb: unknown }) => Promise<void> | void)
       : typeof defaultExport?.createPlugin === 'function'
-        ? (defaultExport.createPlugin as (server: McpServer) => Promise<void> | void)
+        ? (defaultExport.createPlugin as (server: McpServer, services?: { pluginManager: unknown; pluginDb: unknown }) => Promise<void> | void)
         : null;
 
   if (!createPlugin) {
