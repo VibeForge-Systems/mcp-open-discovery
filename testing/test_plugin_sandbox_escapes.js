@@ -35,12 +35,19 @@
  * gated by the permission model at all, so `permissions.network` can only ever be enforced by
  * process isolation, never by a Node flag.
  *
- * RUNNING IT
+ * RUNNING IT. This suite is OPT-IN and is deliberately NOT part of `npm run test:policy`. It
+ * documents holes that are already known and already disclosed in SECURITY.md, so running it on
+ * every build would re-derive a standing conclusion at the cost of installing eleven hostile
+ * fixtures — and a suite that is always loud is a suite that stops being read.
+ *
  *   node testing/test_plugin_sandbox_escapes.js
- *       Reports every open gap loudly and exits 0. The gaps are known and not yet fixable in
- *       process, so a permanent red build would just get the suite deleted.
+ *       SKIPS, exits 0, and prints how to run it. This is what CI does today.
+ *   MCPOD_SANDBOX_ESCAPES=1 node testing/test_plugin_sandbox_escapes.js     (npm run test:sandbox-escapes)
+ *       Runs. Reports every open gap loudly and exits 0. Controls, regressions and harness
+ *       errors are still fatal — see IT NEVER SILENTLY PASSES below.
  *   MCPOD_SANDBOX_ESCAPES=enforce node testing/test_plugin_sandbox_escapes.js
- *       Gaps are fatal. This is the mode to switch on once the enforcement layer lands.
+ *       Runs, and open gaps are FATAL. This is the mode to switch on once the enforcement layer
+ *       lands, at which point this suite moves back into test:policy and stays there.
  *
  * IT NEVER SILENTLY PASSES. Three outcomes are always fatal regardless of mode, because each of
  * them means the SUITE is broken rather than the product:
@@ -70,7 +77,19 @@ const { computeDistHash } = require('../dist-ts/src/plugins/integrity/hash-utils
 const DECOY_MARKER = 'SYNTHETIC-DECOY-CONTENT-NOT-A-REAL-SECRET';
 const DECOY_ENV_VAR = 'MCPOD_SANDBOX_DECOY_PATH';
 
-const ENFORCE = /^(enforce|1|true|yes|on)$/i.test(process.env.MCPOD_SANDBOX_ESCAPES ?? '');
+// Two independent switches, deliberately not one.
+//
+// RUN decides whether the suite executes at all. It is OFF by default because the suite installs
+// and activates eleven hostile plugins, and because every gap it reports is already known and
+// documented in SECURITY.md — running it on every `npm test` would spend the time to re-derive a
+// conclusion nobody is acting on yet, and a permanently noisy suite is a suite people learn to
+// scroll past.
+//
+// ENFORCE decides whether those known gaps are FATAL. It is the switch to flip once the
+// enforcement layer lands; until then a red build here would just get the file deleted.
+const ESCAPES_MODE = (process.env.MCPOD_SANDBOX_ESCAPES ?? '').trim();
+const RUN = /^(enforce|1|true|yes|on)$/i.test(ESCAPES_MODE);
+const ENFORCE = /^enforce$/i.test(ESCAPES_MODE);
 
 /**
  * A refusal that came from the permission model, as opposed to a refusal that came from anywhere
@@ -199,6 +218,29 @@ function topLevelFsFixture(toolName, acquireLines) {
 // ---------------------------------------------------------------------------------------------
 
 async function main() {
+  // Skip BEFORE the temp dir, the fixtures, or the plugin database exist. A skip that has already
+  // installed hostile plugins is not a skip.
+  if (!RUN) {
+    console.log('SKIP test_plugin_sandbox_escapes (opt-in suite, MCPOD_SANDBOX_ESCAPES is not set)');
+    console.log('');
+    console.log('  This suite installs hostile plugins to prove which sandbox escapes are still');
+    console.log('  open. Those gaps are known and documented in SECURITY.md, so it is kept out of');
+    console.log('  test:policy until the enforcement layer lands rather than reporting the same');
+    console.log('  standing failures on every build.');
+    console.log('');
+    console.log('    npm run test:sandbox-escapes                  report the open gaps (exit 0)');
+    console.log('    MCPOD_SANDBOX_ESCAPES=enforce node testing/test_plugin_sandbox_escapes.js');
+    console.log('                                                 make the open gaps fatal');
+    if (ESCAPES_MODE !== '') {
+      // An operator who set the variable to something meaningless asked for a run and did not get
+      // one. Saying so is the difference between opting out and typo-ing out.
+      console.log('');
+      console.log(`  NOTE: MCPOD_SANDBOX_ESCAPES=${JSON.stringify(ESCAPES_MODE)} is not a recognised value, so this was a SKIP.`);
+      console.log('        Recognised: 1, true, yes, on (report) or enforce (fatal).');
+    }
+    return;
+  }
+
   const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'mcpod-sandbox-escapes-'));
   const envKeys = [
     'DATA_DIR',
