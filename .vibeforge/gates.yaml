@@ -291,6 +291,7 @@ checks:
           "test_manifest_capability_truth.js",
           "test_permission_denial_classification.js",
           "test_host_services_injection.js",
+          "test_bundle_self_containment.js",
         ];
         const fs = require("fs");
         const missing = required.filter((name) => !script.includes(name));
