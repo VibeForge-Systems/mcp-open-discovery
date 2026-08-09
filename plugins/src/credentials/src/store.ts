@@ -59,11 +59,19 @@ function loadCredsStore(): CredentialStore {
   try {
     raw = fs.readFileSync(CREDS_STORE_PATH, 'utf8');
   } catch (error) {
+    // `cause` carries the ERRNO, and the errno is the whole diagnosis: EACCES is a permissions
+    // change, EISDIR is a bind mount that created a directory where the file should be, EIO is
+    // failing storage. Three problems, three different fixes, one message. Interpolating
+    // error.message alone flattens them into prose no caller can branch on — the same defect
+    // describePermissionDenial (plugins/scripts/shared-canonical.ts) exists to prevent, and it
+    // matches on `code` ALONE, so a caller that wants to classify a refused read of this store
+    // needs the original object reachable, not a rendering of it.
     throw new Error(
       `The credential store at ${CREDS_STORE_PATH} exists but could not be read: ` +
         `${error instanceof Error ? error.message : String(error)}. ` +
         `Refusing to continue — treating an unreadable store as empty would let the next write ` +
         `overwrite every credential in it.`,
+      { cause: error },
     );
   }
 
@@ -76,11 +84,16 @@ function loadCredsStore(): CredentialStore {
     }
     return parsed as CredentialStore;
   } catch (error) {
+    // The SyntaxError carries the byte offset of the first bad character, which is what
+    // distinguishes a truncated write (offset at the very end) from corruption in the middle.
+    // The message keeps its wording, so the cause is the only place that survives — and this
+    // catch also covers the wrong-shape throw above, whose cause explains WHICH shape arrived.
     throw new Error(
       `The credential store at ${CREDS_STORE_PATH} exists but is not valid JSON: ` +
         `${error instanceof Error ? error.message : String(error)}. ` +
         `Refusing to continue so the file is not overwritten. Move it aside to start fresh, ` +
         `or restore it from a backup.`,
+      { cause: error },
     );
   }
 }
