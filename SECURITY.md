@@ -49,6 +49,8 @@ deployment security is a shared responsibility. Operators should:
   not exposed as an MCP tool unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true` is set.
 - Enable `REQUIRE_SIGNATURES=true` and configure trusted signing keys when installing
   third-party plugins, and treat install-from-URL sources as untrusted.
+- Run the Docker lab profiles (AMQP, OAuth, SNMP, Zabbix) on trusted networks only; the
+  bundled realm/compose credentials are placeholders and must be replaced.
 
 ## Plugin execution: what the permission model does and does not do
 
@@ -96,8 +98,49 @@ It matters the moment you install a plugin you did not write and do not trust.
 - Run the server as an unprivileged, dedicated user with the narrowest filesystem and
   network reach the deployment allows. The bundled unit does this; keep it that way.
 
-A redesign that makes these guarantees real — running each plugin in its own process under
-Node's permission model, which enforces at the syscall boundary rather than by inspecting
-source — is planned. This section will be rewritten, not quietly deleted, when it lands.
-- Run the Docker lab profiles (AMQP, OAuth, SNMP, Zabbix) on trusted networks only; the
-  bundled realm/compose credentials are placeholders and must be replaced.
+### What a real sandbox could and could not enforce, per plugin
+
+The eleven built-in plugins were measured against Node's `--permission` model to find out
+what a non-advisory sandbox would actually be able to hold. Three answers matter enough to
+state here; the full per-plugin table, the measurements and the planned design are in
+[docs/PLUGIN_SANDBOXING.md](docs/PLUGIN_SANDBOXING.md).
+
+**`net-utils`, `nmap` and `snmp` cannot be constrained by Node at all.** Running external
+binaries is their entire purpose, so they need `--allow-child-process`, and a spawned child
+does not inherit the parent's permissions — Node itself warns that the flag "could
+invalidate the permission model". **For these three the container is the security boundary,
+and no Node flag changes that.** In the shipped image that boundary contains every installed
+binary (`nmap`, `net-snmp-tools`, `wget`, `curl`, `bash`), an `nmap` carrying
+`cap_net_raw`/`cap_net_admin` file capabilities, the mounted data volume, and every network
+the container joins. Size the container accordingly.
+
+**`permissions.network` is enforced by nothing.** Node has no network permission on the 22
+or 24 line, so no flag exists that would constrain a plugin's egress. In the manifest,
+`network` only widens the load-time guard's list of core modules the plugin may `require()`
+while it registers.
+
+**`memory-cmdb` needs `--allow-addons` for `better-sqlite3`.** Native code is machine code
+in the process and is not subject to the permission model.
+
+The other seven built-ins are constrainable: their shipped bundles load and register under
+`--permission` with a read of their own directory.
+
+### The control that exists today: the per-capability gate
+
+For the three exec plugins in particular, the operator's real mitigation right now is
+`mcp_od_registry_disable_capability`. It stops serving one named tool, resource or prompt
+while the rest of its plugin keeps running: the capability disappears from `tools/list`,
+calls to it are rejected on already-connected and on later sessions, and the decision is
+persisted across restarts. `mcp_od_registry_enable_capability` reverses it, and
+`mcp_od_registry_deactivate` stops a whole plugin. Use it to serve the discovery tooling you
+want without serving the scan tools you do not.
+
+It reduces what a client can reach. It is not a sandbox: it does not constrain plugin code
+that is already loaded, and it does nothing about a plugin acting on its own initiative.
+
+A redesign that makes the remaining guarantees real is planned and not built: a host
+process, one shared sandbox process for first-party constrainable built-ins, one process per
+untrusted plugin, and container confinement for the three above. Note that plugins sharing
+the shared-sandbox process would **not** be isolated from each other — one JS heap means one
+co-tenant can monkey-patch another, which is why untrusted plugins get their own process.
+This section will be rewritten, not quietly deleted, when it lands.
