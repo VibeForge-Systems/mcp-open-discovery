@@ -288,6 +288,7 @@ checks:
           "test_env_template_parity.js",
           "test_env_docs_parity.js",
           "test_marketplace_signature_provenance.js",
+          "test_build_output_is_runnable.js",
           "test_manifest_capability_truth.js",
           "test_permission_denial_classification.js",
           "test_host_services_injection.js",
