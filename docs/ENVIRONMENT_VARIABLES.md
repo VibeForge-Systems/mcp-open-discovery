@@ -166,6 +166,10 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
 - `SANDBOX_AVAILABLE`
   - Default: `false`
   - Required by `sandbox-required` dependency policy.
+  - This is an operator assertion, not a measurement. Setting it creates no sandbox and changes
+    no enforcement; it only lets a plugin declaring `dependenciesPolicy: sandbox-required` load.
+    No built-in plugin uses that policy. See the plugin sandboxing guide under docs/ for what is
+    actually enforced.
 
 - `PLUGIN_ALLOW_NATIVE`
   - Default: `false`
@@ -302,7 +306,8 @@ Presence of either of these (set automatically by the runtime environment) makes
 
 - `MARKETPLACE_URL` / `MARKETPLACE_TOKEN` — Optional marketplace endpoint + token for plugin-manager marketplace operations.
 - `MCP_OD_SNMP_DOCKER_SERVICE` / `COMPOSE_PROJECT_NAME` — Used by the SNMP plugin to resolve the SNMP agent Docker service in the local lab.
-- `SANDBOX_AVAILABLE` — Hint that a sandbox is available for sandbox-required plugin policy.
+- `SANDBOX_AVAILABLE` — Operator assertion that a sandbox exists, consumed only by the
+  `sandbox-required` dependency policy. It enforces nothing on its own.
 - `SCHEMA_PATH` — Override path for the plugin manifest v2 JSON schema.
 
 > Reserved (declared historically but not read by the current runtime): `DEBUG_REGISTRY`, `PLUGIN_TRUSTED_KEY_IDS`. These have no effect and may be removed in a future release.

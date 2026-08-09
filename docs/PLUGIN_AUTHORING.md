@@ -74,6 +74,25 @@ These flags shape the runtime acceptance rules for packaged plugins.
 
 See `docs/ENVIRONMENT_VARIABLES.md` for the current 3.0 runtime view of those settings.
 
+Two of these are easy to over-read. `SANDBOX_AVAILABLE` is an operator assertion consumed only by
+the `sandbox-required` dependency policy; it creates no sandbox. `PLUGIN_ALLOW_NATIVE` decides
+whether the static scan and the load-time guard refuse `.node` requires from plugin code, which
+they do by default; it is a review aid, not confinement.
+
+## What The Manifest `permissions` Block Means
+
+`permissions` (`network`, `fsRead`, `fsWrite`, `exec`) is a declaration of intent, useful for
+review. Declare it accurately, and do not treat it as a boundary the runtime will hold for you.
+
+Concretely, it widens the allowlist of core modules the load-time guard will let the plugin
+`require()` while it registers — `network` admits `net`/`dns`/`http`/`https`/`tls`, `fsRead` or
+`fsWrite` admits `fs`, `exec` admits `child_process`. It says nothing about what the plugin may
+reach once it is running, and `network` in particular constrains no egress at all, because Node has
+no network permission.
+
+`docs/PLUGIN_SANDBOXING.md` is the per-plugin account of what is and is not enforced, including the
+three built-ins that run external binaries and therefore cannot be constrained by Node at all.
+
 ## Current Reference Shapes
 
 The extracted repository already contains several verified typed plugin shapes under `plugins/src/`.
