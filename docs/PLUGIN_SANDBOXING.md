@@ -177,6 +177,14 @@ creates no sandbox, and no built-in plugin uses that policy.
 
 ## Planned tiers — design, not code
 
+> The mechanism — the host/sandbox IPC contract, process lifecycle, and how capture/replay and the
+> per-capability gate survive a process boundary — is specified separately in
+> [PLUGIN_SANDBOX_DESIGN.md](./PLUGIN_SANDBOX_DESIGN.md). That document also records a decision that
+> changes the numbers below: `marketplace` and `registry-tools` receive host objects **by reference**,
+> which a child process cannot receive, so the first implementation of the shared tier covers **five**
+> plugins rather than seven.
+
+
 None of this is implemented. It is recorded here so the docs describe the same shape the code is
 heading toward, and so the trade it makes is visible before it lands rather than after.
 
