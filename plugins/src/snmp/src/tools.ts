@@ -2,6 +2,7 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:chil
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
+import { describePermissionDenial, getErrorMessage } from './shared';
 import type { CommandExecutionResult, InterfaceDetails, SnmpResponseItem, SnmpSessionOptions, SnmpSessionRecord } from './types';
 
 const snmpSessions = new Map<string, SnmpSessionRecord>();
@@ -9,15 +10,215 @@ const snmpSessions = new Map<string, SnmpSessionRecord>();
 const SNMP_DOCKER_CONTAINER_ENV_KEYS = ['MCP_OD_SNMP_DOCKER_CONTAINER', 'SNMP_DOCKER_CONTAINER'] as const;
 const SNMP_DOCKER_SERVICE = process.env.MCP_OD_SNMP_DOCKER_SERVICE?.trim() || 'mcp-server';
 
-function isRunningInContainer(): boolean {
+const DOCKERENV_PATH = '/.dockerenv';
+const INIT_CGROUP_PATH = '/proc/1/cgroup';
+
+/**
+ * Operator escape hatch, and the only way to make this decision deterministic under a sandbox that
+ * refuses both probes. Named in the warning below so the operator finds it at the moment it helps.
+ */
+const CONTAINER_OVERRIDE_ENV_KEY = 'MCP_OD_SNMP_IN_CONTAINER';
+
+/** Where the snmp binaries get run: this process's own namespace, or `docker exec` into another. */
+export type SnmpExecMode = 'direct' | 'docker-exec';
+
+/**
+ * THREE states, because "we checked and we are not in a container" and "we could not check" are
+ * different facts and only one of them is evidence.
+ */
+export type ContainerVerdict = 'container' | 'host' | 'indeterminate';
+
+export interface ContainerDetection {
+  readonly verdict: ContainerVerdict;
+  readonly execMode: SnmpExecMode;
+  /** One line an operator can act on: what was probed, what answered, what refused. */
+  readonly reason: string;
+  /** Probes that returned no answer, each naming the path and the code that refused it. */
+  readonly unreadable: readonly string[];
+}
+
+/** Everything detection touches outside itself, so a test can hand it a filesystem that refuses. */
+export interface ContainerProbes {
+  readonly existsSync: (path: string) => boolean;
+  readonly readFileSync: (path: string, encoding: 'utf8') => string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly warn: (message: string) => void;
+}
+
+type ProbeResult =
+  { readonly answer: 'yes' } | { readonly answer: 'no' } | { readonly answer: 'unknown'; readonly why: string };
+
+function defaultProbes(): ContainerProbes {
+  return {
+    existsSync: (path) => fs.existsSync(path),
+    readFileSync: (path, encoding) => fs.readFileSync(path, encoding),
+    env: process.env,
+    // stderr, never stdout: on the stdio transport stdout carries the MCP framing and a stray line
+    // there corrupts the session.
+    warn: (message) => console.warn(message),
+  };
+}
+
+function describeThrow(error: unknown): string {
+  const denial = describePermissionDenial(error);
+  if (denial) {
+    return denial.permission ? `${denial.code} (needs ${denial.permission})` : denial.code;
+  }
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : getErrorMessage(error);
+}
+
+/**
+ * `fs.existsSync` is contracted to RETURN a boolean, so a throw means we learned nothing at all —
+ * not that the file is absent. Under `node --permission` an ungranted path makes it throw
+ * ERR_ACCESS_DENIED instead of returning false, which is precisely the case the old bare
+ * `catch { return false }` converted into the confident claim "no /.dockerenv here".
+ */
+function probeDockerEnvFile(probes: ContainerProbes): ProbeResult {
   try {
-    return fs.existsSync('/.dockerenv') || (fs.existsSync('/proc/1/cgroup') && fs.readFileSync('/proc/1/cgroup', 'utf8').includes('docker'));
-  } catch {
-    return false;
+    return probes.existsSync(DOCKERENV_PATH) ? { answer: 'yes' } : { answer: 'no' };
+  } catch (error) {
+    return { answer: 'unknown', why: `${DOCKERENV_PATH}: ${describeThrow(error)}` };
   }
 }
 
-const IN_CONTAINER = isRunningInContainer();
+/**
+ * Reads /proc/1/cgroup directly rather than existsSync-then-read: the old pair asked the sandbox
+ * for the same path twice, doubling the chance of a refusal for no extra information, and the
+ * read's own ENOENT already answers "not there".
+ *
+ * ONLY ENOENT/ENOTDIR count as evidence of absence — /proc does not exist on macOS or Windows, and
+ * that genuinely means "not a Linux container". Every other failure (refused, EACCES, EIO) leaves
+ * the question open and must say so.
+ *
+ * The `includes('docker')` match is deliberately left exactly as it was. Broadening it to
+ * containerd/kubepods/podman would be a real improvement and is a separate change; widening
+ * positive detection while fixing the negative/unknown conflation would make it impossible to tell
+ * which edit moved a production verdict.
+ */
+function probeInitCgroup(probes: ContainerProbes): ProbeResult {
+  let contents: string;
+  try {
+    contents = probes.readFileSync(INIT_CGROUP_PATH, 'utf8');
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { answer: 'no' };
+    }
+    return { answer: 'unknown', why: `${INIT_CGROUP_PATH}: ${describeThrow(error)}` };
+  }
+  return contents.includes('docker') ? { answer: 'yes' } : { answer: 'no' };
+}
+
+const OVERRIDE_TRUE = new Set(['1', 'true', 'yes', 'on']);
+const OVERRIDE_FALSE = new Set(['0', 'false', 'no', 'off']);
+
+function readOverride(probes: ContainerProbes): ContainerDetection | null {
+  const raw = probes.env[CONTAINER_OVERRIDE_ENV_KEY]?.trim();
+  if (!raw) {
+    return null;
+  }
+  const value = raw.toLowerCase();
+  if (OVERRIDE_TRUE.has(value)) {
+    return { verdict: 'container', execMode: 'direct', reason: `${CONTAINER_OVERRIDE_ENV_KEY}=${raw}`, unreadable: [] };
+  }
+  if (OVERRIDE_FALSE.has(value)) {
+    return { verdict: 'host', execMode: 'docker-exec', reason: `${CONTAINER_OVERRIDE_ENV_KEY}=${raw}`, unreadable: [] };
+  }
+  // An unparseable override is an operator who believes they have pinned this and has not. Falling
+  // through silently would leave them debugging the probes they thought they had switched off.
+  probes.warn(
+    `[snmp] ignoring ${CONTAINER_OVERRIDE_ENV_KEY}=${raw}: expected one of ${[...OVERRIDE_TRUE, ...OVERRIDE_FALSE].join(', ')}. Falling back to filesystem probes.`,
+  );
+  return null;
+}
+
+/**
+ * Decide, once, how SNMP binaries will be invoked — and never let "could not check" masquerade as
+ * "checked, and no".
+ *
+ * WHY THE UNKNOWN BRANCH RUNS DIRECTLY. The two guesses are not symmetric:
+ *   - Guess "host" while actually containerised: before every command the plugin now runs `which`
+ *     and `docker ps`, and dispatches `docker exec <name> snmpget ...` the moment a container name
+ *     resolves — which is exactly what MCP_OD_SNMP_DOCKER_CONTAINER exists to supply. Inside a
+ *     container there is no docker CLI and no socket, so the tool fails wearing an SNMP-shaped
+ *     error. Worse under a sandbox: those two probes are themselves child_process spawns, and the
+ *     policy that refused the filesystem read will refuse them too, so the wrong guess converts a
+ *     working plugin into a wall of refusals attributed to SNMP.
+ *   - Guess "container" while actually on a host: the plugin runs `snmpget` from PATH. On any host
+ *     with net-snmp installed that is simply correct; without it, spawn fails ENOENT immediately
+ *     and withDetectionContext puts the verdict in the message.
+ * Wrong in the first direction is silent and total; wrong in the second is loud and recoverable.
+ * So uncertainty resolves toward direct execution — but it is announced, not assumed quietly,
+ * because a plugin that picks a branch on no evidence and says nothing is how this became a bug
+ * that looked like an SNMP problem for as long as it did.
+ */
+export function detectContainerEnvironment(overrides: Partial<ContainerProbes> = {}): ContainerDetection {
+  const probes: ContainerProbes = { ...defaultProbes(), ...overrides };
+
+  const override = readOverride(probes);
+  if (override) {
+    return override;
+  }
+
+  const unreadable: string[] = [];
+
+  const dockerEnv = probeDockerEnvFile(probes);
+  if (dockerEnv.answer === 'yes') {
+    return { verdict: 'container', execMode: 'direct', reason: `${DOCKERENV_PATH} exists`, unreadable };
+  }
+  if (dockerEnv.answer === 'unknown') {
+    unreadable.push(dockerEnv.why);
+  }
+
+  const cgroup = probeInitCgroup(probes);
+  if (cgroup.answer === 'yes') {
+    // Positive evidence settles it even if the other probe was refused: one confirmed container
+    // marker is a fact, and a denial elsewhere cannot subtract from it.
+    return {
+      verdict: 'container',
+      execMode: 'direct',
+      reason: `${INIT_CGROUP_PATH} names a docker cgroup`,
+      unreadable,
+    };
+  }
+  if (cgroup.answer === 'unknown') {
+    unreadable.push(cgroup.why);
+  }
+
+  if (unreadable.length === 0) {
+    return {
+      verdict: 'host',
+      execMode: 'docker-exec',
+      reason: `both ${DOCKERENV_PATH} and ${INIT_CGROUP_PATH} answered, neither indicates a container`,
+      unreadable,
+    };
+  }
+
+  const reason = `could not read ${unreadable.join('; ')}`;
+  probes.warn(
+    `[snmp] container detection INDETERMINATE: ${reason}. A refused read is NOT evidence of absence, so this plugin is not concluding "host": it will run snmp binaries directly, which is correct inside a container and works on any host with net-snmp installed. Set ${CONTAINER_OVERRIDE_ENV_KEY}=true|false to decide this explicitly, or grant read access to ${DOCKERENV_PATH}.`,
+  );
+  return { verdict: 'indeterminate', execMode: 'direct', reason, unreadable };
+}
+
+export const CONTAINER_DETECTION: ContainerDetection = detectContainerEnvironment();
+
+/**
+ * Replaces the old `IN_CONTAINER` boolean, which had to mean both "we know we are in a container"
+ * and "run the binary directly" — the conflation that let a failed probe pick an execution mode.
+ * The verdict and the mode are now separate values, and only this one drives dispatch.
+ */
+const EXEC_DIRECTLY = CONTAINER_DETECTION.execMode === 'direct';
+
+/**
+ * Every failure out of executeSnmpCommand carries the verdict that chose the execution mode.
+ * Without it "spawn snmpget ENOENT" reads as a broken SNMP install, and the operator debugs SNMP
+ * instead of the sandbox policy that actually caused it.
+ */
+function withDetectionContext(message: string): string {
+  return `${message} [snmp container detection: ${CONTAINER_DETECTION.verdict} — ${CONTAINER_DETECTION.reason}]`;
+}
 
 function resolveComposeProjectName(): string {
   const explicit = process.env.COMPOSE_PROJECT_NAME?.trim();
@@ -114,15 +315,15 @@ function toSessionOptions(options: Partial<SnmpSessionOptions>): SnmpSessionOpti
 
 async function executeSnmpCommand(command: string, args: string[], timeout = 5000): Promise<CommandExecutionResult> {
   return new Promise((resolve, reject) => {
-    const containerName = IN_CONTAINER ? null : resolveDockerContainerName();
-    const canUseHostCommand = !IN_CONTAINER && commandExists(command);
-    const processCommand = IN_CONTAINER || canUseHostCommand && !containerName ? command : 'docker';
-    const processArgs = IN_CONTAINER || canUseHostCommand && !containerName ? args : ['exec', containerName ?? '', command, ...args];
+    const containerName = EXEC_DIRECTLY ? null : resolveDockerContainerName();
+    const canUseHostCommand = !EXEC_DIRECTLY && commandExists(command);
+    const processCommand = EXEC_DIRECTLY || canUseHostCommand && !containerName ? command : 'docker';
+    const processArgs = EXEC_DIRECTLY || canUseHostCommand && !containerName ? args : ['exec', containerName ?? '', command, ...args];
 
-    if (!IN_CONTAINER && !containerName && !canUseHostCommand) {
-      reject(new Error(
+    if (!EXEC_DIRECTLY && !containerName && !canUseHostCommand) {
+      reject(new Error(withDetectionContext(
         `Unable to execute ${command}. Install Net-SNMP host binaries or start the Docker mcp-server container for project ${resolveComposeProjectName()}, or set MCP_OD_SNMP_DOCKER_CONTAINER explicitly.`,
-      ));
+      )));
       return;
     }
 
@@ -149,7 +350,7 @@ async function executeSnmpCommand(command: string, args: string[], timeout = 500
       reject(new Error(`Command failed with code ${code ?? 'unknown'}: ${stderr || stdout}`));
     });
     child.on('error', (error: Error) => {
-      reject(new Error(`Process error: ${error.message}`));
+      reject(new Error(withDetectionContext(`Process error: ${error.message}`)));
     });
   });
 }

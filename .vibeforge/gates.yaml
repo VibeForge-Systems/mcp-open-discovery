@@ -291,6 +291,7 @@ checks:
           "test_build_output_is_runnable.js",
           "test_manifest_capability_truth.js",
           "test_permission_denial_classification.js",
+          "test_snmp_container_detection.js",
           "test_host_services_injection.js",
           "test_bundle_self_containment.js",
           "test_openapi_bridge_grants.js",
