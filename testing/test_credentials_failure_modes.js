@@ -312,10 +312,102 @@ function testCorruptStoreIsNotTreatedAsEmpty() {
   console.log('  ok an absent store is still treated as a legitimate first run');
 }
 
+// "The credential store is unreadable" names a SYMPTOM. Whether that was a permission denial, a
+// directory sitting where the file should be, or a truncated write are three problems with three
+// different fixes, and the errno that separates them exists only on the error Node threw. Rendering
+// it into the message and dropping the object forces the operator to guess.
+//
+// Asserted on `cause.code`, not on message text — same rule describePermissionDenial follows in
+// plugins/scripts/shared-canonical.ts: a message is free-form prose that any layer may reword, so
+// classification that reads it manufactures answers. Only the code is load-bearing.
+function testUnreadableStorePreservesTheUnderlyingErrno() {
+  // A DIRECTORY where the store file belongs. Not contrived: `docker run -v ...:/data/store.json`
+  // creates a directory when the host path is absent, which is the usual way this is hit.
+  withStore({}, (store, dir) => {
+    fs.mkdirSync(path.join(dir, 'mcp_creds_store.json'));
+
+    assert.throws(
+      () => store.listCredentials(),
+      (err) => {
+        assert.match(err.message, /could not be read/, 'the operator-facing wording must not change');
+        assert.ok(err.cause, 'the original error must be attached as cause, not discarded');
+        assert.equal(err.cause.code, 'EISDIR', 'cause must carry the errno that names the actual problem');
+        return true;
+      },
+    );
+  });
+  console.log('  ok a directory in place of the store surfaces EISDIR on cause');
+
+  // A permission denial must be distinguishable from that directory case by code alone. Skipped as
+  // root, where chmod cannot deny anything and the read would succeed — a test that quietly passes
+  // because its fixture did not apply is worse than one that says it was skipped.
+  if (process.getuid && process.getuid() === 0) {
+    console.log('  skip EACCES case: running as root, chmod cannot deny a read');
+  } else {
+    withStore({}, (store, dir) => {
+      store.addCredential({ id: 'locked', type: 'password', password: 'p' });
+      const file = path.join(dir, 'mcp_creds_store.json');
+      fs.chmodSync(file, 0o000);
+      try {
+        assert.throws(
+          () => store.listCredentials(),
+          (err) => {
+            assert.equal(err.cause && err.cause.code, 'EACCES',
+              'a permission denial must arrive as EACCES, distinguishable from EISDIR');
+            return true;
+          },
+        );
+      } finally {
+        fs.chmodSync(file, 0o600); // or the temp dir cannot be removed
+      }
+    });
+    console.log('  ok a permissions denial surfaces EACCES on cause, distinct from EISDIR');
+  }
+}
+
+// The parse failure has no errno, but the SyntaxError carries the byte offset that separates a
+// truncated write from corruption in the middle of the file. Losing the object loses the offset.
+function testUnparseableStorePreservesTheSyntaxError() {
+  withStore({}, (store, dir) => {
+    store.addCredential({ id: 'keep-me', type: 'password', password: 'original-secret' });
+    const file = path.join(dir, 'mcp_creds_store.json');
+    const before = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, before.slice(0, Math.floor(before.length / 2)));
+
+    assert.throws(
+      () => store.listCredentials(),
+      (err) => {
+        assert.match(err.message, /not valid JSON/, 'the operator-facing wording must not change');
+        assert.ok(err.cause instanceof SyntaxError,
+          'the parse failure itself must survive as cause, carrying its position');
+        return true;
+      },
+    );
+  });
+  console.log('  ok a truncated store keeps the SyntaxError as cause');
+
+  // Valid JSON of the wrong shape goes through the SAME catch. Its cause is the shape complaint,
+  // which is the only thing that says which type actually arrived.
+  withStore({}, (store, dir) => {
+    fs.writeFileSync(path.join(dir, 'mcp_creds_store.json'), '"not-an-object"');
+    assert.throws(
+      () => store.listCredentials(),
+      (err) => {
+        assert.ok(err.cause, 'the wrong-shape throw must also attach a cause');
+        assert.match(err.cause.message, /got string/, 'cause must name the type that actually arrived');
+        return true;
+      },
+    );
+  });
+  console.log('  ok a wrong-shape store names the received type on cause');
+}
+
 function main() {
   if (!fs.existsSync(DIST)) {
     throw new Error(`build the credentials plugin first: ${DIST} is missing`);
   }
+  testUnreadableStorePreservesTheUnderlyingErrno();
+  testUnparseableStorePreservesTheSyntaxError();
   testCorruptStoreIsNotTreatedAsEmpty();
   testMalformedKeyIsNamed();
   testUnrecognisedFormatIsNotReportedAsAnIvProblem();
