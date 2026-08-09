@@ -261,9 +261,19 @@ checks:
       extraction-sink bound had zero coverage because the only suite that could
       have caught it was never wired in.
 
-      Cheap and offline: it greps the `test:policy` script for each suite name
-      rather than running anything, so it belongs at commit stage and catches a
-      dropped entry before the slow `ci-suite` check would.
+      Cheap and offline: it resolves what `test:policy` transitively runs and
+      checks each suite name against that, rather than running anything, so it
+      belongs at commit stage and catches a dropped entry before the slow
+      `ci-suite` check would.
+
+      It FOLLOWS `npm run` references. test:policy delegates to grouped
+      sub-scripts (test:policy:integrity, :sandbox, :capabilities, :plugins,
+      :contract) so that concurrent branches adding suites stop colliding on one
+      shared line — a collision that three times nearly dropped an
+      already-merged suite during a rebase, because a shorter command string is
+      still a valid one. A checker that grepped only the top-level string would
+      have reported every suite missing the moment that split landed, so it
+      expands the graph instead.
 
       Add a suite here when you add one. If a suite is deliberately removed,
       delete it from BOTH lists in the same commit — that is the point where
@@ -271,7 +281,17 @@ checks:
     run: |
       node -e '
         const pkg = require("./package.json");
-        const script = pkg.scripts["test:policy"] || "";
+        // Expand `npm run X` transitively from test:policy. Cycles are impossible in practice but
+        // guarded anyway: a self-referential script would otherwise hang the commit gate.
+        const seen = new Set();
+        const expand = (name) => {
+          if (seen.has(name)) return "";
+          seen.add(name);
+          const body = pkg.scripts[name] || "";
+          return body + " " + [...body.matchAll(/npm run ([\w:-]+)/g)]
+            .map((m) => expand(m[1])).join(" ");
+        };
+        const script = expand("test:policy");
         const required = [
           "test_integrity_dist_hash.js",
           "test_archive_bomb_bounds.js",
