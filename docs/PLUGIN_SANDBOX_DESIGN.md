@@ -116,6 +116,12 @@ wrapper would never fire, and its presence would imply a protection that isn't o
 *Consequence:* plugins running **in the host** (the exec three, and see §7) keep the host-side
 wrapper. The two paths are not symmetric, and the code should say so where the wrapper is installed.
 
+*But the wrapper's other half stays host-side either way.* The same wrapper also **logs** every
+failed tool call — a returned `{isError: true}` at `warn`, an escaping throw at `error`. That half is
+about the operator seeing failures, not about classification, and it must keep running over proxied
+results: the child cannot write to the host's log, and a result that arrives already classified is
+still a failure nobody has been told about. Moving classification into the child does not move this.
+
 ### 3.5 In-flight calls when the child dies
 
 Every proxied `tools/call` is a pending promise in the host. When the pipe closes:
