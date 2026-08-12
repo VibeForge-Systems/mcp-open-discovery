@@ -13,7 +13,9 @@ function buildConfig(modes) {
   return {
     nodeEnv: 'test',
     transportModes: modes,
-    port: 3003,
+    // 0 = kernel-assigned. Nothing here talks to the socket, and a fixed number
+    // would make two concurrent suite runs collide on EADDRINUSE.
+    port: 0,
     host: '127.0.0.1',
     pluginsRoot: './plugins',
     dataDir: './data',
