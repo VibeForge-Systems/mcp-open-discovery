@@ -60,6 +60,10 @@ export function stagingRoot(): string {
 /**
  * The same path as the filesystem sees it, with every symlink in it resolved.
  *
+ * EXPORTED because the extraction directory reclaimed by plugin-manager's uninstall() needs the
+ * identical treatment — resolve BOTH sides, then assertContainedIn — and a second copy of this
+ * loop is how one of the two delete sites quietly stops resolving symlinks.
+ *
  * WHY THIS IS NOT JUST fs.realpath. realpath throws ENOENT on a path that does not exist yet, and
  * both sides of the containment check below can legitimately be missing: the staging root before
  * the first install, and a staging directory that a previous cleanup already removed. So resolve
@@ -67,7 +71,7 @@ export function stagingRoot(): string {
  * approximation — a component that does not exist cannot be a symlink, so there is nothing left
  * in the tail for realpath to have resolved differently.
  */
-async function realpathNearestExisting(target: string): Promise<string> {
+export async function realpathNearestExisting(target: string): Promise<string> {
   let current = path.resolve(target);
   const tail: string[] = [];
   for (;;) {

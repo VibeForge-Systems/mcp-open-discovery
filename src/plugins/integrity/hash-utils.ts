@@ -24,8 +24,48 @@ export interface DetailedDistHashResult extends DistHashResult {
   files: string[];
 }
 
-function collectOrderedFiles(rootDir: string): Array<{ relativePath: string; absolutePath: string; bytes: number }> {
+/**
+ * What the on-disk walk calls itself in a refusal. Distinct from 'Plugin archive' so an operator
+ * reading `... exceeds the N-byte budget` can tell which of the two sinks refused.
+ */
+const ON_DISK_WHAT = 'Plugin dist directory';
+
+/**
+ * Walk the tree, REFUSING as it goes rather than after it has read everything.
+ *
+ * THE HOLE THIS CLOSES. The zip half of the dist hash has been bounded since computeDistHashFromZip
+ * took an ArchiveBudget; this half had no bound of any kind — it collected every file and
+ * readFileSync'd every one of them. Two consequences, both reachable:
+ *   - importPluginFromDirectory (../marketplace/local-import.ts) hashes an operator-supplied
+ *     directory through here, so a directory install got NONE of the protection the archive path
+ *     has;
+ *   - plugin-loader re-hashes the EXTRACTED tree through here on every load, so an archive got the
+ *     protection only until its bytes reached disk.
+ *
+ * THE CHARGE IS MADE FROM stat(), BEFORE THE READ, and the ordering is the whole point. Sizes are
+ * charged during the walk and the content is read afterwards in buildHashHex, so an oversized tree
+ * is refused with ZERO files opened rather than after the bytes are already in memory — the same
+ * property the zip path gets from pushing the remaining allowance into zlib as maxOutputLength.
+ *
+ * Sizes are trusted here in a way a zip's declared sizes are NOT (readEntryBounded never reads
+ * one): st_size for a regular file is what the kernel will hand readFileSync, not text an attacker
+ * wrote into an archive header.
+ *
+ * The COUNT bound is not decoration either: a million empty files spends no budget bytes at all
+ * while costing a million statSync calls and a million array entries. It reuses
+ * assertExtractableEntryCount so the two sinks cannot end up enforcing different counts, and it is
+ * applied per file during the walk rather than to the finished list, so it too fires early.
+ *
+ * Symlinks are skipped, unchanged: a Dirent reports d_type, so a symlink is neither isDirectory()
+ * nor isFile() and never enters the walk — which is also what stops a symlink loop from making
+ * this recursion unbounded in depth.
+ */
+function collectOrderedFiles(
+  rootDir: string,
+  budget: ArchiveBudget,
+): Array<{ relativePath: string; absolutePath: string; bytes: number }> {
   const files: Array<{ relativePath: string; absolutePath: string; bytes: number }> = [];
+  let seen = 0;
 
   function walk(currentDir: string): void {
     for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
@@ -39,8 +79,12 @@ function collectOrderedFiles(rootDir: string): Array<{ relativePath: string; abs
       }
 
       const stats = fs.statSync(absolutePath);
+      const relativePath = path.relative(rootDir, absolutePath).replace(/\\/g, '/');
+      seen += 1;
+      assertExtractableEntryCount(seen, ON_DISK_WHAT);
+      budget.charge(stats.size, relativePath);
       files.push({
-        relativePath: path.relative(rootDir, absolutePath).replace(/\\/g, '/'),
+        relativePath,
         absolutePath,
         bytes: stats.size,
       });
@@ -69,8 +113,16 @@ function buildHashHex(files: Array<{ relativePath: string; absolutePath: string 
   return hash.digest('hex');
 }
 
-export function computeDistHashDetailed(distDir: string): DetailedDistHashResult {
-  const files = collectOrderedFiles(distDir);
+/**
+ * `budget` defaults to a FRESH one rather than to no budget at all, so every existing caller
+ * becomes bounded without being edited — the same defaulting extractArchiveBounded uses. Pass one
+ * in only to share an allowance with something else in the same import.
+ */
+export function computeDistHashDetailed(
+  distDir: string,
+  budget: ArchiveBudget = createArchiveBudget(ON_DISK_WHAT),
+): DetailedDistHashResult {
+  const files = collectOrderedFiles(distDir, budget);
   const totalBytes = files.reduce((total, file) => total + file.bytes, 0);
   const hashHex = buildHashHex(files);
   return {
@@ -81,8 +133,8 @@ export function computeDistHashDetailed(distDir: string): DetailedDistHashResult
   };
 }
 
-export function computeDistHash(distDir: string): DistHashResult {
-  const { hash, fileCount, totalBytes } = computeDistHashDetailed(distDir);
+export function computeDistHash(distDir: string, budget?: ArchiveBudget): DistHashResult {
+  const { hash, fileCount, totalBytes } = computeDistHashDetailed(distDir, budget);
   return { hash, fileCount, totalBytes };
 }
 
@@ -289,6 +341,11 @@ export function extractArchiveWithDistHash(
   return { hash: `sha256:${hash.digest('hex')}`, bytes: budget.used };
 }
 
-export function verifyDistHash(distDir: string, expectedHash: string): boolean {
-  return computeDistHash(distDir).hash.toLowerCase() === expectedHash.toLowerCase();
+/**
+ * A budget refusal is NOT a hash mismatch and must not be reported as one: it propagates, so the
+ * caller (plugin-loader) fails the load with the refusal that names the limit rather than with
+ * `dist hash mismatch`, which would send an operator hunting for a corrupted plugin.
+ */
+export function verifyDistHash(distDir: string, expectedHash: string, budget?: ArchiveBudget): boolean {
+  return computeDistHash(distDir, budget).hash.toLowerCase() === expectedHash.toLowerCase();
 }

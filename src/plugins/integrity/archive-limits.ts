@@ -720,6 +720,25 @@ export function readEntryBounded(
 export interface ArchiveBudget {
   /** Decompress one entry against the remaining budget. Throws before exceeding it. */
   read(entry: IZipEntry): Buffer;
+  /**
+   * Charge `bytes` of content that is NOT a zip entry — a file already on disk that is about to
+   * be read — against the same allowance, with the same refusal.
+   *
+   * WHY THE ON-DISK PATH NEEDS THIS AT ALL. The zip half of the dist hash has been bounded since
+   * computeDistHashFromZip took a budget; the on-disk half (computeDistHashDetailed in
+   * ../integrity/hash-utils.ts) walked the tree and readFileSync'd every file with no bound of any
+   * kind. So a plugin imported as a DIRECTORY got none of the protection the archive path has, and
+   * an archive install got it only until its bytes reached disk — after which plugin-loader
+   * re-hashes the extracted tree through the same unbounded walk on every load.
+   *
+   * CHARGE BEFORE THE READ, NOT AFTER. The caller passes the size the filesystem reports for a
+   * regular file, which is exactly the length readFileSync is about to allocate — so a refusal here
+   * lands before the allocation rather than after it, which is the same property readEntryBounded
+   * gets by pushing the remaining allowance into zlib. Note the asymmetry with a zip: an entry's
+   * declared size is attacker text and may say anything (see readEntryBounded, which never reads
+   * it), while st_size for a regular file is what the kernel will hand over.
+   */
+  charge(bytes: number, name: string): void;
   /** Bytes expanded so far. */
   readonly used: number;
 }
@@ -746,15 +765,31 @@ export function createArchiveBudget(what: string): ArchiveBudget {
   const perEntry = maxEntryBytes();
   const total = maxTotalBytes();
   let used = 0;
-  return {
-    read(entry: IZipEntry): Buffer {
-      const remaining = total - used;
+  // ONE definition of "what is this read allowed to produce, and which knob said so", shared by
+  // both sinks below. Two copies is how the zip path and the on-disk path end up naming different
+  // variables in their refusals for the same limit.
+  function allowance(): { limit: number; limitVar: string } {
+    const remaining = total - used;
+    return {
+      limit: Math.min(perEntry, remaining),
       // Name the variable that is actually binding, so an operator who tuned one of them can tell
       // which one refused. Ties go to the per-entry cap, which is the one that also caps memory.
-      const limitVar = perEntry <= remaining ? 'PLUGIN_MAX_ARCHIVE_ENTRY_BYTES' : 'PLUGIN_MAX_ARCHIVE_TOTAL_BYTES';
-      const data = readEntryBounded(entry, Math.min(perEntry, remaining), what, limitVar);
+      limitVar: perEntry <= remaining ? 'PLUGIN_MAX_ARCHIVE_ENTRY_BYTES' : 'PLUGIN_MAX_ARCHIVE_TOTAL_BYTES',
+    };
+  }
+  return {
+    read(entry: IZipEntry): Buffer {
+      const { limit, limitVar } = allowance();
+      const data = readEntryBounded(entry, limit, what, limitVar);
       used += data.length;
       return data;
+    },
+    charge(bytes: number, name: string): void {
+      const { limit, limitVar } = allowance();
+      if (bytes > limit) {
+        throw overBudget(what, name, limit, limitVar);
+      }
+      used += bytes;
     },
     get used(): number {
       return used;
