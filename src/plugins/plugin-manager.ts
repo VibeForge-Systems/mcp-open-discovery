@@ -49,7 +49,7 @@ import { assertContainedIn, pluginId } from './manifest-identity';
 import { verifySignatures } from './integrity/signature-verifier';
 import { MarketplaceClient } from './marketplace/marketplace-client';
 import { importPluginFromFile } from './marketplace/local-import';
-import { createStagingDir, removeStagingDir } from './marketplace/staging';
+import { createStagingDir, realpathNearestExisting, removeStagingDir } from './marketplace/staging';
 import {
   publishPromptsListChanged,
   publishResourcesListChanged,
@@ -1103,6 +1103,62 @@ export async function update(
   };
 }
 
+/** What uninstall did with the bytes on disk. Reported in the audit log, never thrown. */
+type ExtractionReclaim = 'removed' | 'none' | 'not-owned';
+
+/**
+ * Give an uninstalled plugin's extracted bytes back to the filesystem — and REFUSE to delete
+ * anything that is not strictly inside EXTRACT_ROOT.
+ *
+ * THE LEAK. uninstall() called unregisterCaptured and deletePlugin and nothing else, so the
+ * extracted tree under plugins/.installed/<id> survived every uninstall, permanently, at the full
+ * size of the plugin. Nothing else ever removed it: reinstalling the same id copies OVER the
+ * directory rather than replacing it, so stale files from the old version also survive.
+ *
+ * WHY THE CONTAINMENT CHECK IS THE LOAD-BEARING HALF, and why it is not merely defensive against a
+ * tampered database. extraction_path is a plain TEXT column, and it legitimately holds a path
+ * OUTSIDE the install root today: install() records the CALLER'S OWN directory whenever the source
+ * was a directory rather than an archive (bundle.byteLength === 0), which is the builtin/dev path
+ * and any `install('/srv/my-plugin')`. An unchecked `fs.rm(row.extraction_path, {recursive:true})`
+ * therefore deletes the operator's own plugin source on a perfectly ordinary uninstall — before
+ * anyone reaches for the database as an attack surface. There is no undo for that.
+ *
+ * So the shape is exactly staging.ts's removeStagingDir: resolve BOTH sides through
+ * realpathNearestExisting, decide containment on the RESOLVED paths with assertContainedIn, and
+ * delete only what survives. Resolving both matters twice over — a symlinked DATA_DIR/PLUGINS_ROOT
+ * would otherwise make every reclaim fail closed and restore the leak in full (measured for
+ * staging, same failure available here), while a symlink planted INSIDE the install root pointing
+ * out still resolves out of it and is still refused.
+ *
+ * A refusal is REPORTED, NOT THROWN. The borrowed-directory case above is legitimate and common,
+ * so failing the uninstall on it would make directory-installed plugins un-uninstallable; the DB
+ * rows are gone either way and the outcome lands in the audit log.
+ */
+async function reclaimExtractionDirectory(
+  pluginIdValue: string,
+  extractionPath: string | undefined,
+): Promise<ExtractionReclaim> {
+  if (!extractionPath || extractionPath.trim() === '') {
+    return 'none';
+  }
+
+  const root = await realpathNearestExisting(EXTRACT_ROOT);
+  const resolved = await realpathNearestExisting(extractionPath);
+  try {
+    assertContainedIn(root, resolved, 'Plugin extraction directory');
+  } catch (error) {
+    logger.warn('Refusing to delete a plugin extraction directory outside the install root', {
+      pluginId: pluginIdValue,
+      extractionPath,
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    return 'not-owned';
+  }
+
+  await fs.rm(resolved, { recursive: true, force: true });
+  return 'removed';
+}
+
 export async function uninstall(
   pluginIdValue: string,
   options: PluginActivateOptions = {},
@@ -1112,12 +1168,23 @@ export async function uninstall(
     throw new Error(`Plugin not found: ${pluginIdValue}`);
   }
 
+  // Read the extraction row BEFORE deletePlugin: it is the only record of where the bytes are, and
+  // deletePlugin takes it with it (explicitly, and again via ON DELETE CASCADE).
+  const extractionPath = getCurrentExtraction(pluginIdValue)?.extraction_path;
+
   const removal = unregisterCaptured(pluginIdValue);
   setPluginLifecycleState(pluginIdValue, 'uninstalling');
+  // deletePlugin FIRST, and specifically before anything touches disk: it is what refuses to
+  // uninstall a builtin, and a builtin's recorded extraction path is in-repo plugin SOURCE.
   deletePlugin(pluginIdValue);
+  const extractionReclaimed = await reclaimExtractionDirectory(pluginIdValue, extractionPath);
   auditLog(plugin.id, plugin.name, plugin.version, 'uninstalled', options.actor ?? 'system', {
     registrationsRemoved: removal.removed,
     removalFailures: removal.failures.length,
+    // The OUTCOME only. The path itself stays in the server-side warn log: this detail column is
+    // handed verbatim to any client that can call mcp_od_registry_audit_log, and an absolute
+    // filesystem path is exactly the disclosure `error-message-leakage` is about.
+    extractionReclaimed,
   });
   await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2);
   return {

@@ -626,6 +626,23 @@ export function getAuditLog(pluginId: string, limit = 50): PluginAuditEntry[] {
     .all(pluginId, limit) as PluginAuditEntry[];
 }
 
+/**
+ * Drop every extraction row for a plugin, current and superseded, and say how many went.
+ *
+ * SPELLED OUT RATHER THAN LEFT TO THE CASCADE, and the reason is that the cascade is not a
+ * property of the schema alone. plugin_extractions.plugin_id declares
+ * `REFERENCES plugins(id) ON DELETE CASCADE`, but SQLite honours that only while
+ * `PRAGMA foreign_keys` is ON — and that pragma is per-CONNECTION, set here by schema.sql being
+ * exec'd in getDb(). Measured on this build the cascade does fire, so this is belt-and-braces for
+ * the DELETE path; what it buys is that the guarantee no longer depends on a connection-level
+ * setting a future migration tool, backup restore or second opener could get wrong, and it gives
+ * uninstall() a COUNT it can put in the audit log.
+ */
+export function deleteExtractionRecords(pluginId: string): number {
+  const result = getDb().prepare('DELETE FROM plugin_extractions WHERE plugin_id = ?').run(pluginId);
+  return result.changes;
+}
+
 export function deletePlugin(pluginId: string): void {
   const plugin = getPlugin(pluginId);
   if (!plugin) {
@@ -635,7 +652,13 @@ export function deletePlugin(pluginId: string): void {
     throw new Error(`Cannot uninstall built-in plugin: ${pluginId}`);
   }
 
-  getDb().prepare('DELETE FROM plugins WHERE id = ?').run(pluginId);
+  const database = getDb();
+  // One transaction: a plugins row deleted while its extraction rows survive is exactly the
+  // orphan this pair exists to prevent, so the two must not be separately interruptible.
+  database.transaction(() => {
+    deleteExtractionRecords(pluginId);
+    database.prepare('DELETE FROM plugins WHERE id = ?').run(pluginId);
+  })();
   auditLog(pluginId, plugin.name, plugin.version, 'uninstalled', 'operator');
 }
 
