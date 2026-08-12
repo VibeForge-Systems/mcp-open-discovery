@@ -3,7 +3,7 @@
   "name": "memory-cmdb",
   "id": "com.vibeforge.mcp-od.memory-cmdb",
   "version": "1.0.0",
-  "description": "CMDB / Configuration Item memory with SQLite persistence and AES-256 encryption. Stores infrastructure CI objects keyed by ci:type:identifier.",
+  "description": "CMDB / Configuration Item memory with SQLite persistence. NOT encrypted at rest: values are stored as plaintext JSON in the SQLite file, so keep secrets out of CMDB memory. Stores infrastructure CI objects keyed by ci:type:identifier.",
   "entry": "dist/index.js",
   "dist": {
     "hash": "sha256:423976df714ed480700ca6389365025b873e26638ba777f6838b68fb0b678594",
