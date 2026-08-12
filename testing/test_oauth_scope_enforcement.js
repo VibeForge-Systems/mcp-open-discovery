@@ -23,9 +23,11 @@ const {
   createOauthMiddlewareFactory,
   createProtectedResourceMetadataHandler,
 } = require('../dist-ts/src/runtime/oauth.js');
+const { boundPort, listenEphemeral } = require('./helpers/ephemeral');
 
-const PORT = 7799;
-const INTROSPECT_PORT = 7800;
+// Assigned once the transport has bound; every request below runs after that.
+// A stale 0 would surface as ECONNREFUSED, never as a silent pass.
+let httpPort = 0;
 
 // Tokens must satisfy isValidTokenFormat: length >= 20 and only [A-Za-z0-9-_=].
 const KNOWN_TOKEN = 'known_read_token_abcdefghij_0123456789'; // introspects active + mcp:read
@@ -33,11 +35,13 @@ const NOSCOPE_TOKEN = 'active_noscope_token_abcdefghij_012345'; // introspects a
 const UNKNOWN_TOKEN = 'unknown_token_abcdefghij_0123456789ABC'; // introspects inactive
 const MALFORMED_TOKEN = 'bad token! has spaces & bangs $$$$$$$$$$$'; // fails token-format regex
 
-function makeConfig() {
+function makeConfig(introspectPort) {
   return {
     nodeEnv: 'test',
     transportModes: ['http'],
-    port: PORT,
+    // 0 = kernel-assigned, so concurrent suite runs cannot collide. The real
+    // number is read back off the listening socket after startup.
+    port: 0,
     host: '127.0.0.1',
     pluginsRoot: './plugins',
     dataDir: './data',
@@ -52,10 +56,12 @@ function makeConfig() {
       protectedEndpoints: ['/mcp'],
       supportedScopes: ['mcp:read', 'mcp:tools', 'mcp:resources'],
       authorizationServer: null,
-      introspectionEndpoint: `http://127.0.0.1:${INTROSPECT_PORT}/introspect`,
+      introspectionEndpoint: `http://127.0.0.1:${introspectPort}/introspect`,
       clientId: 'test-client-id',
       clientSecret: 'test-client-secret',
-      resourceServerUri: `http://127.0.0.1:${PORT}`,
+      // Rewritten to the real listening URI in main(); the OAuth code reads this
+      // object per request, so it is accurate by the time anything consults it.
+      resourceServerUri: 'http://127.0.0.1',
       tokenCacheTtl: 300,
       requireHttps: false,
     },
@@ -64,32 +70,34 @@ function makeConfig() {
 
 // RFC 7662-style introspection stub. The middleware POSTs an
 // application/x-www-form-urlencoded body of `token=<value>`.
-function startIntrospectionStub() {
-  return new Promise((resolve) => {
-    const server = http.createServer((req, res) => {
-      let body = '';
-      req.on('data', (chunk) => (body += chunk));
-      req.on('end', () => {
-        const params = new URLSearchParams(body);
-        const token = params.get('token');
-        res.setHeader('Content-Type', 'application/json');
-        if (token === KNOWN_TOKEN) {
-          res.end(JSON.stringify({ active: true, sub: 'user-1', scope: 'mcp:read mcp:tools' }));
-        } else if (token === NOSCOPE_TOKEN) {
-          res.end(JSON.stringify({ active: true, sub: 'user-2', scope: 'some:other-scope' }));
-        } else {
-          res.end(JSON.stringify({ active: false }));
-        }
-      });
+// Resolves { server, port } — the port is kernel-assigned and read back, so the
+// stub cannot collide with a second suite run.
+async function startIntrospectionStub() {
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => (body += chunk));
+    req.on('end', () => {
+      const params = new URLSearchParams(body);
+      const token = params.get('token');
+      res.setHeader('Content-Type', 'application/json');
+      if (token === KNOWN_TOKEN) {
+        res.end(JSON.stringify({ active: true, sub: 'user-1', scope: 'mcp:read mcp:tools' }));
+      } else if (token === NOSCOPE_TOKEN) {
+        res.end(JSON.stringify({ active: true, sub: 'user-2', scope: 'some:other-scope' }));
+      } else {
+        res.end(JSON.stringify({ active: false }));
+      }
     });
-    server.listen(INTROSPECT_PORT, '127.0.0.1', () => resolve(server));
   });
+
+  const port = await listenEphemeral(server);
+  return { server, port };
 }
 
 function request(method, path, headers = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { hostname: '127.0.0.1', port: PORT, path, method, headers },
+      { hostname: '127.0.0.1', port: httpPort, path, method, headers },
       (res) => {
         let body = '';
         res.on('data', (chunk) => (body += chunk));
@@ -108,8 +116,9 @@ function request(method, path, headers = {}) {
 
 async function main() {
   delete process.env.OAUTH_ALLOW_DEV_TOKENS;
-  const config = makeConfig();
+  // The stub binds first so its assigned port can be wired into the config.
   const introspectionStub = await startIntrospectionStub();
+  const config = makeConfig(introspectionStub.port);
   const createServer = async () => new McpServer({ name: 'oauth-scope-test', version: '1.0.0' });
   const { managed } = await startConfiguredTransports({ create: createServer }, config, {
     oauthMiddleware: createOauthMiddlewareFactory(config.oauth),
@@ -117,6 +126,8 @@ async function main() {
   });
 
   try {
+    httpPort = boundPort(managed);
+    config.oauth.resourceServerUri = `http://127.0.0.1:${httpPort}`;
     await new Promise((resolve) => setTimeout(resolve, 500));
 
     // (a) Known active token WITH the required mcp:read scope must PASS the auth layer.
@@ -143,7 +154,7 @@ async function main() {
     console.log('PASS test_oauth_scope_enforcement (mcp:read passes, inactive=401, malformed=401, wrong-scope=403)');
   } finally {
     await stopConfiguredTransports(managed);
-    await new Promise((resolve) => introspectionStub.close(() => resolve()));
+    await new Promise((resolve) => introspectionStub.server.close(() => resolve()));
   }
 }
 

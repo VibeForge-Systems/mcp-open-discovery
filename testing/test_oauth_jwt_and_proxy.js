@@ -28,9 +28,11 @@ const {
   createOauthMiddlewareFactory,
   createProtectedResourceMetadataHandler,
 } = require('../dist-ts/src/runtime/oauth.js');
+const { boundPort, listenEphemeral } = require('./helpers/ephemeral');
 
-const PORT = 7811;
-const INTROSPECT_PORT = 7812;
+// Assigned once the transport has bound; every request below runs after that.
+// A stale 0 would surface as ECONNREFUSED, never as a silent pass.
+let httpPort = 0;
 
 // Structurally a real JWT: three dot-separated base64url segments.
 const JWT_TOKEN = [
@@ -43,11 +45,13 @@ const JWT_TOKEN = [
 // a pass-through for arbitrary header content.
 const MALFORMED_TOKEN = 'bad token! has spaces & bangs $$$$$$$$$$$';
 
-function makeConfig() {
+function makeConfig(introspectPort) {
   return {
     nodeEnv: 'test',
     transportModes: ['http'],
-    port: PORT,
+    // 0 = kernel-assigned, so concurrent suite runs cannot collide. The real
+    // number is read back off the listening socket after startup.
+    port: 0,
     host: '127.0.0.1',
     pluginsRoot: './plugins',
     dataDir: './data',
@@ -64,33 +68,37 @@ function makeConfig() {
       protectedEndpoints: ['/mcp'],
       supportedScopes: ['mcp:read', 'mcp:tools', 'mcp:resources'],
       authorizationServer: null,
-      introspectionEndpoint: `http://127.0.0.1:${INTROSPECT_PORT}/introspect`,
+      introspectionEndpoint: `http://127.0.0.1:${introspectPort}/introspect`,
       clientId: 'test-client',
       clientSecret: 'test-secret',
-      resourceServerUri: `http://127.0.0.1:${PORT}`,
+      // Rewritten to the real listening URI in main(); the OAuth code reads this
+      // object per request, so it is accurate by the time anything consults it.
+      resourceServerUri: 'http://127.0.0.1',
       tokenCacheTtl: 300,
       requireHttps: true,
     },
   };
 }
 
-function startIntrospectionStub() {
-  return new Promise((resolve) => {
-    const server = http.createServer((req, res) => {
-      let body = '';
-      req.on('data', (c) => (body += c));
-      req.on('end', () => {
-        const token = new URLSearchParams(body).get('token');
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        if (token === JWT_TOKEN) {
-          res.end(JSON.stringify({ active: true, sub: 'user-1', scope: 'mcp:read mcp:tools' }));
-        } else {
-          res.end(JSON.stringify({ active: false }));
-        }
-      });
+// Resolves { server, port } — the port is kernel-assigned and read back, so the
+// stub cannot collide with a second suite run.
+async function startIntrospectionStub() {
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => (body += c));
+    req.on('end', () => {
+      const token = new URLSearchParams(body).get('token');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (token === JWT_TOKEN) {
+        res.end(JSON.stringify({ active: true, sub: 'user-1', scope: 'mcp:read mcp:tools' }));
+      } else {
+        res.end(JSON.stringify({ active: false }));
+      }
     });
-    server.listen(INTROSPECT_PORT, '127.0.0.1', () => resolve(server));
   });
+
+  const port = await listenEphemeral(server);
+  return { server, port };
 }
 
 function request(headers) {
@@ -98,7 +106,7 @@ function request(headers) {
     const req = http.request(
       {
         host: '127.0.0.1',
-        port: PORT,
+        port: httpPort,
         path: '/mcp',
         method: 'POST',
         // agent:false keeps pooled sockets from outliving the server teardown.
@@ -117,8 +125,9 @@ function request(headers) {
 }
 
 async function main() {
+  // The stub binds first so its assigned port can be wired into the config.
   const introspectionStub = await startIntrospectionStub();
-  const config = makeConfig();
+  const config = makeConfig(introspectionStub.port);
   const createServer = async () => new McpServer({ name: 'test', version: '0.0.0' }, { capabilities: {} });
   // Destructure: the function returns { results, managed }. Passing the wrapper
   // to stopConfiguredTransports leaves managed.http undefined, so every stop
@@ -131,6 +140,9 @@ async function main() {
   const proxied = { 'X-Forwarded-Proto': 'https' };
 
   try {
+    httpPort = boundPort(managed);
+    config.oauth.resourceServerUri = `http://127.0.0.1:${httpPort}`;
+
     // (1) A JWT-shaped bearer must clear the format gate, be introspected, and
     //     be accepted. Before the fix this was 401 'Token format invalid'.
     const jwt = await request({ Authorization: `Bearer ${JWT_TOKEN}`, ...proxied });
@@ -153,7 +165,7 @@ async function main() {
     console.log('PASS test_oauth_jwt_and_proxy');
   } finally {
     await stopConfiguredTransports(managed);
-    await new Promise((resolve) => introspectionStub.close(() => resolve()));
+    await new Promise((resolve) => introspectionStub.server.close(() => resolve()));
   }
 }
 

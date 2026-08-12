@@ -12,6 +12,13 @@
 //
 // Rebinding the port is the assertion that matters. Checking a handle count or
 // trusting the absence of an error would both pass against a still-open socket.
+//
+// The port is kernel-assigned so two suite runs cannot collide, and that MUST NOT
+// weaken the above: the transport binds 0, the number it landed on is read back
+// off the live socket, and it is THAT SPECIFIC number the probe re-binds after
+// shutdown. Probing a second, independently kernel-assigned port would succeed
+// whether or not the transport released anything, turning this into a test that
+// cannot fail.
 
 const net = require('net');
 const assert = require('assert');
@@ -20,14 +27,14 @@ const {
   startConfiguredTransports,
   stopConfiguredTransports,
 } = require('../dist-ts/src/transports/core/transport-manager.js');
-
-const PORT = 7861;
+const { boundPort } = require('./helpers/ephemeral');
 
 function makeConfig() {
   return {
     nodeEnv: 'test',
     transportModes: ['http'],
-    port: PORT,
+    // 0 = kernel-assigned. The real number is read back via boundPort().
+    port: 0,
     host: '127.0.0.1',
     pluginsRoot: './plugins',
     dataDir: './data',
@@ -45,20 +52,24 @@ function makeConfig() {
       introspectionEndpoint: null,
       clientId: null,
       clientSecret: null,
-      resourceServerUri: `http://127.0.0.1:${PORT}`,
+      // OAuth is disabled here, so this URI is never read; it carries no port
+      // because the listening one is not known until after the bind.
+      resourceServerUri: 'http://127.0.0.1',
       tokenCacheTtl: 300,
       requireHttps: false,
     },
   };
 }
 
-// Resolves true when nothing holds PORT, false if the bind is refused.
-function portIsFree() {
+// Resolves true when nothing holds `port`, false if the bind is refused.
+// The caller always passes the exact port the transport was listening on.
+function portIsFree(port) {
+  assert.ok(port > 0, 'portIsFree needs the concrete port the transport bound, not 0');
   return new Promise((resolve) => {
     const probe = net.createServer();
     probe.once('error', () => resolve(false));
     probe.once('listening', () => probe.close(() => resolve(true)));
-    probe.listen(PORT, '127.0.0.1');
+    probe.listen(port, '127.0.0.1');
   });
 }
 
@@ -70,20 +81,24 @@ async function start() {
 async function main() {
   // (1) Correct usage releases the port.
   let started = await start();
-  assert.strictEqual(await portIsFree(), false, 'port should be held while the transport runs');
+  // Learned once, before the shutdown, and reused for both probes below: the
+  // "held" and "released" assertions must be about the SAME socket.
+  let port = boundPort(started.managed);
+  assert.strictEqual(await portIsFree(port), false, 'port should be held while the transport runs');
 
   await stopConfiguredTransports(started.managed);
-  assert.strictEqual(await portIsFree(), true, 'port must be released after stopConfiguredTransports');
+  assert.strictEqual(await portIsFree(port), true, 'port must be released after stopConfiguredTransports');
   console.log('  ok shutdown releases the listening socket');
 
   // (2) The wrapper-shaped misuse must not leave the port bound. The guard
   //     unwraps and warns instead of skipping every branch in silence.
   started = await start();
-  assert.strictEqual(await portIsFree(), false, 'port should be held while the transport runs');
+  port = boundPort(started.managed);
+  assert.strictEqual(await portIsFree(port), false, 'port should be held while the transport runs');
 
   await stopConfiguredTransports(started);
   assert.strictEqual(
-    await portIsFree(),
+    await portIsFree(port),
     true,
     'passing the { results, managed } wrapper must still release the port, not no-op',
   );

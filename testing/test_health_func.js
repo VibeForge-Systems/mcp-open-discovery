@@ -7,11 +7,14 @@ const {
   stopConfiguredTransports,
   getTransportStatus,
 } = require('../dist-ts/src/transports/core/transport-manager.js');
+const { boundPort } = require('./helpers/ephemeral');
 
 const config = {
   nodeEnv: 'test',
   transportModes: ['http'],
-  port: 7777,
+  // 0 = kernel-assigned, so concurrent suite runs cannot collide. The real
+  // number is read back off the listening socket after startup.
+  port: 0,
   host: '127.0.0.1',
   pluginsRoot: './plugins',
   dataDir: './data',
@@ -26,10 +29,10 @@ const config = {
   },
 };
 
-function fetchHealth() {
+function fetchHealth(port) {
   return new Promise((resolve, reject) => {
     const request = http.request(
-      { hostname: '127.0.0.1', port: 7777, path: '/health' },
+      { hostname: '127.0.0.1', port, path: '/health' },
       (response) => {
         let body = '';
         response.on('data', (chunk) => {
@@ -57,7 +60,7 @@ async function main() {
   try {
     await new Promise((resolve) => setTimeout(resolve, 500));
 
-    const health = await fetchHealth();
+    const health = await fetchHealth(boundPort(managed));
     const status = getTransportStatus(config, managed);
 
     if (health.status !== 'healthy') {
