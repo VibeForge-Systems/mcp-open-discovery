@@ -196,6 +196,48 @@ checks:
           (n) => n + " " + require(`./node_modules/${n}/package.json`).version).join(", "));
       '
 
+  - id: plugin-integrity-fresh
+    desc: touched builtins' integrity records still describe what is committed beside them
+    stage: commit
+    why: |
+      A stale dist.hash WAS already caught — four minutes into the push gate.
+      testing/test_blessed_build_is_content_addressed.js finds it, but only
+      after `test:policy` has run build:ts and build:plugins and it has then
+      run a full blessed rebuild. Right answer, wrong moment: by then the
+      commit is written, and fixing it means amending or stacking another.
+
+      The `security-suites-wired` check below proves those suites are WIRED.
+      Wired is not FRESH. Different properties, and only the first had a
+      commit-stage owner.
+
+      CHEAP BY CONSTRUCTION. No tsc, no blessed rebuild, no server. It reads
+      committed JSON, one zip entry per touched plugin, and — where dist/ is
+      already on disk — rehashes it. Scoped to the plugins the change actually
+      touches, so a commit that touches none costs one `git diff`: measured
+      0.6 s for one plugin, 2.0 s for all eleven, against ~4 min at push.
+
+      IT USES THE PRODUCER'S OWN HASH FUNCTION, imported from
+      build-blessed-plugins.js rather than restated. A commit-stage check with
+      its own copy of the digest is worse than no check at all — the copy
+      drifts from the value the push-stage suite verifies, and then it either
+      reddens a correct tree or greens a stale record. There is no second
+      implementation here to drift; see the four-sort-sites note in
+      src/plugins/integrity/path-order.ts for what that costs when it happens.
+
+      WHAT IT DOES NOT CATCH, said out loud. dist.hash covers COMPILED output,
+      so a plugin .ts edited and never compiled leaves manifest and bundle
+      consistent with a dist/ that merely predates the edit. Seeing that needs
+      a compiler, which is precisely what must not run at commit stage, so it
+      stays with test_blessed_build_is_content_addressed.js at push. This
+      catches the cases already visible without one: a manifest edited and
+      never republished into the bundle, a version bumped with no bundle to
+      match, and a dist/ rebuilt without `build:plugins:blessed` behind it.
+
+      Gated by testing/test_plugin_integrity_freshness.js, which drives it
+      against synthetic fixture trees for each failure mode and against the
+      eleven real records for the pass.
+    run: node plugins/scripts/check-plugin-integrity-freshness.js
+
   - id: typecheck
     desc: TypeScript type check
     stage: commit
@@ -299,6 +341,7 @@ checks:
           "test_archive_path_shape.js",
           "test_plugin_staging_cleanup.js",
           "test_dist_hash_path_order.js",
+          "test_plugin_integrity_freshness.js",
           "test_marketplace_verify_containment.js",
           "test_manifest_identity.js",
           "test_plugin_security.js",
