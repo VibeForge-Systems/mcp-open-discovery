@@ -597,6 +597,69 @@ function extractCreatePlugin(moduleExports: Record<string, unknown>): (server: M
   return createPlugin;
 }
 
+/** Longest error text copied into a host log line. Bounded so one failure is one readable line. */
+const TOOL_ERROR_LOG_LIMIT = 300;
+
+/**
+ * The error text as one bounded, single-line string.
+ *
+ * Upstream error text arrives with newlines in it (a rendered stack, a pasted response body), and a
+ * multi-line log entry is a log entry no line-oriented tool can count.
+ */
+function summariseToolError(text: string): string {
+  const collapsed = text.replace(/\s+/g, ' ').trim();
+  return collapsed.length > TOOL_ERROR_LOG_LIMIT ? `${collapsed.slice(0, TOOL_ERROR_LOG_LIMIT)}…` : collapsed;
+}
+
+/** `denied` rendered for a log line. The response keeps the structured object; this is a copy. */
+function summariseDenial(denied: { code: string; permission?: string; resource?: string }): string {
+  return (
+    ` [refused: ${denied.code}` +
+    `${denied.permission ? ` permission=${denied.permission}` : ''}` +
+    `${denied.resource ? ` resource=${denied.resource}` : ''}]`
+  );
+}
+
+/**
+ * The operator-facing summary of a handler RESULT that reported failure, or null if it did not.
+ *
+ * Reads only what the caller was already sent — the error text and, when the plugin classified one,
+ * the denial. Handler ARGUMENTS are deliberately never touched: credentials_add takes a plaintext
+ * secret as an argument, so logging args would create an exposure that returning the response does
+ * not. Nothing here can print anything the client did not already receive.
+ */
+function describeErrorResult(result: unknown): string | null {
+  if (!result || typeof result !== 'object') {
+    return null;
+  }
+  const candidate = result as { isError?: unknown; content?: unknown; structuredContent?: unknown };
+  if (candidate.isError !== true) {
+    return null;
+  }
+
+  const structured =
+    candidate.structuredContent && typeof candidate.structuredContent === 'object'
+      ? (candidate.structuredContent as { error?: unknown; denied?: unknown })
+      : undefined;
+
+  let message = typeof structured?.error === 'string' ? structured.error : '';
+  if (!message && Array.isArray(candidate.content)) {
+    const text = (candidate.content as Array<{ type?: unknown; text?: unknown }>).find(
+      (entry) => entry && entry.type === 'text' && typeof entry.text === 'string' && entry.text !== '',
+    );
+    message = typeof text?.text === 'string' ? text.text : '';
+  }
+
+  // A refusal the plugin CAUGHT carries its classification in the response and nowhere else; the
+  // throw-site log below never sees it, because nothing was thrown. Surface it here or it stays
+  // invisible on the path every shipped plugin actually takes.
+  const denied = describePermissionDenial(
+    structured?.denied && typeof structured.denied === 'object' ? structured.denied : undefined,
+  );
+
+  return `${summariseToolError(message || '(no message text)')}${denied ? summariseDenial(denied) : ''}`;
+}
+
 /**
  * Apply a previously captured registration set to a server.
  *
@@ -612,20 +675,28 @@ function extractCreatePlugin(moduleExports: Record<string, unknown>): (server: M
  * whatever was applied before the throw is still reachable and removable.
  */
 /**
- * Wrap a tool handler so a runtime REFUSAL that escapes it is classified instead of surfacing as
- * an anonymous failure.
+ * Wrap a tool handler so its failures are visible to the OPERATOR, and so a runtime REFUSAL that
+ * escapes it is classified instead of surfacing as an anonymous failure.
  *
  * This is the one place every plugin tool handler passes through, on every session, so a plugin
  * written later inherits this without its author doing anything — which is the property that made
- * it worth doing here rather than in each plugin.
+ * it worth doing here rather than in each plugin. Eleven plugins each remembering to log is eleven
+ * chances to forget, and every future plugin author would inherit the obligation.
  *
- * It covers the THROWN path only, and that limit is worth stating: every current plugin catches
- * its own errors and returns a response, so the value here is defence in depth plus coverage of
- * handlers that do not catch. The caught path is handled by buildErrorResponse() in the plugins'
- * vendored shared module, which is why both halves were needed.
+ * BOTH failure paths are logged, because both were silent:
  *
- * Ordinary errors are rethrown untouched. Only a refusal is intercepted, so no existing error
- * behaviour changes shape.
+ *   RETURNED - `{isError: true}` from a handler that caught its own error. This is what every
+ *              shipped plugin does, so in practice it is the only path. The result is inspected and
+ *              passed through UNCHANGED; the wire response is not this function's business.
+ *   THROWN   - an error the handler let escape. Logged at the throw site and rethrown untouched,
+ *              so no existing error behaviour changes shape.
+ *
+ * LEVELS. Both go to stderr, which is not a style choice: stdout is the MCP stdio transport's
+ * framing channel, so console.log/console.debug there would corrupt the protocol. A returned error
+ * is an expected, handled outcome (not-found, host unreachable) and gets warn. An error that
+ * escapes the handler is a handler defect that reaches the client as a protocol failure, so it gets
+ * error. One bounded line each, no stack, no arguments — enough to correlate with the response the
+ * caller saw, not enough to bury it.
  */
 function classifyRuntimeRefusals(toolName: string, handler: unknown): unknown {
   if (typeof handler !== 'function') {
@@ -633,11 +704,18 @@ function classifyRuntimeRefusals(toolName: string, handler: unknown): unknown {
   }
   const original = handler as (...args: unknown[]) => unknown;
   return async function classifyingHandler(this: unknown, ...args: unknown[]): Promise<unknown> {
+    let result: unknown;
     try {
-      return await original.apply(this, args);
+      result = await original.apply(this, args);
     } catch (error) {
       const denied = describePermissionDenial(error);
       if (!denied) {
+        // Rethrow UNCHANGED — but not unseen. Before this, an ordinary failure left the process
+        // with the caller as its only witness, and the caller is not who operates the server.
+        console.error(
+          `[Plugin Loader] Tool ${toolName} threw: ` +
+            summariseToolError(error instanceof Error ? error.message : String(error)),
+        );
         throw error;
       }
       // Log at the throw site. A refusal the operator cannot see is a refusal nobody can act on,
@@ -652,6 +730,8 @@ function classifyRuntimeRefusals(toolName: string, handler: unknown): unknown {
         denied.resource && !message.includes(denied.resource)
           ? `${message} (refused: ${denied.resource})`
           : message;
+      // Returned directly rather than falling through to the result inspection below: this refusal
+      // has just been logged at the throw site, and logging it twice would double-count it.
       return {
         resultType: 'complete',
         isError: true,
@@ -659,6 +739,12 @@ function classifyRuntimeRefusals(toolName: string, handler: unknown): unknown {
         structuredContent: { error: text, denied },
       };
     }
+
+    const failure = describeErrorResult(result);
+    if (failure !== null) {
+      console.warn(`[Plugin Loader] Tool ${toolName} returned an error: ${failure}`);
+    }
+    return result;
   };
 }
 
