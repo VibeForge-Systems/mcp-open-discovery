@@ -316,6 +316,7 @@ checks:
           "test_host_services_injection.js",
           "test_bundle_self_containment.js",
           "test_openapi_bridge_grants.js",
+          "test_openapi_bridge_config_errors.js",
         ];
         const fs = require("fs");
         const missing = required.filter((name) => !script.includes(name));
