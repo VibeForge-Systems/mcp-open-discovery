@@ -9,12 +9,15 @@ const {
   stopConfiguredTransports,
   getTransportStatus,
 } = require('../dist-ts/src/transports/core/transport-manager.js');
+const { boundPort } = require('./helpers/ephemeral');
 
 function buildConfig(modes) {
   return {
     nodeEnv: 'test',
     transportModes: modes,
-    port: 3004,
+    // 0 = kernel-assigned, so concurrent suite runs cannot collide. The real
+    // number is read back off the listening socket after startup.
+    port: 0,
     host: '127.0.0.1',
     pluginsRoot: './plugins',
     dataDir: './data',
@@ -30,9 +33,9 @@ function buildConfig(modes) {
   };
 }
 
-function fetchRootPayload() {
+function fetchRootPayload(port) {
   return new Promise((resolve, reject) => {
-    const request = http.request({ hostname: '127.0.0.1', port: 3004, path: '/' }, (response) => {
+    const request = http.request({ hostname: '127.0.0.1', port, path: '/' }, (response) => {
       let body = '';
       response.on('data', (chunk) => {
         body += chunk;
@@ -69,8 +72,20 @@ async function main() {
       throw new Error('Expected HTTP transport to start with real MCP server');
     }
 
+    // The transport is asked for port 0, so what it reports must be the port the
+    // kernel assigned, not the configured value. "listening on 127.0.0.1:0"
+    // names a port nothing can connect to, and this is the only place a caller
+    // or an operator reading the log would learn the real one.
+    const port = boundPort(managed);
+    const httpDetails = results.transports.find((transport) => transport.mode === 'http')?.details ?? '';
+    if (!httpDetails.endsWith(`:${port}`)) {
+      throw new Error(
+        `Start result must report the port actually bound (${port}), got: ${JSON.stringify(httpDetails)}`,
+      );
+    }
+
     const status = getTransportStatus(config, managed);
-    const rootPayload = await fetchRootPayload();
+    const rootPayload = await fetchRootPayload(port);
 
     if (!status.active.includes('http')) {
       throw new Error('Expected HTTP transport to be active');

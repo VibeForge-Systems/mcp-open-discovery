@@ -1,3 +1,16 @@
+// WHY THE FIXED NAMES BELOW ARE SAFE TO RUN CONCURRENTLY, since they look like
+// they should not be: 'test.queue', 'test.exchange' and the amqp:// URL never
+// reach a broker. Every case here injects either transport._connectFn (which
+// replaces amqplib.connect wholesale) or adapter._transportFactory (which
+// replaces the transport wholesale), so the names stay in-process — two runs
+// have two sets of mock objects and nothing shared to collide over.
+//
+// A test that DOES open a real connection must not copy these literals: an
+// exclusive queue is exclusive per broker, so a fixed name serializes the suite
+// and fails as a transport error. testing/test_amqp_broker_smoke.js — the only
+// file here that dials a broker — asserts an anonymous ('') server-named queue
+// for exactly that reason.
+
 const assert = require('node:assert/strict');
 
 const { AmqpServerTransport, NativeAmqpRuntimeAdapter } = require('../dist-ts/src/transports/amqp/amqp-server-transport.js');

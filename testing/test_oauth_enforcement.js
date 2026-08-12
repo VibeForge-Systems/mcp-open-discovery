@@ -16,14 +16,19 @@ const {
   createOauthMiddlewareFactory,
   createProtectedResourceMetadataHandler,
 } = require('../dist-ts/src/runtime/oauth.js');
+const { boundPort } = require('./helpers/ephemeral');
 
-const PORT = 7788;
+// Assigned once the transport has bound; every request below runs after that.
+// A stale 0 would surface as ECONNREFUSED, never as a silent pass.
+let httpPort = 0;
 
 function makeConfig() {
   return {
     nodeEnv: 'test',
     transportModes: ['http'],
-    port: PORT,
+    // 0 = kernel-assigned, so concurrent suite runs cannot collide. The real
+    // number is read back off the listening socket after startup.
+    port: 0,
     host: '127.0.0.1',
     pluginsRoot: './plugins',
     dataDir: './data',
@@ -42,7 +47,9 @@ function makeConfig() {
       introspectionEndpoint: null,
       clientId: 'super-secret-client-id',
       clientSecret: 'super-secret-client-secret-value',
-      resourceServerUri: `http://127.0.0.1:${PORT}`,
+      // Rewritten to the real listening URI in main(); the OAuth code reads this
+      // object per request, so it is accurate by the time anything consults it.
+      resourceServerUri: 'http://127.0.0.1',
       tokenCacheTtl: 300,
       requireHttps: false,
     },
@@ -52,7 +59,7 @@ function makeConfig() {
 function request(method, path, headers = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { hostname: '127.0.0.1', port: PORT, path, method, headers },
+      { hostname: '127.0.0.1', port: httpPort, path, method, headers },
       (res) => {
         let body = '';
         res.on('data', (chunk) => (body += chunk));
@@ -79,6 +86,8 @@ async function main() {
   });
 
   try {
+    httpPort = boundPort(managed);
+    config.oauth.resourceServerUri = `http://127.0.0.1:${httpPort}`;
     await new Promise((resolve) => setTimeout(resolve, 500));
 
     // 1. Tokenless POST /mcp must be rejected (not bypassed).

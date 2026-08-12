@@ -15,11 +15,16 @@ const { captureTypedPlugin } = require('./helpers/typed_plugin_harness');
 const typedServerModulePath = path.resolve('./dist-ts/src/server.js');
 const typedServerMainPath = path.resolve('./dist-ts/src/main.js');
 
-// Test configuration
+// Test configuration.
+//
+// httpPort is a CLIENT probe of a server this file does not start: the child it
+// spawns runs in stdio mode and binds nothing, so the number cannot be
+// kernel-assigned the way the binding tests' ports are. It is env-overridable so
+// a developer whose server listens elsewhere can point the probe at it.
 const CONFIG = {
   timeout: 30000,
   serverStartDelay: 3000,
-  httpPort: 3000
+  httpPort: Number(process.env.MCPOD_TEST_HTTP_PORT || 3000)
 };
 
 // Test results tracking

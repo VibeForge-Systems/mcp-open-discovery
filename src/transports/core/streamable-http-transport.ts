@@ -348,6 +348,16 @@ function setupRoutes(
   });
 }
 
+// The port a client can actually connect to. A configured port of 0 asks the
+// kernel to assign one, so echoing the configured value back would report
+// "listening on 127.0.0.1:0" — a number nothing is reachable on. Falls back to
+// the configured value only if address() is unavailable, which cannot happen
+// while the listening callback is running.
+function listeningPortOf(server: HttpServer, configuredPort: number): number {
+  const address = server.address();
+  return address && typeof address === 'object' ? address.port : configuredPort;
+}
+
 export async function startStreamableHttpTransport(
   serverFactory: McpServerFactory,
   config: HttpTransportConfig,
@@ -373,7 +383,7 @@ export async function startStreamableHttpTransport(
 
   const runtime = await new Promise<HttpTransportRuntime>((resolve, reject) => {
     const httpServer = app.listen(config.port, config.host, () => {
-      log('info', 'HTTP transport listening', { host: config.host, port: config.port });
+      log('info', 'HTTP transport listening', { host: config.host, port: listeningPortOf(httpServer, config.port) });
       resolve({ app, server: httpServer, sessions });
     });
     httpServer.on('error', reject);
@@ -383,7 +393,7 @@ export async function startStreamableHttpTransport(
     result: {
       mode: 'http',
       started: true,
-      details: `HTTP transport listening on ${config.host}:${config.port}`,
+      details: `HTTP transport listening on ${config.host}:${listeningPortOf(runtime.server, config.port)}`,
     },
     runtime,
   };

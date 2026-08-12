@@ -26,14 +26,19 @@ const {
   detachSessionServer,
   getSessionServerCount,
 } = require('../dist-ts/src/plugins/plugin-manager.js');
+const { boundPort } = require('./helpers/ephemeral');
 
-const PORT = 7871;
+// Assigned once the transport has bound; every request below runs after that.
+// A stale 0 would surface as ECONNREFUSED, never as a silent pass.
+let httpPort = 0;
 
 function makeConfig() {
   return {
     nodeEnv: 'test',
     transportModes: ['http'],
-    port: PORT,
+    // 0 = kernel-assigned, so concurrent suite runs cannot collide. The real
+    // number is read back off the listening socket after startup.
+    port: 0,
     host: '127.0.0.1',
     pluginsRoot: './plugins',
     dataDir: './data',
@@ -51,7 +56,9 @@ function makeConfig() {
       introspectionEndpoint: null,
       clientId: null,
       clientSecret: null,
-      resourceServerUri: `http://127.0.0.1:${PORT}`,
+      // OAuth is disabled here, so this URI is never read; it carries no port
+      // because the listening one is not known until after the bind.
+      resourceServerUri: 'http://127.0.0.1',
       tokenCacheTtl: 300,
       requireHttps: false,
     },
@@ -75,7 +82,7 @@ function initSession() {
     const req = http.request(
       {
         host: '127.0.0.1',
-        port: PORT,
+        port: httpPort,
         path: '/mcp',
         method: 'POST',
         agent: false,
@@ -103,7 +110,7 @@ function rawPost(bodyObject, extraHeaders = {}) {
     const req = http.request(
       {
         host: '127.0.0.1',
-        port: PORT,
+        port: httpPort,
         path: '/mcp',
         method: 'POST',
         agent: false,
@@ -163,6 +170,7 @@ async function main() {
   const { managed } = await startConfiguredTransports(factory, makeConfig(), {});
 
   try {
+    httpPort = boundPort(managed);
     await initSession();
     await initSession();
 

@@ -78,6 +78,23 @@ Because `cloudflared` reaches the server over loopback, `--bind 127.0.0.1` is
 enough for tunnel-only exposure and closes the LAN surface entirely. The
 installer defaults to `0.0.0.0` for direct LAN clients.
 
+### Re-running it
+
+A re-run **keeps every key already set in `/etc/mcp-open-discovery/server.env`**.
+The template supplies defaults for keys that file does not have; your value wins
+for the ones it does. That is what makes a redeploy safe — before it, the file
+was overwritten and only three secrets were recovered by name, so an operator
+who had turned `REQUIRE_SIGNATURES` on got it back off, silently.
+
+The corollary matters just as much: **a flag you pass on a re-run does not
+change a setting already in that file.** Re-running with a different
+`--public-url` will not move `OAUTH_RESOURCE_SERVER_URI`, and `--with-oauth` on
+a host installed without it will not flip `OAUTH_ENABLED`. The installer prints
+every setting it kept for this reason — read that list. To take the new values,
+edit the file and `systemctl restart mcp-open-discovery`, or re-run with
+`--overwrite-env`, which rewrites the file from the template and discards
+hand-edited settings (generated secrets are still reused).
+
 ## Two settings that are easy to get wrong
 
 ### `TRUST_PROXY`

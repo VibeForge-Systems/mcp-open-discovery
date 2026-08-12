@@ -38,11 +38,23 @@
 // surface are cleared before capture, so the contract under test is precise: the manifest declares
 // what the plugin registers on its own. Anything derived from operator configuration is dynamic
 // and does not belong in a static manifest.
+//
+// `capabilities` IS NOT THE ONLY CLAIM IN A MANIFEST. `description` is the sentence an operator
+// reads in the marketplace and registry surfaces while deciding whether to trust a plugin with
+// data, and when it mentions encryption it is a security claim. memory-cmdb advertised "SQLite
+// persistence and AES-256 encryption" while containing no cipher call at all; the code retracted
+// that claim in public — rotate_key refuses and says so — and the manifest went on making it,
+// because every test that could have caught it read the code and not the manifest. So the
+// description gets the same treatment as the capability lists, across all plugins rather than as a
+// memory-cmdb special case: a manifest may claim encryption only when the plugin actually performs
+// some, and a manifest that disclaims encryption may not sit on top of code that implements it.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+
+const { cryptoClaims, hasCipherCall, readPluginSourceText } = require('./helpers/manifest_claims');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const PLUGIN_SRC_ROOT = path.join(REPO_ROOT, 'plugins', 'src');
@@ -84,14 +96,54 @@ function discoverPlugins() {
 }
 
 function declaredCapabilities(pluginName) {
-  const manifestPath = path.join(PLUGIN_SRC_ROOT, pluginName, 'mcp-plugin.json');
+  const pluginRoot = path.join(PLUGIN_SRC_ROOT, pluginName);
+  const manifestPath = path.join(pluginRoot, 'mcp-plugin.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   return {
+    pluginRoot,
     manifestPath,
+    description: manifest.description ?? '',
     tools: manifest.capabilities?.tools ?? [],
     resources: manifest.capabilities?.resources ?? [],
     prompts: manifest.capabilities?.prompts ?? [],
   };
+}
+
+/**
+ * The manifest's encryption claim against the plugin's cipher calls, in both directions.
+ *
+ * Overstating is the dangerous direction — an operator who reads "AES-256 encryption" puts secrets
+ * in a plaintext store — but a stale disclaimer is drift too, and the plugin that quietly gained
+ * encryption should say so. The understating check only fires when the description makes no
+ * affirmative claim at all, so a description that legitimately says "credentials are encrypted,
+ * memory is not" is judged on the claim it makes rather than on the disclaimer beside it.
+ */
+function assertDescriptionMatchesCrypto(pluginName, declared) {
+  const { affirmative, negated } = cryptoClaims(declared.description);
+  if (affirmative.length === 0 && negated.length === 0) return; // no claim either way
+
+  const encrypts = hasCipherCall(readPluginSourceText(declared.pluginRoot));
+
+  if (affirmative.length > 0 && !encrypts) {
+    assert.fail(
+      `${pluginName}: ${declared.manifestPath} ADVERTISES ENCRYPTION THE CODE DOES NOT PERFORM — ` +
+        `${JSON.stringify(affirmative.map((claim) => claim.clause))}, but no cipher call exists ` +
+        `anywhere under ${path.join(declared.pluginRoot, 'src')}. This is the sentence an operator ` +
+        `reads while deciding whether to trust the plugin with data. Either implement encryption or ` +
+        `say plainly in the description that data is stored unencrypted. (If the crypto is genuinely ` +
+        `delegated to a dependency, teach hasCipherCall about it in testing/helpers/manifest_claims.js ` +
+        `rather than deleting this check.)`,
+    );
+  }
+
+  if (affirmative.length === 0 && negated.length > 0 && encrypts) {
+    assert.fail(
+      `${pluginName}: ${declared.manifestPath} DISCLAIMS ENCRYPTION THE CODE NOW PERFORMS — ` +
+        `${JSON.stringify(negated.map((claim) => claim.clause))}, yet the plugin contains cipher ` +
+        `calls. The description is stale: update it so operators are not told to work around a ` +
+        `limitation that no longer exists.`,
+    );
+  }
 }
 
 /**
@@ -165,6 +217,13 @@ async function main() {
 
     for (const pluginName of pluginNames) {
       const declared = declaredCapabilities(pluginName);
+
+      // Static, and deliberately ahead of the capture: a plugin that fails to load still ships its
+      // manifest to the marketplace surface, so a false encryption claim must not be skipped
+      // because createPlugin threw.
+      check(`${pluginName}: manifest description agrees with the code about encryption`, () => {
+        assertDescriptionMatchesCrypto(pluginName, declared);
+      });
 
       let captured;
       try {
