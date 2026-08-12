@@ -43,15 +43,25 @@ export function loadBridgeConfig(): BridgeConfig {
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
+    // THE MESSAGE IS FOR THE OPERATOR; THE CAUSE IS FOR WHOEVER HAS TO FIX IT. Interpolating
+    // `err.message` alone reads well and throws away the only thing that makes a malformed
+    // OPENAPI_BRIDGE_CONFIG tractable: SyntaxError carries the POSITION of the offending
+    // character, and in a multi-kilobyte env var pasted from a deploy pipeline that position is
+    // the whole diagnosis. Keep both — prose on top, the original error underneath.
     const message = err instanceof Error ? err.message : String(err);
-    throw new Error(`openapi-bridge: OPENAPI_BRIDGE_CONFIG is not valid JSON: ${message}`);
+    throw new Error(`openapi-bridge: OPENAPI_BRIDGE_CONFIG is not valid JSON: ${message}`, {
+      cause: err,
+    });
   }
 
   const result = BridgeConfigSchema.safeParse(parsed);
   if (!result.success) {
-    throw new Error(
-      `openapi-bridge: OPENAPI_BRIDGE_CONFIG failed validation: ${result.error.message}`,
-    );
+    // Same bargain on the validation side. safeParse never throws, so no lint rule flags this
+    // one, but `error.message` is a rendered string while `error.issues` is the structured list
+    // of paths that says WHICH spec is wrong. Attach the ZodError so that survives too.
+    throw new Error(`openapi-bridge: OPENAPI_BRIDGE_CONFIG failed validation: ${result.error.message}`, {
+      cause: result.error,
+    });
   }
 
   return result.data as BridgeConfig;
