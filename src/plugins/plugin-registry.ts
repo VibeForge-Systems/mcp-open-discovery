@@ -5,7 +5,7 @@ import path from 'path';
 import type { PluginLoaderResult, PluginManifestV2, PluginRegistryStats } from '../types';
 import { getActivePlugins, getActiveToolNames, getDb, getPlugin, getPromptCounts } from './db/plugin-db';
 import { pluginId as buildPluginId } from './manifest-identity';
-import { activate, install, setMcpServer } from './plugin-manager';
+import { activate, install, setMcpServer, sweepExtractionRoot } from './plugin-manager';
 import { sweepStagingRoot } from './marketplace/staging';
 import { createLogger } from '../utils';
 
@@ -92,6 +92,25 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
   if (reclaimed > 0) {
     // Worth a line in the journal: it means the previous run died mid-install.
     logger.warn('Reclaimed orphaned plugin staging directories', { count: reclaimed });
+  }
+
+  // The same sweep for the INSTALL root, and for the same reason: try/finally does not survive
+  // SIGKILL, and — unlike staging — this root also holds trees stranded by every uninstall that
+  // ran before uninstall() learned to reclaim its own directory, plus one per update() from before
+  // update() learned to reclaim the version it superseded. Neither has a row that names it any
+  // more, so nothing but a reconciling sweep can find them.
+  //
+  // Deliberately here, next to the staging sweep, and NOT before initialize(): the sweep only ever
+  // removes directories the database does not account for, so it is order-independent with respect
+  // to activation, and one place that reclaims plugin disk at boot is easier to keep honest than
+  // two.
+  const installRoot = await sweepExtractionRoot();
+  if (installRoot.reclaimed > 0 || installRoot.refused > 0) {
+    logger.warn('Reclaimed orphaned plugin install directories', {
+      reclaimed: installRoot.reclaimed,
+      refused: installRoot.refused,
+      skipped: installRoot.skipped,
+    });
   }
 
   if (!fs.existsSync(BUILTIN_SOURCE_ROOT)) {

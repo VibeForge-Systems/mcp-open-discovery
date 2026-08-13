@@ -602,6 +602,21 @@ export function getCurrentExtraction(pluginId: string): PluginExtractionRecord |
     .get(pluginId) as PluginExtractionRecord | undefined;
 }
 
+/**
+ * Every extraction path any plugin has ever recorded, current or superseded.
+ *
+ * For the install-root sweep, which has to answer "does this directory belong to something that is
+ * still installed?" before it deletes anything. Deliberately NOT filtered to is_current = 1: a
+ * superseded row still names bytes some other code path could resolve, and the sweep's job is to
+ * reclaim what nothing claims — not to arbitrate which of a plugin's rows is authoritative.
+ */
+export function getAllExtractionPaths(): Array<{ plugin_id: string; extraction_path: string }> {
+  return getDb().prepare('SELECT plugin_id, extraction_path FROM plugin_extractions').all() as Array<{
+    plugin_id: string;
+    extraction_path: string;
+  }>;
+}
+
 export function auditLog(
   pluginId: string,
   pluginName: string,

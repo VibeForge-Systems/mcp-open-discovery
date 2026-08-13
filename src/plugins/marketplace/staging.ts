@@ -2,6 +2,11 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
 
+import {
+  acquireDirectoryClaim,
+  pruneOrphanedClaims,
+  releaseDirectoryClaim,
+} from '../directory-claims';
 import { assertContainedIn } from '../manifest-identity';
 
 // Where a plugin import unpacks BEFORE it is copied to its install target, who owns those bytes,
@@ -90,11 +95,24 @@ export async function realpathNearestExisting(target: string): Promise<string> {
   }
 }
 
-/** Create a fresh, exclusively-owned staging directory under stagingRoot(). */
+/**
+ * Create a fresh, exclusively-owned staging directory under stagingRoot().
+ *
+ * "Exclusively owned" was only ever true WITHIN one process. The directory is announced to every
+ * other process through a claim file so that sweepStagingRoot() — which runs in EVERY booting
+ * process and deletes by prefix, knowing nothing about who is using what — leaves it alone while
+ * this import is live. See ../directory-claims.ts for why the claim is a file and how it expires.
+ *
+ * takeOver, and only here: the name comes from mkdtemp, which the kernel guarantees did not exist
+ * a moment ago, so a claim file already bearing it is debris from a previous incarnation of this
+ * root and cannot be live work.
+ */
 export async function createStagingDir(prefix: (typeof STAGING_PREFIXES)[number]): Promise<string> {
   const root = stagingRoot();
   await fs.mkdir(root, { recursive: true });
-  return fs.mkdtemp(path.join(root, prefix));
+  const directory = await fs.mkdtemp(path.join(root, prefix));
+  await acquireDirectoryClaim(root, path.basename(directory), 'a plugin import', { takeOver: true });
+  return directory;
 }
 
 /**
@@ -135,6 +153,11 @@ export async function removeStagingDir(directory: string): Promise<void> {
   const resolved = await realpathNearestExisting(directory);
   assertContainedIn(root, resolved, 'Plugin staging directory');
   await fs.rm(resolved, { recursive: true, force: true });
+  // AFTER the delete, never before: the claim is what keeps a concurrent boot sweep out of this
+  // directory, so releasing it first would reopen the window this call is closing. Released
+  // against the CONFIGURED root and the caller's own basename — the same pair createStagingDir
+  // claimed under — and a no-op for any name this process does not hold.
+  await releaseDirectoryClaim(stagingRoot(), path.basename(directory));
 }
 
 /**
@@ -143,6 +166,19 @@ export async function removeStagingDir(directory: string): Promise<void> {
  * REQUIRED, not optional, now that staging is persistent. Only the prefixes this module creates
  * are touched, and each is re-checked through removeStagingDir, so an operator file that happens
  * to sit in the staging root survives.
+ *
+ * ORPHANED, NOT MERELY PRESENT — and until the claim below existed, this could not tell the
+ * difference. plugin-registry runs this from bootstrapBuiltinPlugins in EVERY process that boots,
+ * and the systemd unit sets Restart=on-failure, so "a process is booting" and "a process is part
+ * way through an import" are routine simultaneous states. The delete then landed on a live
+ * import's staging directory and its copyDirectory failed with ENOENT on a file that existed when
+ * it read the directory. Nothing else serialised the two: a staging directory has no database row
+ * to reconcile against — that is the point of staging — so the prefix match WAS the whole control.
+ *
+ * Now each candidate must first be claimed. A directory whose claim is held by a live process is
+ * skipped and left for that process (or for the next boot) to reclaim; a directory whose holder is
+ * gone has a stale claim, which is broken here. Holding the claim ACROSS the delete is what makes
+ * it safe rather than merely likely: an import cannot take the same name while we hold it.
  *
  * Best-effort by design: a boot must not fail because one orphan could not be removed. Returns the
  * number of directories reclaimed so a caller can log it.
@@ -159,16 +195,27 @@ export async function sweepStagingRoot(): Promise<number> {
   } catch {
     return 0;
   }
+  const present = new Set(entries);
   for (const name of entries) {
     if (!STAGING_PREFIXES.some((prefix) => name.startsWith(prefix))) {
       continue;
     }
+    if (!(await acquireDirectoryClaim(root, name, 'the staging sweep'))) {
+      // Someone else's live import. Leaving it costs disk until that process finishes; taking it
+      // costs that process its work.
+      continue;
+    }
     try {
+      // removeStagingDir releases the claim we just took, on the success path.
       await removeStagingDir(path.join(root, name));
       removed += 1;
     } catch {
       // An orphan we cannot reclaim is a disk-space problem, not a boot problem.
+      await releaseDirectoryClaim(root, name).catch(() => undefined);
     }
   }
+  // Claim files whose directory is already gone are litter of exactly the kind this sweep exists
+  // to prevent, so they are retired here rather than accumulating one per SIGKILL forever.
+  await pruneOrphanedClaims(root, present);
   return removed;
 }

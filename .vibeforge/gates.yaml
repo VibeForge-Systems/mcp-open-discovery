@@ -298,6 +298,7 @@ checks:
           "test_archive_entry_count.js",
           "test_archive_path_shape.js",
           "test_plugin_staging_cleanup.js",
+          "test_install_root_sweep.js",
           "test_dist_hash_path_order.js",
           "test_marketplace_verify_containment.js",
           "test_manifest_identity.js",
