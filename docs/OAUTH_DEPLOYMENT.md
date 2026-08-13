@@ -93,18 +93,24 @@ a host installed without it will not flip `OAUTH_ENABLED` — even though that
 same run still goes and installs and configures Keycloak, so you end up with a
 working authorization server that the MCP server is not using.
 
-The installer names every setting it kept, and for the ones a flag on that
-command line asked to change it prints the flag and both values:
+The installer names every setting it kept. For the ones a flag **on that command
+line** was behind, it also prints the flag and both values — so re-running with
+`--port 7000 --with-oauth` on a host set up without either gives you:
 
 ```
-! HTTP_PORT: --port asked for '7000', the file already has '6270' — KEPT '6270'
-! OAUTH_ENABLED: --with-oauth asked for 'true', the file already has 'false' — KEPT 'false'
+! HTTP_PORT: this run computed '7000' after --port, the file already has '6270' — KEPT '6270'
+! OAUTH_ENABLED: this run computed 'true' after --with-oauth, the file already has 'false' — KEPT 'false'
 ```
 
 Read those lines. To take the new values, edit the file and `systemctl restart
 mcp-open-discovery`, or re-run with `--overwrite-env`, which rewrites the file
 from the template and discards hand-edited settings (generated secrets are still
 reused).
+
+Only flags you actually typed get one of those lines. A plain `sudo
+./install_ubuntu.sh` with no flags still renders every default — `OAUTH_ENABLED`
+among them — but a default is not a request, so the names-only list is all you
+get. Nothing there is claiming you asked to turn OAuth off.
 
 One more line to take seriously if it appears: a warning that `server.env` did
 not end with a newline. Nothing the installer writes can produce that, so it

@@ -208,12 +208,19 @@ env_merge_value_of() {
 	' "$1"
 }
 
-# env_merge_flag_report <rendered-file> <merged-file> [KEY:flag ...]
+# env_merge_flag_report <rendered-file> <merged-file> <flags-typed> [KEY:flag ...]
 #
 # Names, in prose meant for an operator's terminal, every listed key whose value
 # this run computed differently from the value that actually landed in the
 # merged file. Prints nothing when they agree, and nothing at all on a first
 # install (the two files are then the same).
+#
+# <flags-typed> is the whitespace-separated list of long options the operator
+# ACTUALLY TYPED on this command line. A KEY:flag pair whose flag is absent from
+# it is skipped, whatever the two files say. See "ATTRIBUTION" below — this
+# argument is the whole reason the function can be trusted, so it is required
+# and positional rather than optional: a caller that forgets it loses its first
+# pair and notices, instead of silently going back to fabricating.
 #
 # WHY THIS EXISTS, and why it does not change anything
 #
@@ -225,32 +232,63 @@ env_merge_value_of() {
 # and configured Keycloak. An operator who passes a flag and silently gets the
 # old value is the failure this repairs — by SAYING SO, not by changing who wins.
 #
+# ATTRIBUTION
+#
+# This text tells the operator what THEY asked for, so it may only ever describe
+# a flag they typed. The first cut of it took the caller's pair list as proof
+# that the flag was passed, and the pair list is a constant. `--with-oauth` is
+# store-true — it cannot ask for anything but true — yet a re-run of an
+# OAuth-enabled host passing NO FLAGS AT ALL renders OAUTH_ENABLED=false as its
+# default, diverges from the `true` on disk, and printed:
+#
+#     OAUTH_ENABLED: --with-oauth asked for 'false'
+#
+# on the single highest-stakes line in the file, in a warning whose entire job is
+# to stop that setting moving unseen. An operator reading it concludes the
+# installer is about to turn OAuth off. Divergence from a rendered DEFAULT is not
+# evidence of anything the operator did, so <flags-typed> gates the list and the
+# wording claims only what this run computed. Keys that diverge without a flag
+# behind them are still reported by name — env_merge_write emits `kept KEY` for
+# every one of them, and the caller prints that list first.
+#
 # Values are printed here, which env_merge_write deliberately never does, so the
 # rule is inverted to fail closed: a key matching the secret shapes below is
 # still named, but both of its values are withheld no matter what the caller
 # asked for. Mapping a secret-bearing key to a flag is then a harmless mistake
 # rather than an installer that prints MCP_CREDS_KEY to the console.
 env_merge_flag_report() {
-	local rendered_file="$1" merged_file="$2"
-	shift 2
+	local rendered_file="$1" merged_file="$2" flags_typed="$3"
+	shift 3
 
 	local pair key flag from_run in_file
 	for pair in "$@"; do
 		key="${pair%%:*}"
 		flag="${pair#*:}"
 
+		# Whole-token match, spaces on both sides: `--port` must not be found
+		# inside a `--portal` the operator typed, nor `--node-env` inside
+		# `--no-node-env`.
+		case " ${flags_typed} " in
+			*" ${flag} "*) ;;
+			*) continue ;;
+		esac
+
 		from_run="$(env_merge_value_of "$rendered_file" "$key")"
 		in_file="$(env_merge_value_of "$merged_file" "$key")"
 		[[ "$from_run" != "$in_file" ]] || continue
 
+		# "this run computed", never "the flag asked for": one flag maps to
+		# several keys — `--with-oauth` decides OAUTH_CLIENT_ID and the
+		# introspection endpoint as well as OAUTH_ENABLED — and the operator
+		# asked for none of those by name.
 		case "$key" in
 			*SECRET*|*PASSWORD*|*PASSWD*|*TOKEN*|*CREDS*|*_KEY|*_URL)
-				printf '%s: %s computed a different value; KEPT the one already in the file (both hidden — %s holds a secret)\n' \
+				printf '%s: this run computed a different value after %s; KEPT the one already in the file (both hidden — %s holds a secret)\n' \
 					"$key" "$flag" "$key"
 				;;
 			*)
-				printf "%s: %s asked for '%s', the file already has '%s' — KEPT '%s'\n" \
-					"$key" "$flag" "$from_run" "$in_file" "$in_file"
+				printf "%s: this run computed '%s' after %s, the file already has '%s' — KEPT '%s'\n" \
+					"$key" "$from_run" "$flag" "$in_file" "$in_file"
 				;;
 		esac
 	done

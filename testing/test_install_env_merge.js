@@ -42,7 +42,11 @@ const { spawnSync } = require('child_process');
 //     an edited HTTP_PORT and `--with-oauth` does not flip an OAUTH_ENABLED
 //     that was turned off, even though that run still installs Keycloak. That
 //     precedence is deliberate and is NOT under test here. What is under test
-//     is that the operator is told, by name and with both values.
+//     is that the operator is told, by name and with both values — and only
+//     about flags they actually typed. The first cut of that warning read the
+//     divergence off a rendered DEFAULT, so a bare re-run of an OAuth-enabled
+//     host announced `--with-oauth asked for 'false'` on a command line that
+//     never mentioned it.
 
 const REPO = path.join(__dirname, '..');
 const TEMPLATE = path.join(REPO, 'scripts', 'server.env.template');
@@ -139,7 +143,19 @@ function mergeInBash(dir, renderedText, existingText) {
 
 // Run env_merge_flag_report over the pair of files a merge just produced. Same
 // reasoning as mergeInBash: the shell function is the thing that ships.
-function flagReportInBash(dir, pairs) {
+//
+// `typed` is this run's command line reduced to its long options — '' for a
+// re-run passing no flags at all, which is the ordinary upgrade path. It is a
+// required argument here for the same reason it is required in the shell: the
+// KEY:flag pair list is a constant and is no evidence of what was asked for.
+function flagReportInBash(dir, typed, pairs) {
+  assert.strictEqual(
+    typeof typed,
+    'string',
+    'flagReportInBash takes (dir, typedFlags, pairs); a call that omits the ' +
+      'typed flags would hand its first pair over as the flag list',
+  );
+
   const result = spawnSync(
     'bash',
     [
@@ -149,6 +165,7 @@ function flagReportInBash(dir, pairs) {
       MERGE_LIB,
       path.join(dir, 'rendered'),
       path.join(dir, 'merged'),
+      typed,
       ...pairs,
     ],
     { encoding: 'utf8' },
@@ -315,11 +332,9 @@ function testFlagDivergenceNamesKeyAndBothValues(dir) {
   const thisRun = render({ HTTP_PORT: '6280', OAUTH_ENABLED: 'true' });
   mergeInBash(dir, thisRun, previous);
 
-  const lines = flagReportInBash(dir, [
-    'HTTP_PORT:--port',
-    'OAUTH_ENABLED:--with-oauth',
-    'LOG_LEVEL:--log-level',
-  ]);
+  const typed = '--port --with-oauth';
+  const pairs = ['HTTP_PORT:--port', 'OAUTH_ENABLED:--with-oauth', 'LOG_LEVEL:--log-level'];
+  const lines = flagReportInBash(dir, typed, pairs);
 
   const portLine = lines.find((line) => line.startsWith('HTTP_PORT:'));
   assert.ok(
@@ -349,11 +364,81 @@ function testFlagDivergenceNamesKeyAndBothValues(dir) {
       'warning into noise operators learn to skip',
   );
 
+  // ------------------------------------------------------------------------
+  // THE NO-FLAG RE-RUN. This is the ordinary upgrade path — `sudo
+  // ./install_ubuntu.sh` and nothing else — and it is the one nothing
+  // exercised, which is why the warning shipped fabricating attribution.
+  //
+  // Every flag variable in the installer is a DEFAULT, so on a bare re-run of
+  // an OAuth-enabled host this run renders OAUTH_ENABLED=false, diverges from
+  // the true on disk, and the pair list still names --with-oauth. --with-oauth
+  // is store-true: it can only ever ask for true, and it was not typed at all.
+  // What the operator saw was
+  //
+  //     OAUTH_ENABLED: --with-oauth asked for 'false'
+  //
+  // on the highest-stakes line in server.env, printed by the warning whose one
+  // job is to stop that setting moving unseen.
+  // ------------------------------------------------------------------------
+  const oauthHost = render({ OAUTH_ENABLED: 'true', OAUTH_CLIENT_ID: 'mcp-open-discovery-3' });
+  const bareRerun = render({ OAUTH_ENABLED: 'false', OAUTH_CLIENT_ID: '' });
+  mergeInBash(dir, bareRerun, oauthHost);
+
+  const oauthPairs = [
+    'HTTP_PORT:--port',
+    'OAUTH_ENABLED:--with-oauth',
+    'OAUTH_CLIENT_ID:--with-oauth',
+  ];
+  const bare = flagReportInBash(dir, '', oauthPairs);
+  assert.deepStrictEqual(
+    bare,
+    [],
+    'a re-run that passed NO FLAGS AT ALL was told a flag asked for something. ' +
+      'The divergence is real — this run rendered the default — but nobody ' +
+      'requested it, and the report may only describe flags actually typed: ' +
+      JSON.stringify(bare),
+  );
+
+  // The gate is per flag, not all-or-nothing: typing --port must not license a
+  // sentence about --with-oauth, or the fabrication comes straight back for
+  // every operator who passes any flag at all.
+  const portOnly = flagReportInBash(dir, '--port', oauthPairs);
+  assert.deepStrictEqual(
+    portOnly.filter((line) => line.includes('--with-oauth')),
+    [],
+    '--with-oauth was not typed on this command line, and the report claimed ' +
+      `it asked for the rendered default anyway: ${JSON.stringify(portOnly)}`,
+  );
+
+  // Whole-token matching. A substring test would let --portal speak for --port,
+  // which is the same fabrication with a longer fuse.
+  assert.deepStrictEqual(
+    flagReportInBash(dir, '--portal --with-oauthx', oauthPairs),
+    [],
+    'a flag was reported because its name is a prefix of one the operator typed',
+  );
+
+  // And the gate must not become a blanket mute: a flag that WAS typed and lost
+  // still has to be named, with both values.
+  mergeInBash(dir, thisRun, previous);
+  const oauthTyped = flagReportInBash(dir, '--with-oauth', pairs);
+  assert.ok(
+    oauthTyped.some(
+      (line) =>
+        line.startsWith('OAUTH_ENABLED:') &&
+        line.includes('--with-oauth') &&
+        /KEPT '?false/.test(line),
+    ),
+    '--with-oauth was typed, this run rendered OAUTH_ENABLED=true, the file ' +
+      'kept false, and the operator was told nothing — the attribution gate ' +
+      `silenced the case it exists to make believable: ${JSON.stringify(oauthTyped)}`,
+  );
+
   // Nothing to say when the run agrees with the file — including every first
   // install, where the merged file IS the rendered one.
   mergeInBash(dir, previous, previous);
   assert.deepStrictEqual(
-    flagReportInBash(dir, ['HTTP_PORT:--port', 'OAUTH_ENABLED:--with-oauth']),
+    flagReportInBash(dir, typed, ['HTTP_PORT:--port', 'OAUTH_ENABLED:--with-oauth']),
     [],
     'an unchanged re-run printed a divergence warning',
   );
@@ -375,7 +460,7 @@ function testSecretValuesAreNeverPrinted(dir) {
     render({ MCP_CREDS_KEY: previousSecret, AMQP_URL: amqpPrevious, OAUTH_CLIENT_SECRET: 'synthetic-old' }),
   );
 
-  const lines = flagReportInBash(dir, [
+  const lines = flagReportInBash(dir, '--creds-key --amqp-url --client-secret', [
     'MCP_CREDS_KEY:--creds-key',
     'AMQP_URL:--amqp-url',
     'OAUTH_CLIENT_SECRET:--client-secret',
@@ -640,6 +725,42 @@ function testInstallerNamesRealKeysForItsFlags() {
     '--with-oauth',
     '--with-oauth is not mapped to OAUTH_ENABLED, and it is the flag that ' +
       'installs Keycloak while leaving OAuth off',
+  );
+
+  // That pair list is a CONSTANT — it says which flag owns which key, never
+  // which flag was used. Whether it was used comes from the command line, and
+  // env_merge_flag_report can only be told so by its caller. The unit case
+  // above pins the function; this pins the wiring, because the fabrication
+  // comes back in full the moment the installer stops passing the typed flags.
+  assert.match(
+    installer,
+    /FLAGS_TYPED\+=\(/,
+    'install_ubuntu.sh never records which long options were typed, so the ' +
+      'divergence warning has nothing to check a flag against and is back to ' +
+      'reading attribution off a rendered default',
+  );
+
+  // Comments stripped first, and this is not fussiness: the prose above the
+  // call explains the gate and names FLAGS_TYPED, so a check run over the raw
+  // file is satisfied by the explanation of the fix rather than the fix. It
+  // passed with the argument deleted.
+  const code = installer
+    .split('\n')
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n');
+  const call = /env_merge_flag_report[\s\S]*?\n\s*\)/.exec(code);
+  assert.ok(call, 'could not find the env_merge_flag_report call in install_ubuntu.sh');
+  assert.ok(
+    call[0].includes('FLAGS_TYPED'),
+    'install_ubuntu.sh calls env_merge_flag_report without the flags the ' +
+      'operator actually typed. Every pair is then reported off a rendered ' +
+      "DEFAULT, and a bare re-run of an OAuth-enabled host prints \"--with-oauth " +
+      "asked for 'false'\" on a command line that never mentioned it",
+  );
+  assert.ok(
+    call[0].indexOf('FLAGS_TYPED') < call[0].indexOf(':--'),
+    'the typed-flag list is not the third argument to env_merge_flag_report; ' +
+      'anywhere else it is parsed as a KEY:flag pair and the gate is open',
   );
 }
 
