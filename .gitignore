@@ -1,5 +1,9 @@
 # Dependency directories
-node_modules/
+# No trailing slash, deliberately: a trailing slash matches only a real DIRECTORY, so it does not
+# ignore a node_modules SYMLINK. Every git worktree in this repo symlinks node_modules to the main
+# checkout's copy (the documented setup step), and `git add -A` would otherwise stage that symlink —
+# a 120000 blob whose content is the author's absolute local path, in a public repo.
+node_modules
 npm-debug.log
 
 # Environment configuration
