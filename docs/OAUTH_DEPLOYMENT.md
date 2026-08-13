@@ -89,11 +89,29 @@ who had turned `REQUIRE_SIGNATURES` on got it back off, silently.
 The corollary matters just as much: **a flag you pass on a re-run does not
 change a setting already in that file.** Re-running with a different
 `--public-url` will not move `OAUTH_RESOURCE_SERVER_URI`, and `--with-oauth` on
-a host installed without it will not flip `OAUTH_ENABLED`. The installer prints
-every setting it kept for this reason — read that list. To take the new values,
-edit the file and `systemctl restart mcp-open-discovery`, or re-run with
-`--overwrite-env`, which rewrites the file from the template and discards
-hand-edited settings (generated secrets are still reused).
+a host installed without it will not flip `OAUTH_ENABLED` — even though that
+same run still goes and installs and configures Keycloak, so you end up with a
+working authorization server that the MCP server is not using.
+
+The installer names every setting it kept, and for the ones a flag on that
+command line asked to change it prints the flag and both values:
+
+```
+! HTTP_PORT: --port asked for '7000', the file already has '6270' — KEPT '6270'
+! OAUTH_ENABLED: --with-oauth asked for 'true', the file already has 'false' — KEPT 'false'
+```
+
+Read those lines. To take the new values, edit the file and `systemctl restart
+mcp-open-discovery`, or re-run with `--overwrite-env`, which rewrites the file
+from the template and discards hand-edited settings (generated secrets are still
+reused).
+
+One more line to take seriously if it appears: a warning that `server.env` did
+not end with a newline. Nothing the installer writes can produce that, so it
+means a previous run was killed part-way through writing the file, and the value
+it just preserved for the named setting may be a truncated fragment (`6270` cut
+down to `62`). It is kept rather than discarded — a short value you meant and a
+short value left by a dead process look identical — so check the one it names.
 
 ## Two settings that are easy to get wrong
 

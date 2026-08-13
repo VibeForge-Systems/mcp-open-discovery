@@ -984,12 +984,13 @@ else
 	env_merge_write "${env_stage}/rendered" "$ENV_FILE" "${env_stage}/merged" \
 		> "${env_stage}/notes"
 
-	kept_keys=(); extra_keys=(); dup_keys=()
+	kept_keys=(); extra_keys=(); dup_keys=(); partial_keys=()
 	while read -r kind key; do
 		case "$kind" in
-			kept)  kept_keys+=("$key") ;;
-			extra) extra_keys+=("$key") ;;
-			dup)   dup_keys+=("$key") ;;
+			kept)    kept_keys+=("$key") ;;
+			extra)   extra_keys+=("$key") ;;
+			dup)     dup_keys+=("$key") ;;
+			partial) partial_keys+=("$key") ;;
 		esac
 	done < "${env_stage}/notes"
 
@@ -1001,6 +1002,12 @@ else
 		warn "assigned more than once in the previous ${ENV_FILE}; kept the last"
 		warn "value, which is the one systemd was using: ${dup_keys[*]}"
 	fi
+	if ((${#partial_keys[@]})); then
+		warn "${ENV_FILE} did not end with a newline. That is what a write killed"
+		warn "part-way leaves behind, so the value kept for this setting may be a"
+		warn "truncated fragment rather than what you set: ${partial_keys[*]}"
+		warn "Check it, or re-run with --overwrite-env to take this run's value."
+	fi
 	if ((${#kept_keys[@]})); then
 		# Names only, never values: this file holds MCP_CREDS_KEY, the OAuth
 		# client secret and the AMQP password.
@@ -1009,6 +1016,29 @@ else
 		warn "  ${kept_keys[*]}"
 		warn "so any flag you passed for those had NO effect. Edit ${ENV_FILE}"
 		warn "and restart, or re-run with --overwrite-env to take this run's values."
+
+		# The names above are not enough when the setting came from a flag typed
+		# on THIS command line: an operator who passes --port and gets the old
+		# port needs the two values side by side to believe it. Existing values
+		# still win — this only makes the surprise visible. env_merge_flag_report
+		# withholds the values of secret-bearing keys whatever it is handed, so
+		# this list stays a list of flags rather than a list of things safe to
+		# print.
+		while IFS= read -r flag_line; do
+			warn "  ${flag_line}"
+		done < <(env_merge_flag_report "${env_stage}/rendered" "${env_stage}/merged" \
+			HTTP_PORT:--port \
+			HTTP_HOST:--bind \
+			NODE_ENV:--node-env \
+			TRANSPORT_MODE:--no-amqp \
+			AMQP_ENABLED:--no-amqp \
+			OAUTH_ENABLED:--with-oauth \
+			OAUTH_INTROSPECTION_ENDPOINT:--with-oauth \
+			OAUTH_CLIENT_ID:--with-oauth \
+			OAUTH_AUTHORIZATION_SERVER:--keycloak-public-url \
+			OAUTH_RESOURCE_SERVER_URI:--public-url \
+			OAUTH_AUDIENCE:--public-url \
+		)
 	fi
 fi
 

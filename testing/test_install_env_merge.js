@@ -28,6 +28,22 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+// Two further things this guards, both from the follow-up to that fix:
+//
+//  1. A HALF-WRITTEN existing file. The old truncating write leaves one behind
+//     whenever a run dies between the truncate and the write, and the shapes it
+//     can leave are not all the same shape. A ZERO-BYTE one used to pass the
+//     `[[ ! -f ]]` first-install guard and then get mis-split by awk's
+//     `FNR == NR`, so the freshly rendered template was classified as the
+//     operator's own file. Nothing was lost, but the file came back as bare
+//     KEY=value lines with the template's comments and ordering gone.
+//  2. That the merge rule, once it is right, is not silently SURPRISING. An
+//     existing key wins unconditionally — so on a re-run `--port` does not move
+//     an edited HTTP_PORT and `--with-oauth` does not flip an OAUTH_ENABLED
+//     that was turned off, even though that run still installs Keycloak. That
+//     precedence is deliberate and is NOT under test here. What is under test
+//     is that the operator is told, by name and with both values.
+
 const REPO = path.join(__dirname, '..');
 const TEMPLATE = path.join(REPO, 'scripts', 'server.env.template');
 const MERGE_LIB = path.join(REPO, 'scripts', 'lib', 'env_merge.sh');
@@ -121,14 +137,40 @@ function mergeInBash(dir, renderedText, existingText) {
   return { merged: fs.readFileSync(outFile, 'utf8'), notes: result.stdout };
 }
 
+// Run env_merge_flag_report over the pair of files a merge just produced. Same
+// reasoning as mergeInBash: the shell function is the thing that ships.
+function flagReportInBash(dir, pairs) {
+  const result = spawnSync(
+    'bash',
+    [
+      '-c',
+      'set -euo pipefail; . "$1"; shift; env_merge_flag_report "$@"',
+      'bash',
+      MERGE_LIB,
+      path.join(dir, 'rendered'),
+      path.join(dir, 'merged'),
+      ...pairs,
+    ],
+    { encoding: 'utf8' },
+  );
+
+  assert.strictEqual(
+    result.status,
+    0,
+    `env_merge_flag_report exited ${result.status}: ${result.stderr}`,
+  );
+
+  return result.stdout.split('\n').filter((line) => line !== '');
+}
+
 function notesByKind(notes) {
-  const byKind = { kept: [], extra: [], dup: [] };
+  const byKind = { kept: [], extra: [], dup: [], partial: [] };
   for (const line of notes.split('\n')) {
     if (line === '') continue;
     // Structural, not incidental: this stream is printed to the installer's
     // console, and the env file holds MCP_CREDS_KEY, the OAuth client secret
     // and the AMQP password. A record may carry a key NAME and nothing else.
-    const m = /^(kept|extra|dup) ([A-Z_][A-Z0-9_]*)$/.exec(line);
+    const m = /^(kept|extra|dup|partial) ([A-Z_][A-Z0-9_]*)$/.exec(line);
     assert.ok(
       m,
       `env_merge_write printed a record that is not "<kind> <KEY>": ${JSON.stringify(line)} ` +
@@ -149,6 +191,219 @@ function testFirstInstallPassesThrough(dir) {
     'with no existing env file the rendered template must pass through byte for byte',
   );
   assert.strictEqual(notes, '', 'a first install has nothing to report as preserved');
+}
+
+// A run killed between the old truncating `>` and its write leaves nothing on
+// disk but an inode. `[[ ! -f ]]` calls that an existing file to merge, and awk
+// cannot tell an empty first file from no first file: it reads no record from
+// it, so the rendered template arrives with FNR == NR == 1 and is taken for the
+// operator's own file. Measured result before the fix — the whole template came
+// back as bare KEY=value lines under the "Preserved from the previous
+// server.env" header with its comments and ordering gone, and every key
+// reported `extra`.
+function testZeroByteExistingFileIsAFirstInstall(dir) {
+  const rendered = render();
+  const { merged, notes } = mergeInBash(dir, rendered, '');
+  const kinds = notesByKind(notes);
+
+  assert.ok(
+    !merged.includes('Preserved from the previous server.env'),
+    'a zero-byte server.env was treated as an existing file to merge: the ' +
+      "rendered template got classified as the operator's own settings and " +
+      'came back under the "Preserved from the previous" header — the guard ' +
+      'must be [[ ! -s ]], not [[ ! -f ]]',
+  );
+  assert.deepStrictEqual(
+    kinds.extra,
+    [],
+    'a zero-byte server.env made the merge report the template\'s own keys as ' +
+      `carried over from a previous install: ${kinds.extra.join(', ')}`,
+  );
+  assert.strictEqual(
+    merged,
+    rendered,
+    'a zero-byte server.env holds no operator value, so the rendered template ' +
+      'must pass through byte for byte exactly as it does on a first install',
+  );
+  assert.strictEqual(notes, '', 'an empty server.env has nothing to report as preserved');
+}
+
+// The other shapes an interrupted write reaches. `! -s` does not cover any of
+// them — each has at least one record, which is all awk's pass split needs — so
+// this pins down that they were checked and are already right, rather than
+// leaving the next reader to assume it.
+function testOtherHalfWrittenShapesPassThrough(dir) {
+  const rendered = render();
+  const shapes = {
+    'comments only': '# Generated by scripts/install_ubuntu.sh on 2026-01-01.\n',
+    'whitespace only': '\n\n   \n',
+    'a lone newline': '\n',
+    // Cut before the `=`, so no assignment was ever completed and there is no
+    // value to preserve. The fragment must not reach the merged file.
+    'a key name cut short': '# Generated by the installer.\nTRANSPORT_MOD',
+  };
+
+  for (const [shape, existing] of Object.entries(shapes)) {
+    const { merged, notes } = mergeInBash(dir, rendered, existing);
+    assert.strictEqual(
+      merged,
+      rendered,
+      `an existing server.env holding ${shape} assigns nothing, so the rendered ` +
+        'template must pass through unchanged',
+    );
+    assert.strictEqual(
+      notes,
+      '',
+      `an existing server.env holding ${shape} preserved nothing, so it must ` +
+        'report nothing',
+    );
+  }
+}
+
+// A file whose last line has no newline after it is the signature of a write
+// that died mid-stream, and the value on that line may be a fragment — 6270 cut
+// down to 62. It is kept anyway: a fragment and a deliberate short value are
+// indistinguishable, and dropping an operator value is the bug this whole file
+// exists to prevent. So the merge says which key to go and look at.
+function testTruncatedFinalLineIsReported(dir) {
+  const rendered = render();
+  const existing = render()
+    .replace(/^HTTP_PORT=.*$/m, 'HTTP_PORT=62')
+    // Everything after the truncated assignment is gone, and so is its newline.
+    .replace(/^HTTP_PORT=62\n[\s\S]*$/m, 'HTTP_PORT=62');
+
+  assert.ok(
+    !existing.endsWith('\n') && existing.endsWith('HTTP_PORT=62'),
+    'fixture bug: this case is only meaningful if the file ends mid-assignment',
+  );
+
+  const { merged, notes } = mergeInBash(dir, rendered, existing);
+  const kinds = notesByKind(notes);
+
+  assert.ok(
+    kinds.partial.includes('HTTP_PORT'),
+    'server.env ended without a newline — an interrupted write — and the ' +
+      'possibly-truncated value on that last line was preserved with no word ' +
+      'to the operator about which key to check',
+  );
+  assert.strictEqual(
+    parseEnv(merged).get('HTTP_PORT'),
+    '62',
+    'the value on the unterminated last line was dropped instead of kept; a ' +
+      'short value an operator meant is indistinguishable from a truncated ' +
+      'one, and dropping operator values is the original bug',
+  );
+
+  // The control, and it has to be the SAME bytes plus the newline: a fixture
+  // whose last line is a comment would pass even if the detection were wired
+  // permanently on, because there would be no key to name.
+  const clean = mergeInBash(dir, rendered, existing + '\n');
+  assert.deepStrictEqual(
+    notesByKind(clean.notes).partial,
+    [],
+    'a server.env whose last line ends with a newline was reported as ' +
+      'truncated; the warning would then fire on every healthy host and stop ' +
+      'being read on the one host where it matters',
+  );
+}
+
+// The precedence itself is NOT under test — existing values win, deliberately.
+// What is under test is that a flag whose value lost says so, because an
+// operator who types --port and silently gets the old port is the failure mode.
+function testFlagDivergenceNamesKeyAndBothValues(dir) {
+  const previous = render({ HTTP_PORT: '6270', OAUTH_ENABLED: 'false' });
+  const thisRun = render({ HTTP_PORT: '6280', OAUTH_ENABLED: 'true' });
+  mergeInBash(dir, thisRun, previous);
+
+  const lines = flagReportInBash(dir, [
+    'HTTP_PORT:--port',
+    'OAUTH_ENABLED:--with-oauth',
+    'LOG_LEVEL:--log-level',
+  ]);
+
+  const portLine = lines.find((line) => line.startsWith('HTTP_PORT:'));
+  assert.ok(
+    portLine,
+    '--port asked for a port the existing server.env overrode, and the report ' +
+      `named no key for it: ${JSON.stringify(lines)}`,
+  );
+  assert.ok(portLine.includes('--port'), `the report does not name the flag: ${portLine}`);
+  assert.ok(
+    portLine.includes('6280'),
+    `the report does not show the value the flag asked for: ${portLine}`,
+  );
+  assert.match(
+    portLine,
+    /KEPT '?6270/,
+    `the report does not say which value won and what it is: ${portLine}`,
+  );
+
+  assert.ok(
+    lines.some((line) => line.startsWith('OAUTH_ENABLED:') && line.includes('--with-oauth')),
+    '--with-oauth still installs and configures Keycloak on a re-run, but ' +
+      'OAUTH_ENABLED stayed false and the operator was not told',
+  );
+  assert.ok(
+    !lines.some((line) => line.startsWith('LOG_LEVEL:')),
+    'a key this run did not change was reported as diverging, which turns the ' +
+      'warning into noise operators learn to skip',
+  );
+
+  // Nothing to say when the run agrees with the file — including every first
+  // install, where the merged file IS the rendered one.
+  mergeInBash(dir, previous, previous);
+  assert.deepStrictEqual(
+    flagReportInBash(dir, ['HTTP_PORT:--port', 'OAUTH_ENABLED:--with-oauth']),
+    [],
+    'an unchanged re-run printed a divergence warning',
+  );
+}
+
+// This function is the one place in the merge that prints VALUES, so it fails
+// closed: a key whose name carries a secret shape is still named, but neither
+// value is shown, whatever the caller passed. Mapping one to a flag by mistake
+// must stay a harmless mistake.
+function testSecretValuesAreNeverPrinted(dir) {
+  const previousSecret = 'SYNTHETIC-PREVIOUS-KEY+aa/bb==';
+  const thisRunSecret = 'SYNTHETIC-THIS-RUN-KEY+cc/dd==';
+  const amqpPrevious = 'amqp://mcp:synthetic-previous-pass@127.0.0.1:5672';
+  const amqpThisRun = 'amqp://mcp:synthetic-this-run-pass@127.0.0.1:5672';
+
+  mergeInBash(
+    dir,
+    render({ MCP_CREDS_KEY: thisRunSecret, AMQP_URL: amqpThisRun, OAUTH_CLIENT_SECRET: 'synthetic-new' }),
+    render({ MCP_CREDS_KEY: previousSecret, AMQP_URL: amqpPrevious, OAUTH_CLIENT_SECRET: 'synthetic-old' }),
+  );
+
+  const lines = flagReportInBash(dir, [
+    'MCP_CREDS_KEY:--creds-key',
+    'AMQP_URL:--amqp-url',
+    'OAUTH_CLIENT_SECRET:--client-secret',
+  ]);
+  const printed = lines.join('\n');
+
+  for (const secret of [
+    previousSecret,
+    thisRunSecret,
+    amqpPrevious,
+    amqpThisRun,
+    'synthetic-old',
+    'synthetic-new',
+  ]) {
+    assert.ok(
+      !printed.includes(secret),
+      'env_merge_flag_report printed the value of a secret-bearing key to the ' +
+        'installer console. It must name the key and withhold both values, ' +
+        'however it was called.',
+    );
+  }
+  for (const key of ['MCP_CREDS_KEY', 'AMQP_URL', 'OAUTH_CLIENT_SECRET']) {
+    assert.ok(
+      printed.includes(key),
+      `${key} diverged and was not reported at all; withholding the value must ` +
+        'not mean withholding the fact',
+    );
+  }
 }
 
 function testOperatorEditsSurviveRerun(dir) {
@@ -273,6 +528,12 @@ function testOperatorEditsSurviveRerun(dir) {
     kinds.dup.includes('TRUST_PROXY'),
     'a key assigned twice in the previous file was not reported as a duplicate',
   );
+  assert.deepStrictEqual(
+    kinds.partial,
+    [],
+    'an ordinary hand-edited server.env, newline-terminated like every one the ' +
+      'installer writes, was reported as left half-written by an interrupted run',
+  );
   assert.ok(
     !kinds.kept.includes('MCP_CREDS_KEY'),
     'MCP_CREDS_KEY was read back and re-rendered identically, so reporting it ' +
@@ -325,15 +586,78 @@ function testInstallerUsesTheMerge() {
   );
 }
 
+// The flag report is only worth anything if the installer calls it, and only
+// tells the truth if the keys it hands over are the keys the template actually
+// assigns. A KEY:flag pair naming a shell variable instead of an env key —
+// HTTP_BIND for HTTP_HOST is the live trap, since the installer's variable and
+// the template's key genuinely differ — would never match anything and would
+// stay silent forever.
+function testInstallerNamesRealKeysForItsFlags() {
+  const installer = fs.readFileSync(INSTALLER, 'utf8');
+  const template = fs.readFileSync(TEMPLATE, 'utf8');
+
+  assert.ok(
+    /env_merge_flag_report\s/.test(installer),
+    'install_ubuntu.sh no longer calls env_merge_flag_report, so an operator ' +
+      'whose --port or --with-oauth was overridden by the existing server.env ' +
+      'gets no warning naming the setting and the two values',
+  );
+
+  // Every pair sits alone on a continued line, last one included — a pair
+  // sharing a line with the closing `)` would slip past this check, which is
+  // how the first draft of it missed one.
+  const pairs = [...installer.matchAll(/^\s*([A-Z][A-Z0-9_]*):(--[a-z][a-z-]*)\s*\\$/gm)];
+  assert.ok(
+    pairs.length >= 2,
+    'install_ubuntu.sh maps no CLI flags to env keys, so the divergence ' +
+      'warning can never fire',
+  );
+  assert.strictEqual(
+    (installer.match(/:--[a-z][a-z-]*/g) || []).length,
+    pairs.length,
+    'a KEY:flag pair in install_ubuntu.sh is not alone on its own continued ' +
+      'line, so this check cannot see it and a typo in it would go unnoticed',
+  );
+
+  const assigned = new Set(
+    [...template.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)=/gm)].map((m) => m[1]),
+  );
+  const unknown = pairs.map((m) => m[1]).filter((key) => !assigned.has(key));
+  assert.deepStrictEqual(
+    unknown,
+    [],
+    'install_ubuntu.sh maps a flag to a key scripts/server.env.template does ' +
+      `not assign, so that flag can never be reported: ${unknown.join(', ')}`,
+  );
+
+  // The two the merge rule is most surprising for: --port cannot move an edited
+  // HTTP_PORT, and --with-oauth cannot flip OAUTH_ENABLED even though the same
+  // run goes and installs Keycloak.
+  const mapped = new Map(pairs.map((m) => [m[1], m[2]]));
+  assert.strictEqual(mapped.get('HTTP_PORT'), '--port', '--port is not mapped to HTTP_PORT');
+  assert.strictEqual(
+    mapped.get('OAUTH_ENABLED'),
+    '--with-oauth',
+    '--with-oauth is not mapped to OAUTH_ENABLED, and it is the flag that ' +
+      'installs Keycloak while leaving OAuth off',
+  );
+}
+
 function main() {
   assert.ok(fs.existsSync(MERGE_LIB), `missing ${MERGE_LIB}`);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-env-merge-'));
   try {
     testFirstInstallPassesThrough(dir);
+    testZeroByteExistingFileIsAFirstInstall(dir);
+    testOtherHalfWrittenShapesPassThrough(dir);
+    testTruncatedFinalLineIsReported(dir);
     testOperatorEditsSurviveRerun(dir);
     testUnchangedRerunIsIdentical(dir);
+    testFlagDivergenceNamesKeyAndBothValues(dir);
+    testSecretValuesAreNeverPrinted(dir);
     testInstallerUsesTheMerge();
+    testInstallerNamesRealKeysForItsFlags();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
