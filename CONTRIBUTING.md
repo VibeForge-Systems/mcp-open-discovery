@@ -27,6 +27,12 @@ the server will start.
   `docs/ENVIRONMENT_VARIABLES.md`); do not hardcode secrets or hostnames.
 - Add or update tests under `testing/` for behavior changes. Security-relevant changes
   (auth, plugin integrity, transports) must include a regression test.
+- Wire a new policy suite by **appending one line** to the right list in
+  `testing/suites/` (`integrity`, `sandbox`, `capabilities`, `plugins`, `contract`) —
+  not to a `test:policy:*` line in `package.json`, which is where concurrent branches
+  used to collide. Those lists are `merge=union` in `.gitattributes`, so two branches
+  adding different suites merge without a conflict. Run one group with
+  `npm run test:policy:<group>`.
 - Update the relevant docs under `docs/` when behavior changes.
 
 ## Pull requests

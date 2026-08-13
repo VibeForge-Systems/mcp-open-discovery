@@ -1,0 +1,16 @@
+# testing/suites/capabilities.txt — the capabilities group of `npm run test:policy`.
+#
+# ONE SUITE PER LINE, and nothing else on the line. Run in the order below,
+# stopping at the first failure. Add a suite by APPENDING a line; that is a
+# whole-line addition to a file marked `merge=union` in .gitattributes, so two
+# branches adding different suites merge with no conflict and no manual paste.
+#
+# Blank lines and whole-line `#` comments are ignored. A trailing comment on a
+# suite line is not: the loader rejects anything that is not a bare filename.
+test_capability_reconciliation.js
+test_manifest_capability_truth.js
+test_deterministic_capability_order.js
+test_capability_enable_disable.js
+test_capability_visibility.js
+test_ordering_contract.js
+test_plugin_deactivate_unregisters.js

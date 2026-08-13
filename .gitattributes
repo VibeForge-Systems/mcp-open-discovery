@@ -4,3 +4,19 @@
 
 # Plugin bundles are binary — never normalize or diff as text.
 *.zip binary
+
+# The policy suite lists are append-only sets, one suite per line, and several
+# branches append to them at once. Without this, two branches each adding a
+# different suite BOTH edit the end of the same file and git reports a conflict —
+# measured, and the reason those lists exist at all. `merge=union` takes both
+# sides of a conflicting hunk instead of writing markers, so both suites survive
+# and nobody hand-merges a list of test names.
+#
+# Two consequences, deliberate: a removal made on one side inside a hunk the
+# other side also touched comes back (fail-safe — the suite keeps running, so
+# re-check after a merge that deletes one), and both sides adding the same suite
+# can list it twice (testing/helpers/suite-list.js rejects that loudly).
+#
+# Union is safe here ONLY because these files are line-independent sets. Do not
+# extend this pattern to anything with syntax.
+testing/suites/*.txt merge=union

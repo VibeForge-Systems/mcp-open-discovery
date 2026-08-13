@@ -1,0 +1,21 @@
+# testing/suites/plugins.txt — the plugins group of `npm run test:policy`.
+#
+# ONE SUITE PER LINE, and nothing else on the line. Run in the order below,
+# stopping at the first failure. Add a suite by APPENDING a line; that is a
+# whole-line addition to a file marked `merge=union` in .gitattributes, so two
+# branches adding different suites merge with no conflict and no manual paste.
+#
+# Blank lines and whole-line `#` comments are ignored. A trailing comment on a
+# suite line is not: the loader rejects anything that is not a bare filename.
+test_credentials_failure_modes.js
+test_credentials_list_rendering.js
+test_creds_crypto_cross_plugin.js
+test_memory_cmdb_claims.js
+test_proxmox_rendering.js
+test_zabbix_filter_resolution.js
+test_zabbix_filter_integrity.js
+test_zabbix_alert_host_filter.js
+test_snmp_status_absence.js
+test_snmp_absent_not_empty.js
+test_snmp_container_detection.js
+test_plugin_tool_handlers.js
