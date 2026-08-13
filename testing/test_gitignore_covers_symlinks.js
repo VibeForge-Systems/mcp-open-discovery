@@ -106,11 +106,7 @@ function main() {
     const tracked = execFileSync('git', ['ls-files'], { cwd: REPO_ROOT, encoding: 'utf8' })
       .split('\n')
       .filter((f) => /(^|\/)node_modules($|\/)/.test(f));
-    assert.equal(
-      tracked.length,
-      0,
-      `the pattern would ignore tracked file(s): ${tracked.join(', ')}`,
-    );
+    assert.equal(tracked.length, 0, `the pattern would ignore tracked file(s): ${tracked.join(', ')}`);
     console.log('  ok no tracked file is caught by the pattern');
   } finally {
     fs.rmSync(workspace, { recursive: true, force: true });
