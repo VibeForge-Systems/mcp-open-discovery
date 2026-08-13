@@ -1,0 +1,292 @@
+'use strict';
+
+// Every suite in testing/ must be reachable from what the merge bar actually runs.
+//
+// A test that nothing runs is a test that does not exist. This repo has shipped that
+// failure repeatedly: test_plugin_deactivate_unregisters.js ran NOWHERE until it was
+// noticed during the adm-zip bump, and the extraction-sink bound had zero coverage
+// because the only suite that could have caught it was never wired in.
+//
+// THE DESIGN JUDGEMENT — derived versus hand-listed, made deliberately:
+//
+//   The predecessor of this file was a hand-written list of 24 suite names inside the
+//   `security-suites-wired` gate check, asserted to appear in the expanded test:policy
+//   command string. By the time it was replaced, test:policy ran 52 suites: 28 were
+//   unlisted and therefore unprotected, five of them landing in a single night. A list
+//   somebody has to remember to extend is a list that drifts, and this one had.
+//
+//   The obvious repair — derive the required names from the test:policy string itself —
+//   is VACUOUS and must not be done. The check exists to catch a suite being dropped
+//   from that string; deriving the requirement from the same string reduces it to
+//   "every name in the string is in the string", which cannot fail.
+//
+//   So it derives from the other side. The FILESYSTEM is an independent enumeration of
+//   what suites exist, and it is not the thing a conflict resolution edits. Requiring
+//   every testing/test_*.js to be reachable from the bar's entry script compares two
+//   sources that a mistake makes DISAGREE:
+//
+//     - a suite dropped from a package.json script line leaves its file behind, so the
+//       file is now unreachable and this fails naming it. That is the removal case, and
+//       it is exactly what nearly happened four times in one night of parallel branches
+//       resolving conflicts on the same `test:policy:*` line;
+//     - a suite added to testing/ and never wired fails on the day it lands, with no
+//       list to remember to extend. That is the test_plugin_deactivate_unregisters case;
+//     - un-wiring `npm run test:smoke` from test:ci strands 13 suites at once.
+//
+//   testing/test_tests_bind_ephemeral_ports.js already established this shape here:
+//   "Scope is derived, not listed, so a new binding test is covered the day it is
+//   written." Same reasoning, different invariant.
+//
+//   What derivation genuinely CANNOT catch is deletion of the suite FILE together with
+//   its script entry — both sources move at once and they still agree. Only a name
+//   written down somewhere else survives that, so MUST_EXIST below is hand-maintained
+//   on purpose. It is not a second copy of the wiring list: it names the suites whose
+//   disappearance has to be argued for out loud, and nothing else. Removing one is a
+//   deliberate act, which is the point.
+//
+// It also asserts the manifest end of the coupling. Reachability from `test:ci` only
+// means anything while the merge bar still runs `test:ci` as a blocking check, so
+// .vibeforge/gates.yaml is checked for exactly that.
+//
+// This binds nothing, spawns nothing and touches no network: it reads three files.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const TESTING_DIR = __dirname;
+const REPO_ROOT = path.join(__dirname, '..');
+const MANIFEST_PATH = path.join(REPO_ROOT, '.vibeforge', 'gates.yaml');
+
+// The single script the merge bar's `ci-suite` check invokes. Everything the bar runs
+// is reachable from here, and the manifest is asserted to still invoke it below.
+const BAR_ENTRY = 'test:ci';
+const BAR_CHECK_ID = 'ci-suite';
+
+// Suites deliberately outside the bar. A reason, not just a name — an unexplained
+// exemption is how a suite stops running without anyone deciding that it should.
+// Both directions are enforced: an entry here that IS wired, or that names a file no
+// longer present, fails, so the list cannot quietly become fiction.
+const NOT_GATED = {
+  'test_amqp_broker_smoke.js':
+    'dials a real RabbitMQ (the only file in testing/ that does); needs `npm run docker:up:amqp`, ' +
+    'so it cannot run on a bare checkout. Tracked as smoke-tests-excluded-from-npm-test in ' +
+    'docs/LAUNCH_READINESS_AUDIT_2026-07.md.',
+  'test_plugin_sandbox_escapes.js':
+    'the sandbox SPECIFICATION rather than a passing suite — 11 of its 15 cases escape today ' +
+    '(docs/PLUGIN_SANDBOX_DESIGN.md). Gating it would gate a known-red file. Run it with ' +
+    '`npm run test:sandbox-escapes`.',
+  'test_sdk_server.js':
+    'legacy end-to-end boot test that fails on pre-extraction assumptions, not on a runtime ' +
+    'defect (docs/TESTING_MIGRATION_DECISION.md). Run it with `npm run test:sdk`.',
+};
+
+// The deletion floor: suites whose FILE going missing must fail this check rather than
+// pass quietly. Derivation cannot see that case (see the header), so these are written
+// down. Security and integrity regressions, plus the two suite-hygiene invariants.
+const MUST_EXIST = [
+  // integrity / archive handling
+  'test_integrity_dist_hash.js',
+  'test_ondisk_dist_hash_bounds.js',
+  'test_archive_bomb_bounds.js',
+  'test_archive_entry_count.js',
+  'test_archive_path_shape.js',
+  'test_dist_hash_path_order.js',
+  'test_plugin_staging_cleanup.js',
+  'test_uninstall_reclaims_extraction.js',
+  'test_bundle_self_containment.js',
+  'test_build_output_is_runnable.js',
+  // plugin identity, signing and marketplace
+  'test_manifest_identity.js',
+  'test_plugin_security.js',
+  'test_signature_verifier.js',
+  'test_marketplace_verify_containment.js',
+  'test_marketplace_signature_provenance.js',
+  'test_plugin_deactivate_unregisters.js',
+  'test_manifest_capability_truth.js',
+  // sandbox and host surface
+  'test_permission_denial_classification.js',
+  'test_tool_error_logging.js',
+  'test_host_helper_parity.js',
+  'test_host_services_injection.js',
+  'test_openapi_bridge_grants.js',
+  'test_openapi_bridge_config_errors.js',
+  // credentials and secrets handling
+  'test_credentials_failure_modes.js',
+  // OAuth: the request-path authorization controls
+  'test_oauth_scope_enforcement.js',
+  'test_oauth_token_identity.js',
+  // configuration and environment parity
+  'test_env_template_parity.js',
+  'test_env_docs_parity.js',
+  'test_install_env_merge.js',
+  'test_snmp_container_detection.js',
+  // suite hygiene: the invariants that keep the suite itself trustworthy
+  'test_tests_bind_ephemeral_ports.js',
+];
+
+/**
+ * Expand an npm script transitively, following `npm run X` references, and collect
+ * every testing/*.js file the resulting command graph would execute.
+ *
+ * The cycle guard is not decoration: a self-referential script would otherwise hang
+ * the commit-stage gate rather than fail it.
+ */
+function reachableSuites(scripts, entry) {
+  const suites = new Set();
+  const seen = new Set();
+  const visit = (name) => {
+    if (seen.has(name)) return;
+    seen.add(name);
+    const body = scripts[name];
+    if (typeof body !== 'string') return;
+    for (const match of body.matchAll(/testing\/(test_[\w.-]+\.js)/g)) {
+      suites.add(match[1]);
+    }
+    for (const match of body.matchAll(/npm run ([\w:-]+)/g)) {
+      visit(match[1]);
+    }
+  };
+  visit(entry);
+  return suites;
+}
+
+/** Extract the lines of one `- id: <wanted>` item from the gate manifest. */
+function manifestCheckBlock(manifestText, wanted) {
+  const lines = manifestText.split('\n');
+  const start = lines.findIndex((line) => new RegExp(`^\\s*-\\s+id:\\s*${wanted}\\s*$`).test(line));
+  if (start === -1) return null;
+  const block = [lines[start]];
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^\s*-\s+id:\s*\S+\s*$/.test(lines[i])) break;
+    block.push(lines[i]);
+  }
+  return block;
+}
+
+function main() {
+  console.log('test_suite_coverage: every suite in testing/ is reachable from the merge bar');
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const scripts = pkg.scripts || {};
+
+  assert.ok(
+    typeof scripts[BAR_ENTRY] === 'string',
+    `package.json has no "${BAR_ENTRY}" script; the merge bar's ${BAR_CHECK_ID} check invokes it`,
+  );
+
+  // ---------------------------------------------------------------------------
+  // (1) The manifest end of the coupling. Reachability from test:ci is worth
+  //     nothing if the bar stopped running test:ci, or started running it
+  //     advisory-only. Checked as text; the gate's own parser owns the real YAML.
+  // ---------------------------------------------------------------------------
+  const manifestText = fs.readFileSync(MANIFEST_PATH, 'utf8');
+  const barCheck = manifestCheckBlock(manifestText, BAR_CHECK_ID);
+  assert.ok(
+    barCheck,
+    `.vibeforge/gates.yaml declares no check with id "${BAR_CHECK_ID}"; ` +
+      'the suites below are reachable from a script the merge bar no longer runs',
+  );
+  assert.ok(
+    barCheck.some((line) => new RegExp(`^\\s*run:\\s*npm run ${BAR_ENTRY}\\s*$`).test(line)),
+    `.vibeforge/gates.yaml check "${BAR_CHECK_ID}" no longer runs \`npm run ${BAR_ENTRY}\`; ` +
+      'this check derives coverage from that script, so the two must stay coupled',
+  );
+  assert.ok(
+    !barCheck.some((line) => /^\s*enforce:\s*false\s*$/.test(line)),
+    `.vibeforge/gates.yaml check "${BAR_CHECK_ID}" is advisory (enforce: false); ` +
+      'the suites it runs are then reported, not required',
+  );
+  assert.ok(
+    !barCheck.some((line) => /^\s*stage:\s*manual\s*$/.test(line)),
+    `.vibeforge/gates.yaml check "${BAR_CHECK_ID}" is stage: manual, so it is outside the ` +
+      'default bar and the suites it runs are gated by nothing',
+  );
+  console.log(`  ok gates.yaml "${BAR_CHECK_ID}" runs \`npm run ${BAR_ENTRY}\` and blocks`);
+
+  // ---------------------------------------------------------------------------
+  // (2) What the bar reaches, versus what exists on disk.
+  // ---------------------------------------------------------------------------
+  const gated = reachableSuites(scripts, BAR_ENTRY);
+  const onDisk = fs
+    .readdirSync(TESTING_DIR)
+    .filter((name) => /^test_.*\.js$/.test(name))
+    .sort();
+
+  // Anti-vacuity: if the expander stops matching — a script renamed, the regex
+  // broken — `gated` empties out and every comparison below would still "pass" in
+  // the sense of finding no contradiction between two empty sets. It would not,
+  // because the ungated list would then be every file; assert it directly anyway,
+  // so the failure names the cause rather than 65 symptoms.
+  assert.ok(
+    gated.size > 0,
+    `expanding "${BAR_ENTRY}" found no testing/*.js at all — the script graph walk is broken, ` + 'not the wiring',
+  );
+
+  const missingFromDisk = [...gated].filter((name) => !onDisk.includes(name)).sort();
+  assert.deepEqual(
+    missingFromDisk,
+    [],
+    `the merge bar runs suites that do not exist in testing/, so it fails on a missing file ` +
+      `rather than on a defect: ${missingFromDisk.join(', ')}`,
+  );
+
+  const ungated = onDisk.filter((name) => !gated.has(name) && !Object.prototype.hasOwnProperty.call(NOT_GATED, name));
+  if (ungated.length > 0) {
+    const detail = ungated.map((name) => `  testing/${name}`).join('\n');
+    assert.fail(
+      `these suites exist but the merge bar never runs them, so they gate nothing:\n${detail}\n` +
+        `Wire each into a test:policy:* group (or into test:smoke) so \`npm run ${BAR_ENTRY}\` ` +
+        'reaches it, or add it to NOT_GATED in this file with the reason it is exempt.',
+    );
+  }
+  console.log(`  ok all ${gated.size} suite(s) on disk are reachable from ${BAR_ENTRY}`);
+
+  // ---------------------------------------------------------------------------
+  // (3) The exemption list stays honest in both directions.
+  // ---------------------------------------------------------------------------
+  const staleExempt = Object.keys(NOT_GATED)
+    .filter((name) => !onDisk.includes(name))
+    .sort();
+  assert.deepEqual(
+    staleExempt,
+    [],
+    `NOT_GATED exempts suites that no longer exist in testing/; delete the entries: ${staleExempt.join(', ')}`,
+  );
+
+  const exemptButWired = Object.keys(NOT_GATED)
+    .filter((name) => gated.has(name))
+    .sort();
+  assert.deepEqual(
+    exemptButWired,
+    [],
+    'NOT_GATED exempts suites the merge bar now runs anyway; delete the entries so the list ' +
+      `keeps meaning what it says: ${exemptButWired.join(', ')}`,
+  );
+  console.log(`  ok ${Object.keys(NOT_GATED).length} documented exemption(s) still accurate`);
+
+  // ---------------------------------------------------------------------------
+  // (4) The deletion floor. Derivation cannot see a file removed alongside its
+  //     script entry, so these names are asserted directly.
+  // ---------------------------------------------------------------------------
+  const deleted = MUST_EXIST.filter((name) => !onDisk.includes(name)).sort();
+  if (deleted.length > 0) {
+    assert.fail(
+      `security and integrity regression suites have been deleted from testing/:\n` +
+        deleted.map((name) => `  testing/${name}`).join('\n') +
+        '\nIf the coverage is genuinely going away, say so: remove the name from MUST_EXIST in ' +
+        'this file in the same commit, and explain why in the commit body.',
+    );
+  }
+  console.log(`  ok all ${MUST_EXIST.length} floor suite(s) still present`);
+
+  console.log('PASS test_suite_coverage');
+}
+
+try {
+  main();
+} catch (error) {
+  console.error('FAIL test_suite_coverage');
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+}

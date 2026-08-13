@@ -243,6 +243,26 @@ checks:
       is a property of a package.json script string, which is easy to shorten
       by accident.
 
+      IT RUNS `test:smoke` BY NAME, and did not always. `test:ci` used to
+      restate that suite list inline, and the two copies had drifted: eleven of
+      the thirteen smoke suites appeared in both, and two appeared only in
+      `test:smoke` — test_oauth_scope_enforcement.js and
+      test_oauth_token_identity.js. Both are request-path authorization
+      controls (scope rejection with 403 insufficient_scope; audience and
+      issuer binding, the confused-deputy shape RFC 8707 exists to prevent),
+      both pass, and neither had ever been required to. Calling the script
+      instead of copying it leaves one list, so the drift cannot recur; the
+      `security-suites-wired` check below now fails if this reference is
+      removed.
+
+      Measured cost of closing that gap: `test:smoke` is 45.5 s in total, of
+      which 41.3 s was already running here, so the two recovered suites add
+      4.2 s to a push-stage check — 3.9 s of that is the scope suite, which
+      starts the real HTTP transport against a local introspection stub. That
+      is not enough to justify a separate check or a different stage, and the
+      smoke suites need `npm run build` first, so they could not move to the
+      commit loop without putting a full compile in front of every commit.
+
       Run as one check rather than split, because `test:ci` performs its own
       build; declaring the build separately would compile everything a second
       time for no added coverage.
@@ -252,7 +272,7 @@ checks:
     run: npm run test:ci
 
   - id: security-suites-wired
-    desc: every security regression suite is reachable from test:policy
+    desc: every suite in testing/ is reachable from what the bar actually runs
     stage: commit
     why: |
       A test that nothing runs is a test that does not exist. This repo has
@@ -261,76 +281,62 @@ checks:
       extraction-sink bound had zero coverage because the only suite that could
       have caught it was never wired in.
 
-      Cheap and offline: it resolves what `test:policy` transitively runs and
-      checks each suite name against that, rather than running anything, so it
-      belongs at commit stage and catches a dropped entry before the slow
-      `ci-suite` check would.
+      Cheap and offline: it reads package.json, this manifest and a directory
+      listing, and runs nothing, so it belongs at commit stage and catches a
+      dropped entry before the slow `ci-suite` check would.
 
-      It FOLLOWS `npm run` references. test:policy delegates to grouped
-      sub-scripts (test:policy:integrity, :sandbox, :capabilities, :plugins,
-      :contract) so that concurrent branches adding suites stop colliding on one
-      shared line — a collision that three times nearly dropped an
-      already-merged suite during a rebase, because a shorter command string is
-      still a valid one. A checker that grepped only the top-level string would
-      have reported every suite missing the moment that split landed, so it
-      expands the graph instead.
+      NO LONGER A HAND LIST, and the reason is the interesting part. This check
+      used to name 24 suites and assert each appeared in the expanded
+      `test:policy` string. By the time that was replaced, `test:policy` ran 52:
+      28 were unlisted and therefore unprotected, five of them landing in one
+      night. A list somebody has to remember to extend is a list that drifts.
 
-      Add a suite here when you add one. If a suite is deliberately removed,
-      delete it from BOTH lists in the same commit — that is the point where
-      somebody has to say out loud that the coverage is going away.
-    run: |
-      node -e '
-        const pkg = require("./package.json");
-        // Expand `npm run X` transitively from test:policy. Cycles are impossible in practice but
-        // guarded anyway: a self-referential script would otherwise hang the commit gate.
-        const seen = new Set();
-        const expand = (name) => {
-          if (seen.has(name)) return "";
-          seen.add(name);
-          const body = pkg.scripts[name] || "";
-          return body + " " + [...body.matchAll(/npm run ([\w:-]+)/g)]
-            .map((m) => expand(m[1])).join(" ");
-        };
-        const script = expand("test:policy");
-        const required = [
-          "test_integrity_dist_hash.js",
-          "test_archive_bomb_bounds.js",
-          "test_archive_entry_count.js",
-          "test_archive_path_shape.js",
-          "test_plugin_staging_cleanup.js",
-          "test_dist_hash_path_order.js",
-          "test_marketplace_verify_containment.js",
-          "test_manifest_identity.js",
-          "test_plugin_security.js",
-          "test_credentials_failure_modes.js",
-          "test_plugin_deactivate_unregisters.js",
-          "test_signature_verifier.js",
-          "test_env_template_parity.js",
-          "test_env_docs_parity.js",
-          "test_marketplace_signature_provenance.js",
-          "test_build_output_is_runnable.js",
-          "test_manifest_capability_truth.js",
-          "test_permission_denial_classification.js",
-          "test_snmp_container_detection.js",
-          "test_host_helper_parity.js",
-          "test_host_services_injection.js",
-          "test_bundle_self_containment.js",
-          "test_openapi_bridge_grants.js",
-          "test_openapi_bridge_config_errors.js",
-        ];
-        const fs = require("fs");
-        const missing = required.filter((name) => !script.includes(name));
-        const absent = required.filter((name) => !fs.existsSync("testing/" + name));
-        if (absent.length) {
-          console.error("security suites referenced but missing from testing/: " + absent.join(", "));
-          process.exit(1);
-        }
-        if (missing.length) {
-          console.error("security suites not wired into test:policy (they would never run): " + missing.join(", "));
-          process.exit(1);
-        }
-        console.log(required.length + " security suites present and wired into test:policy");
-      '
+      The obvious repair — derive the required names from the `test:policy`
+      string itself — is VACUOUS and was rejected. This check exists to catch a
+      suite being DROPPED from that string, and deriving the requirement from
+      the same string reduces it to "every name in the string is in the string",
+      which cannot fail. That is the trap the task of fixing it walks into.
+
+      So it derives from the other side: the FILESYSTEM. testing/test_*.js is an
+      independent enumeration of what suites exist, and it is not what a
+      conflict resolution edits. Every file there must be reachable from
+      `npm run test:ci` — the script the `ci-suite` check above invokes — so the
+      two sources DISAGREE the moment somebody shortens a script line, which is
+      precisely the near-miss that happened four times in one night of parallel
+      branches resolving conflicts on the same `test:policy:*` line. It also
+      means a new suite is required to be wired the day it lands, with no list
+      to remember. testing/test_tests_bind_ephemeral_ports.js already
+      established that shape here.
+
+      Deriving from `test:ci` rather than `test:policy` is deliberate too: it
+      makes un-wiring `npm run test:smoke` from `test:ci` strand thirteen suites
+      and fail here, naming them.
+
+      Two hand lists survive inside testing/test_suite_coverage.js because
+      derivation genuinely cannot replace them:
+
+        NOT_GATED — the three suites deliberately outside the bar, each with the
+        reason (a live broker, a known-red specification, a legacy boot test).
+        An unexplained exemption is how a suite stops running without anyone
+        deciding it should. Enforced both ways: an entry that is actually wired,
+        or that names a file no longer present, fails.
+
+        MUST_EXIST — the deletion floor. Removing a suite FILE together with its
+        script entry moves both sources at once and they still agree, so only a
+        name written down elsewhere survives it. It is not a second copy of the
+        wiring list; it names the ~31 security and integrity regressions whose
+        disappearance has to be argued for out loud.
+
+      The check id is kept as `security-suites-wired` although its scope is now
+      every suite, because docs/LAUNCH_READINESS_AUDIT_2026-07.md refers to it
+      by that name and `--explain security-suites-wired` should keep working.
+
+      Implemented in testing/test_suite_coverage.js rather than inline here, so
+      that the invariant has ONE implementation: this check runs it at commit
+      stage, and test:policy:contract runs it again inside `ci-suite`, which is
+      what keeps it enforced if the gate runner is bypassed and only
+      .github/workflows/ci.yml is available.
+    run: node testing/test_suite_coverage.js
 
   - id: no-large-files
     desc: no oversized files added to git
