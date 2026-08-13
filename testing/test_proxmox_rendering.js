@@ -275,6 +275,62 @@ function testNonJsonResponseIsNamed() {
     const err = client.describeNonJsonResponse('Proxmox API', '/x', 500, 'z'.repeat(5000), new SyntaxError('boom'));
     assert.ok(err.message.length < 700, `error message must stay readable, was ${err.message.length}`);
   });
+
+  // The message was already good. What was missing is the ORIGINAL error object.
+  //
+  // This site folded the parse failure's message into a string and then dropped the error itself,
+  // so everything structural about it — its type, its stack, the offset at which the body stopped
+  // being JSON — died at the moment the string was built. eslint's preserve-caught-error never
+  // fired here and never will: that rule catches a bare rethrow that DISCARDS the caught error,
+  // and this site did not discard it, it spent it on prose. Same lost diagnostic, different
+  // clothes. So the guard has to be a test, not a lint rule.
+  //
+  // Both halves are asserted together on purpose. `cause` alone would let someone "simplify" the
+  // message away; the message alone is what shipped before and is exactly the hole being closed.
+  check('the original parse error survives as .cause, and the message keeps path and status', () => {
+    const parseError = new SyntaxError('Unexpected token \'n\', "no such fil"... is not valid JSON');
+    const err = client.describeNonJsonResponse(
+      'Proxmox API',
+      '/api2/json/nodes',
+      501,
+      "no such file '/nodes'",
+      parseError,
+    );
+
+    assert.strictEqual(
+      err.cause,
+      parseError,
+      'the caught parse error must be attached as cause, not merely quoted into the message',
+    );
+    assert.ok(err.cause instanceof SyntaxError, 'cause must stay a structured error, not a string');
+    assert.match(err.message, /\/api2\/json\/nodes/, 'the message must still name the path');
+    assert.match(err.message, /501/, 'the message must still report the HTTP status');
+  });
+
+  // A non-Error throw must not be silently dropped either. JSON.parse always throws a SyntaxError,
+  // but the parameter is typed `unknown` and the next caller of this helper may not be JSON.parse.
+  check('a non-Error thrown value is still preserved as .cause', () => {
+    const thrown = { kind: 'not-an-error', detail: 'thrown by something that is not JSON.parse' };
+    const err = client.describeNonJsonResponse('Proxmox API', '/x', 500, 'plain text', thrown);
+    assert.strictEqual(err.cause, thrown, 'a non-Error cause must be preserved verbatim');
+    assert.match(err.message, /could not be parsed/, 'and the human-readable fallback still applies');
+  });
+
+  // The two siblings in this file are NOT the same defect, and this records why so the next
+  // reader does not go looking for a cause to attach.
+  //
+  // describeTicketRejection runs AFTER a successful JSON.parse — the body parsed fine and simply
+  // carried no ticket. describeHttpFailure runs on the status code, BEFORE any parse. Neither has
+  // a caught error in scope, which is why neither takes one: there is nothing to preserve.
+  check('the siblings take no error, because no error is caught at their call sites', () => {
+    assert.equal(client.describeTicketRejection.length, 3, 'usernameWithRealm, statusCode, body');
+    assert.equal(client.describeHttpFailure.length, 4, 'path, statusCode, body, authMode');
+    assert.equal(
+      client.describeNonJsonResponse.length,
+      5,
+      'what, path, statusCode, body, error — this is the only one of the three handed a caught error',
+    );
+  });
 }
 
 // A rejected login must say it was REJECTED, and by whom.

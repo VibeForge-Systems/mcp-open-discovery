@@ -280,6 +280,21 @@ export function describeTicketRejection(
   );
 }
 
+/**
+ * The parse failure is reported TWICE on purpose, and the two copies are not redundant.
+ *
+ * Its message is interpolated for the human reading a tool result, and the error object itself is
+ * attached as `cause` for anything reading the error programmatically — a logger walking the cause
+ * chain, a test, `util.inspect`, which prints `[cause]` under the stack. Interpolation alone
+ * flattens a structured error into prose: the SyntaxError's own type, stack and position are gone
+ * the moment the string is built, and the offset into the body is often the fastest way to see
+ * WHERE a response stopped being JSON (a truncated body versus an HTML error page look identical
+ * in a 200-character snippet).
+ *
+ * eslint's preserve-caught-error does not fire here and never did. That rule catches a bare
+ * rethrow that DROPS the caught error; this site never dropped it, it spent it on a string. Same
+ * lost diagnostic, different clothes — see this function's git history.
+ */
 export function describeNonJsonResponse(
   what: string,
   path: string,
@@ -294,6 +309,7 @@ export function describeNonJsonResponse(
       `${snippet ? snippet : '<empty body>'}${body.length > 200 ? '…' : ''} — ${parseMessage}. ` +
       `A plain-text body here usually means the request path is wrong; the Proxmox API lives ` +
       `under /api2/json.`,
+    { cause: error },
   );
 }
 
