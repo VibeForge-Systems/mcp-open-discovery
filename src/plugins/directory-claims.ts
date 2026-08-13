@@ -28,12 +28,37 @@ import { assertContainedIn } from './manifest-identity';
 // extraction case structural rather than argued.
 //
 // WHY A LOCK FILE AND NOT flock(2). Node exposes no advisory file lock without a native addon, and
-// this repo will not add one for a boot-time sweep. `open(..., 'wx')` is O_CREAT|O_EXCL, which IS
-// atomic on every filesystem this ships on, so exactly one caller wins the create. What O_EXCL
-// does not give is release-on-death, so the record carries who holds it and staleness is decided
-// explicitly below — a lock nobody can break is worse than the leak it prevents, because it wedges
-// the sweep FOREVER after a single SIGKILL, and SIGKILL (OOM, exit 137) is this process's
+// this repo will not add one for a boot-time sweep. Creating a name that does not yet exist IS
+// atomic on every filesystem this ships on, so exactly one caller wins the create. What the
+// filesystem does not give is release-on-death, so the record carries who holds it and staleness is
+// decided explicitly below — a lock nobody can break is worse than the leak it prevents, because it
+// wedges the sweep FOREVER after a single SIGKILL, and SIGKILL (OOM, exit 137) is this process's
 // documented failure mode.
+//
+// WHAT THIS IS AND IS NOT — read this before relying on it for anything new. It is NOT a mutex. It
+// is a cooperative claim that NARROWS a wide race to a much smaller one, and the residual is stated
+// here rather than in a commit message, because the previous revision of this file claimed the race
+// was "closed" and it measurably was not:
+//
+//   * ACQUIRING an unheld or expired name is atomic and correct. The record is published by
+//     link(2)ing a fully-written temp file into place, so the claim file NEVER exists empty and a
+//     second process can never mistake a claim that is being taken for debris. (The first revision
+//     used open(...,'wx') then write, which left a 0-byte window: measured, two processes both
+//     returned true for the same name, because the loser read an unparseable record, called it
+//     stale and broke it.) On a filesystem without hard links the older publish is used and the
+//     window reappears — bounded, and covered by CLAIM_INCOMPLETE_GRACE_MS below.
+//   * BREAKING a stale claim is single-winner but not perfectly serialised. The break is a
+//     rename(2) of the claim aside, so of N processes that judge the same claim stale exactly ONE
+//     removes it and the rest see ENOENT and re-read. What remains is a check-then-act between
+//     reading a record and renaming it: a third process can take the name in that gap and have its
+//     LIVE claim renamed aside. That is detected by token comparison and the claim is put back
+//     (see breakStaleClaim), but the restore is best-effort, and for the microseconds it is away a
+//     fourth process could take the name. Reaching that state needs a claim that is ALREADY stale
+//     — a SIGKILLed holder or a 15-minute-old record — plus three processes and precise timing.
+//   * There is therefore no guarantee that at most one process believes it holds a name across a
+//     stale-break. Do not build anything on this that is unsafe when two processes act at once;
+//     what it buys the sweeps is that a HEALTHY, live holder is never overridden, which is the
+//     failure that was destroying live imports.
 //
 // THE CLAIM FILE IS NOT A SECURITY BOUNDARY. It serialises cooperating instances of THIS service
 // against each other. Anything that can write into the root can also just delete the directory.
@@ -44,6 +69,33 @@ import { assertContainedIn } from './manifest-identity';
 export const CLAIMS_DIR_NAME = '.claims';
 
 const CLAIM_SUFFIX = '.claim';
+
+/** Fully-written record waiting to be link()ed into place, and a claim renamed aside to break it. */
+const PUBLISH_SUFFIX = '.publishing';
+const BROKEN_SUFFIX = '.broken';
+
+/**
+ * link(2) is not available everywhere. Only these codes fall back to the windowed publish.
+ *
+ * Deliberately a closed list: an unexpected error while taking a claim must surface, not quietly
+ * downgrade the primitive. EXDEV cannot happen (the temp file is created in the same directory) and
+ * is listed only so a filesystem that reports it for its own reasons is not turned into a boot
+ * failure.
+ */
+const LINK_UNSUPPORTED = new Set(['ENOSYS', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'EMLINK']);
+
+/**
+ * How long a claim file carrying NO usable record is honoured before it is treated as debris.
+ *
+ * A claim published through link(2) is complete the instant it is visible, so within this module
+ * the only ways to see an unreadable record are a filesystem without hard links (the fallback
+ * publish below has a sub-millisecond window in which the file exists and is empty) and a claim
+ * file written by an older build that always had that window. Both are answered by age: a file
+ * younger than this may be a claim mid-publication and is left alone; an older one is debris and
+ * may be broken. A minute is far longer than any publish and far shorter than
+ * CLAIM_STALE_AFTER_MS, so the cost of the conservative direction is one deferred reclaim.
+ */
+export const CLAIM_INCOMPLETE_GRACE_MS = 60 * 1000;
 
 /**
  * How long a claim is honoured when its holder cannot be shown to be alive.
@@ -154,9 +206,23 @@ function holderMayBeAlive(record: ClaimRecord): boolean {
   }
 }
 
-function isStale(record: ClaimRecord | null): boolean {
+/**
+ * May this claim file be broken?
+ *
+ * Takes the PATH as well as the record because "no usable record" is not on its own an answer: it
+ * is also what a claim being published on a link-less filesystem looks like for a fraction of a
+ * millisecond, and treating that as debris is exactly how two processes both came to believe they
+ * held the same name. An unreadable record is therefore decided by the file's own age.
+ */
+async function isStaleClaim(file: string, record: ClaimRecord | null): Promise<boolean> {
   if (!record) {
-    return true;
+    try {
+      const stats = await fs.stat(file);
+      return Date.now() - stats.mtimeMs > CLAIM_INCOMPLETE_GRACE_MS;
+    } catch {
+      // Gone between the read and the stat. Nothing to honour.
+      return true;
+    }
   }
   const takenAt = Date.parse(record.takenAt);
   if (!Number.isFinite(takenAt) || Date.now() - takenAt > CLAIM_STALE_AFTER_MS) {
@@ -165,34 +231,107 @@ function isStale(record: ClaimRecord | null): boolean {
   return !holderMayBeAlive(record);
 }
 
-export interface AcquireClaimOptions {
-  /**
-   * Break an existing claim on this name unconditionally.
-   *
-   * Only for a name the caller has just created and therefore provably owns — createStagingDir's
-   * mkdtemp basename. Never for a name another process could legitimately hold.
-   */
-  takeOver?: boolean;
+/**
+ * Put the record at `file`, atomically, or report that the name is already taken.
+ *
+ * The claim is written to a private temp file FIRST and then link(2)ed into place, so the claim
+ * file is complete the instant any other process can see it. link fails with EEXIST when the name
+ * exists, which is the same exclusion `open(..., 'wx')` gives, without its window: the earlier
+ * version created the file and then wrote it, and a second process that read the file inside that
+ * window saw an unparseable record, called the claim stale and broke it while its holder was very
+ * much alive.
+ */
+async function publishClaim(file: string, record: ClaimRecord): Promise<boolean> {
+  const temp = path.join(path.dirname(file), `.${crypto.randomUUID()}${PUBLISH_SUFFIX}`);
+  const payload = JSON.stringify(record);
+  await fs.writeFile(temp, payload, { flag: 'wx' });
+  try {
+    await fs.link(temp, file);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? '';
+    if (code === 'EEXIST') {
+      return false;
+    }
+    if (!LINK_UNSUPPORTED.has(code)) {
+      throw error;
+    }
+    // No hard links on this filesystem. Fall back to the windowed publish; CLAIM_INCOMPLETE_GRACE_MS
+    // is what keeps that window from being read as debris.
+    let handle;
+    try {
+      handle = await fs.open(file, 'wx');
+    } catch (openError) {
+      if ((openError as NodeJS.ErrnoException).code === 'EEXIST') {
+        return false;
+      }
+      throw openError;
+    }
+    try {
+      await handle.writeFile(payload);
+    } finally {
+      await handle.close();
+    }
+    return true;
+  } finally {
+    await fs.rm(temp, { force: true }).catch(() => undefined);
+  }
+}
+
+/**
+ * Remove a claim judged stale, and say whether WE are the process that removed it.
+ *
+ * rename(2) rather than unlink, for two reasons. It makes the break single-winner: N processes that
+ * judge the same claim stale all rename the same name, exactly one succeeds and the rest get ENOENT
+ * and go back to re-read, so a stale-break can no longer end with two live claims because one
+ * process's delete landed after another's create. And it lets us INSPECT what we removed: if the
+ * file we renamed aside is not the record we judged — a third process took the name between our
+ * read and our rename — we put it back rather than stealing a live claim.
+ *
+ * The restore is best-effort and is the honest residual of this whole primitive; see the header.
+ */
+async function breakStaleClaim(file: string, judged: ClaimRecord | null): Promise<boolean> {
+  const aside = `${file}.${crypto.randomUUID()}${BROKEN_SUFFIX}`;
+  try {
+    await fs.rename(file, aside);
+  } catch {
+    // ENOENT: someone else broke it first, and their fresh claim (or an empty name) is what the
+    // next round will see. Any other error means we cannot write here, which is equally "we did
+    // not break it".
+    return false;
+  }
+
+  const moved = await readClaim(aside);
+  const stolen = moved !== null && moved.token !== judged?.token && !(await isStaleClaim(aside, moved));
+  if (stolen) {
+    try {
+      // link, not rename: it fails with EEXIST if the name has been taken again, so restoring can
+      // never clobber a claim newer than the one we moved.
+      await fs.link(aside, file);
+    } catch {
+      // The name is occupied again, or links are unavailable. The current occupant is live work
+      // either way, and we lose this round.
+    }
+  }
+  await fs.rm(aside, { force: true }).catch(() => undefined);
+  return !stolen;
 }
 
 /**
  * Take the claim on `<root>/<name>`, or report that someone else holds it.
  *
- * Returns false rather than throwing: a sweep asking "may I delete this" is not in an error state
- * when the answer is no.
+ * Returns false rather than throwing when the name is held: a sweep asking "may I delete this" is
+ * not in an error state when the answer is no. It DOES throw when the claim directory cannot be
+ * written at all (EACCES, ENOSPC) — the caller decides what that means, and every sweep in this
+ * repo treats it as "skip this candidate", never as a reason to fail.
  */
-export async function acquireDirectoryClaim(
-  root: string,
-  name: string,
-  operation: string,
-  options: AcquireClaimOptions = {},
-): Promise<boolean> {
+export async function acquireDirectoryClaim(root: string, name: string, operation: string): Promise<boolean> {
   const file = claimFilePath(root, name);
   await fs.mkdir(path.dirname(file), { recursive: true });
 
-  // Bounded retries: each loop either wins the create or breaks exactly one stale record. Two
-  // processes breaking the same stale claim at the same instant is the only way round two is
-  // reached, and the loser of that round sees a fresh live record and gives up.
+  // Bounded retries: each round either publishes our record or breaks exactly one claim we have
+  // shown to be stale. A round is only ever repeated because someone else moved first, and the
+  // loser of that round sees a fresh live record and gives up.
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const record: ClaimRecord = {
       token: crypto.randomUUID(),
@@ -202,28 +341,16 @@ export async function acquireDirectoryClaim(
       takenAt: new Date().toISOString(),
     };
 
-    let handle;
-    try {
-      handle = await fs.open(file, 'wx');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-        throw error;
-      }
-      const existing = await readClaim(file);
-      if (!options.takeOver && !isStale(existing)) {
-        return false;
-      }
-      await fs.rm(file, { force: true });
-      continue;
+    if (await publishClaim(file, record)) {
+      heldTokens.set(file, record.token);
+      return true;
     }
 
-    try {
-      await handle.writeFile(JSON.stringify(record));
-    } finally {
-      await handle.close();
+    const existing = await readClaim(file);
+    if (!(await isStaleClaim(file, existing))) {
+      return false;
     }
-    heldTokens.set(file, record.token);
-    return true;
+    await breakStaleClaim(file, existing);
   }
   return false;
 }
@@ -276,6 +403,10 @@ export async function withDirectoryClaim<T>(
  * version of exactly the leak this whole change is about. A claim is pruned only when its subject
  * is absent AND the record is stale, so a claim taken microseconds before its directory is created
  * is never pruned out from under its holder.
+ *
+ * The publish and break temporaries are retired here too, by age alone: they belong to no
+ * directory, so `presentNames` says nothing about them, and a SIGKILL between writing one and
+ * linking it into place would otherwise leave the same accumulating litter one level down.
  */
 export async function pruneOrphanedClaims(root: string, presentNames: Set<string>): Promise<number> {
   const directory = claimsDirectory(root);
@@ -288,6 +419,19 @@ export async function pruneOrphanedClaims(root: string, presentNames: Set<string
 
   let removed = 0;
   for (const entry of entries) {
+    const file = path.join(directory, entry);
+    if (entry.endsWith(PUBLISH_SUFFIX) || entry.endsWith(BROKEN_SUFFIX)) {
+      try {
+        const stats = await fs.stat(file);
+        if (Date.now() - stats.mtimeMs > CLAIM_STALE_AFTER_MS) {
+          await fs.rm(file, { force: true });
+          removed += 1;
+        }
+      } catch {
+        // Already gone, or not ours to remove.
+      }
+      continue;
+    }
     if (!entry.endsWith(CLAIM_SUFFIX)) {
       continue;
     }
@@ -295,8 +439,7 @@ export async function pruneOrphanedClaims(root: string, presentNames: Set<string
     if (presentNames.has(name)) {
       continue;
     }
-    const file = path.join(directory, entry);
-    if (heldTokens.has(file) || !isStale(await readClaim(file))) {
+    if (heldTokens.has(file) || !(await isStaleClaim(file, await readClaim(file)))) {
       continue;
     }
     try {

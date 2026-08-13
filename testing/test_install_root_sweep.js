@@ -769,6 +769,384 @@ async function testStaleClaimsDoNotWedgeTheSweep() {
   console.log('  ok a dead holder’s claim is broken, a live holder’s claim is honoured, and neither accumulates');
 }
 
+// ---------------------------------------------------------------------------------------------
+// 8. A DEFERRED reclaim must be a deferral. update()'s `in-use` path stranded the directory FOREVER.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * `in-use` says "someone else holds the claim; the next boot's sweep will take these bytes".
+ *
+ * That is true of uninstall(), which has already deleted the plugins row and every extraction row,
+ * so nothing accounts for the directory. It was FALSE of update(), which DEACTIVATES the previous
+ * version: its plugins row survives, the sweep read the directory as still accounted for, and
+ * skipped it on every boot from then on — measured at two consecutive sweeps reclaiming 0 with the
+ * claim holder long dead. The comment, the PR body and the audit entry all said it was not a leak.
+ *
+ * The holder here is a real second process holding a real claim on the superseded id, released only
+ * after the update has run, so the deferral is forced rather than simulated.
+ */
+async function testDeferredUpdateReclaimIsNotAStrand() {
+  const { env, installRoot } = freshWorkspace('mcpod-sweep-deferred-');
+  const v1 = bundleFile('defer-probe', '1.0.0');
+  const v2 = bundleFile('defer-probe', '1.1.0');
+  const signals = tempDir('mcpod-sweep-signals-defer-');
+  const ready = path.join(signals, 'ready');
+  const go = path.join(signals, 'go');
+
+  const seeded = runChild(
+    `
+    const pm = require(${PM});
+    pm.install(${JSON.stringify(v1)}, { actor: 'sweep_regression' })
+      .then((r) => console.log(JSON.stringify(r)))
+      .catch((e) => console.log(JSON.stringify({ threw: e.message })));
+  `,
+    env,
+  );
+  assert.equal(seeded.pluginId, 'defer-probe@1.0.0', `seed install failed: ${seeded.threw}`);
+
+  const holder = startChild(
+    `
+    const fsp = require('fs/promises');
+    const claims = require(${CLAIMS});
+    (async () => {
+      const taken = await claims.acquireDirectoryClaim(
+        ${JSON.stringify(installRoot)},
+        'defer-probe@1.0.0',
+        'a concurrent sweep',
+      );
+      await fsp.writeFile(${JSON.stringify(ready)}, String(process.pid));
+      while (!require('fs').existsSync(${JSON.stringify(go)})) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      console.log(JSON.stringify({ taken }));
+    })();
+  `,
+    env,
+  );
+
+  let swap;
+  try {
+    await waitForFile(ready, holder, 'the competing claim on the superseded id');
+    swap = runChild(
+      `
+      const pm = require(${PM});
+      const db = require(${DB});
+      pm.update('defer-probe', ${JSON.stringify(v2)}, { actor: 'sweep_regression' })
+        .then((r) => console.log(JSON.stringify({
+          swap: r,
+          detail: db.getAuditLog(r.newVersion, 20).map((e) => e.detail).filter((d) => d && d.includes('superseded')),
+          supersededPluginRow: !!db.getPlugin(r.previousVersion),
+        })))
+        .catch((e) => console.log(JSON.stringify({ threw: e.message })));
+    `,
+      env,
+    );
+  } finally {
+    fs.writeFileSync(go, 'go');
+    await holder.result();
+  }
+
+  assert.equal(swap.threw, undefined, `a deferred reclaim must not fail the update: ${swap.threw}`);
+  assert.equal(
+    JSON.parse(swap.detail[0]).supersededExtractionReclaimed,
+    'in-use',
+    'the fixture must have forced the deferral it is testing',
+  );
+  assert.equal(
+    swap.supersededPluginRow,
+    true,
+    'update() deactivates rather than uninstalls, so the superseded row survives — that is the trap',
+  );
+  assert.equal(
+    fs.existsSync(path.join(installRoot, 'defer-probe@1.0.0')),
+    true,
+    'a deferred reclaim must leave the bytes alone, not delete them anyway',
+  );
+
+  // The holder is gone. This is the boot the deferral promised, and every boot after it.
+  const swept = runChild(
+    `
+    const pm = require(${PM});
+    pm.sweepExtractionRoot()
+      .then((r) => console.log(JSON.stringify(r)))
+      .catch((e) => console.log(JSON.stringify({ threw: e.message })));
+  `,
+    env,
+  );
+
+  // Pre-fix: 0, and the directory below survives this sweep and every later one, forever.
+  assert.equal(
+    swept.reclaimed,
+    1,
+    `a deferred update reclaim must be reclaimed by the next boot sweep, got ${swept.reclaimed}`,
+  );
+  assert.deepEqual(
+    installRootEntries(installRoot),
+    ['defer-probe@1.1.0'],
+    'the superseded directory must be gone and the new version untouched',
+  );
+  assert.deepEqual(
+    walkFiles(path.join(installRoot, 'defer-probe@1.1.0'))
+      .map((file) => path.relative(path.join(installRoot, 'defer-probe@1.1.0'), file))
+      .sort(),
+    ['dist/index.js', 'dist/sub/util.js', 'mcp-plugin.json'],
+    'the NEW version must survive the sweep that reclaims the old one',
+  );
+
+  console.log('  ok a deferred update reclaim is reclaimed by a later boot (was: stranded forever)');
+}
+
+// ---------------------------------------------------------------------------------------------
+// 9. THE GUARD MUST NOT BE ABLE TO STOP THE SERVER. A claim that cannot be written is not fatal.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Both sweeps run from bootstrapBuiltinPlugins, which server.ts awaits with nothing between it and
+ * the startup promise — so a rejection out of either one is a server that does not boot.
+ *
+ * Taking a claim WRITES: `<root>/.claims` and a file inside it. Before the claim existed,
+ * sweepStagingRoot had no throw path at all (readdir was its only fallible call and was caught), so
+ * the control added to fix a leak introduced a way for a full or read-only volume to stop the
+ * service starting — strictly worse than the leak. Reproduced as
+ * `EACCES: permission denied, mkdir '<root>/.claims'` propagating out of bootstrap with a mode 0555
+ * root; the fixture below uses a `.claims` FILE instead, which fails the same mkdir with EEXIST for
+ * every uid, so the test cannot pass by accident when the suite runs as root in a container.
+ */
+async function testAClaimThatCannotBeWrittenDoesNotFailTheBoot() {
+  const { env, staging, installRoot } = freshWorkspace('mcpod-sweep-unwritable-');
+  fs.mkdirSync(installRoot, { recursive: true });
+  fs.mkdirSync(path.join(installRoot, 'ghost@1.0.0', 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(installRoot, 'ghost@1.0.0', 'dist', 'stranded.bin'), 'x');
+  fs.mkdirSync(path.join(staging, 'mcpod-plugin-000000000000'), { recursive: true });
+
+  // Nothing can create a claim under either root: the name the claims directory needs is taken by
+  // a file. Same failure the volume being full or read-only produces, without needing either.
+  fs.writeFileSync(path.join(installRoot, '.claims'), 'not a directory\n');
+  fs.writeFileSync(path.join(staging, '.claims'), 'not a directory\n');
+
+  const result = runChild(
+    `
+    const pm = require(${PM});
+    const { sweepStagingRoot } = require(${JSON.stringify(STAGING_MODULE)});
+    (async () => {
+      const out = {};
+      try {
+        out.staging = await sweepStagingRoot();
+      } catch (e) {
+        out.stagingThrew = e.message;
+      }
+      try {
+        out.install = await pm.sweepExtractionRoot();
+      } catch (e) {
+        out.installThrew = e.message;
+      }
+      console.log(JSON.stringify(out));
+    })();
+  `,
+    env,
+  );
+
+  // Pre-fix BOTH of these are the EACCES/EEXIST from mkdir '<root>/.claims', and in the real boot
+  // path they are a server that never starts.
+  assert.equal(result.stagingThrew, undefined, `the staging sweep must not throw: ${result.stagingThrew}`);
+  assert.equal(result.installThrew, undefined, `the install-root sweep must not throw: ${result.installThrew}`);
+  assert.equal(result.staging, 0, 'a sweep that cannot claim must reclaim nothing');
+  assert.deepEqual(
+    result.install,
+    { reclaimed: 0, skipped: 1, refused: 0 },
+    'the install-root candidate must be SKIPPED, not deleted unclaimed and not counted as refused',
+  );
+  // Degrading must mean "leave it alone", never "delete it without the claim".
+  assert.equal(
+    fs.existsSync(path.join(installRoot, 'ghost@1.0.0', 'dist', 'stranded.bin')),
+    true,
+    'a sweep that could not take a claim must not delete the directory anyway',
+  );
+  assert.equal(
+    fs.existsSync(path.join(staging, 'mcpod-plugin-000000000000')),
+    true,
+    'the staging sweep must not delete an unclaimable directory either',
+  );
+
+  console.log('  ok neither boot sweep fails when its claim cannot be written (was: the server did not start)');
+}
+
+// ---------------------------------------------------------------------------------------------
+// 10. THE PRIMITIVE ITSELF. What the claim actually excludes — measured, not asserted in prose.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Two measured holes in the first version of the claim, both reproduced with real processes.
+ *
+ * (a) `open(file, 'wx')` publishes the NAME before the record is written, so for a moment the claim
+ *     file exists and is empty. A second process read that as "no usable record", called it stale
+ *     and broke it: both processes returned true for the same name. The record is now link(2)ed
+ *     into place fully written, and an unreadable claim is judged by its own age instead of being
+ *     assumed to be debris.
+ * (b) `takeOver` broke a LIVE claim unconditionally. Its only caller was createStagingDir, which
+ *     mkdtemp'd the directory and claimed it afterwards — so a boot sweep could list the unclaimed
+ *     directory, take the claim, start deleting, and then have its claim broken by the import that
+ *     owned the directory. createStagingDir now claims the name BEFORE the directory exists, and
+ *     the option that made overriding a live holder possible is gone.
+ */
+async function testTheClaimIsHonouredWhileItIsBeingTaken() {
+  const { env, staging, installRoot } = freshWorkspace('mcpod-sweep-primitive-');
+  fs.mkdirSync(path.join(installRoot, '.claims'), { recursive: true });
+
+  // (a) Exactly what a claim being taken looks like on disk to another process.
+  const window = path.join(installRoot, '.claims', 'window-probe@1.0.0.claim');
+  fs.writeFileSync(window, '');
+  // ...and a claim file from a crash long ago, which must NOT be honoured forever: the grace that
+  // protects the window above must not become a permanent exemption.
+  const debris = path.join(installRoot, '.claims', 'debris-probe@1.0.0.claim');
+  fs.writeFileSync(debris, '');
+  const longAgo = new Date(Date.now() - 3 * 60 * 60 * 1000);
+  fs.utimesSync(debris, longAgo, longAgo);
+
+  const probes = runChild(
+    `
+    const claims = require(${CLAIMS});
+    (async () => {
+      const duringWindow = await claims.acquireDirectoryClaim(
+        ${JSON.stringify(installRoot)}, 'window-probe@1.0.0', 'a second process');
+      const overDebris = await claims.acquireDirectoryClaim(
+        ${JSON.stringify(installRoot)}, 'debris-probe@1.0.0', 'a second process');
+      // (b) A live claim, then every documented way of asking to override it.
+      const live = await claims.acquireDirectoryClaim(
+        ${JSON.stringify(installRoot)}, 'held-probe@1.0.0', 'a live install');
+      console.log(JSON.stringify({ duringWindow, overDebris, live }));
+    })().catch((e) => console.log(JSON.stringify({ threw: e.message })));
+  `,
+    env,
+  );
+
+  assert.equal(probes.threw, undefined, `the claim probes must not throw: ${probes.threw}`);
+  // Pre-fix: true. A claim in its create window read as debris and was broken under its holder.
+  assert.equal(
+    probes.duringWindow,
+    false,
+    'a claim file that is being written must be honoured, not read as debris and broken',
+  );
+  assert.equal(probes.overDebris, true, 'an OLD unreadable claim file must still be breakable');
+
+  // (b) The takeover, from a second process, against a claim this one holds and is alive for.
+  const signals = tempDir('mcpod-sweep-signals-primitive-');
+  const ready = path.join(signals, 'ready');
+  const go = path.join(signals, 'go');
+  const holder = startChild(
+    `
+    const fsp = require('fs/promises');
+    const claims = require(${CLAIMS});
+    (async () => {
+      const taken = await claims.acquireDirectoryClaim(
+        ${JSON.stringify(staging)}, 'mcpod-plugin-aaaaaaaaaaaa', 'the staging sweep');
+      await fsp.writeFile(${JSON.stringify(ready)}, String(process.pid));
+      while (!require('fs').existsSync(${JSON.stringify(go)})) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      console.log(JSON.stringify({ taken }));
+    })();
+  `,
+    env,
+  );
+
+  let stomp;
+  try {
+    await waitForFile(ready, holder, 'the live claim to be taken');
+    stomp = runChild(
+      `
+      const claims = require(${CLAIMS});
+      claims
+        .acquireDirectoryClaim(${JSON.stringify(staging)}, 'mcpod-plugin-aaaaaaaaaaaa', 'an import', { takeOver: true })
+        .then((taken) => console.log(JSON.stringify({ taken })))
+        .catch((e) => console.log(JSON.stringify({ threw: e.message })));
+    `,
+      env,
+    );
+  } finally {
+    fs.writeFileSync(go, 'go');
+    await holder.result();
+  }
+
+  // Pre-fix: true — and the caller that asked for it then wrote into a directory another process
+  // was deleting.
+  assert.equal(
+    stomp.taken,
+    false,
+    'no caller may override a live holder’s claim, whatever options it passes',
+  );
+
+  console.log('  ok a claim being taken is honoured, old debris is not, and a live claim cannot be overridden');
+}
+
+/**
+ * The ordering half of the same defect, through the product rather than the primitive.
+ *
+ * There must be no instant at which a staging directory exists and nothing says it is live: that
+ * window is what let a boot sweep list it, claim it and start deleting while the import that
+ * created it was still working. The child records, at the moment of creation, whether the claim
+ * file for that name already existed — patching BOTH creation calls, so the assertion is about
+ * ordering rather than about which call is used. Pre-fix the directory came from mkdtemp with no
+ * claim in place, and this reads false.
+ */
+async function testStagingDirectoryIsClaimedBeforeItExists() {
+  const { env, staging } = freshWorkspace('mcpod-sweep-claim-order-');
+
+  const observed = runChild(
+    `
+    const fsp = require('fs/promises');
+    const fs = require('fs');
+    const path = require('path');
+    const root = ${JSON.stringify(staging)};
+    const seen = [];
+    const isStagingName = (name) => name.startsWith('mcpod-plugin-') || name.startsWith('mcpod-remote-');
+    const claimExists = (name) => fs.existsSync(path.join(root, '.claims', name + '.claim'));
+
+    const realMkdir = fsp.mkdir;
+    fsp.mkdir = async (target, ...rest) => {
+      const name = path.basename(String(target));
+      if (path.dirname(path.resolve(String(target))) === root && isStagingName(name)) {
+        seen.push({ via: 'mkdir', name, claimedAtCreation: claimExists(name) });
+      }
+      return realMkdir(target, ...rest);
+    };
+    const realMkdtemp = fsp.mkdtemp;
+    fsp.mkdtemp = async (prefix, ...rest) => {
+      const created = await realMkdtemp(prefix, ...rest);
+      const name = path.basename(String(created));
+      if (isStagingName(name)) {
+        seen.push({ via: 'mkdtemp', name, claimedAtCreation: claimExists(name) });
+      }
+      return created;
+    };
+
+    const staging = require(${JSON.stringify(STAGING_MODULE)});
+    (async () => {
+      const directory = await staging.createStagingDir('mcpod-plugin-');
+      console.log(JSON.stringify({ seen, directory, exists: fs.existsSync(directory) }));
+    })().catch((e) => console.log(JSON.stringify({ threw: e.message })));
+  `,
+    env,
+  );
+
+  assert.equal(observed.threw, undefined, `createStagingDir must succeed: ${observed.threw}`);
+  assert.equal(observed.exists, true, 'the staging directory must actually have been created');
+  assert.equal(observed.seen.length, 1, `exactly one staging directory must be created, saw ${observed.seen.length}`);
+  // Pre-fix: false, via mkdtemp — the directory was visible to a sweep before anything claimed it.
+  assert.equal(
+    observed.seen[0].claimedAtCreation,
+    true,
+    'a staging directory must be claimed BEFORE it exists, or a sweep can see it unclaimed',
+  );
+  assert.equal(
+    fs.existsSync(path.join(staging, '.claims', `${path.basename(observed.directory)}.claim`)),
+    true,
+    'the claim must still be held after createStagingDir returns',
+  );
+
+  console.log('  ok a staging directory is claimed before it exists, so no sweep can ever see it unclaimed');
+}
+
 async function main() {
   try {
     testOrphanedDirectoriesAreReclaimed();
@@ -778,6 +1156,10 @@ async function main() {
     await testStagingSweepDoesNotDestroyALiveImport();
     await testUninstallReclaimCannotDeleteAConcurrentInstall();
     await testStaleClaimsDoNotWedgeTheSweep();
+    await testDeferredUpdateReclaimIsNotAStrand();
+    await testAClaimThatCannotBeWrittenDoesNotFailTheBoot();
+    await testTheClaimIsHonouredWhileItIsBeingTaken();
+    await testStagingDirectoryIsClaimedBeforeItExists();
     console.log('PASS test_install_root_sweep');
   } finally {
     cleanupTempDirs();

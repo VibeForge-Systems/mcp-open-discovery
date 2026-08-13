@@ -88,7 +88,22 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
   // PrivateTmp was also what silently reclaimed an orphan when the unit stopped, and this
   // process's documented failure mode is OOM-kill (SIGKILL, exit 137), which no try/finally
   // survives. Without this sweep the move trades a RAM leak for a permanent disk leak.
-  const reclaimed = await sweepStagingRoot();
+  //
+  // NEITHER SWEEP MAY FAIL A BOOT. Both are written to be total — every fallible call inside them
+  // is contained, and a candidate whose claim cannot be written is skipped rather than deleted or
+  // thrown on. These try/catch blocks are the second line, not the first: this function is awaited
+  // from server.ts with nothing between it and the startup promise, so ANY rejection from here is
+  // a server that does not start, and reclaiming disk is never worth that. The claim files added
+  // with the install-root sweep are what made this reachable at all — a sweep that only reads
+  // cannot fail on a read-only or full volume, and one that writes can.
+  let reclaimed = 0;
+  try {
+    reclaimed = await sweepStagingRoot();
+  } catch (error) {
+    logger.warn('Could not sweep the plugin staging root; continuing boot', {
+      reason: error instanceof Error ? error.message : String(error),
+    });
+  }
   if (reclaimed > 0) {
     // Worth a line in the journal: it means the previous run died mid-install.
     logger.warn('Reclaimed orphaned plugin staging directories', { count: reclaimed });
@@ -104,7 +119,14 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
   // removes directories the database does not account for, so it is order-independent with respect
   // to activation, and one place that reclaims plugin disk at boot is easier to keep honest than
   // two.
-  const installRoot = await sweepExtractionRoot();
+  let installRoot = { reclaimed: 0, refused: 0, skipped: 0 };
+  try {
+    installRoot = await sweepExtractionRoot();
+  } catch (error) {
+    logger.warn('Could not sweep the plugin install root; continuing boot', {
+      reason: error instanceof Error ? error.message : String(error),
+    });
+  }
   if (installRoot.reclaimed > 0 || installRoot.refused > 0) {
     logger.warn('Reclaimed orphaned plugin install directories', {
       reclaimed: installRoot.reclaimed,
