@@ -192,42 +192,142 @@ function testBuiltinsPassWithHeadroom() {
 // 2. Each attack shape is refused, by the limit that is supposed to catch it.
 // ---------------------------------------------------------------------------------------------
 
+// HOW A REFUSAL IS PROVED CHEAP, and why it is no longer proved with a stopwatch.
+//
+// "The refusal must be cheap" is one sentence covering two different claims, and only one of them
+// is a duration:
+//
+//   IT MUST NOT MATERIALISE.  Asserted on RSS (`deltaMb` below). Memory is the right instrument
+//                             for the shapes whose pre-fix cost IS memory: the 62x194 shape costs
+//                             +158.8 MB and the wide flood makes adm-zip build 40,000 ZipEntry
+//                             objects. A loaded machine does not make a refusal allocate. It is
+//                             NOT an instrument for the pre-flight's own cost — see below.
+//   IT MUST DO BOUNDED WORK.  This is what the wall clock was standing in for, and the wall clock
+//                             was measuring the machine as much as the code. Asserted directly
+//                             below as `stopsAtRecord` and `stopsAtPrefixes`: how many of the
+//                             archive's central-directory records the pre-flight examined, and how
+//                             many prefix strings it built, before it could refuse. Those numbers
+//                             are properties of the algorithm, are identical on an idle box and a
+//                             thrashing one, and CANNOT go flaky. The suite already uses this
+//                             idiom — testBuiltinsPassWithHeadroom PINs depth/prefixes/work with
+//                             assert.equal rather than bounding them — so the stopwatch was the
+//                             odd one out, not the work count.
+//
+// AND RSS CANNOT STAND IN FOR THE WORK COUNT ON THE WIDE FLOOD, which is what an earlier round of
+// this file assumed when it left that case with a clock and a memory probe and nothing else. The
+// "~340 MB for 40,000 prefixes" figure is what ADM-ZIP pays for 40,000 ZipEntry objects; the
+// pre-flight builds 40,000 SHORT STRINGS in a Set, and that is 9.1 MB at its worst — measured, and
+// 4.4x INSIDE the 40 MB assertion. So hoisting the size test out of phase 2's add loop (build every
+// prefix, then check once) sailed through both instruments: it still throws, still names
+// PLUGIN_MAX_ARCHIVE_PATH_PREFIXES, costs 9.1 MB against a 40 MB bound and 421,000 us against a
+// 3,000,000 us backstop, while doing 3.7x the work (median 111 ms vs 30 ms over 9 runs). The whole
+// suite passed it, three runs out of three. `stopsAtPrefixes` is the assertion that does not.
+//
+// THE STOPWATCH WAS ALSO SET FROM THE WRONG MEASUREMENT, and it failed 10 runs out of 10. One
+// shared 200 ms budget covered all five shapes on the theory that the file header's "1.6 ms"
+// applied to each. It does not: that figure is the 62x194 DEPTH refusal, which fires on record 0
+// after scanning ONE entry name. The wide flood is a different algorithm entirely — nothing is
+// over-deep and nothing is over-work, so PREFIXES cannot fire until phase 1 has walked all 10,000
+// records and phase 2 has built 16,385 prefix strings. That is real, necessary work.
+//
+// Measured on this build (node v22.22.1, 2 cores), worst case over ~50 runs, at ambient load and
+// again under 6/12/16 spinning CPU burners (load average 5 -> 17, i.e. up to ~9x oversubscribed):
+//
+//     shape                            ambient max   loaded max   old budget   new backstop
+//     62 x 194            DEPTH           5,242 us     15,635 us    200,000 us     400 ms
+//     2,000 x 500 shared  DEPTH             579 us     25,500 us    200,000 us     400 ms
+//     1 x 29,000          DEPTH           5,064 us     31,767 us    200,000 us     400 ms
+//     500 x 64 shared     WORK           21,907 us     32,960 us    200,000 us     400 ms
+//     10,000 x 4          PREFIXES       74,972 us    317,874 us    200,000 us   3,000 ms  <-- FAILED
+//
+// So the backstops below are per-shape and are ~8x the worst figure measured under load, rather
+// than one number that was 12x too generous for four shapes and too tight for the fifth. They are
+// backstops against the pre-flight ITSELF becoming the bomb (the header records a 10.2 s prototype
+// on the shared-prefix shape), not the cost assertion; the cost assertions are stopsAtRecord and
+// stopsAtPrefixes, and every case now carries at least one of them.
 function testEachLimitIsLoadBearing() {
   const cases = [
     {
       label: 'the reported attack: 62 records x depth 194',
       buffer: () => shapedArchive({ records: 62, depth: 194 }),
       variable: 'PLUGIN_MAX_ARCHIVE_PATH_DEPTH',
+      records: 62,
+      recordPhase: 'phase 1 (the allocation-free byte scan)',
+      stopsAtRecord: 0,
+      stopsAtPrefixes: null,
+      backstopMs: 400,
     },
     {
       label: 'shared-prefix CPU flood: 2,000 records under one depth-500 chain',
       buffer: () => shapedArchive({ records: 2000, depth: 500, shared: true }),
       variable: 'PLUGIN_MAX_ARCHIVE_PATH_DEPTH',
+      records: 2000,
+      recordPhase: 'phase 1 (the allocation-free byte scan)',
+      stopsAtRecord: 0,
+      stopsAtPrefixes: null,
+      backstopMs: 400,
     },
     {
       label: 'single-entry amplification: 1 record at depth 29,000',
       buffer: () => shapedArchive({ records: 1, depth: 29000, segmentLength: 1 }),
       variable: 'PLUGIN_MAX_ARCHIVE_PATH_DEPTH',
+      records: 1,
+      recordPhase: 'phase 1 (the allocation-free byte scan)',
+      stopsAtRecord: 0,
+      stopsAtPrefixes: null,
+      backstopMs: 400,
     },
     {
+      // The one shape whose refusal cost is NOT a small constant, and the reason each case carries
+      // its own backstop. Nothing here is over-deep or over-work, so the prefix bound cannot fire
+      // until phase 1 has walked all 10,000 records and phase 2 has built 16,385 prefix strings —
+      // inherent work, and 4x-16x every other case on this list.
+      //
+      // WHICH IS EXACTLY WHY IT NEEDS THE TIGHTEST WORK PIN OF THE FIVE, not the loosest. Its
+      // clock is the one that had to be widened (200 ms -> 3,000 ms) to stop being flaky, and RSS
+      // does not bind it either (9.1 MB worst against a 40 MB assertion), so between them they
+      // leave a ~30x hole that a hoisted size test walks straight through. `stopsAtPrefixes` closes
+      // it: the check lives inside phase 2's add loop, so the refusal fires on the FIRST prefix past
+      // the limit and the count is exactly maxArchivePathPrefixes() + 1. Hoist it one level and the
+      // count is 16,388; hoist it out of the record loop entirely and it is 40,000.
+      //
+      // Both numbers are read out of the refusal an operator would also see — archive-limits.ts
+      // reports "refused after building N prefixes, at central-directory record R of D", the same
+      // detail the depth and work refusals have always carried. Phase 1 does read all 10,000
+      // records here (it must, to compute depth and work), so `stopsAtRecord` is where PHASE 2 got
+      // to, not where the byte scan stopped; `recordPhase` keeps the two claims distinguishable.
       label: 'wide flood: 10,000 records x depth 4 = 40,000 prefixes',
       buffer: () => shapedArchive({ records: 10000, depth: 4 }),
       variable: 'PLUGIN_MAX_ARCHIVE_PATH_PREFIXES',
+      records: 10000,
+      recordPhase: 'phase 2 (the prefix build)',
+      stopsAtRecord: 4096,
+      stopsAtPrefixes: 16385,
+      backstopMs: 3000,
     },
     {
       // depth 64 is exactly ON the depth limit, so DEPTH cannot fire; the chain is shared, so
       // there are only 64 distinct prefixes and PREFIXES cannot fire either. Only WORK sees it.
+      // Each record adds depth(64) x nameLength(1990) = 127,360 segment-bytes, so the 33,554,432
+      // budget is spent partway through — at record 263, having read 264 of the 500 records.
       label: 'under-the-depth-limit shared flood: 500 records x depth 64, long segments',
       buffer: () => shapedArchive({ records: 500, depth: 64, segmentLength: 30, shared: true }),
       variable: 'PLUGIN_MAX_ARCHIVE_PATH_WORK',
+      records: 500,
+      recordPhase: 'phase 1 (the allocation-free byte scan)',
+      stopsAtRecord: 263,
+      stopsAtPrefixes: null,
+      backstopMs: 400,
     },
   ];
 
   for (const testCase of cases) {
     const buffer = testCase.buffer();
     let error;
-    const started = process.hrtime.bigint();
+    // Sampled BEFORE the clock starts: the memory probe is instrumentation, not refusal work, and
+    // charging it to the duration is exactly the kind of noise this block is being cured of.
     const baseline = process.memoryUsage().rss;
+    const started = process.hrtime.bigint();
     try {
       openArchiveBounded(buffer, 'Plugin archive');
     } catch (thrown) {
@@ -245,8 +345,58 @@ function testEachLimitIsLoadBearing() {
     // The refusal has to be CHEAP, or it is the same non-check this file exists to replace: a
     // bound that only fires after the allocation it was meant to prevent.
     assert.ok(deltaMb < 40, `${testCase.label}: refusal cost ${deltaMb.toFixed(1)} MB, it must not materialise`);
-    assert.ok(micros < 200000, `${testCase.label}: refusal took ${micros.toFixed(0)} us`);
-    console.log(`  ok REFUSE ${testCase.label} -> ${testCase.variable} in ${micros.toFixed(0)} us`);
+
+    // WORK DONE, PINNED. All three shape refusals report the record they stopped on, so this reads
+    // straight out of the message the operator would also see. It is a stronger claim than any
+    // duration: a pre-flight that walked all 62 records before refusing would still be "fast" on an
+    // idle box and would still throw the right variable, and only this assertion notices.
+    let examined = null;
+    if (testCase.stopsAtRecord !== null) {
+      const reported = /\brecord (\d+)\b/.exec(error.message);
+      assert.ok(reported, `${testCase.label}: refusal must name the record it stopped at; got: ${error.message}`);
+      examined = Number(reported[1]) + 1;
+      assert.equal(
+        examined,
+        testCase.stopsAtRecord + 1,
+        `${testCase.label}: ${testCase.recordPhase} reached ${examined} of ${testCase.records} ` +
+          `central-directory records before refusing, expected ${testCase.stopsAtRecord + 1}`,
+      );
+    }
+
+    // AND THE SAME PIN ON PHASE 2, for the one shape whose refusal is not a small constant. The
+    // clock here had to be widened to 3,000 ms to stop being flaky and RSS never gets near its
+    // 40 MB bound (9.1 MB at worst), so this is the only assertion standing between the wide flood
+    // and a check that builds every prefix in the archive before testing the size even once.
+    let built = null;
+    if (testCase.stopsAtPrefixes !== null) {
+      const reported = /refused after building (\d+) prefixes\b/.exec(error.message);
+      assert.ok(
+        reported,
+        `${testCase.label}: the PREFIXES refusal must report how many prefixes it built; got: ${error.message}`,
+      );
+      built = Number(reported[1]);
+      assert.equal(
+        built,
+        testCase.stopsAtPrefixes,
+        `${testCase.label}: the pre-flight built ${built} prefix strings before refusing, expected ` +
+          `${testCase.stopsAtPrefixes} — one past the limit of ${maxArchivePathPrefixes()}. A size test ` +
+          `hoisted out of the add loop builds every prefix in the archive first, and neither the ` +
+          `clock nor RSS sees the difference.`,
+      );
+    }
+
+    // Backstop only — see the block comment above for the measured distribution these come from.
+    assert.ok(
+      micros < testCase.backstopMs * 1000,
+      `${testCase.label}: refusal took ${micros.toFixed(0)} us against a ${testCase.backstopMs} ms backstop`,
+    );
+    const cost = [
+      examined === null ? null : `after ${examined}/${testCase.records} records`,
+      built === null ? null : `${built} prefixes built`,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    console.log(`  ok REFUSE ${testCase.label} -> ${testCase.variable} ${cost}, ${micros.toFixed(0)} us`);
   }
 }
 
@@ -379,6 +529,21 @@ function testPreflightRunsBeforeMaterialisation(archivePath) {
   // THE ASSERTION THIS TEST EXISTS FOR. "It throws" was also true of a check placed after the
   // allocation. Only the cost proves the refusal preceded it. Pre-fix: +158.8 MB / 836 ms.
   assert.ok(seen.deltaKb < 20 * 1024, `refusal must precede the allocation: child RSS grew ${seen.deltaKb} KB`);
+  // ...and the same cost stated as WORK, which is the half that cannot go flaky: the refusal named
+  // record 0, so the child read ONE of the 62 central-directory records and built zero prefixes.
+  assert.match(
+    seen.outcome,
+    /central-directory record 0 names a path 194 segments deep/,
+    `the refusal must fire on the FIRST record, before phase 1 finishes and before any prefix is ` +
+      `built; got: ${seen.outcome}`,
+  );
+  // Kept, and kept at 500 ms, on measurement rather than on feel. `started` in PREFLIGHT_CHILD is
+  // set AFTER the require and the readFileSync, so the spawn — the load-sensitive part, measured
+  // at 203 ms idle and 2,361 ms under 16 burners — is outside this window; what is inside is a
+  // one-record byte scan. Observed over 85 child runs on this build: min 2 ms, median 4 ms, max 17
+  // ms at ambient load; min 8 ms, median 12 ms, max 49 ms under 6-16 spinning CPU burners on 2
+  // cores. 500 ms is 10.2x the worst figure under load, and still rejects the 836 ms pre-fix
+  // baseline above by a factor of 1.7 — which is the only reason to keep a clock here at all.
   assert.ok(seen.ms < 500, `refusal must be cheap in time too: ${seen.ms} ms`);
 
   console.log(`  ok shape flood refused before materialisation: +${seen.deltaKb} KB / ${seen.ms} ms (was +158.8 MB)`);

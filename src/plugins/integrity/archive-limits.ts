@@ -460,8 +460,21 @@ function assertArchivePathShapeBounded(buffer: Buffer, declared: number, what: s
   // split, the same pop, the same slice().join() + '/'. Approximating it would reintroduce the
   // disagreement this whole file exists to avoid; total segments, for instance, over-counts a
   // realistic 5,000-file archive by more than 3x and would reject honest plugins.
+  //
+  // THE CHECK IS INSIDE THE ADD LOOP, NOT AFTER IT, and the refusal SAYS SO — it reports the
+  // prefix count it stopped at and the record it stopped on. Both numbers are the same kind of
+  // operator-facing detail the depth and work refusals already carry ("record N of M"), and they
+  // are the only externally observable statement of this check's OWN cost: hoisting the size test
+  // out of the inner loop leaves a refusal that still throws, still names the variable, and still
+  // costs under 10 MB of RSS, while building every one of the archive's prefixes first — measured
+  // on the 10,000 x 4 fixture at 40,000 prefixes and 3.7x the wall time. Nothing outside this
+  // function could tell those two implementations apart until the count was in the message.
+  //
+  // `names.entries()` rather than an index, deliberately: under noUncheckedIndexedAccess
+  // (tsconfig.strict.json) `names[record]` widens to `| undefined` and would invite an
+  // unreachable guard, exactly as LIMIT_SPECS above avoids for the same reason.
   const prefixes = new Set<string>();
-  for (const { start, length } of names) {
+  for (const [record, { start, length }] of names.entries()) {
     // Same decode as adm-zip's default decoder (util/decoder.js: data.toString("utf8")).
     const elements = buffer.toString('utf8', start, start + length).split('/');
     elements.pop();
@@ -470,9 +483,10 @@ function assertArchivePathShapeBounded(buffer: Buffer, declared: number, what: s
       if (prefixes.size > prefixLimit) {
         throw new Error(
           `${what} entry names span more than ${prefixLimit} distinct directory prefixes ` +
-            `(PLUGIN_MAX_ARCHIVE_PATH_PREFIXES, a count of directory prefixes). adm-zip allocates ` +
-            `one hidden entry object per prefix — measured at ~10 KB each — and reports none of ` +
-            `them in getEntryCount() or getEntries().length.`,
+            `(PLUGIN_MAX_ARCHIVE_PATH_PREFIXES, a count of directory prefixes); refused after ` +
+            `building ${prefixes.size} prefixes, at central-directory record ${record} of ` +
+            `${names.length}. adm-zip allocates one hidden entry object per prefix — measured at ` +
+            `~10 KB each — and reports none of them in getEntryCount() or getEntries().length.`,
         );
       }
     }
