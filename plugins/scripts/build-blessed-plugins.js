@@ -22,9 +22,14 @@ const BUILTIN_DIR = path.join(ROOT, 'plugins', 'builtin');
 const HOST_PROVIDED_PACKAGES = new Set(['@modelcontextprotocol/sdk']);
 const BUILTIN_MODULES = new Set(Module.builtinModules.map(name => name.replace(/^node:/, '')));
 
-if (!AdmZip) {
-  console.error('adm-zip is not installed. Run: npm install adm-zip');
-  process.exit(1);
+// Checked in main() rather than at load, because this file is also REQUIRED as a module (see the
+// exports at the bottom): the hashing half needs no zip reader, and a freshness check must not die
+// on a dependency it never touches.
+function requireAdmZip() {
+  if (!AdmZip) {
+    console.error('adm-zip is not installed. Run: npm install adm-zip');
+    process.exit(1);
+  }
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -251,97 +256,118 @@ function bundleAlreadyMatches(zipPath, nextManifestText) {
 
 // ── Build each plugin ──────────────────────────────────────────────────────
 
-if (!fs.existsSync(BUILTIN_DIR)) fs.mkdirSync(BUILTIN_DIR, { recursive: true });
+function main() {
+  requireAdmZip();
 
-const pluginDirs = fs.readdirSync(SRC_DIR).filter(d =>
-  fs.statSync(path.join(SRC_DIR, d)).isDirectory()
-);
+  if (!fs.existsSync(BUILTIN_DIR)) fs.mkdirSync(BUILTIN_DIR, { recursive: true });
 
-let built = 0;
-let unchanged = 0;
-let failed = 0;
+  const pluginDirs = fs.readdirSync(SRC_DIR).filter(d =>
+    fs.statSync(path.join(SRC_DIR, d)).isDirectory()
+  );
 
-for (const dir of pluginDirs) {
-  const pluginDir     = path.join(SRC_DIR, dir);
-  const manifestPath  = path.join(pluginDir, 'mcp-plugin.json');
-  const distDir       = path.join(pluginDir, 'dist');
+  let built = 0;
+  let unchanged = 0;
+  let failed = 0;
 
-  if (!fs.existsSync(manifestPath)) {
-    console.warn(`[SKIP] ${dir}: no mcp-plugin.json`);
-    continue;
-  }
-  if (!fs.existsSync(distDir)) {
-    console.warn(`[SKIP] ${dir}: no dist/ directory`);
-    continue;
-  }
+  for (const dir of pluginDirs) {
+    const pluginDir     = path.join(SRC_DIR, dir);
+    const manifestPath  = path.join(pluginDir, 'mcp-plugin.json');
+    const distDir       = path.join(pluginDir, 'dist');
 
-  try {
-    const sourceManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    const sourceManifestWithHash = writeManifest(manifestPath, sourceManifest, distDir);
-    const { name, version } = sourceManifestWithHash;
-
-    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), `mcpod-blessed-${dir}-`));
-    try {
-      const stagedDistDir = path.join(tempRoot, 'dist');
-      copyDirectory(distDir, stagedDistDir);
-
-      const directRuntimeDeps = scanRuntimeDependencies(stagedDistDir);
-      const runtimePackages = collectRecursiveRuntimePackages(directRuntimeDeps);
-      const bundledDependencies = vendorRuntimeDependencies(stagedDistDir, runtimePackages);
-      const zippedManifest = {
-        ...sourceManifestWithHash,
-        build: {
-          ...(sourceManifestWithHash.build || {}),
-          bundledRuntimeDependencies: bundledDependencies,
-        },
-      };
-      const zippedManifestWithHash = {
-        ...zippedManifest,
-        dist: {
-          ...(zippedManifest.dist || {}),
-          ...computeDistHashDetailed(stagedDistDir),
-        },
-      };
-
-      const manifestText = JSON.stringify(zippedManifestWithHash, null, 2);
-      const zipName  = `${name}@${version}.zip`;
-      const zipPath  = path.join(BUILTIN_DIR, zipName);
-      const depLabel = bundledDependencies.length ? `, deps=${bundledDependencies.join(',')}` : '';
-
-      // Content-addressed: an unchanged plugin must leave its bundle untouched, or every rebuild
-      // dirties all eleven and the next PR carries binaries it never meant to.
-      if (bundleAlreadyMatches(zipPath, manifestText)) {
-        console.log(`[SAME] ${zipName}  (unchanged, not rewritten)`);
-        unchanged++;
-        continue;
-      }
-
-      // 3. Zip: include mcp-plugin.json at root + everything inside staged dist/
-      const zip = new AdmZip();
-      zip.addFile('mcp-plugin.json', Buffer.from(manifestText, 'utf8'));
-      for (const { full, rel } of collectFiles(stagedDistDir)) {
-        zip.addLocalFile(full, path.dirname(ensurePosixPath(path.join('dist', rel))));
-      }
-
-      zip.writeZip(zipPath);
-
-      const zipSizeKb = (fs.statSync(zipPath).size / 1024).toFixed(1);
-      console.log(`[OK]   ${zipName}  (${zipSizeKb} KB, hash=${zippedManifestWithHash.dist.hash.slice(0, 20)}…${depLabel})`);
-      built++;
-    } finally {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
+    if (!fs.existsSync(manifestPath)) {
+      console.warn(`[SKIP] ${dir}: no mcp-plugin.json`);
+      continue;
     }
-  } catch (err) {
-    console.error(`[FAIL] ${dir}: ${err.message}`);
-    failed++;
+    if (!fs.existsSync(distDir)) {
+      console.warn(`[SKIP] ${dir}: no dist/ directory`);
+      continue;
+    }
+
+    try {
+      const sourceManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      const sourceManifestWithHash = writeManifest(manifestPath, sourceManifest, distDir);
+      const { name, version } = sourceManifestWithHash;
+
+      const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), `mcpod-blessed-${dir}-`));
+      try {
+        const stagedDistDir = path.join(tempRoot, 'dist');
+        copyDirectory(distDir, stagedDistDir);
+
+        const directRuntimeDeps = scanRuntimeDependencies(stagedDistDir);
+        const runtimePackages = collectRecursiveRuntimePackages(directRuntimeDeps);
+        const bundledDependencies = vendorRuntimeDependencies(stagedDistDir, runtimePackages);
+        const zippedManifest = {
+          ...sourceManifestWithHash,
+          build: {
+            ...(sourceManifestWithHash.build || {}),
+            bundledRuntimeDependencies: bundledDependencies,
+          },
+        };
+        const zippedManifestWithHash = {
+          ...zippedManifest,
+          dist: {
+            ...(zippedManifest.dist || {}),
+            ...computeDistHashDetailed(stagedDistDir),
+          },
+        };
+
+        const manifestText = JSON.stringify(zippedManifestWithHash, null, 2);
+        const zipName  = `${name}@${version}.zip`;
+        const zipPath  = path.join(BUILTIN_DIR, zipName);
+        const depLabel = bundledDependencies.length ? `, deps=${bundledDependencies.join(',')}` : '';
+
+        // Content-addressed: an unchanged plugin must leave its bundle untouched, or every rebuild
+        // dirties all eleven and the next PR carries binaries it never meant to.
+        if (bundleAlreadyMatches(zipPath, manifestText)) {
+          console.log(`[SAME] ${zipName}  (unchanged, not rewritten)`);
+          unchanged++;
+          continue;
+        }
+
+        // 3. Zip: include mcp-plugin.json at root + everything inside staged dist/
+        const zip = new AdmZip();
+        zip.addFile('mcp-plugin.json', Buffer.from(manifestText, 'utf8'));
+        for (const { full, rel } of collectFiles(stagedDistDir)) {
+          zip.addLocalFile(full, path.dirname(ensurePosixPath(path.join('dist', rel))));
+        }
+
+        zip.writeZip(zipPath);
+
+        const zipSizeKb = (fs.statSync(zipPath).size / 1024).toFixed(1);
+        console.log(`[OK]   ${zipName}  (${zipSizeKb} KB, hash=${zippedManifestWithHash.dist.hash.slice(0, 20)}…${depLabel})`);
+        built++;
+      } finally {
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    } catch (err) {
+      console.error(`[FAIL] ${dir}: ${err.message}`);
+      failed++;
+    }
   }
+
+  // Report the skips explicitly. A silent no-op build is indistinguishable from a broken one,
+  // and this repo has been bitten before by a step that reported success while doing nothing.
+  console.log(
+    `\nBuilt ${built} plugin(s)` +
+      `${unchanged ? `, ${unchanged} unchanged` : ''}` +
+      `${failed ? `, ${failed} failed` : ''} → ${BUILTIN_DIR}`,
+  );
+  if (failed) process.exit(1);
 }
 
-// Report the skips explicitly. A silent no-op build is indistinguishable from a broken one,
-// and this repo has been bitten before by a step that reported success while doing nothing.
-console.log(
-  `\nBuilt ${built} plugin(s)` +
-    `${unchanged ? `, ${unchanged} unchanged` : ''}` +
-    `${failed ? `, ${failed} failed` : ''} → ${BUILTIN_DIR}`,
-);
-if (failed) process.exit(1);
+if (require.main === module) {
+  main();
+}
+
+// THE PRODUCER'S HASHING, EXPORTED — deliberately, and for one caller.
+//
+// check-plugin-integrity-freshness.js runs at `stage: commit` and has to answer "does
+// mcp-plugin.json still describe this dist/?" without a build. A commit-stage check that
+// reimplemented the digest would be worse than no check: it would disagree with the value written
+// here and verified in src/plugins/integrity/hash-utils.ts, and disagreement means either a red
+// gate on a correct tree or a green one on a stale record. Sharing THIS function is what makes the
+// two answers the same answer by construction.
+//
+// Exporting is why the build lives in main() behind `require.main === module` rather than at top
+// level: requiring this file must hash, not build.
+module.exports = { collectFiles, computeDistHash, computeDistHashDetailed };

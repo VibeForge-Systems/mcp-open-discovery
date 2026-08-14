@@ -196,6 +196,72 @@ checks:
           (n) => n + " " + require(`./node_modules/${n}/package.json`).version).join(", "));
       '
 
+  - id: plugin-integrity-fresh
+    desc: touched builtins' integrity records still describe what is committed beside them
+    stage: commit
+    why: |
+      A stale dist.hash WAS already caught — four minutes into the push gate.
+      testing/test_blessed_build_is_content_addressed.js finds it, but only
+      after `test:policy` has run build:ts and build:plugins and it has then
+      run a full blessed rebuild. Right answer, wrong moment: by then the
+      commit is written, and fixing it means amending or stacking another.
+
+      The `security-suites-wired` check below proves those suites are WIRED.
+      Wired is not FRESH. Different properties, and only the first had a
+      commit-stage owner.
+
+      CHEAP BY CONSTRUCTION. No tsc, no blessed rebuild, no server. It reads
+      one manifest and one zip entry per touched plugin — out of the INDEX, via
+      `git cat-file blob :<path>` — and, where dist/ is already on disk,
+      rehashes it. Scoped to the plugins the change actually touches, so a
+      commit that touches none costs one `git diff`: measured 0.6 s for one
+      plugin, 2.0 s for all eleven, against ~4 min at push.
+
+      WHAT IT BLOCKS ON IS ONLY WHAT THE COMMIT CONTAINS. Two arms block: the
+      bundle a staged manifest claims to have produced exists under that name,
+      and that bundle carries the same manifest the source declares, modulo the
+      two fields packaging owns. Both sides of both comparisons are read from
+      the index, so the working tree cannot change the answer. That matters
+      because the fix this check prints — build:plugins && build:plugins:blessed
+      — rewrites TRACKED files in the working tree: an earlier revision read
+      those files back off disk, so running the fix and re-running `git commit`
+      with the same index greened the very record it exists to catch.
+
+      THE dist ARM IS ADVISORY, deliberately. plugins/src/<dir>/dist is
+      gitignored build output; no commit contains it, so no honest gate can
+      refuse a commit over it. It is still rehashed and still printed — it is
+      the earliest warning that a rebuild is owed — but leftovers from another
+      branch must not refuse a correct commit. A blocking gate that does that
+      gets `--no-verify`'d, and a bypassed gate people believe in is worse than
+      no gate. test_blessed_build_is_content_addressed.js owns the blocking
+      dist answer at push, where a real build has happened.
+
+      IT USES THE PRODUCER'S OWN HASH FUNCTION, imported from
+      build-blessed-plugins.js rather than restated. A commit-stage check with
+      its own copy of the digest is worse than no check at all — the copy
+      drifts from the value the push-stage suite verifies, and then it either
+      reddens a correct tree or greens a stale record. There is no second
+      implementation here to drift; see the four-sort-sites note in
+      src/plugins/integrity/path-order.ts for what that costs when it happens.
+
+      WHAT IT DOES NOT CATCH, said out loud. (1) dist.hash covers COMPILED
+      output, so a plugin .ts edited and never compiled leaves manifest and
+      bundle consistent with a dist/ that merely predates the edit. (2) The
+      bundle's PAYLOAD is never opened, and the comparison drops the `dist`
+      block from both sides, so the bundle's own dist block is compared against
+      nothing — a bundle whose vendored payload drifted after a dependency bump
+      is invisible here. Both need a build, which is precisely what must not run
+      at commit stage, so both stay at push. What it does catch without a
+      compiler: a manifest edited and never republished into the bundle, and a
+      version bumped with no bundle to match.
+
+      Gated by testing/test_plugin_integrity_freshness.js, which drives it
+      against synthetic fixture trees for each failure mode — including the
+      index-versus-working-tree split, staged deletions, both sides of a rename,
+      and paths git would have quoted — and against the eleven real records for
+      the pass.
+    run: node plugins/scripts/check-plugin-integrity-freshness.js
+
   - id: typecheck
     desc: TypeScript type check
     stage: commit
@@ -299,6 +365,7 @@ checks:
           "test_archive_path_shape.js",
           "test_plugin_staging_cleanup.js",
           "test_dist_hash_path_order.js",
+          "test_plugin_integrity_freshness.js",
           "test_marketplace_verify_containment.js",
           "test_manifest_identity.js",
           "test_plugin_security.js",
