@@ -74,6 +74,40 @@ function stagingDirs(root) {
   return fs.readdirSync(root).filter((name) => name.startsWith('mcpod-plugin-') || name.startsWith('mcpod-remote-'));
 }
 
+/**
+ * Orphaned staging directories AS A DEAD PROCESS LEAVES THEM — created in a child that then exits.
+ *
+ * Why not just call createStagingDir() here, which is what this fixture used to do: a staging
+ * directory now carries a claim file naming the process that created it, and sweepStagingRoot()
+ * skips any candidate whose holder is still alive. That is the point of the claim — the sweep runs
+ * in EVERY booting process, and under Restart=on-failure a booting process was deleting a live
+ * import's staging directory out from under its copyDirectory. A directory this very process
+ * created is therefore not an orphan by construction, and a fixture that made one was describing a
+ * state that cannot occur.
+ *
+ * A child that creates and exits leaves exactly what a SIGKILL leaves: the directory, plus a claim
+ * whose pid is gone. The dead-pid assertion below is what keeps that honest rather than assumed.
+ */
+function orphanStagingDirs(root, prefixes) {
+  const stagingModule = path.join(REPO_ROOT, 'dist-ts/src/plugins/marketplace/staging.js');
+  const script = `
+    process.env.PLUGIN_STAGING_DIR = ${JSON.stringify(root)};
+    const { createStagingDir } = require(${JSON.stringify(stagingModule)});
+    (async () => {
+      const dirs = [];
+      for (const prefix of ${JSON.stringify(prefixes)}) dirs.push(await createStagingDir(prefix));
+      console.log(JSON.stringify({ pid: process.pid, dirs }));
+    })();
+  `;
+  const out = execFileSync(process.execPath, ['-e', script], { encoding: 'utf8', cwd: REPO_ROOT });
+  const { pid, dirs } = JSON.parse(out.trim().split('\n').pop());
+  assert.throws(
+    () => process.kill(pid, 0),
+    'the fixture process must be gone, or these are not orphans and the sweep is right to skip them',
+  );
+  return dirs;
+}
+
 async function withEnv(overrides, run) {
   const previous = {};
   for (const [key, value] of Object.entries(overrides)) {
@@ -506,7 +540,7 @@ async function testCleanupWorksThroughASymlinkedDataDir() {
     assert.equal(bytesOnDisk(root), 0, `a rejected import must strand 0 bytes, found ${bytesOnDisk(root)}`);
 
     // 3. The boot sweep reclaims orphans rather than reporting 0 forever.
-    const orphan = await createStagingDir('mcpod-plugin-');
+    const [orphan] = orphanStagingDirs(root, ['mcpod-plugin-']);
     fs.writeFileSync(path.join(orphan, 'stranded.bin'), Buffer.alloc(1024));
     assert.equal(await sweepStagingRoot(), 1, 'sweepStagingRoot must reclaim the orphan, not refuse it');
     assert.equal(fs.existsSync(orphan), false);
@@ -617,13 +651,16 @@ async function testBootSweepReclaimsOrphans() {
   await withEnv({ PLUGIN_STAGING_DIR: staging }, async () => {
     assert.equal(stagingRoot(), fs.realpathSync(staging), 'PLUGIN_STAGING_DIR must select the staging root');
 
-    // Two orphans of each kind, as a SIGKILL mid-install would leave them.
-    for (const prefix of ['mcpod-plugin-', 'mcpod-remote-']) {
-      for (let i = 0; i < 2; i += 1) {
-        const orphan = await createStagingDir(prefix);
-        fs.mkdirSync(path.join(orphan, 'dist'), { recursive: true });
-        fs.writeFileSync(path.join(orphan, 'dist', 'blob.bin'), Buffer.alloc(64 * 1024));
-      }
+    // Two orphans of each kind, as a SIGKILL mid-install leaves them: created by a process that is
+    // now gone, so their claims are stale and the sweep may break them.
+    for (const orphan of orphanStagingDirs(staging, [
+      'mcpod-plugin-',
+      'mcpod-plugin-',
+      'mcpod-remote-',
+      'mcpod-remote-',
+    ])) {
+      fs.mkdirSync(path.join(orphan, 'dist'), { recursive: true });
+      fs.writeFileSync(path.join(orphan, 'dist', 'blob.bin'), Buffer.alloc(64 * 1024));
     }
     // ...and an operator file that must NOT be swept. A sweep that deletes everything in the
     // directory is a different bug wearing the same shape.

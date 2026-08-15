@@ -23,7 +23,9 @@ import type {
 } from '../types';
 import {
   auditLog,
+  deleteExtractionRecords,
   deletePlugin,
+  getAllExtractionPaths,
   getAllPlugins,
   getCurrentExtraction,
   getDisabledCapabilities,
@@ -45,6 +47,12 @@ import {
   type TrackedRegistration,
 } from './plugin-loader';
 import { createLogger } from '../utils';
+import {
+  acquireDirectoryClaim,
+  pruneOrphanedClaims,
+  releaseDirectoryClaim,
+  withDirectoryClaim,
+} from './directory-claims';
 import { assertContainedIn, pluginId } from './manifest-identity';
 import { verifySignatures } from './integrity/signature-verifier';
 import { MarketplaceClient } from './marketplace/marketplace-client';
@@ -807,32 +815,54 @@ async function performInstall(
   const installTarget = assertContainedIn(EXTRACT_ROOT, path.join(EXTRACT_ROOT, id), 'Plugin install target');
   await ensureDirectory(EXTRACT_ROOT);
 
-  insertPlugin({
-    id,
-    name: manifest.name,
-    version: manifest.version,
-    manifest_json: JSON.stringify(manifest),
-    bundle_blob: artifact.bundle,
-    dist_hash: manifest.dist.hash,
-    bundle_size_bytes: artifact.bundle.byteLength,
-    signature_data: manifest.signatures ? JSON.stringify(manifest.signatures) : null,
-    signature_verified: signatureStatus.verified ? 1 : 0,
-    signer_key_id: signatureStatus.keyId,
-    signer_type: signatureStatus.keyType,
-    lifecycle_state: options.autoActivate ? 'active' : 'installed',
-    is_builtin: options.isBuiltin ? 1 : 0,
-    installed_at: new Date().toISOString(),
-    installed_by: options.actor ?? 'system',
-    source_url: artifact.sourceUrl,
-    source_type: artifact.sourceType,
-  });
+  // ONE EXCLUSIVE CLAIM OVER <EXTRACT_ROOT>/<id>, spanning the row, the bytes and the extraction
+  // record — the whole window in which this id's directory exists but the database has not yet
+  // finished describing it.
+  //
+  // Two things can otherwise touch that directory while this runs. sweepExtractionRoot() deletes
+  // directories the database does not account for, and uninstall()'s reclaim rm -rf's the
+  // directory for an id whose row it has ALREADY deleted — so an uninstall and a reinstall of the
+  // same id interleave into a plugins row with no bytes behind it, which fails at the next
+  // activate with `No plugin root available`. The database reconcile in the sweep happens to close
+  // its half today because insertPlugin runs before copyDirectory, but that is an ordering
+  // argument about two statements over in another function, invisible from the delete site and
+  // reversible by any future edit. The claim is the same guarantee made structurally, and it is
+  // the only guarantee available against uninstall, which legitimately holds no row at all.
+  await withDirectoryClaim(EXTRACT_ROOT, id, 'an install', async () => {
+    // Re-check under the claim. The check at the top of this function is the fast path and keeps
+    // the existing error ordering; THIS one is the one that cannot be raced by a second install of
+    // the same id that passed the same check a microsecond earlier.
+    if (getPlugin(id)) {
+      throw new Error(`Plugin already installed: ${id}`);
+    }
 
-  if (artifact.bundle.byteLength > 0) {
-    await copyDirectory(artifact.extractedPath, installTarget);
-    saveExtractionRecord(id, installTarget, manifest.dist.hash);
-  } else {
-    saveExtractionRecord(id, artifact.extractedPath, manifest.dist.hash);
-  }
+    insertPlugin({
+      id,
+      name: manifest.name,
+      version: manifest.version,
+      manifest_json: JSON.stringify(manifest),
+      bundle_blob: artifact.bundle,
+      dist_hash: manifest.dist.hash,
+      bundle_size_bytes: artifact.bundle.byteLength,
+      signature_data: manifest.signatures ? JSON.stringify(manifest.signatures) : null,
+      signature_verified: signatureStatus.verified ? 1 : 0,
+      signer_key_id: signatureStatus.keyId,
+      signer_type: signatureStatus.keyType,
+      lifecycle_state: options.autoActivate ? 'active' : 'installed',
+      is_builtin: options.isBuiltin ? 1 : 0,
+      installed_at: new Date().toISOString(),
+      installed_by: options.actor ?? 'system',
+      source_url: artifact.sourceUrl,
+      source_type: artifact.sourceType,
+    });
+
+    if (artifact.bundle.byteLength > 0) {
+      await copyDirectory(artifact.extractedPath, installTarget);
+      saveExtractionRecord(id, installTarget, manifest.dist.hash);
+    } else {
+      saveExtractionRecord(id, artifact.extractedPath, manifest.dist.hash);
+    }
+  });
 
   // Do not silently auto-activate remote code. For an unsigned network install (only reachable
   // when the operator opted out of signature enforcement), require an explicit opt-in before
@@ -1092,8 +1122,43 @@ export async function update(
   }
 
   await deactivate(previous.id, options);
+
+  // GIVE THE SUPERSEDED VERSION'S BYTES BACK. Every update used to leak exactly one extraction
+  // directory: update() installs the new version under its own id (`name@version`, so a new
+  // version is always a new directory) and DEACTIVATES the old one rather than uninstalling it, so
+  // nothing ever touched `<EXTRACT_ROOT>/<previous.id>` again. Ten upgrades of a 200 MB plugin
+  // stranded 2 GB on the one volume ProtectSystem=strict leaves writable.
+  //
+  // Read the path BEFORE dropping the rows, for the same reason uninstall() does: the extraction
+  // record is the only thing that knows where the bytes are.
+  //
+  // A directory-installed previous version records the operator's own source directory, which
+  // fails the ownership check in reclaimExtractionDirectory and is reported, not deleted. That is
+  // also the case where the two versions can share a path, and its rows MUST survive: they name
+  // bytes that are not ours and that nothing should ever reclaim.
+  //
+  // A DEFERRED RECLAIM ALSO RELEASES THE ROWS, and this is the difference between update() and
+  // uninstall() that the first version of this change got wrong. `in-use` means the bytes are ours
+  // and are garbage, but another process held the claim at this instant, so the delete is left to
+  // the next boot's sweep. For uninstall() that costs nothing: it has already deleted the plugins
+  // row AND its extraction rows, so nothing accounts for the directory and the sweep reclaims it.
+  // update() deactivates the previous version rather than uninstalling it, so previous.id's plugins
+  // row SURVIVES — and while its extraction row also survives, the sweep reads the directory as
+  // still accounted for and protects it. Every boot, forever: measured, two consecutive sweeps
+  // reclaimed 0 with the holder long gone. Dropping the rows here is what makes `in-use` a
+  // deferral rather than a permanent strand, and it is honest — after this line the database no
+  // longer claims to know where those bytes are, which is exactly the state that entitles the
+  // sweep to reclaim them.
+  const supersededPath = getCurrentExtraction(previous.id)?.extraction_path;
+  const supersededReclaimed = await reclaimExtractionDirectory(previous.id, supersededPath, 'an update');
+  if (supersededReclaimed === 'removed' || supersededReclaimed === 'in-use') {
+    deleteExtractionRecords(previous.id);
+  }
+
   auditLog(current.id, current.name, current.version, 'hot_swap_completed', options.actor ?? 'system', {
     previousVersion: previous.id,
+    // Outcome only, never the path: this column is returned verbatim by mcp_od_registry_audit_log.
+    supersededExtractionReclaimed: supersededReclaimed,
   });
 
   return {
@@ -1103,8 +1168,22 @@ export async function update(
   };
 }
 
-/** What uninstall did with the bytes on disk. Reported in the audit log, never thrown. */
-type ExtractionReclaim = 'removed' | 'none' | 'not-owned';
+/**
+ * What a reclaim did with the bytes on disk. Reported in the audit log, never thrown.
+ *
+ * `in-use` was added with the install-root sweep: the reclaim takes the same per-id claim install()
+ * holds, and declines rather than deleting when work on that id is in flight.
+ *
+ * WHAT `in-use` COSTS, stated precisely, because the first version of this comment asserted a
+ * property the code did not have ("the directory is not leaked by that outcome — the row is gone").
+ * That is true of uninstall(), which has already deleted the plugins row and every extraction row
+ * before it gets here, so nothing accounts for the directory and the next boot's
+ * sweepExtractionRoot() reclaims it. It was NOT true of update(), which deactivates the previous
+ * version and leaves its plugins row in place: the sweep saw a directory the database still
+ * accounted for and skipped it on every boot, forever. Both callers now leave the directory
+ * unaccounted-for when they defer, which is what makes this a deferral rather than a strand.
+ */
+type ExtractionReclaim = 'removed' | 'none' | 'not-owned' | 'in-use';
 
 /**
  * Give an uninstalled plugin's extracted bytes back to the filesystem — and REFUSE to delete
@@ -1133,10 +1212,24 @@ type ExtractionReclaim = 'removed' | 'none' | 'not-owned';
  * A refusal is REPORTED, NOT THROWN. The borrowed-directory case above is legitimate and common,
  * so failing the uninstall on it would make directory-installed plugins un-uninstallable; the DB
  * rows are gone either way and the outcome lands in the audit log.
+ *
+ * NARROWED WITH THE INSTALL-ROOT SWEEP, in two ways.
+ *
+ * 1. Containment is no longer the whole test: the resolved path must be EXACTLY the directory
+ *    install() would have created for this id, `<EXTRACT_ROOT>/<id>`. Containment alone accepts a
+ *    poisoned `extraction_path` naming a DIFFERENT plugin's directory — `a@1.0.0`'s row pointed at
+ *    `.installed/b@1.0.0` passes every check in the paragraphs above, and uninstalling `a` then
+ *    deletes `b`'s bytes while `b` stays installed and active. Equality is also exactly the
+ *    "reconcile against the database" rule the sweep follows, expressed for a single id, and it
+ *    costs the legitimate paths nothing because install() only ever writes that one path.
+ * 2. The delete happens under the per-id claim, so it cannot interleave with an install() of the
+ *    same id. Taken AFTER the containment decision, so an uninstall of a directory-installed
+ *    plugin does not create a claims directory it will never use.
  */
 async function reclaimExtractionDirectory(
   pluginIdValue: string,
   extractionPath: string | undefined,
+  operation: string,
 ): Promise<ExtractionReclaim> {
   if (!extractionPath || extractionPath.trim() === '') {
     return 'none';
@@ -1146,8 +1239,13 @@ async function reclaimExtractionDirectory(
   const resolved = await realpathNearestExisting(extractionPath);
   try {
     assertContainedIn(root, resolved, 'Plugin extraction directory');
+    if (resolved !== path.join(root, pluginIdValue)) {
+      throw new Error(
+        `Plugin extraction directory is not ${pluginIdValue}'s own: ${resolved} is not ${path.join(root, pluginIdValue)}`,
+      );
+    }
   } catch (error) {
-    logger.warn('Refusing to delete a plugin extraction directory outside the install root', {
+    logger.warn('Refusing to delete a plugin extraction directory this plugin does not own', {
       pluginId: pluginIdValue,
       extractionPath,
       reason: error instanceof Error ? error.message : String(error),
@@ -1155,8 +1253,32 @@ async function reclaimExtractionDirectory(
     return 'not-owned';
   }
 
-  await fs.rm(resolved, { recursive: true, force: true });
-  return 'removed';
+  // A claim that cannot be TAKEN and a claim that cannot be WRITTEN are the same answer here:
+  // defer. An uninstall must not fail because the volume is full or the claims directory is not
+  // writable — the rows are already gone by this point, and deleting without the claim is the
+  // interleaving this reclaim was given a claim to prevent.
+  let claimed: boolean;
+  try {
+    claimed = await acquireDirectoryClaim(EXTRACT_ROOT, pluginIdValue, operation);
+  } catch (error) {
+    logger.warn('Deferring a plugin extraction reclaim: the claim could not be written', {
+      pluginId: pluginIdValue,
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    return 'in-use';
+  }
+  if (!claimed) {
+    logger.warn('Deferring a plugin extraction reclaim: the install directory is claimed', {
+      pluginId: pluginIdValue,
+    });
+    return 'in-use';
+  }
+  try {
+    await fs.rm(resolved, { recursive: true, force: true });
+    return 'removed';
+  } finally {
+    await releaseDirectoryClaim(EXTRACT_ROOT, pluginIdValue).catch(() => undefined);
+  }
 }
 
 export async function uninstall(
@@ -1177,7 +1299,7 @@ export async function uninstall(
   // deletePlugin FIRST, and specifically before anything touches disk: it is what refuses to
   // uninstall a builtin, and a builtin's recorded extraction path is in-repo plugin SOURCE.
   deletePlugin(pluginIdValue);
-  const extractionReclaimed = await reclaimExtractionDirectory(pluginIdValue, extractionPath);
+  const extractionReclaimed = await reclaimExtractionDirectory(pluginIdValue, extractionPath, 'an uninstall');
   auditLog(plugin.id, plugin.name, plugin.version, 'uninstalled', options.actor ?? 'system', {
     registrationsRemoved: removal.removed,
     removalFailures: removal.failures.length,
@@ -1193,6 +1315,166 @@ export async function uninstall(
     registrationsRemoved: removal.removed,
     removalFailures: removal.failures,
   };
+}
+
+/** What one pass of sweepExtractionRoot() did. Logged at boot; returned for tests. */
+export interface ExtractionSweepResult {
+  /** Directories deleted because nothing in the database accounts for them. */
+  reclaimed: number;
+  /** Candidates left alone: still installed, claimed by live work, or not ours to touch. */
+  skipped: number;
+  /** Candidates that failed a safety check, or an rm that failed. Each one is logged. */
+  refused: number;
+}
+
+/**
+ * Reclaim install directories that no plugin owns any more.
+ *
+ * WHAT IS STRANDED AND WHY. `uninstall-never-reclaims-extraction` made uninstall() delete its own
+ * extraction directory, but only from that point forward. Every uninstall that ran on a deployment
+ * BEFORE that fix left its tree under `plugins/.installed/<id>` with the row that named it already
+ * gone — up to PLUGIN_MAX_ARCHIVE_TOTAL_BYTES (256 MiB) each, on the single volume
+ * ProtectSystem=strict + ReadWritePaths=${DATA_DIR} leaves writable. Nothing has ever removed
+ * them: reinstalling the same id copies OVER the directory rather than replacing it, so they are
+ * not even reused. Same for a SIGKILL between an install's copy and its extraction record.
+ *
+ * THE RACE THIS HAD TO SOLVE BEFORE IT COULD EXIST, and the reason it was filed as follow-up
+ * rather than bolted onto that fix: a boot-time rm -rf under the install root races install(),
+ * which has no concurrency control at all (`plugin-install-no-concurrency-limit`). Under
+ * Restart=on-failure, "a process is booting" and "another process is part way through an install"
+ * are routine simultaneous states. Two independent guards, in this order:
+ *
+ *   1. THE CLAIM, taken per candidate and held ACROSS the reconcile and the delete. An install of
+ *      that id cannot start while we hold it, and we cannot start while it holds it, so the
+ *      database read below is taken at a moment when no install of that id is mid-flight. Without
+ *      it, ANY check here is a check-then-act: read, install lands, delete. It NARROWS that race
+ *      rather than closing it — ./directory-claims.ts states exactly what the primitive does and
+ *      does not guarantee — which is why guard 2 is independent rather than decorative.
+ *   2. THE DATABASE RECONCILE, done fresh under the claim. A directory is protected when the
+ *      database says where those bytes are: an extraction row resolving to it, or a plugins row
+ *      for that id that still has a current extraction record. That covers a plugin which is
+ *      installed but not yet activated, and it deliberately does NOT cover a plugins row with no
+ *      extraction record at all — which is what a SIGKILL between an install's copy and its
+ *      extraction record leaves, and what update() leaves when it has decided the superseded
+ *      version's bytes are garbage but could not take the claim to delete them. Protecting on the
+ *      plugins row ALONE made that second case permanent: the row survives an update forever, so
+ *      the directory could never be reclaimed by any later boot.
+ *
+ * ONLY REAL DIRECTORIES NAMED LIKE A PLUGIN ID, and only when the path resolves to exactly the
+ * child of the root it was read from. readdir reports symlinks as symlinks, so a link planted in
+ * the install root is skipped without ever being followed; and the equality check refuses anything
+ * whose resolution moved it, which is the same property that makes uninstall()'s reclaim safe.
+ * Dotfiles are skipped entirely — `.claims` lives there, plugin ids cannot start with `.`, and an
+ * operator's notes are not ours to delete.
+ *
+ * TOTAL BY CONSTRUCTION, like sweepStagingRoot: bootstrapBuiltinPlugins awaits this with nothing
+ * between it and the server's startup promise, so a rejection here is a server that does not boot.
+ * Taking a claim WRITES (the .claims directory and a file in it), and an unwritable or full volume
+ * therefore has to degrade — reproduced as `EACCES: permission denied, mkdir '<root>/.claims'`
+ * propagating out of bootstrap on a mode 0555 install root. A candidate whose claim cannot be taken
+ * is skipped, which is both the safe answer and the same one given for a candidate someone else
+ * holds. Reclaiming disk is never worth a failed boot.
+ *
+ * Best-effort: a boot must not fail because one directory could not be reclaimed.
+ */
+export async function sweepExtractionRoot(): Promise<ExtractionSweepResult> {
+  const result: ExtractionSweepResult = { reclaimed: 0, skipped: 0, refused: 0 };
+  if (!fsSync.existsSync(EXTRACT_ROOT)) {
+    return result;
+  }
+
+  let entries;
+  try {
+    entries = await fs.readdir(EXTRACT_ROOT, { withFileTypes: true });
+  } catch (error) {
+    logger.warn('Could not read the plugin install root; skipping the sweep', {
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    return result;
+  }
+
+  const root = await realpathNearestExisting(EXTRACT_ROOT);
+  // Resolving a path is stable for the length of one sweep, and doing it once per DISTINCT path
+  // rather than once per (candidate, row) pair is what makes re-reading the rows under every claim
+  // affordable. The rows are what must be fresh; where a given string points is not.
+  const resolvedPaths = new Map<string, string>();
+  const recordedPaths = async (): Promise<Set<string>> => {
+    const recorded = new Set<string>();
+    for (const row of getAllExtractionPaths()) {
+      if (!row.extraction_path || row.extraction_path.trim() === '') {
+        continue;
+      }
+      let resolved = resolvedPaths.get(row.extraction_path);
+      if (resolved === undefined) {
+        // Resolved, so a symlinked PLUGINS_ROOT compares equal instead of protecting nothing.
+        resolved = await realpathNearestExisting(row.extraction_path);
+        resolvedPaths.set(row.extraction_path, resolved);
+      }
+      recorded.add(resolved);
+    }
+    return recorded;
+  };
+
+  const present = new Set<string>();
+  for (const entry of entries) {
+    const name = entry.name;
+    if (name.startsWith('.')) {
+      continue;
+    }
+    present.add(name);
+    if (!entry.isDirectory()) {
+      // A file, or a symlink to anywhere. Not something this code created, so not its to remove.
+      result.skipped += 1;
+      continue;
+    }
+
+    // The claim could not be written at all (EACCES, ENOSPC). Skipping costs one deferred reclaim;
+    // propagating would cost the boot.
+    const claimed = await acquireDirectoryClaim(EXTRACT_ROOT, name, 'the install-root sweep').catch((error) => {
+      logger.warn('Skipping an install-root candidate: its claim could not be taken', {
+        candidate: name,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      return false;
+    });
+    if (!claimed) {
+      result.skipped += 1;
+      continue;
+    }
+    try {
+      // Fresh, and under the claim: this is the read the whole guard rests on. A row naming this
+      // exact directory protects it whoever owns the row; failing that, an id that is still
+      // installed protects its own directory as long as the database still records where its bytes
+      // are. A plugins row with no extraction record names no bytes and protects nothing — see the
+      // second guard in the doc above.
+      const canonical = path.join(root, name);
+      if ((await recordedPaths()).has(canonical) || (getPlugin(name) && getCurrentExtraction(name))) {
+        result.skipped += 1;
+        continue;
+      }
+      const resolved = await realpathNearestExisting(path.join(EXTRACT_ROOT, name));
+      if (resolved !== canonical) {
+        logger.warn('Refusing to reclaim an install directory that does not resolve inside the root', {
+          candidate: name,
+        });
+        result.refused += 1;
+        continue;
+      }
+      await fs.rm(resolved, { recursive: true, force: true });
+      result.reclaimed += 1;
+    } catch (error) {
+      logger.warn('Could not reclaim an orphaned plugin install directory', {
+        candidate: name,
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      result.refused += 1;
+    } finally {
+      await releaseDirectoryClaim(EXTRACT_ROOT, name).catch(() => undefined);
+    }
+  }
+
+  await pruneOrphanedClaims(EXTRACT_ROOT, present).catch(() => undefined);
+  return result;
 }
 
 export function list(filter?: { state?: string }): PluginSummary[] {

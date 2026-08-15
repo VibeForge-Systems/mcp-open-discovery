@@ -1,7 +1,13 @@
+import crypto from 'crypto';
 import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
 
+import {
+  acquireDirectoryClaim,
+  pruneOrphanedClaims,
+  releaseDirectoryClaim,
+} from '../directory-claims';
 import { assertContainedIn } from '../manifest-identity';
 
 // Where a plugin import unpacks BEFORE it is copied to its install target, who owns those bytes,
@@ -90,11 +96,55 @@ export async function realpathNearestExisting(target: string): Promise<string> {
   }
 }
 
-/** Create a fresh, exclusively-owned staging directory under stagingRoot(). */
+/**
+ * Create a fresh, exclusively-owned staging directory under stagingRoot().
+ *
+ * "Exclusively owned" was only ever true WITHIN one process. The directory is announced to every
+ * other process through a claim file so that sweepStagingRoot() — which runs in EVERY booting
+ * process and deletes by prefix, knowing nothing about who is using what — leaves it alone while
+ * this import is live. See ../directory-claims.ts for why the claim is a file and how it expires.
+ *
+ * THE CLAIM IS TAKEN BEFORE THE DIRECTORY EXISTS, and the order is the whole point. The first
+ * version of this called mkdtemp and claimed the name afterwards, which left a window in which the
+ * directory was visible to a booting process and nothing said it was live: the sweep listed it,
+ * took the claim itself, and began deleting. The claim taken afterwards had to `takeOver` to
+ * succeed, so it BROKE the sweep's live claim and returned success, and the import then wrote into
+ * a directory that was being rm -rf'd underneath it — reproduced. Claiming first removes the
+ * window entirely rather than narrowing it: a sweep either does not see the directory at all
+ * (readdir ran before the mkdir) or sees it with a live claim already in place. There is no
+ * ordering left in which an unclaimed staging directory is visible, so no caller needs to override
+ * another process's claim, and that option no longer exists.
+ *
+ * The name is generated here rather than by mkdtemp for the same reason — a name must exist to be
+ * claimed before anything creates it. `mkdir` without `recursive` is O_EXCL-equivalent, so a
+ * collision (which needs 96 bits of randomness to repeat) is caught rather than silently shared,
+ * and mode 0o700 matches what mkdtemp would have produced.
+ */
 export async function createStagingDir(prefix: (typeof STAGING_PREFIXES)[number]): Promise<string> {
   const root = stagingRoot();
   await fs.mkdir(root, { recursive: true });
-  return fs.mkdtemp(path.join(root, prefix));
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const name = `${prefix}${crypto.randomBytes(12).toString('hex')}`;
+    if (!(await acquireDirectoryClaim(root, name, 'a plugin import'))) {
+      continue;
+    }
+    const directory = path.join(root, name);
+    try {
+      await fs.mkdir(directory, { mode: 0o700 });
+      return directory;
+    } catch (error) {
+      lastError = error;
+      await releaseDirectoryClaim(root, name).catch(() => undefined);
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw error;
+      }
+    }
+  }
+  throw new Error(
+    `Could not create a staging directory under ${root}${lastError instanceof Error ? `: ${lastError.message}` : ''}`,
+  );
 }
 
 /**
@@ -135,6 +185,11 @@ export async function removeStagingDir(directory: string): Promise<void> {
   const resolved = await realpathNearestExisting(directory);
   assertContainedIn(root, resolved, 'Plugin staging directory');
   await fs.rm(resolved, { recursive: true, force: true });
+  // AFTER the delete, never before: the claim is what keeps a concurrent boot sweep out of this
+  // directory, so releasing it first would reopen the window this call is closing. Released
+  // against the CONFIGURED root and the caller's own basename — the same pair createStagingDir
+  // claimed under — and a no-op for any name this process does not hold.
+  await releaseDirectoryClaim(stagingRoot(), path.basename(directory));
 }
 
 /**
@@ -143,6 +198,31 @@ export async function removeStagingDir(directory: string): Promise<void> {
  * REQUIRED, not optional, now that staging is persistent. Only the prefixes this module creates
  * are touched, and each is re-checked through removeStagingDir, so an operator file that happens
  * to sit in the staging root survives.
+ *
+ * ORPHANED, NOT MERELY PRESENT — and until the claim below existed, this could not tell the
+ * difference. plugin-registry runs this from bootstrapBuiltinPlugins in EVERY process that boots,
+ * and the systemd unit sets Restart=on-failure, so "a process is booting" and "a process is part
+ * way through an import" are routine simultaneous states. The delete then landed on a live
+ * import's staging directory and its copyDirectory failed with ENOENT on a file that existed when
+ * it read the directory. Nothing else serialised the two: a staging directory has no database row
+ * to reconcile against — that is the point of staging — so the prefix match WAS the whole control.
+ *
+ * Now each candidate must first be claimed. A directory whose claim is held by a live process is
+ * skipped and left for that process (or for the next boot) to reclaim; a directory whose holder is
+ * gone has a stale claim, which is broken here. Holding the claim ACROSS the delete is what makes
+ * it much harder to race rather than merely unlikely: an import cannot take the same name while we
+ * hold it. It is a narrowing, not a mutex — ../directory-claims.ts states the residual precisely.
+ *
+ * TOTAL BY CONSTRUCTION: this function does not have a throw path, and that is a requirement rather
+ * than tidiness. bootstrapBuiltinPlugins awaits it with nothing between here and the server's
+ * startup promise, so a rejection here is a server that does not boot. Before the claim existed
+ * this was true accidentally — readdir was the only fallible call and it was already caught. The
+ * claim added a WRITE (the .claims directory and a file in it), and a read-only or full volume
+ * therefore turned a disk-space problem into a boot failure: reproduced with a mode 0555 staging
+ * root, `EACCES: permission denied, mkdir '<root>/.claims'` propagating out of bootstrap. Every
+ * fallible call below is now individually contained, and a candidate whose claim cannot be taken is
+ * skipped — the same answer as a candidate someone else holds, and the safe one, since a claim we
+ * could not take is also a claim no other process can honour.
  *
  * Best-effort by design: a boot must not fail because one orphan could not be removed. Returns the
  * number of directories reclaimed so a caller can log it.
@@ -159,16 +239,31 @@ export async function sweepStagingRoot(): Promise<number> {
   } catch {
     return 0;
   }
+  const present = new Set(entries);
   for (const name of entries) {
     if (!STAGING_PREFIXES.some((prefix) => name.startsWith(prefix))) {
       continue;
     }
+    // A claim that cannot be WRITTEN (EACCES, ENOSPC) is answered exactly like a claim someone else
+    // holds. Reclaiming disk is never worth a failed boot, and deleting without the claim is the
+    // data-destroying behaviour this sweep was given a claim to stop.
+    const claimed = await acquireDirectoryClaim(root, name, 'the staging sweep').catch(() => false);
+    if (!claimed) {
+      // Someone else's live import. Leaving it costs disk until that process finishes; taking it
+      // costs that process its work.
+      continue;
+    }
     try {
+      // removeStagingDir releases the claim we just took, on the success path.
       await removeStagingDir(path.join(root, name));
       removed += 1;
     } catch {
       // An orphan we cannot reclaim is a disk-space problem, not a boot problem.
+      await releaseDirectoryClaim(root, name).catch(() => undefined);
     }
   }
+  // Claim files whose directory is already gone are litter of exactly the kind this sweep exists
+  // to prevent, so they are retired here rather than accumulating one per SIGKILL forever.
+  await pruneOrphanedClaims(root, present).catch(() => undefined);
   return removed;
 }

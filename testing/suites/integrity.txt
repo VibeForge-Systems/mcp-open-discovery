@@ -25,3 +25,4 @@ test_signature_verifier.js
 test_bundle_self_containment.js
 test_build_output_is_runnable.js
 test_plugin_integrity_freshness.js
+test_install_root_sweep.js

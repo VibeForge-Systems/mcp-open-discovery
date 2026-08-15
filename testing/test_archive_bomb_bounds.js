@@ -97,6 +97,21 @@ function bytesOnDisk(root) {
   return walkFiles(root).reduce((total, file) => total + fs.statSync(file).size, 0);
 }
 
+/**
+ * What a refused import left in the staging root, excluding the claims bookkeeping directory.
+ *
+ * `<staging root>/.claims` holds the lock files that keep a BOOTING process's sweepStagingRoot()
+ * out of a live import's staging directory (src/plugins/directory-claims.ts). It holds no archive
+ * content, is created before any entry is read, and is not stranded by anything the import did.
+ *
+ * The bytes assertions beside every use of this are what keep it from becoming a hole: walkFiles
+ * descends into `.claims` like any other directory, so a claim FILE that outlived its import still
+ * shows up as stranded bytes.
+ */
+function strandedEntries(root) {
+  return fs.existsSync(root) ? fs.readdirSync(root).filter((name) => name !== '.claims') : [];
+}
+
 // ---------------------------------------------------------------------------------------------
 // 1. Byte identity. The regression net for any future adm-zip bump.
 // ---------------------------------------------------------------------------------------------
@@ -402,7 +417,7 @@ async function testExtractionSinkWritesNothing() {
   // directory and destroys it on any throw.
   //
   // Pre-fix, this staging root held 20,971,520 bytes in a surviving mcpod-plugin-* directory.
-  const survivors = fs.existsSync(stagingRoot) ? fs.readdirSync(stagingRoot) : [];
+  const survivors = strandedEntries(stagingRoot);
   const written = bytesOnDisk(stagingRoot);
   assert.deepEqual(survivors, [], `the staging root must be empty after a refusal, found: ${survivors.join(', ')}`);
   assert.equal(written, 0, `a rejected import must strand nothing; ${written} bytes survived`);
@@ -705,8 +720,12 @@ async function testHashMismatchStagesNothing() {
     for (let attempt = 0; attempt < 4; attempt += 1) {
       await assert.rejects(() => importPluginFromFile(bundlePath), /dist hash mismatch/);
     }
-    const left = fs.readdirSync(staging);
+    const left = strandedEntries(staging);
     assert.deepEqual(left, [], `4 hash-mismatch imports must strand nothing, found: ${left.join(', ')}`);
+    // Bytes, not just entries: this is what catches a claim file that outlived its import, since
+    // walkFiles descends into the claims directory too.
+    const written = bytesOnDisk(staging);
+    assert.equal(written, 0, `4 hash-mismatch imports must strand 0 bytes, ${written} survived`);
   });
 
   console.log('  ok 4 rejected hash-mismatch imports leave the staging root empty (the single-pass coupling holds)');
