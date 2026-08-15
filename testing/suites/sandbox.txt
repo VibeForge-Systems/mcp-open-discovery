@@ -1,0 +1,13 @@
+# testing/suites/sandbox.txt — the sandbox group of `npm run test:policy`.
+#
+# ONE SUITE PER LINE, and nothing else on the line. Run in the order below,
+# stopping at the first failure. Add a suite by APPENDING a line; that is a
+# whole-line addition to a file marked `merge=union` in .gitattributes, so two
+# branches adding different suites merge with no conflict and no manual paste.
+#
+# Blank lines and whole-line `#` comments are ignored. A trailing comment on a
+# suite line is not: the loader rejects anything that is not a bare filename.
+test_permission_denial_classification.js
+test_tool_error_logging.js
+test_host_services_injection.js
+test_openapi_bridge_grants.js

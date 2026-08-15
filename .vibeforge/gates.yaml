@@ -332,14 +332,22 @@ checks:
       belongs at commit stage and catches a dropped entry before the slow
       `ci-suite` check would.
 
-      It FOLLOWS `npm run` references. test:policy delegates to grouped
-      sub-scripts (test:policy:integrity, :sandbox, :capabilities, :plugins,
-      :contract) so that concurrent branches adding suites stop colliding on one
-      shared line — a collision that three times nearly dropped an
-      already-merged suite during a rebase, because a shorter command string is
-      still a valid one. A checker that grepped only the top-level string would
-      have reported every suite missing the moment that split landed, so it
-      expands the graph instead.
+      It RESOLVES the suite graph rather than grepping one string. test:policy
+      delegates to grouped sub-scripts (test:policy:integrity, :sandbox,
+      :capabilities, :plugins, :contract), and each of those now runs
+      `testing/run-suites.js <group>`, which reads its suites from
+      testing/suites/<group>.txt — one suite per line, `merge=union` in
+      .gitattributes. That shape exists because concurrent branches adding
+      suites collided on one shared line every single time: four manual conflict
+      resolutions in one night, each of them a chance to drop an already-merged
+      suite, because a shorter command string is still a valid one.
+
+      So the check goes through testing/helpers/suite-list.js — the same reader
+      the runner uses, following `npm run` references, `run-suites.js <group>`
+      list files, and suite names still written inline in a script body. Asking
+      the runner's own reader is what keeps this check from asserting against a
+      fiction: if the two ever disagreed, this would go green on suites that
+      never ran. testing/test_policy_suite_lists.js pins that agreement.
 
       Add a suite here when you add one. If a suite is deliberately removed,
       delete it from BOTH lists in the same commit — that is the point where
@@ -347,17 +355,8 @@ checks:
     run: |
       node -e '
         const pkg = require("./package.json");
-        // Expand `npm run X` transitively from test:policy. Cycles are impossible in practice but
-        // guarded anyway: a self-referential script would otherwise hang the commit gate.
-        const seen = new Set();
-        const expand = (name) => {
-          if (seen.has(name)) return "";
-          seen.add(name);
-          const body = pkg.scripts[name] || "";
-          return body + " " + [...body.matchAll(/npm run ([\w:-]+)/g)]
-            .map((m) => expand(m[1])).join(" ");
-        };
-        const script = expand("test:policy");
+        const { resolveSuitesForScript } = require("./testing/helpers/suite-list.js");
+        const running = resolveSuitesForScript(pkg, "test:policy");
         const required = [
           "test_integrity_dist_hash.js",
           "test_archive_bomb_bounds.js",
@@ -386,7 +385,7 @@ checks:
           "test_openapi_bridge_config_errors.js",
         ];
         const fs = require("fs");
-        const missing = required.filter((name) => !script.includes(name));
+        const missing = required.filter((name) => !running.has(name));
         const absent = required.filter((name) => !fs.existsSync("testing/" + name));
         if (absent.length) {
           console.error("security suites referenced but missing from testing/: " + absent.join(", "));
