@@ -34,23 +34,23 @@ These should remain in the default 3.0 suite and are the right basis for early C
 
 These tests may still be valuable, but the current copies are not 3.0-clean enough to be part of the default suite.
 
-### `testing/test_sdk_server.js`
+### `testing/test_sdk_server.js` — DONE, and the outcome was smaller than the recommendation
 
-Keep for rewrite, not for default execution.
+The recommended rewrite happened, but four of its five bullets had been covered in the meantime and
+writing them a second time would have been duplicate coverage rather than new coverage:
 
-Reasons:
+- server module load, plugin registry bootstrap state and typed plugin loading are all asserted
+  against a real MCP client by `testing/test_conformance_harness.js`, and per-plugin capability
+  names by `testing/test_manifest_capability_truth.js` — both stronger than the counts this file
+  used, because they compare the registry to the wire instead of to a constant.
+- the legacy `../tools/credentials_manager` path is gone; the credentials plugin is covered by the
+  `test:policy:plugins` group.
 
-- still assumes legacy credential manager path `../tools/credentials_manager`
-- still expects broad built-in tool registration counts from the old runtime shape
-- mixes valid typed smoke checks with legacy-coupled expectations
+What was genuinely uncovered was the stdio round-trip, which needs a real child process. That is now
+`testing/test_stdio_boot_handshake.js`, wired into `test:policy:contract`, and it also asserts the
+one invariant that only exists once there IS a process: stdout carries JSON-RPC and nothing else.
 
-Recommendation:
-
-- rewrite this into a focused typed server smoke test that checks:
-  - server module load
-  - stdio initialize round-trip
-  - typed plugin source loading through `plugins/src/`
-  - plugin registry bootstrap state without hard-coded legacy tool count assumptions
+`npm run test:sdk` is gone with the file it ran. A script that has never exited 0 is a trap.
 
 ## Defer Until Supporting Runtime Exists In 3.0
 
@@ -140,10 +140,6 @@ Default commands:
 - `npm run validate:typed-plugin-manager`
   - packaged plugin lifecycle validation
 
-Non-gating command for rewrite work:
-
-- `npm run test:sdk`
-
 ## Reality Check From Current Run
 
 The current extracted repo already proved the right boundary:
@@ -152,7 +148,7 @@ The current extracted repo already proved the right boundary:
 - `test_transport_manager.js` passed
 - `test_transport_integration.js` passed
 - `test_typed_policy_enforcements.js` is part of the intended typed-default path
-- `test_sdk_server.js` failed because of legacy assumptions, not because the extracted typed runtime is broken
+- `test_sdk_server.js` failed because of legacy assumptions, not because the extracted typed runtime is broken (it went on failing for another year — nothing ran it; see the section above for how it was resolved)
 
 That means the correct 3.0 decision is to keep the narrow typed suite, defer broader legacy-derived tests, and rewrite specialized tests only when the 3.0 runtime has the matching local infrastructure.
 

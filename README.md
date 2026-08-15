@@ -89,7 +89,6 @@ Default suite:
 
 Additional useful commands:
 
-- `npm run test:sdk`
 - `npm run test:policy`
 - `npm run validate:typed-plugin-manager`
 - `npm run build:plugins:blessed`
