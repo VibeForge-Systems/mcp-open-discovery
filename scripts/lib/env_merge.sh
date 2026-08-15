@@ -39,6 +39,38 @@
 # is the one the operator is running with — appending an override at the bottom
 # of the file is a normal way to edit one, and keeping the first would revert
 # exactly the edit this whole file exists to protect.
+#
+# HALF-WRITTEN EXISTING FILES
+#
+# The installer this replaced wrote server.env with a truncating `> "$ENV_FILE"`,
+# so a run killed between the truncate and the write leaves a partial file on
+# disk. Every shape that produces is handled here; each was measured, not
+# reasoned about:
+#
+#   zero bytes        Treated as a FIRST INSTALL (`! -s`, not `! -f`). awk's
+#                     `FNR == NR` first-file test cannot see an empty first
+#                     file — it reads no record from it, so the first record of
+#                     the rendered template arrives with FNR == NR == 1 and the
+#                     template gets classified as the "existing" pass. The file
+#                     that came out held every key at this run's value but as
+#                     bare KEY=value lines under the "Preserved from the
+#                     previous" header, with the template's comments and
+#                     ordering gone and every key reported `extra`.
+#   comments only     Already correct, and NOT covered by `! -s`: one record is
+#   whitespace only   enough for the pass split to work, no assignments are
+#   a lone newline    found, so the rendered template passes through verbatim
+#                     with nothing reported. No special case needed.
+#   last line cut     Preserved, and reported `partial KEY`. A file whose last
+#   short, with no    line has no terminating newline was not written by this
+#   trailing newline  installer — the render and this merge both end every line
+#                     — so it is the signature of a write that died mid-stream,
+#                     and the value on that line may be a fragment (`6270` cut
+#                     to `62`). It is kept anyway: a truncated fragment and a
+#                     deliberate short value are indistinguishable, and dropping
+#                     operator values is the bug this file exists to prevent.
+#                     The operator gets told which key to check.
+#   last line cut     No record. The fragment is not an assignment, so nothing
+#   before the `=`    is preserved from it and the template's value stands.
 
 # env_merge_write <rendered-file> <existing-file> <output-file>
 #
@@ -48,10 +80,13 @@
 #
 # Prints one `<kind> <KEY>` record per line to stdout for the caller to report:
 #
-#   kept  KEY   existing value preserved, and it DIFFERS from what this run
-#               rendered — i.e. this run's value was not applied
-#   extra KEY   key carried over because the template does not assign it
-#   dup   KEY   key was assigned more than once in the existing file
+#   kept    KEY   existing value preserved, and it DIFFERS from what this run
+#                 rendered — i.e. this run's value was not applied
+#   extra   KEY   key carried over because the template does not assign it
+#   dup     KEY   key was assigned more than once in the existing file
+#   partial KEY   the existing file's last line carried this assignment and had
+#                 no terminating newline, so its value may be a truncated
+#                 fragment left by an interrupted write. It was kept regardless.
 #
 # Only key NAMES are emitted. Values never reach stdout or a log: this file
 # handles MCP_CREDS_KEY, OAUTH_CLIENT_SECRET and the AMQP URL's password.
@@ -63,11 +98,21 @@ env_merge_write() {
 		return 1
 	}
 
-	if [[ ! -f "$existing_file" ]]; then
+	# `! -s` and not `! -f`: a ZERO-BYTE existing file has to take this branch
+	# too. See HALF-WRITTEN EXISTING FILES above — awk cannot tell an empty first
+	# file from no first file, so letting one through mislabels the rendered
+	# template as the operator's own.
+	if [[ ! -s "$existing_file" ]]; then
 		# First install. Nothing to preserve, and no records to report.
 		cat -- "$rendered_file" >"$out_file"
 		return 0
 	fi
+
+	# A final line with no newline after it is what a write killed mid-stream
+	# leaves behind; `$(...)` strips trailing newlines, so this is empty exactly
+	# when the file ends properly. The file is known non-empty by here.
+	local unterminated=0
+	[[ -z "$(tail -c 1 -- "$existing_file")" ]] || unterminated=1
 
 	# Truncate up front: awk's `> out` redirection only creates the file on its
 	# first write, and a merge that emits nothing would otherwise leave a stale
@@ -76,9 +121,10 @@ env_merge_write() {
 
 	# POSIX awk only (no gensub, no length(array)): Ubuntu's default `awk` is
 	# mawk on server images, and this is a deployment path.
-	awk -v out="$out_file" '
+	awk -v out="$out_file" -v unterminated="$unterminated" '
 		# --- pass 1: the existing file, which is the authority on values ---
 		FNR == NR {
+			last_key = ""       # reset every line: only the FINAL one can be cut
 			if (match($0, /^[ \t]*[A-Za-z_][A-Za-z0-9_]*=/)) {
 				k = substr($0, RSTART, RLENGTH - 1)
 				sub(/^[ \t]+/, "", k)
@@ -90,6 +136,7 @@ env_merge_write() {
 					order[++n] = k
 				}
 				val[k] = v          # last assignment wins, as systemd does
+				last_key = k
 			}
 			next
 		}
@@ -111,6 +158,12 @@ env_merge_write() {
 		}
 
 		END {
+			# The value on an unterminated last line survived the merge like any
+			# other, so say which key to go and look at. Nothing is emitted when
+			# that last line was a comment or a fragment cut before its `=`,
+			# because then no value was preserved from it.
+			if (unterminated == 1 && last_key != "") print "partial " last_key
+
 			# Keys set on this host that the template does not assign: operator
 			# additions, and template entries shipped commented out that were
 			# uncommented here. Dropping them is the same bug in a different
@@ -139,4 +192,104 @@ env_merge_write() {
 			}
 		}
 	' "$existing_file" "$rendered_file"
+}
+
+# Print the LAST assignment of <key> in <file>, or nothing if it is not assigned.
+# Last, not first, for the same reason the merge collapses duplicates that way:
+# it is the one systemd's EnvironmentFile ends up using.
+env_merge_value_of() {
+	awk -v want="$2" '
+		match($0, /^[ \t]*[A-Za-z_][A-Za-z0-9_]*=/) {
+			k = substr($0, RSTART, RLENGTH - 1)
+			sub(/^[ \t]+/, "", k)
+			if (k == want) { v = substr($0, RSTART + RLENGTH); found = 1 }
+		}
+		END { if (found) print v }
+	' "$1"
+}
+
+# env_merge_flag_report <rendered-file> <merged-file> <flags-typed> [KEY:flag ...]
+#
+# Names, in prose meant for an operator's terminal, every listed key whose value
+# this run computed differently from the value that actually landed in the
+# merged file. Prints nothing when they agree, and nothing at all on a first
+# install (the two files are then the same).
+#
+# <flags-typed> is the whitespace-separated list of long options the operator
+# ACTUALLY TYPED on this command line. A KEY:flag pair whose flag is absent from
+# it is skipped, whatever the two files say. See "ATTRIBUTION" below — this
+# argument is the whole reason the function can be trusted, so it is required
+# and positional rather than optional: a caller that forgets it loses its first
+# pair and notices, instead of silently going back to fabricating.
+#
+# WHY THIS EXISTS, and why it does not change anything
+#
+# The merge rule is "a key already in server.env WINS, whatever it is". That is
+# right for REQUIRE_SIGNATURES, which is the setting the merge was written for.
+# It is SURPRISING for a command-line flag: on a re-run `--port 7000` no longer
+# moves an HTTP_PORT that was edited by hand, and `--with-oauth` will not flip an
+# OAUTH_ENABLED=false back to true even though that same run went and installed
+# and configured Keycloak. An operator who passes a flag and silently gets the
+# old value is the failure this repairs — by SAYING SO, not by changing who wins.
+#
+# ATTRIBUTION
+#
+# This text tells the operator what THEY asked for, so it may only ever describe
+# a flag they typed. The first cut of it took the caller's pair list as proof
+# that the flag was passed, and the pair list is a constant. `--with-oauth` is
+# store-true — it cannot ask for anything but true — yet a re-run of an
+# OAuth-enabled host passing NO FLAGS AT ALL renders OAUTH_ENABLED=false as its
+# default, diverges from the `true` on disk, and printed:
+#
+#     OAUTH_ENABLED: --with-oauth asked for 'false'
+#
+# on the single highest-stakes line in the file, in a warning whose entire job is
+# to stop that setting moving unseen. An operator reading it concludes the
+# installer is about to turn OAuth off. Divergence from a rendered DEFAULT is not
+# evidence of anything the operator did, so <flags-typed> gates the list and the
+# wording claims only what this run computed. Keys that diverge without a flag
+# behind them are still reported by name — env_merge_write emits `kept KEY` for
+# every one of them, and the caller prints that list first.
+#
+# Values are printed here, which env_merge_write deliberately never does, so the
+# rule is inverted to fail closed: a key matching the secret shapes below is
+# still named, but both of its values are withheld no matter what the caller
+# asked for. Mapping a secret-bearing key to a flag is then a harmless mistake
+# rather than an installer that prints MCP_CREDS_KEY to the console.
+env_merge_flag_report() {
+	local rendered_file="$1" merged_file="$2" flags_typed="$3"
+	shift 3
+
+	local pair key flag from_run in_file
+	for pair in "$@"; do
+		key="${pair%%:*}"
+		flag="${pair#*:}"
+
+		# Whole-token match, spaces on both sides: `--port` must not be found
+		# inside a `--portal` the operator typed, nor `--node-env` inside
+		# `--no-node-env`.
+		case " ${flags_typed} " in
+			*" ${flag} "*) ;;
+			*) continue ;;
+		esac
+
+		from_run="$(env_merge_value_of "$rendered_file" "$key")"
+		in_file="$(env_merge_value_of "$merged_file" "$key")"
+		[[ "$from_run" != "$in_file" ]] || continue
+
+		# "this run computed", never "the flag asked for": one flag maps to
+		# several keys — `--with-oauth` decides OAUTH_CLIENT_ID and the
+		# introspection endpoint as well as OAUTH_ENABLED — and the operator
+		# asked for none of those by name.
+		case "$key" in
+			*SECRET*|*PASSWORD*|*PASSWD*|*TOKEN*|*CREDS*|*_KEY|*_URL)
+				printf '%s: this run computed a different value after %s; KEPT the one already in the file (both hidden — %s holds a secret)\n' \
+					"$key" "$flag" "$key"
+				;;
+			*)
+				printf "%s: this run computed '%s' after %s, the file already has '%s' — KEPT '%s'\n" \
+					"$key" "$from_run" "$flag" "$in_file" "$in_file"
+				;;
+		esac
+	done
 }

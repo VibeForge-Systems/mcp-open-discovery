@@ -62,6 +62,14 @@ WITH_OAUTH=false
 WITH_TUNNEL=false
 START_SERVICE=true
 
+# Long options actually typed on THIS command line, in the order they appeared.
+# Every variable above is a DEFAULT, so its value is no evidence at all of what
+# the operator asked for: WITH_OAUTH=false is what a bare re-run of an
+# OAuth-enabled host looks like. The divergence warning near the end of this
+# script is written in the second person, so it may only name a flag that is in
+# here. See ATTRIBUTION in scripts/lib/env_merge.sh.
+FLAGS_TYPED=()
+
 SNMP_MIBS=(SNMPv2-MIB IF-MIB IP-MIB HOST-RESOURCES-MIB SNMP-FRAMEWORK-MIB)
 MIB_BASE_URL="https://raw.githubusercontent.com/librenms/librenms/master/mibs"
 
@@ -132,6 +140,10 @@ usage() {
 }
 
 while [[ $# -gt 0 ]]; do
+	# Recorded here, before the case below consumes it, so every branch is
+	# covered by construction: an option added later cannot forget to register
+	# itself and quietly become unattributable.
+	[[ "$1" == --* ]] && FLAGS_TYPED+=("$1")
 	case "$1" in
 		--clone)    FORCE_CLONE=true; shift ;;
 		--repo)     REPO_URL="${2:?--repo needs a URL}"; shift 2 ;;
@@ -984,12 +996,13 @@ else
 	env_merge_write "${env_stage}/rendered" "$ENV_FILE" "${env_stage}/merged" \
 		> "${env_stage}/notes"
 
-	kept_keys=(); extra_keys=(); dup_keys=()
+	kept_keys=(); extra_keys=(); dup_keys=(); partial_keys=()
 	while read -r kind key; do
 		case "$kind" in
-			kept)  kept_keys+=("$key") ;;
-			extra) extra_keys+=("$key") ;;
-			dup)   dup_keys+=("$key") ;;
+			kept)    kept_keys+=("$key") ;;
+			extra)   extra_keys+=("$key") ;;
+			dup)     dup_keys+=("$key") ;;
+			partial) partial_keys+=("$key") ;;
 		esac
 	done < "${env_stage}/notes"
 
@@ -1001,6 +1014,12 @@ else
 		warn "assigned more than once in the previous ${ENV_FILE}; kept the last"
 		warn "value, which is the one systemd was using: ${dup_keys[*]}"
 	fi
+	if ((${#partial_keys[@]})); then
+		warn "${ENV_FILE} did not end with a newline. That is what a write killed"
+		warn "part-way leaves behind, so the value kept for this setting may be a"
+		warn "truncated fragment rather than what you set: ${partial_keys[*]}"
+		warn "Check it, or re-run with --overwrite-env to take this run's value."
+	fi
 	if ((${#kept_keys[@]})); then
 		# Names only, never values: this file holds MCP_CREDS_KEY, the OAuth
 		# client secret and the AMQP password.
@@ -1009,6 +1028,37 @@ else
 		warn "  ${kept_keys[*]}"
 		warn "so any flag you passed for those had NO effect. Edit ${ENV_FILE}"
 		warn "and restart, or re-run with --overwrite-env to take this run's values."
+
+		# The names above are not enough when the setting came from a flag typed
+		# on THIS command line: an operator who passes --port and gets the old
+		# port needs the two values side by side to believe it. Existing values
+		# still win — this only makes the surprise visible. env_merge_flag_report
+		# withholds the values of secret-bearing keys whatever it is handed, so
+		# this list stays a list of flags rather than a list of things safe to
+		# print.
+		#
+		# The pair list below is a CONSTANT: it says which flag owns which key,
+		# not which flag was used. $FLAGS_TYPED is what says that, and without it
+		# a bare re-run of an OAuth-enabled host reported `--with-oauth asked for
+		# 'false'` — a flag that can only ask for true, on a command line that did
+		# not mention it. Pairs whose flag is absent from $FLAGS_TYPED are
+		# dropped; their keys are already named in the kept list printed above.
+		while IFS= read -r flag_line; do
+			warn "  ${flag_line}"
+		done < <(env_merge_flag_report "${env_stage}/rendered" "${env_stage}/merged" \
+			"${FLAGS_TYPED[*]:-}" \
+			HTTP_PORT:--port \
+			HTTP_HOST:--bind \
+			NODE_ENV:--node-env \
+			TRANSPORT_MODE:--no-amqp \
+			AMQP_ENABLED:--no-amqp \
+			OAUTH_ENABLED:--with-oauth \
+			OAUTH_INTROSPECTION_ENDPOINT:--with-oauth \
+			OAUTH_CLIENT_ID:--with-oauth \
+			OAUTH_AUTHORIZATION_SERVER:--keycloak-public-url \
+			OAUTH_RESOURCE_SERVER_URI:--public-url \
+			OAUTH_AUDIENCE:--public-url \
+		)
 	fi
 fi
 
