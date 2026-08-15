@@ -22,3 +22,4 @@ test_tests_bind_ephemeral_ports.js
 test_policy_suite_lists.js
 test_gitignore_covers_symlinks.js
 test_stdio_boot_handshake.js
+test_suite_coverage.js
