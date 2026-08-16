@@ -1,0 +1,8 @@
+# Commits that rewrote large parts of the tree without changing behaviour.
+# Tell git to skip them when assigning blame:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+# GitHub's blame view reads this file automatically.
+
+# style: normalize prettier across the whole tree (218 files, one-time sweep
+# that cleared the backlog so the format gate could become blocking)
+87ae28702edfa11e40da824c0c07aadc60a700a2

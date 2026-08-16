@@ -569,38 +569,38 @@ checks:
       has reported yet. npm audit only knows the advisory database.
     run: npm audit --audit-level=high --no-offline
 
-  # --- shadow mode — running, reporting, not yet blocking --------------------
-  # Fails on the tree as it stands today. Ships advisory so the gate is
-  # adoptable now; promote it by deleting `enforce: false` once the backlog
-  # behind it is cleared. A check that lives here forever is decoration, so it
-  # carries what has to happen first.
-
   - id: format
-    desc: prettier formatting
+    desc: prettier formatting — zero drift
     stage: push
-    enforce: false
     why: |
-      ADVISORY BECAUSE IT FAILS TODAY: 175 files are unformatted, measured with
-      `npx prettier --list-different .` at this commit. CI never ran
-      `format:check` — .github/workflows/ci.yml runs build, typecheck, lint and
-      tests only — so prettier has never actually gated anything here and the
-      tree drifted accordingly.
+      BLOCKING, and asserts ZERO drift: `npm run format:check` must find
+      nothing to change anywhere .prettierignore does not exclude. New code
+      arrives formatted or this bar goes red naming the file; the fix is one
+      command, `npm run format`, or `npx prettier --write` on the files you
+      touched.
 
-      That number had gone stale, and this branch is what made it stale: the
-      count read 175 while the tree held 179, because four files this branch
-      itself added (src/plugins/integrity/archive-limits.ts,
-      src/plugins/manifest-identity.ts, testing/test_integrity_dist_hash.js,
-      testing/test_manifest_identity.js) went in unformatted. Documenting a
-      backlog and then quietly growing it is how a number in prose becomes
-      decoration. Those four are now formatted, along with every file this
-      close-out round adds or touches, which is what brings the real count back
-      to the documented 175. New code does not join the backlog.
+      This check shipped advisory (`enforce: false`) because the tree carried
+      a backlog prettier had never been allowed to gate — measured at 175
+      unformatted files when the check landed, grown past 215 by the time it
+      was cleared, because an advisory check stops nobody. The backlog is
+      gone: one deliberate normalisation commit reformatted the whole tree,
+      and that commit's hash is listed in .git-blame-ignore-revs so `git
+      blame` skips it (run `git config blame.ignoreRevsFile
+      .git-blame-ignore-revs` once; GitHub's blame view reads the file
+      automatically). With the count at zero there is nothing left to manage,
+      only drift to refuse — which is the one job an advisory check cannot do.
 
-      Do not promote this by reformatting 175 files in one commit: that rewrites
-      the blame of nearly every file in the repo and buries the real history.
-      Either accept one deliberate normalisation commit and add it to
-      .git-blame-ignore-revs, or narrow .prettierignore to the source tree and
-      promote in stages.
+      One interaction worth knowing before it bites: reformatting a
+      plugins/src/**/*.ts file changes COMPILED output too — tsc preserves
+      comments and some layout — which stales that plugin's integrity record.
+      The commit-stage `plugin-integrity-fresh` check names the plugin;
+      rebuild with `npm run build:plugins && npm run build:plugins:blessed`
+      and commit the refreshed records alongside the formatting change. The
+      normalisation commit itself refreshed all eleven for exactly this
+      reason. The blessed builder's own manifest rewrites are prettier-clean
+      by construction and a no-op rebuild touches nothing, so running it
+      cannot re-introduce drift — that property is gated by
+      testing/test_blessed_manifests_stay_formatted.js.
     run: npm run format:check
 
   # ===========================================================================

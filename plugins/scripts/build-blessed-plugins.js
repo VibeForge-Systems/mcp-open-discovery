@@ -203,7 +203,39 @@ function writeManifest(manifestPath, manifest, distDir) {
       totalBytes,
     },
   };
-  fs.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2));
+  // Write ONLY when the record actually changed, and write PRETTIER-CLEAN bytes
+  // when it does. Both halves exist because the `format` gate is blocking:
+  //
+  //   - This used to rewrite unconditionally, so a no-op rebuild still restamped
+  //     all eleven manifests in JSON.stringify's layout — which is not
+  //     prettier's (it never collapses a short array onto one line, and it
+  //     omits the final newline). Every rebuild therefore un-formatted files
+  //     the format gate had just required to be clean, and the push went red
+  //     over a build that changed nothing.
+  //   - When the dist record HAS moved, the rewrite runs prettier over the file
+  //     rather than imitating prettier's layout by hand. A hand imitation is a
+  //     second implementation of the style and it drifts — the same reason the
+  //     freshness check imports this file's hash function instead of restating
+  //     it. Invoked by explicit path, never a bare name, per the
+  //     toolchain-matches-lockfile rationale in .vibeforge/gates.yaml; if
+  //     prettier is missing the build fails loudly here, at the cause, instead
+  //     of at the format gate with no explanation.
+  //
+  // The zip's EMBEDDED manifest (in main()) deliberately keeps the bare
+  // JSON.stringify form: prettier never sees inside the archive, and reflowing
+  // it would rewrite all eleven bundles for no reason. The integrity
+  // comparisons are structural, so the two forms never disagree.
+  if (JSON.stringify(nextManifest) !== JSON.stringify(manifest)) {
+    fs.writeFileSync(manifestPath, JSON.stringify(nextManifest, null, 2) + '\n');
+    const { execFileSync } = require('child_process');
+    execFileSync(
+      process.execPath,
+      [path.join(ROOT, 'node_modules', 'prettier', 'bin', 'prettier.cjs'), '--write', manifestPath],
+      {
+        stdio: ['ignore', 'ignore', 'inherit'],
+      },
+    );
+  }
   return nextManifest;
 }
 
