@@ -81,9 +81,42 @@ const NOT_GATED = {
 
 // The deletion floor: suites whose FILE going missing must fail this check rather than
 // pass quietly. Derivation cannot see that case (see the header), so these are written
-// down. Security and integrity regressions, plus the two suite-hygiene invariants.
+// down.
+//
+// WHAT EARNS A LINE HERE. Not importance — every suite believes it is important, and a
+// floor that means "the good ones" decays into a copy of the wiring list. A suite is
+// listed when deleting it would quietly REOPEN a class of failure rather than merely
+// lose a test, i.e. when at least one of these holds:
+//
+//   (a) it is an enforcement mechanism, or an enforcement mechanism's verdict depends
+//       on it. Deleting it deletes TEETH, not coverage: the gate keeps running and
+//       keeps reporting green, and what changes is how little the green means. The
+//       batch that landed this file shipped two watchdogs and left both deletable —
+//       proven by mutation on merged main (Recall 01M02ZVAEFNKYG9E3YPB0CREP3).
+//   (b) it pins a security or integrity property of the plugin supply chain — archive
+//       handling, signing, sandbox containment, credentials, OAuth. These stay listed
+//       long after the original bug is dead, because the property outlives the fix.
+//   (c) it is the only check on an invariant that breaks with no local symptom: the
+//       violation is invisible in a normal clone and a normal run, and surfaces only
+//       where nobody is looking (a deploy environment, a worktree, a stdio client, a
+//       parallel test run). Review cannot be trusted to defend what review cannot see.
+//
+// Everything else stays OFF the floor on purpose. An ordinary behavioural suite is
+// defended by the wiring check above plus the visibility of its own feature; the floor
+// is reserved for losses nothing else would surface, so it stays short enough to read.
+// Removing a name is a deliberate act, argued in the commit that does it — the point.
 const MUST_EXIST = [
-  // integrity / archive handling
+  // enforcement mechanisms and their watchdogs — clause (a). test_suite_coverage.js is
+  // listed for the record, but a list cannot defend the file it lives in: its real
+  // deletion defence is the `run:` line of security-suites-wired in
+  // .vibeforge/gates.yaml, which fails the gate outright when this file is missing.
+  // test_policy_suite_lists.js pins the runner/gate shared reader and is named nowhere
+  // else outside a comment; test_plugin_integrity_freshness.js is the only proof the
+  // commit-stage freshness check reddens on what it claims to block.
+  'test_suite_coverage.js',
+  'test_policy_suite_lists.js',
+  'test_plugin_integrity_freshness.js',
+  // integrity / archive handling — clause (b)
   'test_integrity_dist_hash.js',
   'test_ondisk_dist_hash_bounds.js',
   'test_archive_bomb_bounds.js',
@@ -92,9 +125,10 @@ const MUST_EXIST = [
   'test_dist_hash_path_order.js',
   'test_plugin_staging_cleanup.js',
   'test_uninstall_reclaims_extraction.js',
+  'test_install_root_sweep.js',
   'test_bundle_self_containment.js',
   'test_build_output_is_runnable.js',
-  // plugin identity, signing and marketplace
+  // plugin identity, signing and marketplace — clause (b)
   'test_manifest_identity.js',
   'test_plugin_security.js',
   'test_signature_verifier.js',
@@ -102,25 +136,29 @@ const MUST_EXIST = [
   'test_marketplace_signature_provenance.js',
   'test_plugin_deactivate_unregisters.js',
   'test_manifest_capability_truth.js',
-  // sandbox and host surface
+  // sandbox and host surface — clause (b)
   'test_permission_denial_classification.js',
   'test_tool_error_logging.js',
   'test_host_helper_parity.js',
   'test_host_services_injection.js',
   'test_openapi_bridge_grants.js',
   'test_openapi_bridge_config_errors.js',
-  // credentials and secrets handling
+  // credentials and secrets handling — clause (b)
   'test_credentials_failure_modes.js',
-  // OAuth: the request-path authorization controls
+  // OAuth: the request-path authorization controls — clause (b)
   'test_oauth_scope_enforcement.js',
   'test_oauth_token_identity.js',
-  // configuration and environment parity
+  // configuration and environment parity — clause (c): drift shows only in a deploy
   'test_env_template_parity.js',
   'test_env_docs_parity.js',
   'test_install_env_merge.js',
   'test_snmp_container_detection.js',
-  // suite hygiene: the invariants that keep the suite itself trustworthy
+  // suite hygiene and no-local-symptom invariants — clauses (a) and (c). The symlink
+  // leak is visible only in a worktree; broken stdout framing only to a real stdio
+  // client; a port collision only in a parallel run.
   'test_tests_bind_ephemeral_ports.js',
+  'test_gitignore_covers_symlinks.js',
+  'test_stdio_boot_handshake.js',
 ];
 
 /**
@@ -136,6 +174,33 @@ function reachableSuites(pkg, entry) {
   // this check cannot assert against a fiction — a regex over script bodies now sees
   // nothing and would report every policy suite as ungated.
   return new Set([...resolveSuitesForScript(pkg, entry)].filter((name) => /^test_.*\.js$/.test(name)));
+}
+
+/**
+ * Every test_*.js BELOW testing/'s top level, as testing/-relative paths.
+ *
+ * The top-level readdirSync in main() is deliberately flat, so without this walk a
+ * `git mv` of a suite into any subdirectory removes it from every comparison in this
+ * file at once and stays green. Verified before fixing: moving a wired suite into
+ * testing/attic/ and dropping its list line passed. And a nested suite could not be
+ * re-wired anyway — helpers/suite-list.js rejects path separators in list entries —
+ * so the only honest state is that no such file exists.
+ *
+ * Symlinked directories are not followed (Dirent.isDirectory is lstat-shaped), so
+ * this cannot wander out of testing/ or into a linked node_modules.
+ */
+function nestedSuiteFiles(dir, relative = '') {
+  const found = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === 'node_modules') continue;
+    const rel = relative === '' ? entry.name : `${relative}/${entry.name}`;
+    if (entry.isDirectory()) {
+      found.push(...nestedSuiteFiles(path.join(dir, entry.name), rel));
+    } else if (relative !== '' && /^test_.*\.js$/.test(entry.name)) {
+      found.push(rel);
+    }
+  }
+  return found.sort();
 }
 
 /** Extract the lines of one `- id: <wanted>` item from the gate manifest. */
@@ -210,6 +275,17 @@ function main() {
     `expanding "${BAR_ENTRY}" found no testing/*.js at all — the script graph walk is broken, ` + 'not the wiring',
   );
 
+  // A suite hidden in a subdirectory is outside `onDisk` and outside every suite
+  // list's grammar, so it runs nowhere and no comparison below can notice.
+  const nested = nestedSuiteFiles(TESTING_DIR);
+  assert.deepEqual(
+    nested,
+    [],
+    `test_*.js files exist below testing/'s top level, where no suite list can name them ` +
+      `and this check cannot see them: ${nested.join(', ')}. Suites live flat in testing/ — ` +
+      'move them back up, or rename them out of the test_*.js namespace if they are fixtures.',
+  );
+
   const missingFromDisk = [...gated].filter((name) => !onDisk.includes(name)).sort();
   assert.deepEqual(
     missingFromDisk,
@@ -256,6 +332,20 @@ function main() {
   // (4) The deletion floor. Derivation cannot see a file removed alongside its
   //     script entry, so these names are asserted directly.
   // ---------------------------------------------------------------------------
+  // A floor suite must RUN, not merely exist. A name in both MUST_EXIST and
+  // NOT_GATED would pass everything else here while the suite runs nowhere: the
+  // exemption satisfies the ungated scan and the file's presence satisfies the
+  // floor. Verified before fixing: exempting test_integrity_dist_hash.js and
+  // deleting its integrity.txt line stayed green.
+  const flooredExempt = MUST_EXIST.filter((name) => Object.prototype.hasOwnProperty.call(NOT_GATED, name)).sort();
+  assert.deepEqual(
+    flooredExempt,
+    [],
+    'these MUST_EXIST floor suites are also exempted in NOT_GATED, which un-gates them while ' +
+      'this check stays green — a floor suite must be wired, not merely present: ' +
+      flooredExempt.join(', '),
+  );
+
   const deleted = MUST_EXIST.filter((name) => !onDisk.includes(name)).sort();
   if (deleted.length > 0) {
     assert.fail(
