@@ -53,7 +53,8 @@ plugin may `require()` `net`, `dns`, `http`, `https` and `tls` while it register
 statement about imports, not about egress, and it lapses when registration ends. A plugin denied
 those modules still reaches the network through any bundled dependency that has them.
 
-**Egress is constrained by the container's network and by your network. Nothing else constrains it.**
+**Egress is constrained by the container's network (or, on a bare-host install, by the host's
+network position) and by your network. Nothing else constrains it.**
 
 ### `--allow-child-process` invalidates the rest of the model
 
@@ -102,6 +103,16 @@ It is not a complete runtime budget:
   (`plugins/src/credentials/src/creds-crypto.ts`), and `memory-cmdb` writes its SQLite database
   there. A real deployment therefore also grants `--allow-fs-write` scoped to `DATA_DIR`, which is
   a per-tier grant rather than a per-plugin one — anything sharing that process shares that write.
+- **`snmp` probes `/.dockerenv` and `/proc/1/cgroup` at load time** to decide whether to run its
+  binaries directly or `docker exec` them into the lab container
+  (`plugins/src/snmp/src/tools.ts`). Under `--permission`, reads of both paths **throw**
+  `ERR_ACCESS_DENIED` rather than returning "not there", so any future `--permission` rollout that
+  covers `snmp` must add `--allow-fs-read=/.dockerenv --allow-fs-read=/proc/1/cgroup` to its grant
+  set. Without those two reads the detection reports `indeterminate` and warns — it no longer
+  silently misdetects "host" (that conflation is fixed and pinned by
+  `testing/test_snmp_container_detection.js`), and `MCP_OD_SNMP_IN_CONTAINER=true|false` pins the
+  verdict deterministically — but a grant table that omits the two paths is still shipping a
+  warning on every boot and an execution mode chosen on no evidence.
 - Nothing here bounds outbound network, because nothing can. See above.
 
 ### The seven self-contained plugins
@@ -116,18 +127,27 @@ tool-call time, which dragged `better-sqlite3` and the whole host build into the
 budgets — an addon requirement they inherited rather than needed. See the injection comment in
 `runCreatePluginWithRuntimeGuards` in `src/plugins/plugin-loader.ts`.
 
-### The three that run external binaries: the container is the boundary
+### The three that run external binaries: the container — or the systemd unit — is the boundary
 
 `net-utils`, `nmap` and `snmp` exist to run `ping`, `nmap`, `snmpwalk` and friends. Running external
 binaries is their entire purpose, so `--allow-child-process` is not a configuration choice for them;
 without it they do nothing at all.
 
-**For these three, the container is the security boundary, and no Node flag changes that.** Node
-cannot constrain them — not their filesystem reach, not which binary they spawn, not what that
-binary does once it is running. A process spawned from inside them is outside the permission model
-entirely.
+**For these three, the OS-level unit the server runs in is the security boundary, and no Node flag
+changes that.** Node cannot constrain them — not their filesystem reach, not which binary they
+spawn, not what that binary does once it is running. A process spawned from inside them is outside
+the permission model entirely.
 
-What that boundary actually contains, in the shipped image:
+This project ships two deployment shapes, and the boundary is a different object in each. Do not
+let the word "container" stand in for both: the bare-host install has no container, and pretending
+otherwise describes a wall that is not there.
+
+**In the docker/ lab, the boundary is the `mcp-server` container**, and `docker/compose.yml` sizes
+it: non-root (`USER mcpuser` in the image), `read_only` root filesystem with tmpfs for the paths
+that need writes, `cap_drop: ALL` plus exactly the three capabilities the file capabilities on
+`/usr/bin/nmap` name, and the container runtime's default seccomp profile (a deliberate,
+documented choice over a bespoke profile nobody would maintain). What remains inside that
+boundary:
 
 - every binary in the image is reachable, not only the ones these plugins intend to use —
   `nmap`, `net-snmp-tools`, `wget`, `curl`, `bash` are all installed by `docker/Dockerfile`;
@@ -137,9 +157,51 @@ What that boundary actually contains, in the shipped image:
 - the container's mounts are reachable, including the data volume with the credential store;
 - the container's network is reachable, and it is the only thing limiting where these tools reach.
 
-So the operator controls that are real for these three are container controls: which networks the
-container joins, which volumes it mounts, which capabilities it is granted, and whether these
-plugins are running at all. That last one has a tool — see below.
+**On a bare-host install, the boundary is the systemd unit** that `scripts/install_ubuntu.sh`
+writes: the dedicated non-root `mcpod` account, `ProtectSystem=strict` with `DATA_DIR` as the only
+writable path, `CapabilityBoundingSet` of exactly the three network capabilities (which caps any
+elevation a child could attempt, setuid-root binaries included), `RestrictAddressFamilies`,
+`PrivateTmp`, `PrivateDevices`, and the rest of the confinement commented line-by-line in the unit
+template — including, with reasons, the options deliberately _not_ set (`NoNewPrivileges`,
+`MemoryDenyWriteExecute`, `SystemCallFilter`), each of which would break either node itself or the
+exec plugins' ability to spawn and use `nmap`/`snmpwalk`. What remains inside that boundary is
+everything the `mcpod` account can read on the host, every binary it can execute, and every network
+the host can reach — which on a discovery server is typically much more network than the lab
+container joins. The unit file is the wall; treat edits to it as security changes.
+
+The pairings that keep the exec three working inside those walls — file capabilities on nmap vs.
+the container's `cap_add` vs. the unit's bounding set, and the address-family list vs. what
+libpcap and getifaddrs actually open — are pinned by `testing/test_exec_boundary_parity.js`,
+because each of them fails at tool-call time on a deployed host, not at commit time, when it
+drifts.
+
+So the operator controls that are real for these three are unit-level controls: which networks the
+container joins (or which network position the host occupies), which volumes/paths are writable,
+which capabilities the unit is granted, and whether these plugins are running at all. That last
+one has a tool — see below.
+
+#### The exec-broker alternative: costed, not built
+
+There is a narrower design than "the unit is the boundary": remove `--allow-child-process` from
+plugin code entirely and route every spawn through a host-side broker that validates the argv
+against a per-plugin allowlist before executing it. Honest costing, so the option stays visible
+without being oversold. It is only meaningful **after** the planned process split lands: today the
+exec plugins share the server process, where any code can `require('child_process')` itself and no
+wrapper is enforcement (the module-load guard is a review aid, not a control). Given the split, the
+broker is an IPC endpoint plus validation. The validation is where the real cost lives: a
+binary-name allowlist alone buys almost nothing, because the dangerous argv space is in the flags —
+`nmap --script` is arbitrary code execution by design, `-oN`/`-iL` are file write/read anywhere the
+account reaches, and `snmpwalk -m` loads attacker-chosen MIB files — so the broker must validate
+per-flag argv shapes, which for the roughly two dozen tools across these three plugins amounts to
+re-stating each tool's input schema at the spawn boundary and maintaining it as tools grow flags.
+Estimate: two to four weeks to build properly against the existing tool set, plus a permanent tax
+on every new exec-backed tool. What it buys over unit confinement: a compromised exec-tier plugin
+could run only the blessed binaries with blessed argv shapes, instead of `bash` — real, because the
+shell and every other binary are inside the unit boundary and the broker is the only control that
+distinguishes them. What it does not buy: any limit on what the blessed invocations themselves can
+do, and `nmap` with raw-socket capabilities on the deployment's networks is already most of the
+crown jewels. Verdict: worth pricing into the process-split milestone; not worth building while the
+plugins share the server process, where it would be theater.
 
 ### The one native addon: memory-cmdb
 
@@ -183,7 +245,6 @@ creates no sandbox, and no built-in plugin uses that policy.
 > changes the numbers below: `marketplace` and `registry-tools` receive host objects **by reference**,
 > which a child process cannot receive, so the first implementation of the shared tier covers **five**
 > plugins rather than seven.
-
 
 None of this is implemented. It is recorded here so the docs describe the same shape the code is
 heading toward, and so the trade it makes is visible before it lands rather than after.
