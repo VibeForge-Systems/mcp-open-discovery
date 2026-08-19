@@ -74,9 +74,7 @@ function main() {
 
   // Present = set as a value, or documented as a commented default. Both are
   // discoverable by someone reading the file; prose alone is not enough.
-  const present = new Set([
-    ...template.matchAll(/^\s*#?\s*([A-Z_][A-Z0-9_]*)=/gm),
-  ].map((m) => m[1]));
+  const present = new Set([...template.matchAll(/^\s*#?\s*([A-Z_][A-Z0-9_]*)=/gm)].map((m) => m[1]));
 
   const missing = SECURITY_RELEVANT.filter((name) => !present.has(name));
 
@@ -88,9 +86,7 @@ function main() {
       missing.join('\n  '),
   );
 
-  console.log(
-    `PASS test_env_template_parity (${SECURITY_RELEVANT.length} security-relevant settings present)`,
-  );
+  console.log(`PASS test_env_template_parity (${SECURITY_RELEVANT.length} security-relevant settings present)`);
 }
 
 main();

@@ -197,8 +197,16 @@ async function testServiceDiscoveryPortsNotCollected(plugin) {
 
   // The rendered text is what a non-structured client sees; the claim must be gone from there too.
   const text = response.content.map((part) => part.text).join('\n');
-  assert.doesNotMatch(text, /"tcpPorts"\s*:\s*\[\s*\]/, 'service_discovery: rendered text must not show an empty tcpPorts array');
-  assert.doesNotMatch(text, /"udpPorts"\s*:\s*\[\s*\]/, 'service_discovery: rendered text must not show an empty udpPorts array');
+  assert.doesNotMatch(
+    text,
+    /"tcpPorts"\s*:\s*\[\s*\]/,
+    'service_discovery: rendered text must not show an empty tcpPorts array',
+  );
+  assert.doesNotMatch(
+    text,
+    /"udpPorts"\s*:\s*\[\s*\]/,
+    'service_discovery: rendered text must not show an empty udpPorts array',
+  );
 
   console.log('  ok service_discovery: services reported, tcpPorts/udpPorts declared not collected');
 }
@@ -269,7 +277,11 @@ async function testTopologyLinksNotCollected(plugin) {
   );
 
   const text = response.content.map((part) => part.text).join('\n');
-  assert.doesNotMatch(text, /"links"\s*:\s*\[\s*\]/, 'network_topology: rendered text must not show an empty links array');
+  assert.doesNotMatch(
+    text,
+    /"links"\s*:\s*\[\s*\]/,
+    'network_topology: rendered text must not show an empty links array',
+  );
 
   console.log('  ok network_topology: nodes reported, links declared not collected');
 }

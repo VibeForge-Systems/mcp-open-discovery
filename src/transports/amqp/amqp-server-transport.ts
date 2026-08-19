@@ -206,12 +206,14 @@ export class AmqpServerTransport {
     }
 
     const connectFn = this._connectFn ?? (await import('amqplib')).connect;
-    this.connection = await connectFn(this.options.amqpUrl) as AmqpConnection;
+    this.connection = (await connectFn(this.options.amqpUrl)) as AmqpConnection;
     this.connection.on('error', (error) => this.handleConnectionError(error));
     this.connection.on('close', () => this.handleConnectionClosed());
 
     this.channel = await this.connection.createChannel();
-    this.channel.on('error', (error) => this.handleConnectionError(error instanceof Error ? error : new Error(String(error))));
+    this.channel.on('error', (error) =>
+      this.handleConnectionError(error instanceof Error ? error : new Error(String(error))),
+    );
     if (this.options.prefetchCount) {
       await this.channel.prefetch(this.options.prefetchCount);
     }
@@ -243,25 +245,29 @@ export class AmqpServerTransport {
     // notification namespace (mcp.server-notification.#), or the server would consume its own
     // notifications (self-loopback).
     await this.channel.bindQueue(queueName, exchangeName, 'mcp.client-notification.#');
-    await this.channel.consume(queueName, (message) => {
-      // A NULL message is not "nothing to do" — it is amqplib telling us the BROKER cancelled our
-      // consumer (basic.cancel), which it sends when the queue is deleted or an operator policy
-      // removes it. amqplib's own source says so: `case defs.BasicCancel: // The broker can send
-      // this if e.g., the queue is deleted.` -> handleCancel -> dispatchMessage(fields, null),
-      // followed by unregisterConsumer.
-      //
-      // This branch used to be a bare `if (message)`, and the silence was the bug. A cancel closes
-      // NEITHER the channel nor the connection, so neither the 'error' nor the 'close' listener
-      // fires, connectionState.connected stays true, and /health kept reporting
-      // `amqp: {connected: true, recovery: {state: 'idle'}}` indefinitely while the server could no
-      // longer receive a single MCP request over AMQP. A health field that says "connected" when
-      // nothing can arrive is worse than no field at all.
-      if (!message) {
-        this.handleConsumerCancelled(queueName);
-        return;
-      }
-      void this.handleIncomingMessage(message);
-    }, { noAck: false });
+    await this.channel.consume(
+      queueName,
+      (message) => {
+        // A NULL message is not "nothing to do" — it is amqplib telling us the BROKER cancelled our
+        // consumer (basic.cancel), which it sends when the queue is deleted or an operator policy
+        // removes it. amqplib's own source says so: `case defs.BasicCancel: // The broker can send
+        // this if e.g., the queue is deleted.` -> handleCancel -> dispatchMessage(fields, null),
+        // followed by unregisterConsumer.
+        //
+        // This branch used to be a bare `if (message)`, and the silence was the bug. A cancel closes
+        // NEITHER the channel nor the connection, so neither the 'error' nor the 'close' listener
+        // fires, connectionState.connected stays true, and /health kept reporting
+        // `amqp: {connected: true, recovery: {state: 'idle'}}` indefinitely while the server could no
+        // longer receive a single MCP request over AMQP. A health field that says "connected" when
+        // nothing can arrive is worse than no field at all.
+        if (!message) {
+          this.handleConsumerCancelled(queueName);
+          return;
+        }
+        void this.handleIncomingMessage(message);
+      },
+      { noAck: false },
+    );
   }
 
   /**
@@ -310,7 +316,8 @@ export class AmqpServerTransport {
       }
 
       if (parsed.message.id !== undefined && parsed.message.id !== null) {
-        const correlationId = typeof message.properties.correlationId === 'string' ? message.properties.correlationId : undefined;
+        const correlationId =
+          typeof message.properties.correlationId === 'string' ? message.properties.correlationId : undefined;
         const replyTo = typeof message.properties.replyTo === 'string' ? message.properties.replyTo : undefined;
         if (correlationId && replyTo) {
           // Rewrite the client-chosen id to a globally-unique internal id BEFORE handing the
@@ -412,14 +419,16 @@ export class AmqpServerTransport {
       if (this.closing) {
         return;
       }
-      void this.connect().then(() => {
-        this.connectionState.connected = true;
-        this.connectionState.reconnectAttempts = 0;
-        this.connectionState.lastError = undefined;
-      }).catch((error) => {
-        this.connectionState.lastError = error instanceof Error ? error : new Error(String(error));
-        this.scheduleReconnect();
-      });
+      void this.connect()
+        .then(() => {
+          this.connectionState.connected = true;
+          this.connectionState.reconnectAttempts = 0;
+          this.connectionState.lastError = undefined;
+        })
+        .catch((error) => {
+          this.connectionState.lastError = error instanceof Error ? error : new Error(String(error));
+          this.scheduleReconnect();
+        });
     }, reconnectDelay);
     this.reconnectTimer.unref?.();
   }
@@ -496,7 +505,8 @@ export class NativeAmqpRuntimeAdapter {
   }
 
   private createTransport(config: AmqpTransportConfig): AmqpServerTransport {
-    const transportFactory = this._transportFactory ?? ((options: AmqpServerTransportOptions) => new AmqpServerTransport(options));
+    const transportFactory =
+      this._transportFactory ?? ((options: AmqpServerTransportOptions) => new AmqpServerTransport(options));
     const transport = transportFactory({
       amqpUrl: config.url,
       exchangeName: config.exchange,
@@ -665,7 +675,10 @@ export class NativeAmqpRuntimeAdapter {
     this.recoveryTimer.unref?.();
   }
 
-  async start(serverFactory: McpServerFactory, config: AmqpTransportConfig): Promise<{ mode: 'amqp'; started: boolean; details?: string | undefined; error?: string | undefined }> {
+  async start(
+    serverFactory: McpServerFactory,
+    config: AmqpTransportConfig,
+  ): Promise<{ mode: 'amqp'; started: boolean; details?: string | undefined; error?: string | undefined }> {
     this.serverFactory = serverFactory;
     this.config = config;
     this.stopping = false;
@@ -694,7 +707,9 @@ export class NativeAmqpRuntimeAdapter {
       return {
         mode: 'amqp',
         started: false,
-        details: this.getRecoveryConfig().enabled ? 'AMQP transport start failed; background recovery scheduled' : undefined,
+        details: this.getRecoveryConfig().enabled
+          ? 'AMQP transport start failed; background recovery scheduled'
+          : undefined,
         error: resolved.message,
       };
     }

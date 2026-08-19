@@ -26,7 +26,11 @@ function refreshStats(): void {
   const database = getDb();
   stats = {
     totalPlugins: (database.prepare('SELECT COUNT(*) AS count FROM plugins').get() as { count: number }).count,
-    activePlugins: (database.prepare("SELECT COUNT(*) AS count FROM plugins WHERE lifecycle_state = 'active'").get() as { count: number }).count,
+    activePlugins: (
+      database.prepare("SELECT COUNT(*) AS count FROM plugins WHERE lifecycle_state = 'active'").get() as {
+        count: number;
+      }
+    ).count,
     activeTools: getActiveToolNames().length,
     // is_enabled = 1 matches getActiveToolNames and getPromptCounts: these are counts of what is
     // SERVED, and a capability an operator gated off is not served.

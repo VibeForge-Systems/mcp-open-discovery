@@ -31,10 +31,7 @@ export async function dispatchOperation(
     for (const param of op.parameters) {
       const value = args[param.name];
       if (param.location === 'path') {
-        path = path.replace(
-          `{${param.name}}`,
-          encodeURIComponent(String(value)),
-        );
+        path = path.replace(`{${param.name}}`, encodeURIComponent(String(value)));
       } else if (param.location === 'query') {
         if (value !== undefined) {
           query.set(param.name, String(value));
@@ -59,8 +56,7 @@ export async function dispatchOperation(
         case 'basic': {
           const user = process.env[auth.usernameEnvVar] ?? '';
           const pass = process.env[auth.passwordEnvVar] ?? '';
-          headers['Authorization'] =
-            'Basic ' + Buffer.from(user + ':' + pass).toString('base64');
+          headers['Authorization'] = 'Basic ' + Buffer.from(user + ':' + pass).toString('base64');
           break;
         }
         case 'none':
@@ -118,10 +114,7 @@ export async function dispatchOperation(
     const payload = { status, headers: responseHeaders, body: responseBody };
 
     if (res.ok) {
-      const text =
-        typeof responseBody === 'string'
-          ? responseBody
-          : JSON.stringify(responseBody, null, 2);
+      const text = typeof responseBody === 'string' ? responseBody : JSON.stringify(responseBody, null, 2);
       // buildDualResponse, not buildTextResponse: `text` here is the upstream response body, not a
       // markdown rendering of `payload`, and the structured envelope (status/headers/body) is
       // load-bearing for callers. Dynamic tools are generated from the OpenAPI spec and have no
@@ -129,10 +122,7 @@ export async function dispatchOperation(
       return buildDualResponse(payload, text);
     }
 
-    const errText =
-      typeof responseBody === 'string'
-        ? responseBody
-        : JSON.stringify(responseBody);
+    const errText = typeof responseBody === 'string' ? responseBody : JSON.stringify(responseBody);
     return buildErrorResponse('API error ' + status + ': ' + errText);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

@@ -72,9 +72,8 @@ function seedBuiltinSigningKeys(database: Database.Database): void {
     return;
   }
 
-  const existing = database
-    .prepare('SELECT id FROM trusted_signing_keys WHERE id = ?')
-    .get(vibeforgeKeyId) as { id: string } | undefined;
+  const existing = database.prepare('SELECT id FROM trusted_signing_keys WHERE id = ?').get(vibeforgeKeyId) as
+    { id: string } | undefined;
 
   if (existing) {
     return;
@@ -551,15 +550,13 @@ export function getActiveToolNames(): string[] {
 
 export function getBundleBlob(pluginId: string): Buffer | null {
   const row = getDb().prepare('SELECT bundle_blob FROM plugins WHERE id = ?').get(pluginId) as
-    | { bundle_blob: Buffer }
-    | undefined;
+    { bundle_blob: Buffer } | undefined;
   return row?.bundle_blob ?? null;
 }
 
 export function getTrustedSigningKey(keyId: string): TrustedSigningKey | undefined {
-  return getDb()
-    .prepare('SELECT * FROM trusted_signing_keys WHERE id = ? AND is_active = 1')
-    .get(keyId) as TrustedSigningKey | undefined;
+  return getDb().prepare('SELECT * FROM trusted_signing_keys WHERE id = ? AND is_active = 1').get(keyId) as
+    TrustedSigningKey | undefined;
 }
 
 export function getAllTrustedKeys(): TrustedKeySummary[] {
@@ -597,9 +594,8 @@ export function saveExtractionRecord(pluginId: string, extractionPath: string, e
 }
 
 export function getCurrentExtraction(pluginId: string): PluginExtractionRecord | undefined {
-  return getDb()
-    .prepare('SELECT * FROM plugin_extractions WHERE plugin_id = ? AND is_current = 1')
-    .get(pluginId) as PluginExtractionRecord | undefined;
+  return getDb().prepare('SELECT * FROM plugin_extractions WHERE plugin_id = ? AND is_current = 1').get(pluginId) as
+    PluginExtractionRecord | undefined;
 }
 
 /**

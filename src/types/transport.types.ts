@@ -35,10 +35,7 @@ export interface AmqpTransportConfig extends BaseTransportConfig {
   recoveryMaxRetryInterval?: number;
 }
 
-export type TransportConfig =
-  | StdioTransportConfig
-  | HttpTransportConfig
-  | AmqpTransportConfig;
+export type TransportConfig = StdioTransportConfig | HttpTransportConfig | AmqpTransportConfig;
 
 export interface TransportStartResult {
   mode: TransportMode;

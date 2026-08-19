@@ -23,7 +23,7 @@ Token **identity** is validated in the request path:
 
 - `iss` is checked against `OAUTH_AUTHORIZATION_SERVER`. On by default; it needs
   no upstream configuration because the issuer is whatever the AS already emits.
-  An *absent* `iss` is tolerated — RFC 7662 makes it optional — but a present and
+  An _absent_ `iss` is tolerated — RFC 7662 makes it optional — but a present and
   wrong one is refused.
 - `aud` is checked against `OAUTH_AUDIENCE`, and is **off unless that is set**.
   Keycloak does not put the resource URI in `aud` without an audience mapper, so
@@ -42,7 +42,7 @@ nothing to point `OAUTH_INTROSPECTION_ENDPOINT` at. Cloudflare's role here is
 **transport** (Tunnel), not identity. Keycloak remains the authorization server.
 
 You can still layer Access in front for defense in depth, but machine clients
-then need `CF-Access-Client-Id` / `CF-Access-Client-Secret` headers *in addition*
+then need `CF-Access-Client-Id` / `CF-Access-Client-Secret` headers _in addition_
 to the OAuth bearer.
 
 ## Topology
@@ -144,7 +144,7 @@ host's primary IP, which external clients cannot resolve.
 
 ## Getting a token
 
-The realm grants `mcp:read`, `mcp:tools`, and `mcp:resources` as *default*
+The realm grants `mcp:read`, `mcp:tools`, and `mcp:resources` as _default_
 scopes, so tokens carry all three without asking.
 
 Machine-to-machine, via the service account:
@@ -181,8 +181,8 @@ to `stopConfiguredTransports`, not the wrapper:
 
 ```js
 const started = await startConfiguredTransports(server, config, options);
-await stopConfiguredTransports(started.managed);   // correct
-await stopConfiguredTransports(started);           // was a silent no-op
+await stopConfiguredTransports(started.managed); // correct
+await stopConfiguredTransports(started); // was a silent no-op
 ```
 
 Handing over the wrapper leaves `managed.http` undefined, which skipped every

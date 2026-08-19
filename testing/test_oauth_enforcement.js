@@ -58,14 +58,11 @@ function makeConfig() {
 
 function request(method, path, headers = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request(
-      { hostname: '127.0.0.1', port: httpPort, path, method, headers },
-      (res) => {
-        let body = '';
-        res.on('data', (chunk) => (body += chunk));
-        res.on('end', () => resolve({ status: res.statusCode, body }));
-      },
-    );
+    const req = http.request({ hostname: '127.0.0.1', port: httpPort, path, method, headers }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => (body += chunk));
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
     req.on('error', reject);
     if (method === 'POST') {
       req.setHeader('Content-Type', 'application/json');
@@ -101,14 +98,8 @@ async function main() {
     // 2. /health must not leak OAuth secrets.
     const health = await request('GET', '/health');
     assert.strictEqual(health.status, 200, 'Expected /health 200');
-    assert.ok(
-      !health.body.includes('super-secret-client-secret-value'),
-      '/health leaked the OAuth clientSecret',
-    );
-    assert.ok(
-      !health.body.includes('super-secret-client-id'),
-      '/health leaked the OAuth clientId',
-    );
+    assert.ok(!health.body.includes('super-secret-client-secret-value'), '/health leaked the OAuth clientSecret');
+    assert.ok(!health.body.includes('super-secret-client-id'), '/health leaked the OAuth clientId');
 
     // 3. The mcp_ dev-token must be rejected when OAUTH_ALLOW_DEV_TOKENS is unset.
     const devToken = await request('POST', '/mcp', { Authorization: 'Bearer mcp_anything_at_all_1234567890' });

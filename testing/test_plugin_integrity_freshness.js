@@ -365,11 +365,7 @@ function testVersionBumpWithoutABundleIsCaught() {
 
   check('a version bump with no bundle to match it FAILS', () => {
     assert.equal(run.code, 1, `expected exit 1, got ${run.code}\n${run.all}`);
-    assert.match(
-      run.stderr,
-      /widget@1\.0\.1\.zip is not in/,
-      `expected the missing-bundle message: ${run.stderr}`,
-    );
+    assert.match(run.stderr, /widget@1\.0\.1\.zip is not in/, `expected the missing-bundle message: ${run.stderr}`);
   });
 }
 
@@ -727,7 +723,10 @@ function testEveryCommittedRecordIsFresh() {
 
   // And the BLOCKING arms against the same eleven: every source manifest paired with the bundle it
   // claims to have produced. This is the half that must be true of committed state alone.
-  const paired = runCheck(REPO, dirs.map((dir) => `plugins/src/${dir}/mcp-plugin.json`));
+  const paired = runCheck(
+    REPO,
+    dirs.map((dir) => `plugins/src/${dir}/mcp-plugin.json`),
+  );
 
   check('and every committed manifest still matches the bundle beside it', () => {
     assert.equal(paired.code, 0, `a committed manifest/bundle pair has drifted:\n${paired.all}`);

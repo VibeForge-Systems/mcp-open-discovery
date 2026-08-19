@@ -23,6 +23,11 @@ the server will start.
 
 - Match the existing TypeScript style and structure. Run `npm run lint` before submitting
   if lint tooling is configured.
+- Formatting is enforced: `npm run format:check` must be clean, and the merge bar blocks
+  on it. Run `npm run format` (or `npx prettier --write` on the files you touched) before
+  committing. The tree was normalised in one sweep commit; run
+  `git config blame.ignoreRevsFile .git-blame-ignore-revs` once so `git blame` skips it
+  (GitHub's blame view reads that file automatically).
 - Keep runtime configuration driven by environment variables (see
   `docs/ENVIRONMENT_VARIABLES.md`); do not hardcode secrets or hostnames.
 - Add or update tests under `testing/` for behavior changes. Security-relevant changes

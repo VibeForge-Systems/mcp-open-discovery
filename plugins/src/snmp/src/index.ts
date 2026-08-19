@@ -73,7 +73,11 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ oids, response_format, sessionId }) => {
       try {
         const result = await snmpGet(sessionId, oids);
-        return buildTextResponse(result, `SNMP GET results for ${oids.length} OID(s)\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `SNMP GET results for ${oids.length} OID(s)\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -87,7 +91,11 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ oids, response_format, sessionId }) => {
       try {
         const result = await snmpGetNext(sessionId, oids);
-        return buildTextResponse(result, `SNMP GETNEXT results for ${oids.length} OID(s)\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `SNMP GETNEXT results for ${oids.length} OID(s)\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -101,7 +109,11 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ oid, response_format, sessionId }) => {
       try {
         const result = await snmpWalk(sessionId, oid);
-        return buildTextResponse(result, `SNMP WALK results for OID ${oid}\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `SNMP WALK results for OID ${oid}\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -115,7 +127,11 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ oid, response_format, sessionId }) => {
       try {
         const result = await snmpTable(sessionId, oid);
-        return buildTextResponse(result, `SNMP TABLE results for OID ${oid}\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `SNMP TABLE results for OID ${oid}\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -129,7 +145,11 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ community, port, response_format, targetRange, timeout, version }) => {
       try {
         const result = await snmpDiscover(targetRange, { community, port, timeout, version });
-        return buildTextResponse(result, `SNMP Discovery results for ${targetRange}\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `SNMP Discovery results for ${targetRange}\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -143,7 +163,11 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ community, host, response_format, version }) => {
       try {
         const result = await snmpDeviceInventory(host, { community, version });
-        return buildTextResponse(result, `Device inventory for ${host}\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `Device inventory for ${host}\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -157,7 +181,11 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ community, host, response_format, version }) => {
       try {
         const result = await snmpInterfaceDiscovery(host, { community, version });
-        return buildTextResponse(result, `Interface discovery for ${host}\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `Interface discovery for ${host}\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -171,7 +199,11 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ community, host, response_format, version }) => {
       try {
         const result = await snmpSystemHealthCheck(host, { community, version });
-        return buildTextResponse(result, `System health for ${host}\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `System health for ${host}\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -183,13 +215,18 @@ const toolDefinitions: ToolRegistration[] = [
     // It previously promised "listening ports"; the implementation walks hrSWRunTable only and never
     // requests TCP-MIB/UDP-MIB, so promising ports moved the same false claim from the data layer to
     // the schema layer. The result reports those fields under `notCollected`.
-    description: 'Lists running software/processes on a host via SNMP (hrSWRunTable). Does NOT enumerate listening TCP/UDP ports - those are reported as not collected.',
+    description:
+      'Lists running software/processes on a host via SNMP (hrSWRunTable). Does NOT enumerate listening TCP/UDP ports - those are reported as not collected.',
     inputSchema: HostInputShape,
     annotations: SnmpReadAnnotations,
     handler: async ({ community, host, response_format, version }) => {
       try {
         const result = await snmpServiceDiscovery(host, { community, version });
-        return buildTextResponse(result, `Service discovery for ${host}\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `Service discovery for ${host}\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -199,13 +236,18 @@ const toolDefinitions: ToolRegistration[] = [
     name: 'mcp_od_snmp_network_topology',
     // Same reason as service_discovery above: no CDP/LLDP/bridge walk is attempted anywhere in this
     // plugin, so advertising neighbour discovery made the tool lie in its own schema.
-    description: 'Inventories SNMP-reachable devices and their interfaces across a network range. Does NOT discover adjacencies (no CDP/LLDP) - links are reported as not collected.',
+    description:
+      'Inventories SNMP-reachable devices and their interfaces across a network range. Does NOT discover adjacencies (no CDP/LLDP) - links are reported as not collected.',
     inputSchema: TopologyInputShape,
     annotations: SnmpReadAnnotations,
     handler: async ({ community, networkRange, response_format, version }) => {
       try {
         const result = await snmpNetworkTopologyMapper(networkRange, { community, version });
-        return buildTextResponse(result, `Network topology for ${networkRange}\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `Network topology for ${networkRange}\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }

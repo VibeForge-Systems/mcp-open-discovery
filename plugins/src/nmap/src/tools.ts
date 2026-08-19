@@ -30,8 +30,7 @@ async function executeCommand(commandArray: string[]): Promise<CommandExecutionR
     const timeout = setTimeout(() => {
       try {
         child.kill();
-      } catch {
-      }
+      } catch {}
       reject(new Error('Nmap scan timed out after 600 seconds'));
     }, 600000);
 

@@ -15,18 +15,15 @@
   },
   "_capabilitiesNote": "Only built-in tools are listed. Spec-derived tools are named at activation from the configured spec's operationIds and must not be declared statically.",
   "capabilities": {
-    "tools": [
-      "openapi_bridge_status",
-      "openapi_bridge_list_specs"
-    ],
+    "tools": ["openapi_bridge_status", "openapi_bridge_list_specs"],
     "resources": [],
     "prompts": []
   },
   "dependencies": [],
   "dependenciesPolicy": "bundled-only",
   "dist": {
-    "hash": "sha256:f9704cafdd1a7a07f9a2f1dcd20cdbb58f066e99255c6661aa13e664ea6984e0",
+    "hash": "sha256:3dde9818d8e033c45a832a03286b36162727b4fc67b68114cb4a7edefe946d54",
     "fileCount": 30,
-    "totalBytes": 87004
+    "totalBytes": 86876
   }
 }

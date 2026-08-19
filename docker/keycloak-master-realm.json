@@ -27,22 +27,10 @@
           "view-clients",
           "view-realm"
         ],
-        "account-console": [
-          "manage-account",
-          "view-profile"
-        ],
-        "account": [
-          "manage-account",
-          "view-profile"
-        ]
+        "account-console": ["manage-account", "view-profile"],
+        "account": ["manage-account", "view-profile"]
       },
-      "realmRoles": [
-        "default-roles-master",
-        "offline_access",
-        "admin",
-        "create-realm",
-        "master-realm-admin"
-      ]
+      "realmRoles": ["default-roles-master", "offline_access", "admin", "create-realm", "master-realm-admin"]
     },
     {
       "username": "mcpuser",
@@ -68,10 +56,7 @@
           "view-realm"
         ]
       },
-      "realmRoles": [
-        "default-roles-master",
-        "offline_access"
-      ]
+      "realmRoles": ["default-roles-master", "offline_access"]
     }
   ],
   "roles": {

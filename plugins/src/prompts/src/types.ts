@@ -26,7 +26,10 @@ export const CmdbPromptInputShape = {
 } satisfies z.ZodRawShape;
 
 export const NetworkTopologyPromptInputShape = {
-  topologyData: z.string().optional().describe('Network topology discovery data (CDP/LLDP neighbors, routing tables, etc.)'),
+  topologyData: z
+    .string()
+    .optional()
+    .describe('Network topology discovery data (CDP/LLDP neighbors, routing tables, etc.)'),
   networkSegment: z.string().optional().describe('Specific network segment or VLAN to analyze'),
 } satisfies z.ZodRawShape;
 
@@ -67,7 +70,10 @@ function coerceOptionalBoolean(value: unknown): boolean | undefined {
 
 export const ProxmoxClusterValidationPromptInputShape = {
   credsId: z.string().optional().describe('Stored credential ID for the Proxmox environment to test'),
-  clusterEndpoint: z.string().optional().describe('Cluster URL or logical environment name to reference in the workflow'),
+  clusterEndpoint: z
+    .string()
+    .optional()
+    .describe('Cluster URL or logical environment name to reference in the workflow'),
   nodeScope: z.string().optional().describe('Optional node name or comma-separated node list to focus on'),
   persistCiMap: z
     .preprocess(coerceOptionalBoolean, z.boolean().optional())

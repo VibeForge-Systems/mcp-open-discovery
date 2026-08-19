@@ -15,9 +15,7 @@
           "temporary": false
         }
       ],
-      "realmRoles": [
-        "default-roles-mcp-open-discovery-3"
-      ]
+      "realmRoles": ["default-roles-mcp-open-discovery-3"]
     }
   ],
   "clients": [
@@ -28,12 +26,8 @@
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
       "secret": "${MCP_OAUTH_CLIENT_SECRET}",
-      "redirectUris": [
-        "http://localhost:6270/*"
-      ],
-      "webOrigins": [
-        "http://localhost:6270"
-      ],
+      "redirectUris": ["http://localhost:6270/*"],
+      "webOrigins": ["http://localhost:6270"],
       "standardFlowEnabled": true,
       "implicitFlowEnabled": false,
       "directAccessGrantsEnabled": true,

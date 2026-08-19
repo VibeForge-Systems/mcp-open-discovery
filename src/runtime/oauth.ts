@@ -226,9 +226,7 @@ async function introspectToken(config: OAuthConfig, token: string): Promise<OAut
 
       const result = (await response.json()) as OAuthIntrospectionResult;
       if (result.active) {
-        const ttlSeconds = result.exp
-          ? Math.max(1, Math.floor(result.exp - Date.now() / 1000))
-          : config.tokenCacheTtl;
+        const ttlSeconds = result.exp ? Math.max(1, Math.floor(result.exp - Date.now() / 1000)) : config.tokenCacheTtl;
         tokenCache.set(config.authorizationServer, token, result, ttlSeconds);
         return result;
       }
@@ -287,7 +285,9 @@ export function createProtectedResourceMetadataHandler(config: OAuthConfig): Req
   };
 }
 
-export function createOauthMiddlewareFactory(config: OAuthConfig): (options: { requiredScope: string; skipPaths: string[]; optional?: boolean }) => RequestHandler {
+export function createOauthMiddlewareFactory(
+  config: OAuthConfig,
+): (options: { requiredScope: string; skipPaths: string[]; optional?: boolean }) => RequestHandler {
   return ({ requiredScope = 'mcp:read', skipPaths = [], optional = false }) => {
     // NOTE: this middleware is typically mounted at a sub-path (e.g. app.use('/mcp', ...)).
     // Express strips the mount prefix, so `request.path` would be '/' for a request to the
@@ -343,7 +343,10 @@ export function createOauthMiddlewareFactory(config: OAuthConfig): (options: { r
       }
 
       if (!isValidTokenFormat(token)) {
-        response.set('WWW-Authenticate', generateWWWAuthenticateHeader(config, 'invalid_token', 'Token format invalid'));
+        response.set(
+          'WWW-Authenticate',
+          generateWWWAuthenticateHeader(config, 'invalid_token', 'Token format invalid'),
+        );
         response.status(401).json({
           error: 'invalid_token',
           error_description: 'Token format invalid',
@@ -353,7 +356,10 @@ export function createOauthMiddlewareFactory(config: OAuthConfig): (options: { r
 
       const tokenData = await introspectToken(config, token);
       if (!tokenData || !tokenData.active) {
-        response.set('WWW-Authenticate', generateWWWAuthenticateHeader(config, 'invalid_token', 'Token is invalid or expired'));
+        response.set(
+          'WWW-Authenticate',
+          generateWWWAuthenticateHeader(config, 'invalid_token', 'Token is invalid or expired'),
+        );
         response.status(401).json({
           error: 'invalid_token',
           error_description: 'Token is invalid or expired',
@@ -380,7 +386,10 @@ export function createOauthMiddlewareFactory(config: OAuthConfig): (options: { r
           expected: config.authorizationServer,
           received: tokenData.iss,
         });
-        response.set('WWW-Authenticate', generateWWWAuthenticateHeader(config, 'invalid_token', 'Token issuer not accepted'));
+        response.set(
+          'WWW-Authenticate',
+          generateWWWAuthenticateHeader(config, 'invalid_token', 'Token issuer not accepted'),
+        );
         response.status(401).json({ error: 'invalid_token', error_description: 'Token issuer not accepted' });
         return;
       }
@@ -391,7 +400,10 @@ export function createOauthMiddlewareFactory(config: OAuthConfig): (options: { r
           received: tokenData.aud ?? '<none>',
           hint: 'If every token is being rejected here, Keycloak is not emitting this audience — check the audience mapper, or unset OAUTH_AUDIENCE to disable the check.',
         });
-        response.set('WWW-Authenticate', generateWWWAuthenticateHeader(config, 'invalid_token', 'Token audience not accepted'));
+        response.set(
+          'WWW-Authenticate',
+          generateWWWAuthenticateHeader(config, 'invalid_token', 'Token audience not accepted'),
+        );
         response.status(401).json({ error: 'invalid_token', error_description: 'Token audience not accepted' });
         return;
       }

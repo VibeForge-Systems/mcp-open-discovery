@@ -35,7 +35,9 @@ const severityMap: Record<string, number> = {
 };
 
 function asArray(value: unknown): UnknownRecord[] {
-  return Array.isArray(value) ? value.filter((item): item is UnknownRecord => typeof item === 'object' && item !== null) : [];
+  return Array.isArray(value)
+    ? value.filter((item): item is UnknownRecord => typeof item === 'object' && item !== null)
+    : [];
 }
 
 function asString(value: unknown): string | undefined {
@@ -48,9 +50,11 @@ function asBooleanString(value: unknown): boolean {
 
 function getPrimaryAgentInterface(host: UnknownRecord): UnknownRecord | undefined {
   const interfaces = asArray(host.interfaces);
-  return interfaces.find((iface) => asString(iface.type) === '1' && asBooleanString(iface.main))
-    ?? interfaces.find((iface) => asString(iface.type) === '1')
-    ?? interfaces[0];
+  return (
+    interfaces.find((iface) => asString(iface.type) === '1' && asBooleanString(iface.main)) ??
+    interfaces.find((iface) => asString(iface.type) === '1') ??
+    interfaces[0]
+  );
 }
 
 function getHostAvailability(host: UnknownRecord): 'available' | 'unavailable' {
@@ -132,11 +136,16 @@ const toolDefinitions: ToolRegistration[] = [
         // An ABSENT groupFilter is NOT an error: an unfiltered discovery is a legitimate request,
         // which is why the guard is on "supplied and did not resolve", not on "no group ids".
         if (typeof args.groupFilter === 'string' && args.groupFilter) {
-          const groups = await client.apiRequest<UnknownRecord[]>('hostgroup.get', { filter: { name: args.groupFilter }, output: ['groupid'] });
+          const groups = await client.apiRequest<UnknownRecord[]>('hostgroup.get', {
+            filter: { name: args.groupFilter },
+            output: ['groupid'],
+          });
           // Exact-name matching returns at most one group, so first-match is not a narrowing here.
           const firstGroupId = asString(groups[0]?.groupid);
           if (!firstGroupId) {
-            throw new Error(`Host group '${args.groupFilter}' not found in Zabbix.${await describeExistingGroups(client)}`);
+            throw new Error(
+              `Host group '${args.groupFilter}' not found in Zabbix.${await describeExistingGroups(client)}`,
+            );
           }
           // groupids is a TOP-LEVEL host.get parameter. It used to be passed inside `filter`,
           // which Zabbix applies only to columns of the host object itself; groupids is not one,
@@ -154,13 +163,18 @@ const toolDefinitions: ToolRegistration[] = [
         if (typeof args.templateFilter === 'string' && args.templateFilter) {
           // `host` is a template's TECHNICAL name — the field template.get filters on. A
           // template's visible `name` can differ, hence the hint in the error below.
-          const templates = await client.apiRequest<UnknownRecord[]>('template.get', { filter: { host: args.templateFilter }, output: ['templateid'] });
+          const templates = await client.apiRequest<UnknownRecord[]>('template.get', {
+            filter: { host: args.templateFilter },
+            output: ['templateid'],
+          });
           const firstTemplateId = asString(templates[0]?.templateid);
           if (!firstTemplateId) {
             // Groups are enumerated on a miss and templates are not: a stock Zabbix ships
             // hundreds of templates, so the list would be unreadable rather than helpful. The
             // matching rule is named instead, because that is the actionable part.
-            throw new Error(`Template '${args.templateFilter}' not found in Zabbix. templateFilter is matched exactly (case-sensitively) against a template's technical name, which can differ from its visible name.`);
+            throw new Error(
+              `Template '${args.templateFilter}' not found in Zabbix. templateFilter is matched exactly (case-sensitively) against a template's technical name, which can differ from its visible name.`,
+            );
           }
           options.templateids = firstTemplateId;
         }
@@ -173,8 +187,12 @@ const toolDefinitions: ToolRegistration[] = [
           status: asString(host.status) === '0' ? 'enabled' : 'disabled',
           availability: getHostAvailability(host),
           error: getHostAvailabilityError(host),
-          groups: asArray(host.groups).map((group) => asString(group.name)).filter(Boolean),
-          templates: asArray(host.templates).map((template) => asString(template.name)).filter(Boolean),
+          groups: asArray(host.groups)
+            .map((group) => asString(group.name))
+            .filter(Boolean),
+          templates: asArray(host.templates)
+            .map((template) => asString(template.name))
+            .filter(Boolean),
           interfaces: asArray(host.interfaces).map((iface) => ({
             type: iface.type,
             ip: iface.ip,
@@ -183,7 +201,11 @@ const toolDefinitions: ToolRegistration[] = [
           })),
           tags: asArray(host.tags).map((tag) => ({ tag: tag.tag, value: tag.value })),
         }));
-        return buildTextResponse(result, `Successfully discovered ${result.length} hosts from Zabbix:\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `Successfully discovered ${result.length} hosts from Zabbix:\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -232,7 +254,11 @@ const toolDefinitions: ToolRegistration[] = [
             };
           }),
         };
-        return buildTextResponse(result, `Successfully retrieved ${result.items.length} metrics from Zabbix host '${String(args.hostName)}':\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `Successfully retrieved ${result.items.length} metrics from Zabbix host '${String(args.hostName)}':\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -261,13 +287,17 @@ const toolDefinitions: ToolRegistration[] = [
         // undetectable downstream while an error is not.
         if (Array.isArray(args.actionIds)) {
           if (!args.actionIds.length) {
-            throw new Error('actionIds was supplied as an empty array, which cannot match any alert. Omit actionIds to search all actions, or supply at least one action ID.');
+            throw new Error(
+              'actionIds was supplied as an empty array, which cannot match any alert. Omit actionIds to search all actions, or supply at least one action ID.',
+            );
           }
           filter.actionids = args.actionIds;
         }
         if (Array.isArray(args.eventIds)) {
           if (!args.eventIds.length) {
-            throw new Error('eventIds was supplied as an empty array, which cannot match any alert. Omit eventIds to search all events, or supply at least one event ID.');
+            throw new Error(
+              'eventIds was supplied as an empty array, which cannot match any alert. Omit eventIds to search all events, or supply at least one event ID.',
+            );
           }
           filter.eventids = args.eventIds;
         }
@@ -288,8 +318,13 @@ const toolDefinitions: ToolRegistration[] = [
         // they have to land together. Adding the lookup with a silent-drop else would only move
         // the defect: the tool would still answer a different question than the one asked.
         if (typeof args.hostFilter === 'string' && args.hostFilter) {
-          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', { filter: { name: args.hostFilter }, output: ['hostid'] });
-          const hostIds = hosts.map((host) => asString(host.hostid)).filter((hostId): hostId is string => Boolean(hostId));
+          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', {
+            filter: { name: args.hostFilter },
+            output: ['hostid'],
+          });
+          const hostIds = hosts
+            .map((host) => asString(host.hostid))
+            .filter((hostId): hostId is string => Boolean(hostId));
           if (!hostIds.length) {
             // Mirrors get_metrics' "not found in Zabbix". The thrown Error is routed by the catch
             // below into buildErrorResponse, which sets isError — the caller sees a failure, not
@@ -299,7 +334,9 @@ const toolDefinitions: ToolRegistration[] = [
             // only source of candidates would be a second, unbounded host.get, and these errors
             // land in CMDB logs, so a suggestion list would both cost an estate-wide query and
             // spill the inventory into them.
-            throw new Error(`Host '${String(args.hostFilter)}' not found in Zabbix: hostFilter matched no host, so no alerts were retrieved. Check the host name, or omit hostFilter to search all hosts.`);
+            throw new Error(
+              `Host '${String(args.hostFilter)}' not found in Zabbix: hostFilter matched no host, so no alerts were retrieved. Check the host name, or omit hostFilter to search all hosts.`,
+            );
           }
           options.hostids = hostIds;
         }
@@ -310,7 +347,9 @@ const toolDefinitions: ToolRegistration[] = [
           alertId: asString(alert.alertid),
           actionId: asString(alert.actionid),
           eventId: asString(alert.eventid),
-          timestamp: asString(alert.clock) ? new Date(Number.parseInt(asString(alert.clock) ?? '0', 10) * 1000).toISOString() : null,
+          timestamp: asString(alert.clock)
+            ? new Date(Number.parseInt(asString(alert.clock) ?? '0', 10) * 1000).toISOString()
+            : null,
           recipient: asString(alert.sendto),
           subject: asString(alert.subject),
           message: asString(alert.message),
@@ -319,7 +358,11 @@ const toolDefinitions: ToolRegistration[] = [
           hosts: asArray(alert.hosts),
           users: asArray(alert.users),
         }));
-        return buildTextResponse(result, `Retrieved ${result.length} alerts from Zabbix:\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `Retrieved ${result.length} alerts from Zabbix:\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -350,10 +393,19 @@ const toolDefinitions: ToolRegistration[] = [
           hostId: asString(host.hostid),
           hostname: asString(host.host),
           displayName: asString(host.name),
-          inventoryMode: asString(host.inventory_mode) === '-1' ? 'disabled' : asString(host.inventory_mode) === '0' ? 'manual' : 'automatic',
+          inventoryMode:
+            asString(host.inventory_mode) === '-1'
+              ? 'disabled'
+              : asString(host.inventory_mode) === '0'
+                ? 'manual'
+                : 'automatic',
           inventory: host.inventory ?? {},
         }));
-        return buildTextResponse(result, `Host inventory data (${result.length} hosts):\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `Host inventory data (${result.length} hosts):\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -374,7 +426,10 @@ const toolDefinitions: ToolRegistration[] = [
           limit: typeof args.limit === 'number' ? args.limit : 100,
         };
         if (typeof args.hostFilter === 'string' && args.hostFilter) {
-          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', { filter: { name: args.hostFilter }, output: ['hostid'] });
+          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', {
+            filter: { name: args.hostFilter },
+            output: ['hostid'],
+          });
           // An unresolvable filter MUST fail. Previously this was `if (hosts.length)` with no else,
           // so a hostFilter that matched nothing left options.hostids unset and problem.get below
           // ran with NO host restriction: the caller asked "problems on host X" and got every
@@ -397,7 +452,9 @@ const toolDefinitions: ToolRegistration[] = [
           // note the match is EXACT against the host's visible name, so a substring or a technical
           // host name legitimately matches nothing and the caller needs to be told which it was.
           if (!hosts.length) {
-            throw new Error(`No Zabbix host matches hostFilter '${String(args.hostFilter)}' (matched exactly against the host's visible name). Refusing to return problems for every host.`);
+            throw new Error(
+              `No Zabbix host matches hostFilter '${String(args.hostFilter)}' (matched exactly against the host's visible name). Refusing to return problems for every host.`,
+            );
           }
           options.hostids = hosts.map((host) => host.hostid);
         }
@@ -415,18 +472,30 @@ const toolDefinitions: ToolRegistration[] = [
         const result = problems.map((problem) => ({
           eventId: asString(problem.eventid),
           triggerId: asString(problem.objectid),
-          timestamp: asString(problem.clock) ? new Date(Number.parseInt(asString(problem.clock) ?? '0', 10) * 1000).toISOString() : null,
+          timestamp: asString(problem.clock)
+            ? new Date(Number.parseInt(asString(problem.clock) ?? '0', 10) * 1000).toISOString()
+            : null,
           name: asString(problem.name),
           severity: severityNames[Number.parseInt(asString(problem.severity) ?? '0', 10)] ?? 'Unknown',
           acknowledged: asBooleanString(problem.acknowledged),
-          hosts: asArray(problem.hosts).map((host) => ({ hostId: host.hostid, hostname: host.host, displayName: host.name })),
+          hosts: asArray(problem.hosts).map((host) => ({
+            hostId: host.hostid,
+            hostname: host.host,
+            displayName: host.name,
+          })),
           acknowledges: asArray(problem.acknowledges).map((ack) => ({
-            timestamp: asString(ack.clock) ? new Date(Number.parseInt(asString(ack.clock) ?? '0', 10) * 1000).toISOString() : null,
+            timestamp: asString(ack.clock)
+              ? new Date(Number.parseInt(asString(ack.clock) ?? '0', 10) * 1000).toISOString()
+              : null,
             message: ack.message,
             userId: ack.userid,
           })),
         }));
-        return buildTextResponse(result, `Active problems (${result.length} problems):\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `Active problems (${result.length} problems):\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -449,7 +518,10 @@ const toolDefinitions: ToolRegistration[] = [
           limit: typeof args.limit === 'number' ? args.limit : 100,
         };
         if (typeof args.hostFilter === 'string' && args.hostFilter) {
-          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', { filter: { name: args.hostFilter }, output: ['hostid'] });
+          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', {
+            filter: { name: args.hostFilter },
+            output: ['hostid'],
+          });
           if (hosts.length) {
             options.hostids = hosts.map((host) => host.hostid);
           }
@@ -471,20 +543,37 @@ const toolDefinitions: ToolRegistration[] = [
         }
         const events = await client.apiRequest<UnknownRecord[]>('event.get', options);
         const sources = ['Trigger', 'Discovery', 'Auto registration', 'Internal'];
-        const objectTypes = ['Trigger', 'Discovered host', 'Discovered service', 'Auto-registered host', 'Item', 'LLD rule'];
+        const objectTypes = [
+          'Trigger',
+          'Discovered host',
+          'Discovered service',
+          'Auto-registered host',
+          'Item',
+          'LLD rule',
+        ];
         const result = events.map((event) => ({
           eventId: asString(event.eventid),
           source: sources[Number.parseInt(asString(event.source) ?? '0', 10)] ?? 'Unknown',
           objectType: objectTypes[Number.parseInt(asString(event.object) ?? '0', 10)] ?? 'Unknown',
           objectId: asString(event.objectid),
-          timestamp: asString(event.clock) ? new Date(Number.parseInt(asString(event.clock) ?? '0', 10) * 1000).toISOString() : null,
+          timestamp: asString(event.clock)
+            ? new Date(Number.parseInt(asString(event.clock) ?? '0', 10) * 1000).toISOString()
+            : null,
           value: asString(event.value) === '1' ? 'PROBLEM' : 'OK',
           acknowledged: asBooleanString(event.acknowledged),
           name: asString(event.name),
-          hosts: asArray(event.hosts).map((host) => ({ hostId: host.hostid, hostname: host.host, displayName: host.name })),
+          hosts: asArray(event.hosts).map((host) => ({
+            hostId: host.hostid,
+            hostname: host.host,
+            displayName: host.name,
+          })),
           relatedObject: event.relatedObject ?? null,
         }));
-        return buildTextResponse(result, `Historical events (${result.length} events):\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `Historical events (${result.length} events):\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -508,7 +597,10 @@ const toolDefinitions: ToolRegistration[] = [
           limit: typeof args.limit === 'number' ? args.limit : 100,
         };
         if (typeof args.hostFilter === 'string' && args.hostFilter) {
-          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', { filter: { name: args.hostFilter }, output: ['hostid'] });
+          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', {
+            filter: { name: args.hostFilter },
+            output: ['hostid'],
+          });
           if (hosts.length) {
             options.hostids = hosts.map((host) => host.hostid);
           }
@@ -537,13 +629,23 @@ const toolDefinitions: ToolRegistration[] = [
           expression: asString(trigger.expression),
           status: asString(trigger.status) === '0' ? 'enabled' : 'disabled',
           severity: severityNames[Number.parseInt(asString(trigger.priority) ?? '0', 10)] ?? 'Unknown',
-          lastChange: asString(trigger.lastchange) ? new Date(Number.parseInt(asString(trigger.lastchange) ?? '0', 10) * 1000).toISOString() : null,
+          lastChange: asString(trigger.lastchange)
+            ? new Date(Number.parseInt(asString(trigger.lastchange) ?? '0', 10) * 1000).toISOString()
+            : null,
           value: asString(trigger.value) === '1' ? 'PROBLEM' : 'OK',
           error: asString(trigger.error) ?? null,
-          hosts: asArray(trigger.hosts).map((host) => ({ hostId: host.hostid, hostname: host.host, displayName: host.name })),
+          hosts: asArray(trigger.hosts).map((host) => ({
+            hostId: host.hostid,
+            hostname: host.host,
+            displayName: host.name,
+          })),
           items: asArray(trigger.items).map((item) => ({ itemId: item.itemid, name: item.name, key: item.key_ })),
         }));
-        return buildTextResponse(result, `Zabbix triggers (${result.length} triggers):\n\n${JSON.stringify(result, null, 2)}`, response_format);
+        return buildTextResponse(
+          result,
+          `Zabbix triggers (${result.length} triggers):\n\n${JSON.stringify(result, null, 2)}`,
+          response_format,
+        );
       } catch (error) {
         return buildErrorResponse(error);
       }

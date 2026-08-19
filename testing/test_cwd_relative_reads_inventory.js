@@ -160,7 +160,7 @@ const CWD_ANCHOR_ALLOWLIST = [
   },
   {
     file: 'plugins/src/memory-cmdb/src/store.ts',
-    pattern: "process.env.MEMORY_DB_PATH || path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data')",
+    pattern: "path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'mcp_memory.db')",
     kind: 'env-default',
     why: 'memory DB location default (MEMORY_DB_PATH, then DATA_DIR, then cwd/data)',
   },
@@ -174,7 +174,7 @@ const CWD_ANCHOR_ALLOWLIST = [
   // --- cwd used for something other than filesystem access ---
   {
     file: 'plugins/src/snmp/src/tools.ts',
-    pattern: 'process.cwd().split(',
+    pattern: 'const cwd = process.cwd()',
     kind: 'not-a-read',
     why: 'compose project name derived from the cwd basename; COMPOSE_PROJECT_NAME overrides',
   },

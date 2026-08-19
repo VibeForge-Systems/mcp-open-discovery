@@ -38,22 +38,34 @@ function testEd25519() {
   const signature = signEd25519(DIST_HASH, privateKey);
 
   // Genuine signature over the exact hash -> true.
-  assert.equal(verifySignature(DIST_HASH, signature, publicKeyPem, 'Ed25519'), true,
-    'Ed25519: valid signature over the correct hash must verify');
+  assert.equal(
+    verifySignature(DIST_HASH, signature, publicKeyPem, 'Ed25519'),
+    true,
+    'Ed25519: valid signature over the correct hash must verify',
+  );
 
   // Same signature, but verified against a DIFFERENT (tampered) hash -> false.
-  assert.equal(verifySignature(TAMPERED_HASH, signature, publicKeyPem, 'Ed25519'), false,
-    'Ed25519: signature must not verify against a tampered hash');
+  assert.equal(
+    verifySignature(TAMPERED_HASH, signature, publicKeyPem, 'Ed25519'),
+    false,
+    'Ed25519: signature must not verify against a tampered hash',
+  );
 
   // Correct hash + correct signature, but the WRONG public key -> false.
-  assert.equal(verifySignature(DIST_HASH, signature, pubPem(wrong.publicKey), 'Ed25519'), false,
-    'Ed25519: signature must not verify against a wrong public key');
+  assert.equal(
+    verifySignature(DIST_HASH, signature, pubPem(wrong.publicKey), 'Ed25519'),
+    false,
+    'Ed25519: signature must not verify against a wrong public key',
+  );
 
   // Tampered signature bytes -> false.
   const badSigBuf = Buffer.from(signature, 'base64');
   badSigBuf[0] ^= 0xff;
-  assert.equal(verifySignature(DIST_HASH, badSigBuf.toString('base64'), publicKeyPem, 'Ed25519'), false,
-    'Ed25519: a tampered signature must not verify');
+  assert.equal(
+    verifySignature(DIST_HASH, badSigBuf.toString('base64'), publicKeyPem, 'Ed25519'),
+    false,
+    'Ed25519: a tampered signature must not verify',
+  );
 
   console.log('  ok Ed25519: valid=true; tampered-hash/wrong-key/tampered-sig=false');
 }
@@ -65,22 +77,34 @@ function testRsaSha256() {
   const signature = signRsa(DIST_HASH, privateKey);
 
   // Genuine signature over the exact hash -> true.
-  assert.equal(verifySignature(DIST_HASH, signature, publicKeyPem, 'RSA-SHA256'), true,
-    'RSA-SHA256: valid signature over the correct hash must verify');
+  assert.equal(
+    verifySignature(DIST_HASH, signature, publicKeyPem, 'RSA-SHA256'),
+    true,
+    'RSA-SHA256: valid signature over the correct hash must verify',
+  );
 
   // Tampered hash -> false.
-  assert.equal(verifySignature(TAMPERED_HASH, signature, publicKeyPem, 'RSA-SHA256'), false,
-    'RSA-SHA256: signature must not verify against a tampered hash');
+  assert.equal(
+    verifySignature(TAMPERED_HASH, signature, publicKeyPem, 'RSA-SHA256'),
+    false,
+    'RSA-SHA256: signature must not verify against a tampered hash',
+  );
 
   // Wrong public key -> false.
-  assert.equal(verifySignature(DIST_HASH, signature, pubPem(wrong.publicKey), 'RSA-SHA256'), false,
-    'RSA-SHA256: signature must not verify against a wrong public key');
+  assert.equal(
+    verifySignature(DIST_HASH, signature, pubPem(wrong.publicKey), 'RSA-SHA256'),
+    false,
+    'RSA-SHA256: signature must not verify against a wrong public key',
+  );
 
   // Tampered signature bytes -> false.
   const badSigBuf = Buffer.from(signature, 'base64');
   badSigBuf[0] ^= 0xff;
-  assert.equal(verifySignature(DIST_HASH, badSigBuf.toString('base64'), publicKeyPem, 'RSA-SHA256'), false,
-    'RSA-SHA256: a tampered signature must not verify');
+  assert.equal(
+    verifySignature(DIST_HASH, badSigBuf.toString('base64'), publicKeyPem, 'RSA-SHA256'),
+    false,
+    'RSA-SHA256: a tampered signature must not verify',
+  );
 
   console.log('  ok RSA-SHA256: valid=true; tampered-hash/wrong-key/tampered-sig=false');
 }

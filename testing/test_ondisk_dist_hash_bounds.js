@@ -149,9 +149,8 @@ function testTotalBudgetRefusesMidWalk() {
   // 5 MiB on disk, a 2 MiB allowance, and a per-entry cap comfortably above any single file — so
   // the only thing that can refuse this is the CUMULATIVE bound, and it must do so on the third
   // file walked rather than after all five have been read.
-  const counters = withEnv(
-    { PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 2 * MIB, PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: 4 * MIB },
-    () => withFsCounters(root, () => computeDistHash(root)),
+  const counters = withEnv({ PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 2 * MIB, PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: 4 * MIB }, () =>
+    withFsCounters(root, () => computeDistHash(root)),
   );
 
   assert.ok(counters.error, `a 5 MiB tree under a 2 MiB budget must be refused (got ${counters.outcome?.hash})`);
@@ -173,12 +172,20 @@ function testTotalBudgetRefusesMidWalk() {
 
   // THE ASSERTIONS THIS FILE EXISTS FOR. Pre-fix: reads=5, bytesRead=5242880, stats=5, no error.
   assert.equal(counters.reads, 0, `no file may be opened once the walk is over budget; opened ${counters.reads}`);
-  assert.equal(counters.bytesRead, 0, `no content may be read once the walk is over budget; read ${counters.bytesRead}`);
+  assert.equal(
+    counters.bytesRead,
+    0,
+    `no content may be read once the walk is over budget; read ${counters.bytesRead}`,
+  );
   assert.ok(
     counters.stats < files.length,
     `the walk must stop at the offending file, not finish the tree: statted ${counters.stats} of ${files.length}`,
   );
-  assert.equal(counters.stats, 3, `2 MiB of allowance admits two 1 MiB files and refuses the third; got ${counters.stats}`);
+  assert.equal(
+    counters.stats,
+    3,
+    `2 MiB of allowance admits two 1 MiB files and refuses the third; got ${counters.stats}`,
+  );
 
   console.log(
     `  ok on-disk walk refused a 5 MiB tree at 2 MiB: ${counters.stats} stat(s), ` +
@@ -196,9 +203,8 @@ function testPerEntryCapRefusesBeforeTheRead() {
     ['huge.bin', 3 * MIB],
   ]);
 
-  const counters = withEnv(
-    { PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: MIB, PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 64 * MIB },
-    () => withFsCounters(root, () => computeDistHash(root)),
+  const counters = withEnv({ PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: MIB, PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 64 * MIB }, () =>
+    withFsCounters(root, () => computeDistHash(root)),
   );
 
   assert.ok(counters.error, 'a 3 MiB file under a 1 MiB per-entry cap must be refused');
@@ -230,9 +236,7 @@ function testFileCountIsBounded() {
   // Zero-length files: the BYTE budget can never fire, however large the tree gets. Only a count
   // bound sees this shape, which is the same argument the archive path makes for
   // PLUGIN_MAX_ARCHIVE_ENTRIES counting directories.
-  const counters = withEnv({ PLUGIN_MAX_ARCHIVE_ENTRIES: 8 }, () =>
-    withFsCounters(root, () => computeDistHash(root)),
-  );
+  const counters = withEnv({ PLUGIN_MAX_ARCHIVE_ENTRIES: 8 }, () => withFsCounters(root, () => computeDistHash(root)));
 
   assert.ok(counters.error, `9 files under a limit of 8 must be refused (got ${counters.outcome?.hash})`);
   assert.match(

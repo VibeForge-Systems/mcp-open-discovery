@@ -3,7 +3,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 
 import { describePermissionDenial, getErrorMessage } from './shared';
-import type { CommandExecutionResult, InterfaceDetails, SnmpResponseItem, SnmpSessionOptions, SnmpSessionRecord } from './types';
+import type {
+  CommandExecutionResult,
+  InterfaceDetails,
+  SnmpResponseItem,
+  SnmpSessionOptions,
+  SnmpSessionRecord,
+} from './types';
 
 const snmpSessions = new Map<string, SnmpSessionRecord>();
 
@@ -226,7 +232,10 @@ function resolveComposeProjectName(): string {
     return explicit.toLowerCase();
   }
 
-  const cwdParts = process.cwd().split(/[\\/]+/).filter(Boolean);
+  // Kept as a single detectable statement: the cwd-reads inventory suite scans line-by-line,
+  // and a prettier-wrapped chain would hide this anchor from it.
+  const cwd = process.cwd();
+  const cwdParts = cwd.split(/[\\/]+/).filter(Boolean);
   const cwdName = cwdParts.at(-1) ?? 'mcp_open_discovery_3_0';
   return cwdName.toLowerCase().replace(/[^a-z0-9_-]/g, '');
 }
@@ -269,19 +278,16 @@ function resolveDockerContainerName(): string | null {
     return null;
   }
 
-  return result.stdout
-    .split(/\r?\n/)
-    .map((value) => value.trim())
-    .find(Boolean) ?? null;
+  return (
+    result.stdout
+      .split(/\r?\n/)
+      .map((value) => value.trim())
+      .find(Boolean) ?? null
+  );
 }
 
 function intToIp(value: number): string {
-  return [
-    (value >>> 24) & 0xff,
-    (value >>> 16) & 0xff,
-    (value >>> 8) & 0xff,
-    value & 0xff,
-  ].join('.');
+  return [(value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff].join('.');
 }
 
 function toSessionOptions(options: Partial<SnmpSessionOptions>): SnmpSessionOptions {
@@ -317,13 +323,18 @@ async function executeSnmpCommand(command: string, args: string[], timeout = 500
   return new Promise((resolve, reject) => {
     const containerName = EXEC_DIRECTLY ? null : resolveDockerContainerName();
     const canUseHostCommand = !EXEC_DIRECTLY && commandExists(command);
-    const processCommand = EXEC_DIRECTLY || canUseHostCommand && !containerName ? command : 'docker';
-    const processArgs = EXEC_DIRECTLY || canUseHostCommand && !containerName ? args : ['exec', containerName ?? '', command, ...args];
+    const processCommand = EXEC_DIRECTLY || (canUseHostCommand && !containerName) ? command : 'docker';
+    const processArgs =
+      EXEC_DIRECTLY || (canUseHostCommand && !containerName) ? args : ['exec', containerName ?? '', command, ...args];
 
     if (!EXEC_DIRECTLY && !containerName && !canUseHostCommand) {
-      reject(new Error(withDetectionContext(
-        `Unable to execute ${command}. Install Net-SNMP host binaries or start the Docker mcp-server container for project ${resolveComposeProjectName()}, or set MCP_OD_SNMP_DOCKER_CONTAINER explicitly.`,
-      )));
+      reject(
+        new Error(
+          withDetectionContext(
+            `Unable to execute ${command}. Install Net-SNMP host binaries or start the Docker mcp-server container for project ${resolveComposeProjectName()}, or set MCP_OD_SNMP_DOCKER_CONTAINER explicitly.`,
+          ),
+        ),
+      );
       return;
     }
 
@@ -431,10 +442,7 @@ const IF_OPER_STATUS_BY_CODE: Readonly<Record<string, string>> = {
  * An in-range code maps to its enumeration label. A numeric code OUTSIDE the enumeration is still
  * something the device actually said, so it is surfaced verbatim rather than silently relabelled.
  */
-function decodeIfMibStatus(
-  varbinds: SnmpResponseItem[],
-  byCode: Readonly<Record<string, string>>,
-): string | undefined {
+function decodeIfMibStatus(varbinds: SnmpResponseItem[], byCode: Readonly<Record<string, string>>): string | undefined {
   const raw = varbinds[0]?.value?.trim();
   if (!raw) {
     return undefined;
@@ -510,13 +518,21 @@ export function closeSnmpSession(sessionId: string): boolean {
 
 export async function snmpGet(sessionId: string, oids: string[]): Promise<SnmpResponseItem[]> {
   const session = getSession(sessionId);
-  const output = await executeSnmpCommand('snmpget', [...buildSnmpArgs(session), ...oids], session.options.timeout + 1000);
+  const output = await executeSnmpCommand(
+    'snmpget',
+    [...buildSnmpArgs(session), ...oids],
+    session.options.timeout + 1000,
+  );
   return parseSnmpResponse(output.output);
 }
 
 export async function snmpGetNext(sessionId: string, oids: string[]): Promise<SnmpResponseItem[]> {
   const session = getSession(sessionId);
-  const output = await executeSnmpCommand('snmpgetnext', [...buildSnmpArgs(session), ...oids], session.options.timeout + 1000);
+  const output = await executeSnmpCommand(
+    'snmpgetnext',
+    [...buildSnmpArgs(session), ...oids],
+    session.options.timeout + 1000,
+  );
   return parseSnmpResponse(output.output);
 }
 
@@ -528,11 +544,18 @@ export async function snmpWalk(sessionId: string, oid: string): Promise<SnmpResp
 
 export async function snmpTable(sessionId: string, oid: string): Promise<{ table: string[] }> {
   const session = getSession(sessionId);
-  const output = await executeSnmpCommand('snmptable', [...buildSnmpArgs(session), oid], session.options.timeout + 1000);
+  const output = await executeSnmpCommand(
+    'snmptable',
+    [...buildSnmpArgs(session), oid],
+    session.options.timeout + 1000,
+  );
   return { table: output.output.split('\n').filter((value) => value.trim()) };
 }
 
-export async function snmpDiscover(targetRange: string, options: Partial<SnmpSessionOptions> = {}): Promise<Array<Record<string, string>>> {
+export async function snmpDiscover(
+  targetRange: string,
+  options: Partial<SnmpSessionOptions> = {},
+): Promise<Array<Record<string, string>>> {
   const [baseIp, cidrValue] = targetRange.split('/');
   if (!baseIp || !cidrValue) {
     throw new Error('Invalid target range format. Expected: x.x.x.x/y');
@@ -548,10 +571,11 @@ export async function snmpDiscover(targetRange: string, options: Partial<SnmpSes
     throw new Error('Invalid target range IP address');
   }
 
-  const baseAddress = (((octets[0] ?? 0) << 24) | ((octets[1] ?? 0) << 16) | ((octets[2] ?? 0) << 8) | (octets[3] ?? 0)) >>> 0;
+  const baseAddress =
+    (((octets[0] ?? 0) << 24) | ((octets[1] ?? 0) << 16) | ((octets[2] ?? 0) << 8) | (octets[3] ?? 0)) >>> 0;
   const mask = cidr === 0 ? 0 : (0xffffffff << (32 - cidr)) >>> 0;
   const networkAddress = baseAddress & mask;
-  const hostCount = cidr >= 31 ? 0 : (2 ** (32 - cidr)) - 2;
+  const hostCount = cidr >= 31 ? 0 : 2 ** (32 - cidr) - 2;
   const maxHosts = Math.min(hostCount, 254);
   const results: Array<Record<string, string>> = [];
 
@@ -582,7 +606,10 @@ export async function snmpDiscover(targetRange: string, options: Partial<SnmpSes
   return results;
 }
 
-export async function snmpDeviceInventory(host: string, options: Partial<SnmpSessionOptions> = {}): Promise<Record<string, unknown>> {
+export async function snmpDeviceInventory(
+  host: string,
+  options: Partial<SnmpSessionOptions> = {},
+): Promise<Record<string, unknown>> {
   const { sessionId } = createSnmpSession(host, options);
 
   try {
@@ -648,7 +675,10 @@ export async function snmpDeviceInventory(host: string, options: Partial<SnmpSes
   }
 }
 
-export async function snmpInterfaceDiscovery(host: string, options: Partial<SnmpSessionOptions> = {}): Promise<Record<string, unknown>> {
+export async function snmpInterfaceDiscovery(
+  host: string,
+  options: Partial<SnmpSessionOptions> = {},
+): Promise<Record<string, unknown>> {
   const { sessionId } = createSnmpSession(host, options);
 
   try {
@@ -694,8 +724,7 @@ export async function snmpInterfaceDiscovery(host: string, options: Partial<Snmp
           record.statusUnavailable = statusUnavailable;
         }
         interfaces.push(record);
-      } catch {
-      }
+      } catch {}
     }
 
     return { ip: host, interfaces };
@@ -706,7 +735,10 @@ export async function snmpInterfaceDiscovery(host: string, options: Partial<Snmp
   }
 }
 
-export async function snmpSystemHealthCheck(host: string, options: Partial<SnmpSessionOptions> = {}): Promise<Record<string, unknown>> {
+export async function snmpSystemHealthCheck(
+  host: string,
+  options: Partial<SnmpSessionOptions> = {},
+): Promise<Record<string, unknown>> {
   const { sessionId } = createSnmpSession(host, options);
 
   try {
@@ -759,8 +791,7 @@ export async function snmpSystemHealthCheck(host: string, options: Partial<SnmpS
             healthRecord.statusUnavailable = ['status'];
           }
           interfaceList.push(healthRecord);
-        } catch {
-        }
+        } catch {}
       }
       healthData.interfaces = { list: interfaceList };
     } catch (error) {
@@ -792,11 +823,16 @@ export async function snmpSystemHealthCheck(host: string, options: Partial<SnmpS
 // WHY NOT throw: the caller asked about a host and the host part answers correctly (`services` is
 // really populated). Erroring would destroy working output over a field nobody supplied.
 const SERVICE_DISCOVERY_NOT_COLLECTED: Record<string, string> = {
-  tcpPorts: 'not retrieved: this tool does not walk TCP-MIB (1.3.6.1.2.1.6), so listening TCP ports are UNKNOWN, not absent',
-  udpPorts: 'not retrieved: this tool does not walk UDP-MIB (1.3.6.1.2.1.7), so listening UDP ports are UNKNOWN, not absent',
+  tcpPorts:
+    'not retrieved: this tool does not walk TCP-MIB (1.3.6.1.2.1.6), so listening TCP ports are UNKNOWN, not absent',
+  udpPorts:
+    'not retrieved: this tool does not walk UDP-MIB (1.3.6.1.2.1.7), so listening UDP ports are UNKNOWN, not absent',
 };
 
-export async function snmpServiceDiscovery(host: string, options: Partial<SnmpSessionOptions> = {}): Promise<Record<string, unknown>> {
+export async function snmpServiceDiscovery(
+  host: string,
+  options: Partial<SnmpSessionOptions> = {},
+): Promise<Record<string, unknown>> {
   const { sessionId } = createSnmpSession(host, options);
 
   try {
@@ -863,7 +899,10 @@ export async function snmpServiceDiscovery(host: string, options: Partial<SnmpSe
   }
 }
 
-export async function snmpNetworkTopologyMapper(networkRange: string, options: Partial<SnmpSessionOptions> = {}): Promise<Record<string, unknown>> {
+export async function snmpNetworkTopologyMapper(
+  networkRange: string,
+  options: Partial<SnmpSessionOptions> = {},
+): Promise<Record<string, unknown>> {
   const devices = await snmpDiscover(networkRange, options);
   if (!devices.length) {
     return { error: 'No SNMP-enabled devices found in network range' };
@@ -878,7 +917,8 @@ export async function snmpNetworkTopologyMapper(networkRange: string, options: P
     // device and never attempts any neighbour discovery at all. In a CMDB an empty link set reads
     // as a mapped-and-isolated network, which is exactly the wrong-but-confident answer.
     notCollected: {
-      links: 'not retrieved: this tool does not walk LLDP-MIB (1.0.8802.1.1.2), CDP (1.3.6.1.4.1.9.9.23), BRIDGE-MIB or ipNetToMediaTable, so adjacencies between these nodes are UNKNOWN, not absent',
+      links:
+        'not retrieved: this tool does not walk LLDP-MIB (1.0.8802.1.1.2), CDP (1.3.6.1.4.1.9.9.23), BRIDGE-MIB or ipNetToMediaTable, so adjacencies between these nodes are UNKNOWN, not absent',
     },
   };
   const nodes: Array<Record<string, unknown>> = [];
@@ -933,14 +973,17 @@ export async function snmpNetworkTopologyMapper(networkRange: string, options: P
   return topology;
 }
 
-const sessionCleanupTimer = setInterval(() => {
-  const now = Date.now();
-  const expiryMs = 10 * 60 * 1000;
-  for (const [sessionId, session] of snmpSessions.entries()) {
-    if (now - session.lastUsed > expiryMs) {
-      snmpSessions.delete(sessionId);
+const sessionCleanupTimer = setInterval(
+  () => {
+    const now = Date.now();
+    const expiryMs = 10 * 60 * 1000;
+    for (const [sessionId, session] of snmpSessions.entries()) {
+      if (now - session.lastUsed > expiryMs) {
+        snmpSessions.delete(sessionId);
+      }
     }
-  }
-}, 5 * 60 * 1000);
+  },
+  5 * 60 * 1000,
+);
 
 sessionCleanupTimer.unref();

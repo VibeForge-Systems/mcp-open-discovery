@@ -8,14 +8,7 @@
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 
-import type {
-  SpecConfig,
-  LoadedSpec,
-  ParsedOperation,
-  OpenApiParameter,
-  JsonSchema,
-  ParameterLocation,
-} from './types';
+import type { SpecConfig, LoadedSpec, ParsedOperation, OpenApiParameter, JsonSchema, ParameterLocation } from './types';
 
 // The zod import is required at module top level per the module contract. We
 // use it to validate the shallow shape of the parsed root document so that a
@@ -80,9 +73,7 @@ function resolveRefs(root: AnyRecord, value: unknown, inFlight: Set<string>): un
   const ref = value.$ref;
   if (typeof ref === 'string') {
     if (!ref.startsWith('#/')) {
-      throw new Error(
-        `openapi-bridge: only local '#/...' $refs are supported; got external/remote $ref '${ref}'`,
-      );
+      throw new Error(`openapi-bridge: only local '#/...' $refs are supported; got external/remote $ref '${ref}'`);
     }
     if (inFlight.has(ref)) {
       throw new Error(`openapi-bridge: circular $ref detected at '${ref}'`);
@@ -157,9 +148,7 @@ function mapParameter(root: AnyRecord, raw: unknown): OpenApiParameter | undefin
     return undefined;
   }
 
-  const schema: JsonSchema = isRecord(param.schema)
-    ? (param.schema as JsonSchema)
-    : {};
+  const schema: JsonSchema = isRecord(param.schema) ? (param.schema as JsonSchema) : {};
 
   const out: OpenApiParameter = {
     name,
@@ -178,11 +167,7 @@ function mapParameter(root: AnyRecord, raw: unknown): OpenApiParameter | undefin
  * override path-level ones that share the same (name, location) key, matching
  * the OpenAPI merge rule.
  */
-function mergeParameters(
-  root: AnyRecord,
-  pathLevel: unknown,
-  opLevel: unknown,
-): OpenApiParameter[] {
+function mergeParameters(root: AnyRecord, pathLevel: unknown, opLevel: unknown): OpenApiParameter[] {
   const byKey = new Map<string, OpenApiParameter>();
   const order: string[] = [];
 
@@ -210,10 +195,7 @@ function mergeParameters(
 }
 
 /** Extract the application/json request body schema, if present. */
-function extractRequestBody(
-  root: AnyRecord,
-  raw: unknown,
-): { schema?: JsonSchema; required: boolean } {
+function extractRequestBody(root: AnyRecord, raw: unknown): { schema?: JsonSchema; required: boolean } {
   if (raw === undefined) {
     return { required: false };
   }
@@ -257,16 +239,12 @@ export async function loadSpec(spec: SpecConfig): Promise<LoadedSpec> {
   try {
     parsed = JSON.parse(text);
   } catch {
-    throw new Error(
-      'openapi-bridge Phase 1 supports JSON OpenAPI documents only (YAML not yet supported)',
-    );
+    throw new Error('openapi-bridge Phase 1 supports JSON OpenAPI documents only (YAML not yet supported)');
   }
 
   const rootResult = RootDocSchema.safeParse(parsed);
   if (!rootResult.success) {
-    throw new Error(
-      'openapi-bridge Phase 1 supports JSON OpenAPI documents only (YAML not yet supported)',
-    );
+    throw new Error('openapi-bridge Phase 1 supports JSON OpenAPI documents only (YAML not yet supported)');
   }
   const doc = rootResult.data as AnyRecord;
 
@@ -292,10 +270,7 @@ export async function loadSpec(spec: SpecConfig): Promise<LoadedSpec> {
         const op = opRaw as AnyRecord;
 
         const parameters = mergeParameters(doc, pathLevelParams, op.parameters);
-        const { schema: requestBodySchema, required: requestBodyRequired } = extractRequestBody(
-          doc,
-          op.requestBody,
-        );
+        const { schema: requestBodySchema, required: requestBodyRequired } = extractRequestBody(doc, op.requestBody);
 
         const parsedOp: ParsedOperation = {
           apiId: spec.apiId,

@@ -31,22 +31,19 @@ const config = {
 
 function fetchHealth(port) {
   return new Promise((resolve, reject) => {
-    const request = http.request(
-      { hostname: '127.0.0.1', port, path: '/health' },
-      (response) => {
-        let body = '';
-        response.on('data', (chunk) => {
-          body += chunk;
-        });
-        response.on('end', () => {
-          try {
-            resolve(JSON.parse(body));
-          } catch (error) {
-            reject(error);
-          }
-        });
-      }
-    );
+    const request = http.request({ hostname: '127.0.0.1', port, path: '/health' }, (response) => {
+      let body = '';
+      response.on('data', (chunk) => {
+        body += chunk;
+      });
+      response.on('end', () => {
+        try {
+          resolve(JSON.parse(body));
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
 
     request.on('error', reject);
     request.end();

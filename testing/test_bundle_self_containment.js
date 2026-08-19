@@ -136,7 +136,10 @@ const EXTRA_FLAGS = {
 };
 
 function main() {
-  const zips = fs.readdirSync(BUILTIN_DIR).filter((name) => name.endsWith('.zip')).sort();
+  const zips = fs
+    .readdirSync(BUILTIN_DIR)
+    .filter((name) => name.endsWith('.zip'))
+    .sort();
   assert.ok(zips.length > 0, 'no builtin bundles found — the suite would vacuously pass');
 
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'selfcontain-ws-'));
@@ -148,36 +151,35 @@ function main() {
       seen.add(pluginName);
       const expectation = EXPECTED[pluginName];
 
-      check(`${pluginName}: bundle needs exactly what it is recorded as needing (${expectation ?? 'UNRECORDED'})`, () => {
-        assert.ok(
-          expectation,
-          `${pluginName} is not recorded in EXPECTED. A new plugin must declare what it needs from ` +
-            `outside its own bundle — that is a security-posture decision, not a build detail.`,
-        );
-
-        const bundleRoot = path.join(workspace, pluginName);
-        extractBundle(zipName, bundleRoot);
-
-        // 1. It must work with the grants its category allows.
-        const allowed = loadUnderPermission(bundleRoot, EXTRA_FLAGS[expectation]);
-        assert.ok(
-          allowed.ok,
-          `expected ${pluginName} to load with '${expectation}' grants, but it was refused: ` +
-            `${allowed.code} ${allowed.msg ?? ''}`,
-        );
-        assert.ok(allowed.tools > 0, `${pluginName} registered no capabilities at all, so nothing was proven`);
-
-        // 2. And for anything claiming self-containment, ONLY its own directory. A bundle that
-        //    also happens to work with a wider grant tells us nothing; the claim is about the
-        //    narrow one, so the narrow one is what gets asserted.
-        if (expectation === 'self-contained') {
-          assert.equal(
-            allowed.code,
-            undefined,
-            `${pluginName} claims self-containment but reported ${allowed.code}`,
+      check(
+        `${pluginName}: bundle needs exactly what it is recorded as needing (${expectation ?? 'UNRECORDED'})`,
+        () => {
+          assert.ok(
+            expectation,
+            `${pluginName} is not recorded in EXPECTED. A new plugin must declare what it needs from ` +
+              `outside its own bundle — that is a security-posture decision, not a build detail.`,
           );
-        }
-      });
+
+          const bundleRoot = path.join(workspace, pluginName);
+          extractBundle(zipName, bundleRoot);
+
+          // 1. It must work with the grants its category allows.
+          const allowed = loadUnderPermission(bundleRoot, EXTRA_FLAGS[expectation]);
+          assert.ok(
+            allowed.ok,
+            `expected ${pluginName} to load with '${expectation}' grants, but it was refused: ` +
+              `${allowed.code} ${allowed.msg ?? ''}`,
+          );
+          assert.ok(allowed.tools > 0, `${pluginName} registered no capabilities at all, so nothing was proven`);
+
+          // 2. And for anything claiming self-containment, ONLY its own directory. A bundle that
+          //    also happens to work with a wider grant tells us nothing; the claim is about the
+          //    narrow one, so the narrow one is what gets asserted.
+          if (expectation === 'self-contained') {
+            assert.equal(allowed.code, undefined, `${pluginName} claims self-containment but reported ${allowed.code}`);
+          }
+        },
+      );
     }
 
     check('every recorded plugin actually ships a bundle', () => {

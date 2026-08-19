@@ -124,7 +124,10 @@ function discoverOrderedQueries() {
     if (!/ORDER BY/i.test(literal)) {
       continue;
     }
-    const clause = literal.replace(/^['"`]|['"`]$/g, '').match(/ORDER BY.*/i)[0].trim();
+    const clause = literal
+      .replace(/^['"`]|['"`]$/g, '')
+      .match(/ORDER BY.*/i)[0]
+      .trim();
     found.add(clause.replace(/\s+/g, ' '));
   }
   return found;
@@ -153,7 +156,10 @@ function withDb(fn) {
   }
 }
 
-function seed(db, { id, name, tools, prompts = [], isBuiltin = 1, state = 'active', installedAt = '2026-01-01T00:00:00.000Z' }) {
+function seed(
+  db,
+  { id, name, tools, prompts = [], isBuiltin = 1, state = 'active', installedAt = '2026-01-01T00:00:00.000Z' },
+) {
   db.insertPlugin({
     id,
     name,

@@ -55,18 +55,17 @@ function fetchRootPayload(port) {
 }
 
 async function main() {
-  const createServer = async () => new McpServer({
-    name: 'typed-transport-integration',
-    version: '1.0.0',
-  });
+  const createServer = async () =>
+    new McpServer({
+      name: 'typed-transport-integration',
+      version: '1.0.0',
+    });
 
   const config = buildConfig(['http']);
   const { results, managed } = await startConfiguredTransports({ create: createServer }, config);
 
   try {
-    const httpStarted = results.transports.some(
-      (transport) => transport.mode === 'http' && transport.started
-    );
+    const httpStarted = results.transports.some((transport) => transport.mode === 'http' && transport.started);
 
     if (!httpStarted) {
       throw new Error('Expected HTTP transport to start with real MCP server');

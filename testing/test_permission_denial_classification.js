@@ -33,8 +33,12 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const hostTypes = require(path.resolve(__dirname, '..', 'dist-ts', 'src', 'types', 'tool.types.js'));
-const pluginShared = require(path.resolve(__dirname, '..', 'dist-ts', 'plugins', 'src', 'credentials', 'src', 'shared.js'));
-const { applyCapturedRegistrations } = require(path.resolve(__dirname, '..', 'dist-ts', 'src', 'plugins', 'plugin-loader.js'));
+const pluginShared = require(
+  path.resolve(__dirname, '..', 'dist-ts', 'plugins', 'src', 'credentials', 'src', 'shared.js'),
+);
+const { applyCapturedRegistrations } = require(
+  path.resolve(__dirname, '..', 'dist-ts', 'src', 'plugins', 'plugin-loader.js'),
+);
 
 let failures = 0;
 async function check(label, fn) {
@@ -147,7 +151,10 @@ async function main() {
     // Covers the `error instanceof Error ? error.message : \`Failed to list VMs\`` shape, which was
     // rewritten to pass the error whole.
     assert.equal(pluginShared.buildErrorResponse('literal', 'unused').content[0].text, 'literal');
-    assert.equal(pluginShared.buildErrorResponse({ not: 'an error' }, 'Failed to list VMs').content[0].text, 'Failed to list VMs');
+    assert.equal(
+      pluginShared.buildErrorResponse({ not: 'an error' }, 'Failed to list VMs').content[0].text,
+      'Failed to list VMs',
+    );
   });
 
   await check('a refusal always names what was refused, even if the message omits it', () => {
@@ -309,8 +316,10 @@ async function main() {
       );
     } finally {
       fs.rmSync(temp, { recursive: true, force: true });
-      if (previousDataDir === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = previousDataDir;
-      if (previousKey === undefined) delete process.env.MCP_CREDS_KEY; else process.env.MCP_CREDS_KEY = previousKey;
+      if (previousDataDir === undefined) delete process.env.DATA_DIR;
+      else process.env.DATA_DIR = previousDataDir;
+      if (previousKey === undefined) delete process.env.MCP_CREDS_KEY;
+      else process.env.MCP_CREDS_KEY = previousKey;
     }
   });
 
@@ -322,6 +331,9 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error('FAIL test_permission_denial_classification (suite error)', error instanceof Error ? (error.stack ?? error.message) : String(error));
+  console.error(
+    'FAIL test_permission_denial_classification (suite error)',
+    error instanceof Error ? (error.stack ?? error.message) : String(error),
+  );
   process.exit(1);
 });

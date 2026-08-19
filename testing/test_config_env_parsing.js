@@ -54,7 +54,11 @@ function main() {
   // 4. Backoff-disable special case survives.
   clearEnv();
   process.env.AMQP_EXPONENTIAL_BACKOFF = 'false';
-  assert.equal(createAppConfig().amqp.recoveryBackoffMultiplier, 1, 'AMQP_EXPONENTIAL_BACKOFF=false forces multiplier 1');
+  assert.equal(
+    createAppConfig().amqp.recoveryBackoffMultiplier,
+    1,
+    'AMQP_EXPONENTIAL_BACKOFF=false forces multiplier 1',
+  );
   delete process.env.AMQP_EXPONENTIAL_BACKOFF;
 
   clearEnv();

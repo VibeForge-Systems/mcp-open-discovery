@@ -157,30 +157,53 @@ async function testInterfaceDiscovery(plugin) {
 
   // --- ABSENCE MUST NOT BECOME 'down'. The load-bearing assertions. --------------------------
   const absent = byIndex(interfaces, '2');
-  assert.notEqual(absent.adminStatus, 'down',
-    'adminStatus that was never retrieved (empty snmpget stdout, exit 0) must NOT be reported as down');
-  assert.equal(absent.adminStatus, null,
-    'an unretrieved adminStatus must be explicitly null, not a manufactured claim');
-  assert.notEqual(absent.operStatus, 'down',
-    'operStatus answered with noSuchInstance must NOT be reported as down');
-  assert.equal(absent.operStatus, null,
-    'a noSuchInstance operStatus must be explicitly null, not a manufactured claim');
-  assert.deepEqual(absent.statusUnavailable, ['adminStatus', 'operStatus'],
-    'the record must NAME the status fields that could not be read');
+  assert.notEqual(
+    absent.adminStatus,
+    'down',
+    'adminStatus that was never retrieved (empty snmpget stdout, exit 0) must NOT be reported as down',
+  );
+  assert.equal(
+    absent.adminStatus,
+    null,
+    'an unretrieved adminStatus must be explicitly null, not a manufactured claim',
+  );
+  assert.notEqual(absent.operStatus, 'down', 'operStatus answered with noSuchInstance must NOT be reported as down');
+  assert.equal(
+    absent.operStatus,
+    null,
+    'a noSuchInstance operStatus must be explicitly null, not a manufactured claim',
+  );
+  assert.deepEqual(
+    absent.statusUnavailable,
+    ['adminStatus', 'operStatus'],
+    'the record must NAME the status fields that could not be read',
+  );
 
   // --- The enumeration must not be flattened onto up/down. -----------------------------------
   const dormant = byIndex(interfaces, '3');
-  assert.equal(dormant.adminStatus, 'up',
-    "MIB-resolved 'up(1)' must decode to up; the old === '1' test called a healthy port down");
-  assert.equal(dormant.operStatus, 'dormant',
-    "dormant(5) is not down; flattening it loses a fact the CMDB cannot recover");
-  assert.equal(dormant.statusUnavailable, undefined,
-    'a record with both statuses read must not carry statusUnavailable');
+  assert.equal(
+    dormant.adminStatus,
+    'up',
+    "MIB-resolved 'up(1)' must decode to up; the old === '1' test called a healthy port down",
+  );
+  assert.equal(
+    dormant.operStatus,
+    'dormant',
+    'dormant(5) is not down; flattening it loses a fact the CMDB cannot recover',
+  );
+  assert.equal(
+    dormant.statusUnavailable,
+    undefined,
+    'a record with both statuses read must not carry statusUnavailable',
+  );
 
   const notPresent = byIndex(interfaces, '4');
   assert.equal(notPresent.adminStatus, 'down', 'bare code 2 is a genuine administrative down');
-  assert.equal(notPresent.operStatus, 'notPresent',
-    'notPresent(6) means no transceiver fitted, which is not the same claim as down');
+  assert.equal(
+    notPresent.operStatus,
+    'notPresent',
+    'notPresent(6) means no transceiver fitted, which is not the same claim as down',
+  );
 
   const lowerLayer = byIndex(interfaces, '5');
   assert.equal(lowerLayer.adminStatus, 'testing', 'ifAdminStatus testing(3) must decode to testing');
@@ -194,7 +217,9 @@ async function testInterfaceDiscovery(plugin) {
   assert.equal(ordinary.mac, DOC_MAC);
   assert.equal(ordinary.statusUnavailable, undefined);
 
-  console.log('  ok mcp_od_snmp_interface_discovery: absence stays null (never down); IF-MIB 1..7 decoded, not flattened');
+  console.log(
+    '  ok mcp_od_snmp_interface_discovery: absence stays null (never down); IF-MIB 1..7 decoded, not flattened',
+  );
 }
 
 async function testSystemHealth(plugin) {
@@ -210,15 +235,16 @@ async function testSystemHealth(plugin) {
 
   // Same OID (ifOperStatus), same absence, same rule — this is the second call site.
   const absent = byIndex(list, '2');
-  assert.notEqual(absent.status, 'down',
-    'system_health status answered with noSuchInstance must NOT be reported as down');
+  assert.notEqual(
+    absent.status,
+    'down',
+    'system_health status answered with noSuchInstance must NOT be reported as down',
+  );
   assert.equal(absent.status, null, 'an unretrieved status must be explicitly null');
-  assert.deepEqual(absent.statusUnavailable, ['status'],
-    'system_health must NAME the status field it could not read');
+  assert.deepEqual(absent.statusUnavailable, ['status'], 'system_health must NAME the status field it could not read');
 
   const notPresent = byIndex(list, '4');
-  assert.equal(notPresent.status, 'notPresent',
-    'system_health must not flatten notPresent(6) onto down either');
+  assert.equal(notPresent.status, 'notPresent', 'system_health must not flatten notPresent(6) onto down either');
 
   const ordinary = byIndex(list, '1');
   assert.equal(ordinary.status, 'down', 'a genuine down(2) reading must survive unchanged');

@@ -183,17 +183,19 @@ export interface SelectedDistEntry {
  */
 export function selectDistEntries(entries: readonly IZipEntry[]): SelectedDistEntry[] {
   const distMarker = /(?:^|\/)dist\//;
-  return entries
-    .filter((entry) => !entry.isDirectory && distMarker.test(entry.entryName))
-    .map((entry) => {
-      const match = entry.entryName.match(/(?:^|\/)dist\/(.*)$/);
-      return {
-        relativePath: match?.[1] ?? entry.entryName,
-        entry,
-      };
-    })
-    // Pinned to en-US. See path-order.ts — bare localeCompare made this digest depend on LC_ALL.
-    .sort((left, right) => comparePluginPaths(left.relativePath, right.relativePath));
+  return (
+    entries
+      .filter((entry) => !entry.isDirectory && distMarker.test(entry.entryName))
+      .map((entry) => {
+        const match = entry.entryName.match(/(?:^|\/)dist\/(.*)$/);
+        return {
+          relativePath: match?.[1] ?? entry.entryName,
+          entry,
+        };
+      })
+      // Pinned to en-US. See path-order.ts — bare localeCompare made this digest depend on LC_ALL.
+      .sort((left, right) => comparePluginPaths(left.relativePath, right.relativePath))
+  );
 }
 
 /** The refusal every dist-hash caller shares when an archive carries no dist/ content at all. */

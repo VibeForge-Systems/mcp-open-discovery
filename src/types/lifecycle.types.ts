@@ -1,12 +1,6 @@
 import type { PluginManifestV2 } from './manifest.types';
 
-export type PluginLifecycleState =
-  | 'installed'
-  | 'active'
-  | 'inactive'
-  | 'error'
-  | 'updating'
-  | 'uninstalling';
+export type PluginLifecycleState = 'installed' | 'active' | 'inactive' | 'error' | 'updating' | 'uninstalling';
 
 export type PluginSourceType = 'marketplace' | 'local';
 export type SignerType = 'vibeforge' | 'enterprise' | 'local' | null;

@@ -81,10 +81,9 @@ function main() {
   check('an empty-string url does not suppress a real file grant', () => {
     // `url: ""` is falsy at the branch, so the file IS read. A truthiness bug here would silently
     // withhold a grant the plugin needs, and the tool would fail at call time with a refusal.
-    assert.deepEqual(
-      deriveRequiredFsReads({ specs: [{ apiId: 'a', url: '', file: '/srv/real.json' }] }),
-      ['/srv/real.json'],
-    );
+    assert.deepEqual(deriveRequiredFsReads({ specs: [{ apiId: 'a', url: '', file: '/srv/real.json' }] }), [
+      '/srv/real.json',
+    ]);
   });
 
   check('multiple file specs are deduplicated and deterministically ordered', () => {

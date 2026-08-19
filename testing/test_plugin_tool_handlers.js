@@ -36,8 +36,10 @@ function assertToolNames(plugin, expected, label) {
   for (const name of expected) {
     const tool = plugin.findTool(name);
     assert.ok(tool, `${label}: tool ${name} must be registered`);
-    assert.ok(tool.inputSchema && typeof tool.inputSchema.safeParse === 'function',
-      `${label}: tool ${name} must expose a zod inputSchema`);
+    assert.ok(
+      tool.inputSchema && typeof tool.inputSchema.safeParse === 'function',
+      `${label}: tool ${name} must expose a zod inputSchema`,
+    );
     assert.equal(typeof tool.handler, 'function', `${label}: tool ${name} must have a handler`);
   }
 }
@@ -45,8 +47,11 @@ function assertToolNames(plugin, expected, label) {
 function assertAccepts(plugin, name, input, label) {
   const tool = plugin.findTool(name);
   const result = tool.inputSchema.safeParse(input);
-  assert.ok(result.success, `${label}: ${name} must ACCEPT valid input ${JSON.stringify(input)}` +
-    (result.success ? '' : ` -> ${JSON.stringify(result.error.issues)}`));
+  assert.ok(
+    result.success,
+    `${label}: ${name} must ACCEPT valid input ${JSON.stringify(input)}` +
+      (result.success ? '' : ` -> ${JSON.stringify(result.error.issues)}`),
+  );
 }
 
 function assertRejects(plugin, name, input, label) {
@@ -87,7 +92,9 @@ async function testNetUtils() {
   assertAccepts(plugin, 'mcp_od_net_whois', { query: 'example.com' }, 'net-utils');
   assertRejects(plugin, 'mcp_od_net_whois', { query: 'example.com', response_format: 'xml' }, 'net-utils');
 
-  console.log('  ok net-utils: 9 tools registered; ping/telnet/wget/nslookup/whois schemas accept valid + reject malformed');
+  console.log(
+    '  ok net-utils: 9 tools registered; ping/telnet/wget/nslookup/whois schemas accept valid + reject malformed',
+  );
 }
 
 async function testNmap() {
@@ -100,7 +107,12 @@ async function testNmap() {
   assertRejects(plugin, 'mcp_od_nmap_ping_scan', { target: 123 }, 'nmap'); // non-string target
 
   // tcp_syn_scan: timing_template number 0-5.
-  assertAccepts(plugin, 'mcp_od_nmap_tcp_syn_scan', { target: '192.168.1.0/24', ports: '80,443', timing_template: 4 }, 'nmap');
+  assertAccepts(
+    plugin,
+    'mcp_od_nmap_tcp_syn_scan',
+    { target: '192.168.1.0/24', ports: '80,443', timing_template: 4 },
+    'nmap',
+  );
   assertRejects(plugin, 'mcp_od_nmap_tcp_syn_scan', { target: '10.0.0.1', timing_template: 9 }, 'nmap'); // timing > 5
   assertRejects(plugin, 'mcp_od_nmap_tcp_syn_scan', { target: '10.0.0.1', ports: 12345 }, 'nmap'); // ports must be string
 

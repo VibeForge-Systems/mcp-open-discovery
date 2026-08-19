@@ -40,7 +40,11 @@ function sanitizeUrl(url: string): string {
 
 async function executeCommand(command: string, args: string[]): Promise<CommandExecutionResult> {
   try {
-    const { stdout, stderr } = await execFileAsync(command, args, { timeout: 300_000, windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
+    const { stdout, stderr } = await execFileAsync(command, args, {
+      timeout: 300_000,
+      windowsHide: true,
+      maxBuffer: 2 * 1024 * 1024,
+    });
     return { stdout, stderr, exitCode: 0 };
   } catch (error) {
     const execError = error as NodeJS.ErrnoException & { stdout?: string; stderr?: string; code?: number | string };
@@ -81,7 +85,8 @@ function buildNetstatCommand(input: NetstatInput): { command: string; args: stri
   }
 
   const args: string[] = [];
-  if (input.listening) args.push('-l'); else args.push('-a');
+  if (input.listening) args.push('-l');
+  else args.push('-a');
   if (input.numeric) args.push('-n');
   if (input.programs) args.push('-p');
   if (input.protocol === 'tcp') args.push('-t');
@@ -140,7 +145,11 @@ async function executePing(input: PingInput): Promise<ToolResponse> {
   if (result.exitCode !== 0) {
     return buildErrorResponse(output || `Ping failed for ${input.host}`);
   }
-  return buildTextResponse({ host: input.host, raw_output: output }, renderCodeBlock(`Ping: ${input.host}`, output), input.response_format);
+  return buildTextResponse(
+    { host: input.host, raw_output: output },
+    renderCodeBlock(`Ping: ${input.host}`, output),
+    input.response_format,
+  );
 }
 
 async function executeWget(input: WgetInput): Promise<ToolResponse> {
@@ -179,13 +188,17 @@ async function executeNslookup(input: NslookupInput): Promise<ToolResponse> {
       answers = (resolver ? await resolver.resolve6(host) : await dns.resolve6(host)).map(String);
       break;
     case 'MX':
-      answers = (resolver ? await resolver.resolveMx(host) : await dns.resolveMx(host)).map((entry) => `${entry.exchange} ${entry.priority}`);
+      answers = (resolver ? await resolver.resolveMx(host) : await dns.resolveMx(host)).map(
+        (entry) => `${entry.exchange} ${entry.priority}`,
+      );
       break;
     case 'NS':
       answers = (resolver ? await resolver.resolveNs(host) : await dns.resolveNs(host)).map(String);
       break;
     case 'TXT':
-      answers = (resolver ? await resolver.resolveTxt(host) : await dns.resolveTxt(host)).map((entry) => entry.join(''));
+      answers = (resolver ? await resolver.resolveTxt(host) : await dns.resolveTxt(host)).map((entry) =>
+        entry.join(''),
+      );
       break;
     case 'CNAME':
       answers = (resolver ? await resolver.resolveCname(host) : await dns.resolveCname(host)).map(String);
@@ -205,7 +218,11 @@ async function executeNslookup(input: NslookupInput): Promise<ToolResponse> {
   }
 
   const data = { host, type: input.type, answers, server: input.server };
-  return buildTextResponse(data, `## DNS Lookup: ${host} (${input.type})\n${answers.map((answer) => `- ${answer}`).join('\n')}`, input.response_format);
+  return buildTextResponse(
+    data,
+    `## DNS Lookup: ${host} (${input.type})\n${answers.map((answer) => `- ${answer}`).join('\n')}`,
+    input.response_format,
+  );
 }
 
 async function executeTcpConnect(input: TcpConnectInput): Promise<ToolResponse> {
@@ -228,7 +245,11 @@ async function executeTcpConnect(input: TcpConnectInput): Promise<ToolResponse> 
     socket.connect(input.port, host);
   });
 
-  return buildTextResponse(result, `## TCP Test: ${host}:${input.port}\n- Reachable: ${result.reachable}\n- Message: ${result.message}`, input.response_format);
+  return buildTextResponse(
+    result,
+    `## TCP Test: ${host}:${input.port}\n- Reachable: ${result.reachable}\n- Message: ${result.message}`,
+    input.response_format,
+  );
 }
 
 async function executeCommandTool(
@@ -249,7 +270,13 @@ async function executeCommandTool(
 async function executeWhois(input: WhoisInput): Promise<ToolResponse> {
   const query = sanitizeHost(input.query);
   if (input.server) {
-    return executeCommandTool('WHOIS Lookup', input.response_format, 'whois', ['-h', sanitizeHost(input.server), query], { query });
+    return executeCommandTool(
+      'WHOIS Lookup',
+      input.response_format,
+      'whois',
+      ['-h', sanitizeHost(input.server), query],
+      { query },
+    );
   }
 
   if (process.platform !== 'win32') {
@@ -260,7 +287,11 @@ async function executeWhois(input: WhoisInput): Promise<ToolResponse> {
   const rdapUrl = isIp ? `https://rdap.org/ip/${query}` : `https://rdap.org/domain/${query}`;
   const response = await fetch(rdapUrl, { signal: AbortSignal.timeout(30_000) });
   const body = await response.text();
-  return buildTextResponse({ query, raw_output: body }, renderCodeBlock(`WHOIS: ${query}`, body), input.response_format);
+  return buildTextResponse(
+    { query, raw_output: body },
+    renderCodeBlock(`WHOIS: ${query}`, body),
+    input.response_format,
+  );
 }
 
 export const toolExecutors = {
@@ -269,16 +300,22 @@ export const toolExecutors = {
   nslookup: executeNslookup,
   netstat: (input: NetstatInput) => {
     const command = buildNetstatCommand(input);
-    return executeCommandTool('Network Connections', input.response_format, command.command, command.args, { protocol: input.protocol });
+    return executeCommandTool('Network Connections', input.response_format, command.command, command.args, {
+      protocol: input.protocol,
+    });
   },
   tcp_connect: executeTcpConnect,
   route: (input: RouteInput) => {
     const command = buildRouteCommand(input);
-    return executeCommandTool('Routing Table', input.response_format, command.command, command.args, { destination: input.destination });
+    return executeCommandTool('Routing Table', input.response_format, command.command, command.args, {
+      destination: input.destination,
+    });
   },
   ifconfig: (input: IfconfigInput) => {
     const command = buildIfconfigCommand(input);
-    return executeCommandTool('Network Interfaces', input.response_format, command.command, command.args, { interface: input.interface });
+    return executeCommandTool('Network Interfaces', input.response_format, command.command, command.args, {
+      interface: input.interface,
+    });
   },
   arp: (input: ArpInput) => {
     const command = buildArpCommand(input);

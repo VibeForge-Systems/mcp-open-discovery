@@ -51,7 +51,9 @@ export interface StartTransportOptions {
 }
 
 function detectEnvironment(): EnvironmentInfo {
-  const isContainer = Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST || process.env.container);
+  const isContainer = Boolean(
+    process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST || process.env.container,
+  );
   const isInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   return {
     isContainer,
@@ -61,7 +63,10 @@ function detectEnvironment(): EnvironmentInfo {
   };
 }
 
-export function determineEnabledTransports(config: Pick<AppConfig, 'transportModes'>, environment = detectEnvironment()): TransportMode[] {
+export function determineEnabledTransports(
+  config: Pick<AppConfig, 'transportModes'>,
+  environment = detectEnvironment(),
+): TransportMode[] {
   if (config.transportModes.length > 0) {
     return config.transportModes;
   }
@@ -255,7 +260,10 @@ export async function stopConfiguredTransports(managed: ManagedTransports): Prom
   clearManagedTransports();
 }
 
-export function getTransportStatus(config: AppConfig, managed: ManagedTransports = { startedModes: [] }): {
+export function getTransportStatus(
+  config: AppConfig,
+  managed: ManagedTransports = { startedModes: [] },
+): {
   environment: EnvironmentInfo;
   health: HealthResponse;
   active: TransportMode[];

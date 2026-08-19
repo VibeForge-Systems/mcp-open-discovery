@@ -87,7 +87,9 @@ function resolveTypedModule<T>(injected: unknown, modulePath: string): T {
     );
   }
   if (!fs.existsSync(modulePath)) {
-    throw new Error(`Unable to locate typed host module at ${modulePath}. Build the typed host before loading this plugin.`);
+    throw new Error(
+      `Unable to locate typed host module at ${modulePath}. Build the typed host before loading this plugin.`,
+    );
   }
 
   return require(modulePath) as T;

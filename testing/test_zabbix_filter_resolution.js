@@ -78,7 +78,9 @@ function stubZabbix(handlers) {
   return {
     calls,
     callsTo: (method) => calls.filter((call) => call.method === method),
-    restore: () => { global.fetch = previous; },
+    restore: () => {
+      global.fetch = previous;
+    },
   };
 }
 

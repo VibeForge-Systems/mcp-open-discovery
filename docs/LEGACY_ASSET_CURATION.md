@@ -97,21 +97,21 @@ One last pass across remaining root-only collateral produced the following decis
 ### Leave Behind
 
 - `fix-macos-build.md`
-	- historical troubleshooting transcript, not a durable 3.0 operator doc
+  - historical troubleshooting transcript, not a durable 3.0 operator doc
 - `reference/examples/*.json`
-	- example payloads with no active role in the extracted build or test path
+  - example payloads with no active role in the extracted build or test path
 - `reference/syslog.json` and `reference/syslog(1).json`
-	- ad hoc sample data, not part of the standalone runtime contract
+  - ad hoc sample data, not part of the standalone runtime contract
 
 ### Optional Reference Only
 
 - `reference/mcp_schema-2025-06-18.ts`
-	- useful as a local protocol reference for maintainers, but not required for extraction completeness
+  - useful as a local protocol reference for maintainers, but not required for extraction completeness
 
 ### Kept In 3.0
 
 - `docs/open_mcp_architecture.mmd`
-	- editable architecture source copied into the standalone repo and updated for the typed runtime layout
+  - editable architecture source copied into the standalone repo and updated for the typed runtime layout
 
 ## Definition Of Done
 

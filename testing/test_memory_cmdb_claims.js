@@ -87,11 +87,7 @@ function main() {
           /does not encrypt/i,
           'the refusal must state plainly that there is no encryption, not fail vaguely',
         );
-        assert.doesNotMatch(
-          error.message,
-          /rotated successfully/i,
-          'it must not still claim a successful rotation',
-        );
+        assert.doesNotMatch(error.message, /rotated successfully/i, 'it must not still claim a successful rotation');
         return true;
       },
       'rotate_key must refuse rather than report a rotation it never performed',

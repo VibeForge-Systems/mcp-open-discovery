@@ -181,7 +181,13 @@ async function main() {
   const buildServer = (name) =>
     new McpServer(
       { name, version: '1.0.0' },
-      { capabilities: { tools: { listChanged: true }, resources: { listChanged: true }, prompts: { listChanged: true } } },
+      {
+        capabilities: {
+          tools: { listChanged: true },
+          resources: { listChanged: true },
+          prompts: { listChanged: true },
+        },
+      },
     );
 
   pluginManager.setMcpServer(buildServer('gate-regression-template'));
@@ -209,7 +215,10 @@ async function main() {
     assert.ok((await toolNames(session)).includes(SIBLING_TOOL), `${session.label}: sibling tool must survive ${when}`);
     const sibling = await session.client.callTool({ name: SIBLING_TOOL, arguments: {} });
     assert.equal(sibling.content[0].text, 'sibling-live', `${session.label}: sibling must stay callable ${when}`);
-    assert.ok((await toolNames(session)).includes(OTHER_TOOL), `${session.label}: the other plugin must survive ${when}`);
+    assert.ok(
+      (await toolNames(session)).includes(OTHER_TOOL),
+      `${session.label}: the other plugin must survive ${when}`,
+    );
     const other = await session.client.callTool({ name: OTHER_TOOL, arguments: {} });
     assert.equal(other.content[0].text, 'other-live', `${session.label}: the other plugin must stay callable ${when}`);
   }
@@ -222,7 +231,10 @@ async function main() {
   }
 
   async function assertToolGated(session, when) {
-    assert.ok(!(await toolNames(session)).includes(GATED_TOOL), `${session.label}: gated tool must leave tools/list ${when}`);
+    assert.ok(
+      !(await toolNames(session)).includes(GATED_TOOL),
+      `${session.label}: gated tool must leave tools/list ${when}`,
+    );
     // Listing is the advertisement; callability is the exposure. Hidden-but-invocable is not off.
     await assertDenied(
       session.client.callTool({ name: GATED_TOOL, arguments: {} }),
@@ -253,7 +265,11 @@ async function main() {
   // never connected to a transport, and every session replays from the captured set rather than
   // from its handles), but leaving it out of step with the database would make it the one target
   // whose registration state disagrees with every other.
-  assert.equal(disabled.registrationsGated, 2, `template + session-early should both toggle; got ${disabled.registrationsGated}`);
+  assert.equal(
+    disabled.registrationsGated,
+    2,
+    `template + session-early should both toggle; got ${disabled.registrationsGated}`,
+  );
   await assertToolGated(early, 'after disabling it');
   ok('a disabled tool leaves tools/list, refuses tools/call, and disturbs nothing else');
 
@@ -337,10 +353,18 @@ async function main() {
     actor: 'gate_regression',
   });
   assert.equal(partial.enabled, false, 'the row is still written — the operator decision is recorded');
-  assert.equal(partial.gateFailures.length, 1, `the ungateable target must be named; got ${JSON.stringify(partial.gateFailures)}`);
+  assert.equal(
+    partial.gateFailures.length,
+    1,
+    `the ungateable target must be named; got ${JSON.stringify(partial.gateFailures)}`,
+  );
   assert.equal(partial.gateFailures[0].kind, 'tool');
   assert.equal(partial.gateFailures[0].name, GATED_TOOL);
-  assert.match(partial.gateFailures[0].error, /disable\(\)/, 'the report must say WHY, not just that something happened');
+  assert.match(
+    partial.gateFailures[0].error,
+    /disable\(\)/,
+    'the report must say WHY, not just that something happened',
+  );
   assert.match(partial.gateFailures[0].error, /still serving/i, 'the report must say the capability is still exposed');
   // The targets that CAN honour it still must.
   for (const session of sessions) {

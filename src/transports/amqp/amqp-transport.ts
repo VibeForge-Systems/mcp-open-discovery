@@ -1,4 +1,3 @@
-
 import type { AmqpStatus, AmqpTransportConfig, TransportStartResult, McpServerFactory } from '../../types';
 import type { JsonRpcNotification } from '../../runtime/notifications';
 import { NativeAmqpRuntimeAdapter } from './amqp-server-transport';

@@ -3,11 +3,7 @@ import fs from 'fs/promises';
 import fsSync from 'fs';
 import path from 'path';
 
-import {
-  acquireDirectoryClaim,
-  pruneOrphanedClaims,
-  releaseDirectoryClaim,
-} from '../directory-claims';
+import { acquireDirectoryClaim, pruneOrphanedClaims, releaseDirectoryClaim } from '../directory-claims';
 import { assertContainedIn } from '../manifest-identity';
 
 // Where a plugin import unpacks BEFORE it is copied to its install target, who owns those bytes,

@@ -43,7 +43,9 @@ function independentPluginScan(moduleName) {
 // — duplicated in credentials and proxmox — guarded by nothing at all until it drifted and killed
 // every proxmox tool. A module or plugin missing from either axis must fail loudly here.
 const expectedModules = independentModuleScan();
-const coveredModules = discoverCanonicalModules().map((entry) => entry.name).sort();
+const coveredModules = discoverCanonicalModules()
+  .map((entry) => entry.name)
+  .sort();
 
 assert.ok(expectedModules.length > 0, 'no *-canonical.ts found — this test is not checking anything');
 assert.deepStrictEqual(

@@ -35,7 +35,11 @@ type ToolRegistration = {
   handler: (...args: any[]) => Promise<ToolResponse>;
 };
 
-function paginateResults<T>(items: T[], limit = 50, offset = 0): {
+function paginateResults<T>(
+  items: T[],
+  limit = 50,
+  offset = 0,
+): {
   total_count: number;
   count: number;
   offset: number;
@@ -85,7 +89,9 @@ function renderPluginEntry(
     const byKind = ['tool', 'resource', 'prompt']
       .map((kind) => {
         const names = gated.filter((capability) => capability.kind === kind).map((capability) => capability.name);
-        return names.length ? `${names.length} ${kind}${names.length === 1 ? '' : 's'} disabled: ${names.join(', ')}` : null;
+        return names.length
+          ? `${names.length} ${kind}${names.length === 1 ? '' : 's'} disabled: ${names.join(', ')}`
+          : null;
       })
       .filter((entry): entry is string => entry !== null);
     lines.push(`  - ⚠ ${byKind.join('; ')}`);
@@ -139,7 +145,9 @@ async function gateCapability(
       ? [
           '',
           `### ⚠ Still not honoured on ${result.gateFailures.length} target(s)`,
-          ...result.gateFailures.map((failure) => `- **${failure.target}** ${failure.kind} \`${failure.name}\`: ${failure.error}`),
+          ...result.gateFailures.map(
+            (failure) => `- **${failure.target}** ${failure.kind} \`${failure.name}\`: ${failure.error}`,
+          ),
         ]
       : [];
 
@@ -199,7 +207,9 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ response_format }) => {
       try {
         const available = await getPluginManager().listAvailableFromMarketplace();
-        const markdownLines = available.map((plugin) => `- **${plugin.name}** v${plugin.version}: ${plugin.description || ''}`);
+        const markdownLines = available.map(
+          (plugin) => `- **${plugin.name}** v${plugin.version}: ${plugin.description || ''}`,
+        );
         return buildTextResponse(
           { count: available.length, plugins: available },
           `## Available from Marketplace (${available.length})\n${markdownLines.join('\n')}`,
@@ -268,7 +278,8 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_registry_enable_capability',
-    description: 'Serve a tool, resource or prompt that was previously disabled with mcp_od_registry_disable_capability.',
+    description:
+      'Serve a tool, resource or prompt that was previously disabled with mcp_od_registry_disable_capability.',
     inputSchema: CapabilityGateInputShape,
     annotations: WriteAnnotations,
     handler: async ({ kind, name, plugin_id, response_format }) =>
@@ -297,7 +308,8 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         const entries = getPluginDb().getAuditLog(plugin_id, limit);
         const markdownLines = entries.map(
-          (entry) => `- **${entry.event}** by ${entry.actor} at ${entry.occurred_at}${entry.detail ? `: ${entry.detail}` : ''}`,
+          (entry) =>
+            `- **${entry.event}** by ${entry.actor} at ${entry.occurred_at}${entry.detail ? `: ${entry.detail}` : ''}`,
         );
         return buildTextResponse(
           { plugin_id, count: entries.length, entries },
@@ -338,7 +350,12 @@ const toolDefinitions: ToolRegistration[] = [
           added_at: new Date().toISOString(),
           added_by: 'operator',
         });
-        return buildJsonResponse({ key_id, key_type: 'enterprise', owner, message: `Trusted signing key added: ${key_id}` });
+        return buildJsonResponse({
+          key_id,
+          key_type: 'enterprise',
+          owner,
+          message: `Trusted signing key added: ${key_id}`,
+        });
       } catch (error) {
         return buildErrorResponse(error);
       }

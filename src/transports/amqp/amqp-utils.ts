@@ -14,7 +14,11 @@ export type JsonRpcMessage = {
 export type RoutingKeyStrategy = (message: JsonRpcMessage, messageType: 'request' | 'notification') => string;
 
 export function detectMessageType(message: JsonRpcMessage): 'request' | 'response' | 'notification' {
-  if (message.id !== undefined && message.id !== null && (message.result !== undefined || message.error !== undefined)) {
+  if (
+    message.id !== undefined &&
+    message.id !== null &&
+    (message.result !== undefined || message.error !== undefined)
+  ) {
     return 'response';
   }
   if (message.id !== undefined && message.id !== null && typeof message.method === 'string') {
@@ -44,7 +48,9 @@ export function validateJsonRpc(message: unknown): { valid: boolean; reason?: st
   return { valid: true };
 }
 
-export function parseMessage(content: Buffer): { success: true; message: JsonRpcMessage } | { success: false; error: Error } {
+export function parseMessage(
+  content: Buffer,
+): { success: true; message: JsonRpcMessage } | { success: false; error: Error } {
   try {
     return { success: true, message: JSON.parse(content.toString('utf8')) as JsonRpcMessage };
   } catch (error) {

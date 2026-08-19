@@ -6,12 +6,12 @@ existing `start-dev` instance without losing your realm.
 
 ## What changed
 
-| | Before | Now |
-|---|---|---|
-| Command | `start-dev --import-realm` | `start --import-realm` |
-| Database | H2 file, inside the container | PostgreSQL 15, named volume |
-| Hostname | derived from the request | `KC_HOSTNAME` when set |
-| Proxy | `KC_PROXY` (deprecated) | `KC_PROXY_HEADERS: xforwarded` |
+|          | Before                        | Now                            |
+| -------- | ----------------------------- | ------------------------------ |
+| Command  | `start-dev --import-realm`    | `start --import-realm`         |
+| Database | H2 file, inside the container | PostgreSQL 15, named volume    |
+| Hostname | derived from the request      | `KC_HOSTNAME` when set         |
+| Proxy    | `KC_PROXY` (deprecated)       | `KC_PROXY_HEADERS: xforwarded` |
 
 `start-dev` is a development mode. It stores everything in an H2 file inside
 the container's writable layer and relaxes hostname checks. That is fine for a
@@ -141,10 +141,10 @@ route returns 404 at the edge and never reaches the VM.
 
 For the Keycloak hostname, create exactly these routes:
 
-| Path | Service |
-|---|---|
+| Path                                   | Service                 |
+| -------------------------------------- | ----------------------- |
 | `^/realms/mcp-open-discovery-3(/.*)?$` | `http://127.0.0.1:8081` |
-| `^/resources/.*` | `http://127.0.0.1:8081` |
+| `^/resources/.*`                       | `http://127.0.0.1:8081` |
 
 `/resources/*` is required — the login pages load their theme assets from there.
 
