@@ -97,7 +97,7 @@
     "node": "^22.15.0 || >=24"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.26.0",
+    "@modelcontextprotocol/sdk": "1.30.0",
     "adm-zip": "^0.6.0",
     "ajv": "^8.17.1",
     "amqplib": "^0.10.8",

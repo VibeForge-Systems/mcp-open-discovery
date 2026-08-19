@@ -1,11 +1,16 @@
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import { LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/sdk/types.js';
 import express, { type Express, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
 
-import type { HealthResponse, HttpTransportConfig, McpServerFactory, PluginRegistryStats, TransportStartResult } from '../../types';
+import type {
+  HealthResponse,
+  HttpTransportConfig,
+  McpServerFactory,
+  PluginRegistryStats,
+  TransportStartResult,
+} from '../../types';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
 import { createLogger } from '../../utils/logger';
 
@@ -72,14 +77,19 @@ async function createSessionTransport(
   sessions: Record<string, StreamableHTTPServerTransport>,
   persistSession = true,
 ): Promise<StreamableHTTPServerTransport> {
-  const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: () => randomUUID(),
-    onsessioninitialized: (sessionId) => {
-      if (persistSession) {
-        sessions[sessionId] = transport;
-      }
-    },
-  });
+  // A stateless transport OMITS sessionIdGenerator, which is the SDK's
+  // documented stateless mode: no session is created, no initialize handshake
+  // is demanded, and a one-shot request body is answered directly.
+  const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport(
+    persistSession
+      ? {
+          sessionIdGenerator: () => randomUUID(),
+          onsessioninitialized: (sessionId) => {
+            sessions[sessionId] = transport;
+          },
+        }
+      : {},
+  );
 
   // One server per session. Connecting a shared server to a second transport is
   // rejected by the SDK, and is the reuse pattern behind its cross-client data
@@ -102,54 +112,6 @@ async function createSessionTransport(
     throw error;
   }
   return transport;
-}
-
-function createMockResponse(): Response {
-  const mock = {
-    headersSent: false,
-    locals: {},
-    setHeader() {
-      return this;
-    },
-    getHeader() {
-      return undefined;
-    },
-    status() {
-      return this;
-    },
-    json() {
-      return this;
-    },
-    send() {
-      return this;
-    },
-    end() {
-      return this;
-    },
-    write() {
-      return true;
-    },
-    writeHead() {
-      return this;
-    },
-    on() {
-      return this;
-    },
-    once() {
-      return this;
-    },
-    emit() {
-      return true;
-    },
-    removeListener() {
-      return this;
-    },
-    flushHeaders() {
-      return this;
-    },
-  };
-
-  return mock as unknown as Response;
 }
 
 async function handlePostRequest(
@@ -203,49 +165,28 @@ async function handlePostRequest(
 
   if (requestBody?.jsonrpc === '2.0') {
     // Stateless one-shot POST: the transport is per-request (persistSession=false, so it is not
-    // registered in `sessions`). It MUST be closed once the response is written, or every
-    // stateless request leaks a transport, its listeners, and a server-side connection.
+    // registered in `sessions`) and is built in the SDK's stateless mode, which answers the
+    // request directly with no initialize handshake and no session id. It MUST be closed once
+    // the response is written, or every stateless request leaks a transport, its listeners, and
+    // a server-side connection.
+    //
+    // The request and response go to the SDK EXACTLY as Node produced them. Since SDK 1.26.0
+    // the Node transport converts them to Web-standard objects via @hono/node-server, which
+    // subscribes to stream events on the incoming message. A hand-built request object — or a
+    // spread copy of a real one, since { ...request } drops the EventEmitter prototype — has no
+    // .on(): @hono/node-server 1.x caught that and answered 500, and 2.x (SDK >= 1.30) throws
+    // an UNCAUGHT 'incoming.on is not a function' from its response-close cleanup. This branch
+    // used to do both (a synthetic initialize into a mock response, then a spread copy), which
+    // is why every stateless POST answered 500 from the 1.26.0 bump onward. Only real
+    // IncomingMessage/ServerResponse objects may be handed to the SDK.
     const transport = await createSessionTransport(serverFactory, sessions, false);
     try {
-      if (requestBody.method !== 'initialize') {
-        const initializeRequest = {
-          method: 'POST',
-          headers: {
-            ...request.headers,
-            accept: 'application/json, text/event-stream',
-          },
-          body: {
-            jsonrpc: '2.0',
-            id: `auto-init-${Date.now()}`,
-            method: 'initialize',
-            params: {
-              protocolVersion: LATEST_PROTOCOL_VERSION,
-              capabilities: {},
-              clientInfo: {
-                name: 'stateless-client',
-                version: '1.0.0',
-              },
-            },
-          },
-        };
-
-        await transport.handleRequest(
-          initializeRequest as unknown as Request,
-          createMockResponse(),
-          initializeRequest.body,
-        );
-      }
-
-      const actualRequest = {
-        ...request,
-        headers: {
-          ...request.headers,
-          accept: 'application/json, text/event-stream',
-          'mcp-session-id': transport.sessionId,
-        },
-      };
-
-      await transport.handleRequest(actualRequest as unknown as Request, response, requestBody);
+      // One-shot clients (curl-style) often omit the Accept pair the streamable transport
+      // insists on, so force it. @hono/node-server 1.x snapshots headers from rawHeaders and
+      // never sees this override — under it, header-less clients get a descriptive 406 rather
+      // than the 500 they got before this fix; from 2.x the override is honoured and they work.
+      request.headers.accept = 'application/json, text/event-stream';
+      await transport.handleRequest(request, response, requestBody);
     } finally {
       await Promise.resolve(transport.close?.()).catch(() => undefined);
     }
@@ -399,15 +340,10 @@ export async function startStreamableHttpTransport(
   };
 }
 
-export async function stopStreamableHttpTransport(
-  runtime: HttpTransportRuntime,
-  timeoutMs = 5000,
-): Promise<void> {
+export async function stopStreamableHttpTransport(runtime: HttpTransportRuntime, timeoutMs = 5000): Promise<void> {
   // 1. Close every per-session transport so long-lived SSE/GET connections are released.
   await Promise.allSettled(
-    Object.values(runtime.sessions).map((transport) =>
-      Promise.resolve(transport.close?.()).catch(() => undefined),
-    ),
+    Object.values(runtime.sessions).map((transport) => Promise.resolve(transport.close?.()).catch(() => undefined)),
   );
   for (const sessionId of Object.keys(runtime.sessions)) {
     delete runtime.sessions[sessionId];
