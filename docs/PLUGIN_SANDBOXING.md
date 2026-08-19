@@ -213,6 +213,10 @@ not name an addon, so it admits every `.node` file any co-tenant can reach.
 The advisory `PLUGIN_ALLOW_NATIVE` flag is a separate, weaker thing: it makes the load-time guard
 refuse `.node` requires from plugin code. It is a review aid, not a confinement.
 
+The SQLite database this addon writes is **plaintext at rest** — whether that stays the tier, and
+what any encryption option would actually buy, is worked through in
+[adr/ADR-memory-cmdb-encryption.md](adr/ADR-memory-cmdb-encryption.md).
+
 ## The mitigation that exists today: the per-capability gate
 
 For the three exec plugins, and for any capability an operator does not want served, the real

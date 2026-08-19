@@ -428,9 +428,9 @@ checks:
     desc: no credential values committed anywhere in the tree
     stage: push
     tool: gitleaks
-    tool_version: "8.30.1"
+    tool_version: '8.30.1'
     version_cmd: gitleaks version
-    install: "go install github.com/gitleaks/gitleaks/v8@v8.30.1"
+    install: 'go install github.com/gitleaks/gitleaks/v8@v8.30.1'
     why: |
       This repo handles Keycloak client secrets, an MCP_CREDS_KEY that encrypts
       the credential store, Proxmox and Zabbix logins, and it ships .env
@@ -479,8 +479,11 @@ checks:
       `npm_config_offline=true` in the environment, or `offline=true` in any
       .npmrc npm reads, `npm audit --audit-level=high` prints "found 0
       vulnerabilities" and exits 0 having contacted nothing. Measured on this
-      tree, which has two real (moderate) advisories: offline reported 0 and
-      exited 0; with --no-offline the same command found both. Going GREEN while
+      tree when it still carried two real (moderate) advisories: offline
+      reported 0 and exited 0; with --no-offline the same command found both
+      (those advisories have since been patched upstream inside the pinned
+      ranges — see below — which does not change what the measurement showed
+      about the flag). Going GREEN while
       auditing nothing is strictly worse than going red — red is visible. The
       flag forces the request, so a disconnected run fails loudly as described
       above instead of quietly certifying the tree.
@@ -550,14 +553,17 @@ checks:
       three further limits of ours and gated by
       testing/test_archive_path_shape.js.
 
-      Two MODERATE advisories remain and are deliberately out of scope:
-      @hono/node-server (GHSA-frvp-7c67-39w9, a Windows-only serve-static path
-      traversal) reached through @modelcontextprotocol/sdk. Clearing them means
-      moving the SDK outside its pinned range, which is a deliberate decision
-      and not one to make by way of an audit fix. `--audit-level=high` does not
-      fail on moderate, so this check is green with them present — that is the
-      intent, not an oversight. If either is ever re-rated high this gate goes
-      red and the SDK pin has to be revisited, which is the behaviour we want.
+      The two MODERATE advisories this block used to carry — @hono/node-server
+      (GHSA-frvp-7c67-39w9, a Windows-only serve-static path traversal) reached
+      through @modelcontextprotocol/sdk — no longer apply: the fix landed
+      upstream inside the ^1.19.9 range the SDK already allowed, the lockfile's
+      1.19.17 is patched, and `npm audit --no-offline` on this tree reports 0
+      vulnerabilities (measured 2026-08-16, alongside the SDK 1.26.0 -> 1.30.0
+      bump — see docs/SDK_130_UPGRADE_SPIKE.md). The policy the paragraph
+      recorded still stands: `--audit-level=high` does not fail on moderate, so
+      a future moderate advisory leaves this check green by intent, and a
+      high-or-above one goes red and forces the dependency decision to be made
+      deliberately rather than by way of an audit fix.
 
       What this does NOT cover: vendored or non-npm code, and anything nobody
       has reported yet. npm audit only knows the advisory database.
@@ -605,7 +611,7 @@ checks:
     desc: the server container image builds
     stage: manual
     probe: docker compose version
-    install: "apt install docker-compose-plugin  (Debian/Ubuntu), or see docs.docker.com/compose/install"
+    install: 'apt install docker-compose-plugin  (Debian/Ubuntu), or see docs.docker.com/compose/install'
     mirrors: .github/workflows/ci.yml — docker-build job
     why: |
       CI builds this on every push to main. It is `manual` here because it
@@ -629,9 +635,9 @@ checks:
     desc: no credential values anywhere in git history
     stage: manual
     tool: gitleaks
-    tool_version: "8.30.1"
+    tool_version: '8.30.1'
     version_cmd: gitleaks version
-    install: "go install github.com/gitleaks/gitleaks/v8@v8.30.1"
+    install: 'go install github.com/gitleaks/gitleaks/v8@v8.30.1'
     why: |
       The working-tree scan misses a secret that was committed and later
       deleted — still published, still in every clone, still needing rotation.

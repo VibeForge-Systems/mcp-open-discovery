@@ -145,18 +145,22 @@ async function main() {
     }
     try {
       await pluginManager.deactivate(pluginId, { actor: 'typed_policy_suite' });
-    } catch {
-    }
+    } catch {}
     try {
       await pluginManager.uninstall(pluginId, { actor: 'typed_policy_suite' });
-    } catch {
-    }
+    } catch {}
   }
 
+  // The inputSchema is an EMPTY ZOD RAW SHAPE, the one no-parameters spelling
+  // both SDK majors accept. It used to be a JSON Schema object
+  // ({ type: 'object', properties: {} }), which SDK 1.26 tolerated by silently
+  // registering the tool with no schema at all — and SDK 1.30 rejects at
+  // registerTool with 'inputSchema must be a Zod schema or raw shape'. Real
+  // plugins all pass zod raw shapes; a fixture claiming to be VALID must too.
   const validToolRegistration = (toolName) => `module.exports.createPlugin = async (server) => {
   server.registerTool('${toolName}', {
     description: 'Typed policy test tool',
-    inputSchema: { type: 'object', properties: {} }
+    inputSchema: {}
   }, async () => ({ content: [{ type: 'text', text: 'ok' }] }));
 };`;
 
@@ -299,7 +303,7 @@ async function main() {
   // 'fs-extra' starts with 'fs' but is an ordinary npm package, not the core module. Splitting on
   // '/' rather than matching a prefix is what keeps it out of the restricted set — assert that,
   // because a security fix that breaks legitimate plugins gets reverted rather than kept.
-  await runCase("a package merely NAMED like a core module is not treated as restricted", async () => {
+  await runCase('a package merely NAMED like a core module is not treated as restricted', async () => {
     delete process.env.PLUGIN_ALLOW_RUNTIME_DEPS;
     let pluginId;
     try {
@@ -336,7 +340,11 @@ async function main() {
       const installed = await installCasePlugin('restricted-submodule-allowed', {
         name: 'restricted-submodule-allowed',
         entryCode: `module.exports.createPlugin = async (server) => { require('fs/promises'); ${'server.registerTool("mcp_od_submodule_ok", { description: "x" }, async () => ({ content: [] }));'} };`,
-        manifestExtras: { dependenciesPolicy: 'external-allowed', permissions: { fsRead: true }, capabilities: { tools: ['mcp_od_submodule_ok'], resources: [], prompts: [] } },
+        manifestExtras: {
+          dependenciesPolicy: 'external-allowed',
+          permissions: { fsRead: true },
+          capabilities: { tools: ['mcp_od_submodule_ok'], resources: [], prompts: [] },
+        },
       });
       pluginId = installed.pluginId;
       await pluginManager.activate(pluginId, { actor: 'typed_policy_suite' });
@@ -394,8 +402,7 @@ async function main() {
   restoreEnv(originalEnv);
   try {
     pluginDb.closeDb?.();
-  } catch {
-  }
+  } catch {}
   await fsp.rm(tempRoot, { recursive: true, force: true });
 
   if (failures.length > 0) {
@@ -410,6 +417,9 @@ async function main() {
 }
 
 main().catch(async (error) => {
-  console.error('Typed policy enforcements test: FAIL', error instanceof Error ? error.stack ?? error.message : String(error));
+  console.error(
+    'Typed policy enforcements test: FAIL',
+    error instanceof Error ? (error.stack ?? error.message) : String(error),
+  );
   process.exit(1);
 });

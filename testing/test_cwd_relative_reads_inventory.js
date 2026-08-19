@@ -1,0 +1,342 @@
+'use strict';
+
+// EVERY PLACE THE CODE ASSUMES WHAT THE WORKING DIRECTORY IS.
+//
+// The server is launched with cwd = the install root (the systemd unit sets WorkingDirectory; the
+// container sets WORKDIR; the dev tree runs npm scripts from the repo root). A handful of reads
+// lean on that: they resolve paths against process.cwd() and are correct only because every
+// launcher happens to agree. That is a real assumption, and until now it was an UNWRITTEN one —
+// an inventory of it was taken by hand on 2026-08-01 and was stale within two weeks, because
+// nothing failed when the set changed.
+//
+// This suite is the inventory, kept honest by being executable. Every process.cwd() path anchor
+// in src/ and plugins/src/*/src/ must appear in CWD_ANCHOR_ALLOWLIST below, classified as one of:
+//
+//   'app-tree-read'           reads a file out of the application tree via cwd. The load-bearing
+//                             class: these are the sites that break the day a launcher stops
+//                             running the process from the install root.
+//   'app-tree-read-fallback'  the same read, but only on a path that executes when host services
+//                             are NOT injected (PR #57 demoted the host-adapter dist-ts requires
+//                             to warned fallbacks — it did not delete them, and a code path that
+//                             exists is a code path that runs somewhere).
+//   'env-default'             cwd is only the DEFAULT for an env-overridable location (DATA_DIR,
+//                             PLUGINS_ROOT, MEMORY_DB_PATH, PLUGIN_STAGING_DIR). Deployments
+//                             override these; the systemd unit runs with a read-only cwd and
+//                             points DATA_DIR at /var/lib.
+//   'not-a-read'              cwd is used for something other than filesystem access.
+//
+// ADVISORY BY DESIGN, ENUMERATED BY FORCE. A cwd-relative read from the application tree is
+// legitimate — this is not a style rule and adding one is allowed. What is not allowed is adding
+// one SILENTLY: a new anchor fails this suite until it is deliberately recorded here with a
+// classification, and a recorded anchor that disappears fails the other way until its entry is
+// deleted (the record being stale is exactly how the 2026-08-01 inventory rotted). Same
+// both-directions shape as test_bundle_self_containment.js uses for grants.
+//
+// THE SCAN IS A TEXTUAL PROXY, and says so: it matches `process.cwd(` and fs calls handed a
+// relative string literal. Aliasing (`const cwd = process.cwd`) would evade it; that is a code
+// review problem, not one more regex. One known cwd dependence is NOT in this list because no
+// literal anchors it: openapi-bridge resolves an operator-supplied relative `spec.file` against
+// cwd (plugins/src/openapi-bridge/src/config.ts documents why, and deriveRequiredFsReads turns
+// it into an explicit grant), so it is already enumerated where it matters.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+/**
+ * One entry per process.cwd() occurrence. `pattern` is a substring that must appear on the
+ * matched line — precise enough to pin ONE line in `file`, so two anchors in the same file get
+ * two entries. Line numbers are deliberately not used: they churn with every unrelated edit.
+ */
+const CWD_ANCHOR_ALLOWLIST = [
+  // --- host: reads from the application tree (the guarded assumption) ---
+  {
+    file: 'src/plugins/plugin-manager.ts',
+    pattern: "path.join(process.cwd(), 'plugins', 'src')",
+    kind: 'app-tree-read',
+    why: 'BUILTIN_SOURCE_ROOT: builtin plugin manifests are read from the checkout',
+  },
+  {
+    file: 'src/plugins/plugin-registry.ts',
+    pattern: "path.join(process.cwd(), 'plugins', 'src')",
+    kind: 'app-tree-read',
+    why: 'BUILTIN_SOURCE_ROOT: builtin discovery readdirs the checkout',
+  },
+  {
+    file: 'src/plugins/plugin-loader.ts',
+    pattern: "path.resolve(process.cwd(), 'tools', 'plugins', 'allowlist-deps.json')",
+    kind: 'app-tree-read',
+    why: 'global dependency allowlist is read from the checkout (absent file means no allowlist)',
+  },
+  {
+    file: 'src/plugins/db/plugin-db.ts',
+    pattern: "path.join(process.cwd(), 'src', 'plugins', 'db', 'schema.sql')",
+    kind: 'app-tree-read',
+    why: 'second schema.sql candidate, tried when the __dirname copy is missing (ts-node runs)',
+  },
+  {
+    file: 'src/validate-typed-plugin-manager.ts',
+    pattern: "process.cwd(), 'plugins', 'src', pluginName, 'mcp-plugin.json'",
+    kind: 'app-tree-read',
+    why: 'validation script reads the manifest under test from the checkout',
+  },
+  {
+    file: 'src/validate-typed-plugin-manager.ts',
+    pattern: "process.cwd(), 'plugins', 'builtin'",
+    kind: 'app-tree-read',
+    why: 'validation script reads the built bundle zip from the checkout',
+  },
+
+  // --- plugins: host-build requires that survive only as no-injection fallbacks (PR #57) ---
+  {
+    file: 'plugins/src/marketplace/src/host-adapter.ts',
+    pattern: "process.cwd(), 'dist-ts', 'src', 'plugins', 'db', 'plugin-db.js'",
+    kind: 'app-tree-read-fallback',
+    why: 'require()d only when pluginDb was not injected; warns, then reaches into the host build',
+  },
+  {
+    file: 'plugins/src/marketplace/src/host-adapter.ts',
+    pattern: "process.cwd(), 'dist-ts', 'src', 'plugins', 'plugin-manager.js'",
+    kind: 'app-tree-read-fallback',
+    why: 'require()d only when pluginManager was not injected',
+  },
+  {
+    file: 'plugins/src/registry-tools/src/host-adapter.ts',
+    pattern: "process.cwd(), 'dist-ts', 'src', 'plugins', 'plugin-manager.js'",
+    kind: 'app-tree-read-fallback',
+    why: 'require()d only when pluginManager was not injected',
+  },
+  {
+    file: 'plugins/src/registry-tools/src/host-adapter.ts',
+    pattern: "process.cwd(), 'dist-ts', 'src', 'plugins', 'db', 'plugin-db.js'",
+    kind: 'app-tree-read-fallback',
+    why: 'require()d only when pluginDb was not injected',
+  },
+
+  // --- cwd as the default for an env-overridable location ---
+  {
+    file: 'src/plugins/plugin-manager.ts',
+    pattern: "process.env.PLUGINS_ROOT || path.join(process.cwd(), 'plugins')",
+    kind: 'env-default',
+    why: 'PLUGINS_ROOT default; installs and extractions live under it',
+  },
+  {
+    file: 'src/plugins/marketplace/staging.ts',
+    pattern: "process.env.DATA_DIR || path.join(process.cwd(), 'data')",
+    kind: 'env-default',
+    why: 'staging root default when neither PLUGIN_STAGING_DIR nor DATA_DIR is set',
+  },
+  {
+    file: 'src/plugins/db/plugin-db.ts',
+    pattern: "process.env.DATA_DIR || path.join(process.cwd(), 'data')",
+    kind: 'env-default',
+    why: 'DATA_DIR default for plugin_store.db (PLUGIN_DB_PATH overrides the file itself)',
+  },
+  {
+    file: 'plugins/src/credentials/src/creds-crypto.ts',
+    pattern: "process.env.DATA_DIR || path.join(process.cwd(), 'data')",
+    kind: 'env-default',
+    why: 'DATA_DIR default for the credential store; systemd overrides to /var/lib',
+  },
+  {
+    file: 'plugins/src/proxmox/src/creds-crypto.ts',
+    pattern: "process.env.DATA_DIR || path.join(process.cwd(), 'data')",
+    kind: 'env-default',
+    why: 'DATA_DIR default for the credential store (vendored twin of the credentials copy)',
+  },
+  {
+    file: 'plugins/src/marketplace/src/index.ts',
+    pattern: "process.env.DATA_DIR || path.join(process.cwd(), 'data')",
+    kind: 'env-default',
+    why: 'DATA_DIR default for plugin_extractions',
+  },
+  {
+    file: 'plugins/src/marketplace/src/index.ts',
+    pattern: "process.env.PLUGINS_ROOT || path.join(process.cwd(), 'plugins')",
+    kind: 'env-default',
+    why: 'PLUGINS_ROOT default handed to the verify child process env',
+  },
+  {
+    file: 'plugins/src/memory-cmdb/src/store.ts',
+    pattern: "process.env.MEMORY_DB_PATH || path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data')",
+    kind: 'env-default',
+    why: 'memory DB location default (MEMORY_DB_PATH, then DATA_DIR, then cwd/data)',
+  },
+  {
+    file: 'plugins/src/memory-cmdb/src/store.ts',
+    pattern: "path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'))",
+    kind: 'env-default',
+    why: 'migration source confinement base — the same DATA_DIR default, resolved',
+  },
+
+  // --- cwd used for something other than filesystem access ---
+  {
+    file: 'plugins/src/snmp/src/tools.ts',
+    pattern: 'process.cwd().split(',
+    kind: 'not-a-read',
+    why: 'compose project name derived from the cwd basename; COMPOSE_PROJECT_NAME overrides',
+  },
+];
+
+/**
+ * fs calls handed a relative string LITERAL resolve against cwd too, without ever mentioning
+ * process.cwd(). None exist today; one that appears must be recorded here the same way (or, far
+ * more likely, anchored to __dirname / an env-derived root instead).
+ */
+const RELATIVE_LITERAL_ALLOWLIST = [];
+
+const KNOWN_KINDS = new Set(['app-tree-read', 'app-tree-read-fallback', 'env-default', 'not-a-read']);
+
+const SCAN_ROOTS = ['src', ...listPluginSourceRoots()];
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'dist-ts']);
+const CWD_ANCHOR_RE = /process\s*\.\s*cwd\s*\(/;
+// fs read-ish call handed a string literal that is not absolute (posix `/…` or windows `C:\…`)
+// and not a template hole. `require(` is absent on purpose: require('./x') is module-relative.
+const RELATIVE_LITERAL_RE =
+  /\b(?:readFileSync|readFile|createReadStream|readdirSync|readdir|statSync|lstatSync|existsSync|openSync|accessSync|realpathSync)\s*\(\s*(['"`])(?!\/)(?![A-Za-z]:[\\/])(?!\$\{)/;
+
+function listPluginSourceRoots() {
+  const base = path.join(REPO_ROOT, 'plugins', 'src');
+  return fs
+    .readdirSync(base, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join('plugins', 'src', entry.name, 'src'))
+    .filter((rel) => fs.existsSync(path.join(REPO_ROOT, rel)))
+    .sort();
+}
+
+function* walk(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (!SKIP_DIRS.has(entry.name)) {
+        yield* walk(path.join(dir, entry.name));
+      }
+    } else if (/\.(?:ts|js|cjs|mjs)$/.test(entry.name)) {
+      yield path.join(dir, entry.name);
+    }
+  }
+}
+
+/** { file (repo-relative, forward slashes), line, text } per matched line, per detector. */
+function scan() {
+  const cwdAnchors = [];
+  const relativeLiterals = [];
+  let filesScanned = 0;
+
+  for (const root of SCAN_ROOTS) {
+    for (const absolute of walk(path.join(REPO_ROOT, root))) {
+      filesScanned += 1;
+      const relative = path.relative(REPO_ROOT, absolute).split(path.sep).join('/');
+      const lines = fs.readFileSync(absolute, 'utf8').split('\n');
+      lines.forEach((text, index) => {
+        if (CWD_ANCHOR_RE.test(text)) {
+          cwdAnchors.push({ file: relative, line: index + 1, text: text.trim() });
+        }
+        if (RELATIVE_LITERAL_RE.test(text)) {
+          relativeLiterals.push({ file: relative, line: index + 1, text: text.trim() });
+        }
+      });
+    }
+  }
+
+  return { cwdAnchors, relativeLiterals, filesScanned };
+}
+
+let failures = 0;
+function check(label, fn) {
+  try {
+    fn();
+    console.log(`  ok ${label}`);
+  } catch (error) {
+    failures += 1;
+    console.error(`  FAIL ${label}: ${error.message}`);
+  }
+}
+
+function assertBothDirections(occurrences, allowlist, what) {
+  // Direction 1: every occurrence the scan found is recorded.
+  for (const hit of occurrences) {
+    const entry = allowlist.find((candidate) => candidate.file === hit.file && hit.text.includes(candidate.pattern));
+    assert.ok(
+      entry,
+      `UNLISTED ${what} at ${hit.file}:${hit.line}: \`${hit.text}\`. If this read is meant to exist, ` +
+        `record it in this suite's allowlist with a kind and a why — the point is that the set is ` +
+        `enumerated and changes to it are deliberate, not that the read is forbidden.`,
+    );
+  }
+
+  // Direction 2: every recorded entry still matches something. A stale entry means the inventory
+  // has drifted from the code — the exact failure mode that made the hand-kept list worthless.
+  for (const entry of allowlist) {
+    const matched = occurrences.some((hit) => hit.file === entry.file && hit.text.includes(entry.pattern));
+    assert.ok(
+      matched,
+      `STALE ENTRY for ${entry.file}: pattern \`${entry.pattern}\` no longer matches any ${what} there. ` +
+        `If the read was removed or reshaped, delete or update this entry so the inventory stays true.`,
+    );
+  }
+}
+
+function main() {
+  const { cwdAnchors, relativeLiterals, filesScanned } = scan();
+
+  check('the scan actually covered the source trees', () => {
+    // A wrong root would make every allowlist entry report stale at once; this names the real
+    // problem first instead.
+    assert.ok(filesScanned >= 40, `only ${filesScanned} files scanned — SCAN_ROOTS is not finding the source trees`);
+  });
+
+  check('every allowlist entry is well-formed', () => {
+    for (const entry of CWD_ANCHOR_ALLOWLIST) {
+      assert.ok(KNOWN_KINDS.has(entry.kind), `${entry.file}: unknown kind '${entry.kind}'`);
+      assert.ok(entry.pattern.length >= 12, `${entry.file}: pattern \`${entry.pattern}\` is too short to pin one line`);
+      assert.ok(
+        fs.existsSync(path.join(REPO_ROOT, entry.file)),
+        `${entry.file} is recorded but does not exist — the file was moved or deleted; move or delete its entries`,
+      );
+    }
+  });
+
+  check('every process.cwd() anchor is recorded, and every record still matches (both directions)', () => {
+    assertBothDirections(cwdAnchors, CWD_ANCHOR_ALLOWLIST, 'process.cwd() path anchor');
+  });
+
+  check('no fs call takes a relative string literal outside the recorded set', () => {
+    assertBothDirections(relativeLiterals, RELATIVE_LITERAL_ALLOWLIST, 'relative-literal fs call');
+  });
+
+  check('the unconditional app-tree read set is the one the launch contract is argued from', () => {
+    // The WorkingDirectory assumption is sized on exactly these files. If this list moves, the
+    // deployment docs (systemd WorkingDirectory, container WORKDIR) are being argued from a set
+    // that has changed — re-read them before updating this assertion.
+    const files = Array.from(
+      new Set(CWD_ANCHOR_ALLOWLIST.filter((entry) => entry.kind === 'app-tree-read').map((entry) => entry.file)),
+    ).sort();
+    assert.deepEqual(files, [
+      'src/plugins/db/plugin-db.ts',
+      'src/plugins/plugin-loader.ts',
+      'src/plugins/plugin-manager.ts',
+      'src/plugins/plugin-registry.ts',
+      'src/validate-typed-plugin-manager.ts',
+    ]);
+  });
+
+  if (failures > 0) {
+    console.error(`FAIL test_cwd_relative_reads_inventory (${failures} check(s) failed)`);
+    process.exit(1);
+  }
+
+  const tally = { 'app-tree-read': 0, 'app-tree-read-fallback': 0, 'env-default': 0, 'not-a-read': 0 };
+  for (const entry of CWD_ANCHOR_ALLOWLIST) {
+    tally[entry.kind] += 1;
+  }
+  console.log(
+    `PASS test_cwd_relative_reads_inventory (${CWD_ANCHOR_ALLOWLIST.length} cwd anchors: ` +
+      `${tally['app-tree-read']} app-tree reads, ${tally['app-tree-read-fallback']} injection fallbacks, ` +
+      `${tally['env-default']} env-overridable defaults, ${tally['not-a-read']} non-read)`,
+  );
+}
+
+main();
