@@ -232,10 +232,10 @@ function resolveComposeProjectName(): string {
     return explicit.toLowerCase();
   }
 
-  const cwdParts = process
-    .cwd()
-    .split(/[\\/]+/)
-    .filter(Boolean);
+  // Kept as a single detectable statement: the cwd-reads inventory suite scans line-by-line,
+  // and a prettier-wrapped chain would hide this anchor from it.
+  const cwd = process.cwd();
+  const cwdParts = cwd.split(/[\\/]+/).filter(Boolean);
   const cwdName = cwdParts.at(-1) ?? 'mcp_open_discovery_3_0';
   return cwdName.toLowerCase().replace(/[^a-z0-9_-]/g, '');
 }
