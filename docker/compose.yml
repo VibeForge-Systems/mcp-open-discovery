@@ -5,10 +5,10 @@ services:
       dockerfile: docker/Dockerfile
     image: vibeforgesystems/mcp-open-discovery-3.0-server:alpha
     ports:
-      - "6270:6270"
+      - '6270:6270'
     environment:
       NODE_ENV: ${NODE_ENV:-development}
-      DOCKER_CONTAINER: "true"
+      DOCKER_CONTAINER: 'true'
       TRANSPORT_MODE: ${TRANSPORT_MODE:-http}
       HTTP_PORT: ${HTTP_PORT:-6270}
       HTTP_HOST: 0.0.0.0
@@ -37,12 +37,64 @@ services:
       - ../logs:/home/mcpuser/app/logs
       - mcp_plugins:/home/mcpuser/plugins
     restart: unless-stopped
+    # ------------------------------------------------------------ confinement
+    # For net-utils, nmap and snmp THIS CONTAINER IS THE SECURITY BOUNDARY.
+    # Spawning external binaries is those plugins' entire purpose, so they hold
+    # --allow-child-process and no Node flag constrains them — a spawned child
+    # is outside the permission model entirely (docs/PLUGIN_SANDBOXING.md).
+    # Everything in this stanza is sizing that boundary. The bare-host install
+    # has the same problem and solves it in the systemd unit that
+    # scripts/install_ubuntu.sh writes; changes to the posture here usually
+    # belong there too.
+    #
+    # Non-root: the image runs USER mcpuser (docker/Dockerfile). Do not add a
+    # `user:` override — every plugin and every binary they spawn runs as that
+    # account, and root would hand them the whole container.
+    #
+    # seccomp: the runtime's DEFAULT profile is the deliberate choice, which is
+    # why no profile is declared. The default already adapts its syscall
+    # allowlist to the capabilities granted below; a bespoke JSON here would go
+    # stale the first time node or nmap needs a syscall nobody re-audited.
+    # Never add `seccomp:unconfined`.
+    #
+    # Read-only root filesystem: every write the server makes goes to the
+    # volumes above (data, logs, installed plugins) or the tmpfs mounts below,
+    # so a compromised plugin cannot trojan the application tree or the
+    # installed binaries. Plugin archive staging does NOT need a tmpfs: it
+    # defaults to DATA_DIR/plugin-staging (src/plugins/marketplace/staging.ts),
+    # which lives on the mcp_data volume.
+    read_only: true
+    tmpfs:
+      # os.tmpdir() consumers and scratch space for spawned tools.
+      - /tmp
+      # net-snmp persistent state (SNMPv3 engine boots). Root-owned in the
+      # image so mcpuser could not write it even before read_only; a tmpfs
+      # (mode 1777) turns the per-run write failure into working persistence.
+      - /var/lib/net-snmp
+    # Drop every default capability, then grant back exactly the set the file
+    # capabilities on /usr/bin/nmap name (the setcap line in docker/Dockerfile).
+    # The two lists must stay in sync: a file capability the bounding set masks
+    # makes execve of nmap fail with EPERM outright — the +e (effective) bit
+    # turns "insufficient capabilities" into an exec failure — which surfaces
+    # as every nmap tool failing with no obvious cause.
+    # testing/test_exec_boundary_parity.js pins the pairing.
+    cap_drop:
+      - ALL
     cap_add:
       - NET_RAW
       - NET_ADMIN
       - NET_BIND_SERVICE
+    # `no-new-privileges` is DELIBERATELY absent, for this one container.
+    # mcpuser is non-root and Docker grants ambient capabilities to nobody, so
+    # the file capabilities on /usr/bin/nmap are the ONLY route to the raw
+    # sockets SYN/UDP scans need — and no_new_privs makes the kernel refuse
+    # exactly that elevation ("file capabilities will not add to the permitted
+    # set", Documentation/userspace-api/no_new_privs.rst). nmap would still
+    # exec, then every -sS/-sU scan fails at socket time. A deployment that
+    # does not need raw-socket scans can flip no-new-privileges on AND drop the
+    # cap grants above — that is a coherent, tighter posture, taken knowingly.
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:6270/health"]
+      test: ['CMD', 'wget', '--quiet', '--tries=1', '--spider', 'http://localhost:6270/health']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -52,15 +104,15 @@ services:
 
   rabbitmq:
     image: rabbitmq:3.13-management
-    profiles: ["amqp"]
+    profiles: ['amqp']
     ports:
-      - "5672:5672"
+      - '5672:5672'
       # Management UI: bound to loopback, because the default credentials below
       # are lab defaults and an unqualified "15672:15672" publishes the console
       # on every host interface. An operator who genuinely wants it reachable
       # from elsewhere should republish it from a local override compose file,
       # so that exposure is a deliberate act rather than the stack's default.
-      - "127.0.0.1:15672:15672"
+      - '127.0.0.1:15672:15672'
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-mcp}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-discovery}
@@ -70,7 +122,7 @@ services:
       - rabbitmq_data:/var/lib/rabbitmq
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      test: ['CMD', 'rabbitmq-diagnostics', 'check_port_connectivity']
       interval: 30s
       timeout: 10s
       retries: 5
@@ -81,7 +133,7 @@ services:
 
   postgres-keycloak:
     image: postgres:15-alpine
-    profiles: ["oauth"]
+    profiles: ['oauth']
     environment:
       POSTGRES_DB: keycloak
       POSTGRES_USER: keycloak
@@ -91,7 +143,7 @@ services:
       - keycloak_postgres_data:/var/lib/postgresql/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U keycloak -d keycloak"]
+      test: ['CMD-SHELL', 'pg_isready -U keycloak -d keycloak']
       interval: 10s
       timeout: 5s
       retries: 5
@@ -106,7 +158,7 @@ services:
     # keycloak/keycloak#36284. Pinned to a patch release so the runtime is
     # reproducible rather than drifting with a floating minor tag.
     image: quay.io/keycloak/keycloak:26.3.2
-    profiles: ["oauth"]
+    profiles: ['oauth']
     # Production mode. `start-dev` used an in-container H2 file database and
     # relaxed hostname checks, which is unsuitable for an instance reachable
     # from the internet — the realm, clients, and users lived in a file inside
@@ -138,11 +190,11 @@ services:
     # target 127.0.0.1:8081. Anyone who truly needs a wider bind should
     # republish this port from a local override compose file.
     ports:
-      - "127.0.0.1:8081:8080"
+      - '127.0.0.1:8081:8080'
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
-      KC_HEALTH_ENABLED: "true"
+      KC_HEALTH_ENABLED: 'true'
       # Production mode deprecates the implicit dev-file default, so the vendor
       # is named explicitly.
       KC_DB: postgres
@@ -165,7 +217,7 @@ services:
       # gate for /admin. Reachability is decided by the tunnel route allowlist.
       # Empty by default so a loopback-only lab keeps request-derived URLs.
       KC_HOSTNAME_ADMIN: ${KEYCLOAK_ADMIN_URL:-}
-      KC_HTTP_ENABLED: "true"
+      KC_HTTP_ENABLED: 'true'
       # Trust X-Forwarded-* so Keycloak sees the original https scheme and host.
       # Replaces the deprecated KC_PROXY, which is slated for removal.
       KC_PROXY_HEADERS: xforwarded
@@ -193,7 +245,11 @@ services:
       - ./keycloak-realm.json:/opt/keycloak/data/import/mcp-open-discovery-3-realm.json:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000; echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; cat <&3 | grep -q '200 OK'"]
+      test:
+        [
+          'CMD-SHELL',
+          "exec 3<>/dev/tcp/127.0.0.1/9000; echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3; cat <&3 | grep -q '200 OK'",
+        ]
       interval: 10s
       timeout: 5s
       retries: 15
@@ -204,9 +260,9 @@ services:
 
   snmp-agent-1:
     image: alpine:latest
-    profiles: ["snmp"]
+    profiles: ['snmp']
     ports:
-      - "1161:161/udp"
+      - '1161:161/udp'
     command: >
       sh -c "apk add --no-cache net-snmp &&
       mkdir -p /etc/snmp &&
@@ -222,9 +278,9 @@ services:
 
   snmp-agent-2:
     image: alpine:latest
-    profiles: ["snmp"]
+    profiles: ['snmp']
     ports:
-      - "2161:161/udp"
+      - '2161:161/udp'
     command: >
       sh -c "apk add --no-cache net-snmp &&
       mkdir -p /etc/snmp &&
@@ -240,9 +296,9 @@ services:
 
   snmp-agent-3:
     image: alpine:latest
-    profiles: ["snmp"]
+    profiles: ['snmp']
     ports:
-      - "3161:161/udp"
+      - '3161:161/udp'
     command: >
       sh -c "apk add --no-cache net-snmp &&
       mkdir -p /etc/snmp &&
@@ -259,7 +315,7 @@ services:
 
   postgres-zabbix:
     image: postgres:15-alpine
-    profiles: ["zabbix"]
+    profiles: ['zabbix']
     environment:
       POSTGRES_DB: zabbix
       POSTGRES_USER: zabbix
@@ -269,7 +325,7 @@ services:
       - zabbix_postgres_data:/var/lib/postgresql/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U zabbix -d zabbix"]
+      test: ['CMD-SHELL', 'pg_isready -U zabbix -d zabbix']
       interval: 10s
       timeout: 5s
       retries: 5
@@ -279,7 +335,7 @@ services:
 
   zabbix-server:
     image: zabbix/zabbix-server-pgsql:alpine-6.4-latest
-    profiles: ["zabbix"]
+    profiles: ['zabbix']
     depends_on:
       postgres-zabbix:
         condition: service_healthy
@@ -299,10 +355,10 @@ services:
       - zabbix_server_ssh:/var/lib/zabbix/ssh_keys
       - zabbix_server_ssl:/var/lib/zabbix/ssl
     ports:
-      - "10051:10051"
+      - '10051:10051'
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "zabbix_get -s 127.0.0.1 -k agent.ping"]
+      test: ['CMD-SHELL', 'zabbix_get -s 127.0.0.1 -k agent.ping']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -313,7 +369,7 @@ services:
 
   zabbix-web:
     image: zabbix/zabbix-web-nginx-pgsql:alpine-6.4-latest
-    profiles: ["zabbix"]
+    profiles: ['zabbix']
     depends_on:
       - postgres-zabbix
       - zabbix-server
@@ -332,11 +388,11 @@ services:
     # An operator who wants it remotely reachable should republish these ports
     # from a local override compose file.
     ports:
-      - "127.0.0.1:8080:8080"
-      - "127.0.0.1:8443:8443"
+      - '127.0.0.1:8080:8080'
+      - '127.0.0.1:8443:8443'
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8080/ping || exit 1"]
+      test: ['CMD-SHELL', 'curl -f http://localhost:8080/ping || exit 1']
       interval: 30s
       timeout: 10s
       retries: 3
@@ -347,7 +403,7 @@ services:
 
   zabbix-bootstrap:
     image: node:24-alpine
-    profiles: ["zabbix"]
+    profiles: ['zabbix']
     depends_on:
       zabbix-web:
         condition: service_healthy
@@ -365,24 +421,24 @@ services:
       ZABBIX_BOOTSTRAP_AGENT2_HOST: Test Web Server
       ZABBIX_BOOTSTRAP_AGENT2_DNS: zabbix-agent-2
       ZABBIX_BOOTSTRAP_STALE_HOST: Zabbix server
-    command: ["node", "/bootstrap/bootstrap_zabbix_lab.mjs"]
+    command: ['node', '/bootstrap/bootstrap_zabbix_lab.mjs']
     volumes:
       - ../scripts/zabbix/bootstrap_zabbix_lab.mjs:/bootstrap/bootstrap_zabbix_lab.mjs:ro
-    restart: "no"
+    restart: 'no'
     networks:
       mcp-network:
 
   zabbix-agent:
     image: zabbix/zabbix-agent:alpine-6.4-latest
-    profiles: ["zabbix"]
+    profiles: ['zabbix']
     depends_on:
       - zabbix-server
     environment:
       ZBX_HOSTNAME: Zabbix Test Agent
       ZBX_SERVER_HOST: zabbix-server
       ZBX_SERVER_PORT: 10051
-      ZBX_PASSIVE_ALLOW: "true"
-      ZBX_ACTIVE_ALLOW: "true"
+      ZBX_PASSIVE_ALLOW: 'true'
+      ZBX_ACTIVE_ALLOW: 'true'
       ZBX_DEBUGLEVEL: 3
     # This is a lab test agent reporting synthetic metrics to zabbix-server. It does
     # NOT monitor the Docker host, so it runs unprivileged with no host mounts. Do not
@@ -392,41 +448,41 @@ services:
       - no-new-privileges:true
     restart: unless-stopped
     ports:
-      - "10050:10050"
+      - '10050:10050'
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.23
 
   zabbix-agent-2:
     image: zabbix/zabbix-agent:alpine-6.4-latest
-    profiles: ["zabbix"]
+    profiles: ['zabbix']
     depends_on:
       - zabbix-server
     environment:
       ZBX_HOSTNAME: Test Web Server
       ZBX_SERVER_HOST: zabbix-server
       ZBX_SERVER_PORT: 10051
-      ZBX_PASSIVE_ALLOW: "true"
-      ZBX_ACTIVE_ALLOW: "true"
+      ZBX_PASSIVE_ALLOW: 'true'
+      ZBX_ACTIVE_ALLOW: 'true'
       ZBX_DEBUGLEVEL: 3
     restart: unless-stopped
     ports:
-      - "10052:10050"
+      - '10052:10050'
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.24
 
   nginx-test:
     image: nginx:alpine
-    profiles: ["zabbix"]
+    profiles: ['zabbix']
     volumes:
       - ../testing/test-data/nginx.conf:/etc/nginx/nginx.conf:ro
       - ../testing/test-data/html:/usr/share/nginx/html:ro
     ports:
-      - "8888:80"
+      - '8888:80'
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "wget --quiet --tries=1 --spider http://localhost/ || exit 1"]
+      test: ['CMD-SHELL', 'wget --quiet --tries=1 --spider http://localhost/ || exit 1']
       interval: 30s
       timeout: 10s
       retries: 3

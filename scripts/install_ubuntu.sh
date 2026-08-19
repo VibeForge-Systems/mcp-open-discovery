@@ -1092,11 +1092,47 @@ ExecStart=/usr/bin/node --use-system-ca dist-ts/src/main.js
 Restart=on-failure
 RestartSec=5
 
-# nmap needs raw sockets. Ambient capabilities hand them to the child process
-# without setuid. NoNewPrivileges is deliberately NOT set here: it would also
-# neutralise the file capabilities set on /usr/bin/nmap.
+# The net-utils, nmap and snmp plugins spawn external binaries, which no Node
+# flag constrains — on a bare-host install THIS UNIT is their security
+# boundary, exactly as the container is in the docker/ lab (SECURITY.md,
+# docs/PLUGIN_SANDBOXING.md). Everything below sizes that boundary while still
+# letting those plugins do their one job: spawn nmap, snmpwalk, ping and
+# friends, and open the sockets those tools need.
+
+# nmap needs raw sockets. Ambient capabilities hand CAP_NET_RAW/CAP_NET_ADMIN
+# to every child without setuid; the installer additionally setcaps
+# /usr/bin/nmap, and both grants are bounded by CapabilityBoundingSet. Keep
+# the setcap list inside the bounding set: a file capability the bounding set
+# masks makes execve of nmap fail with EPERM outright (the +e effective bit
+# turns "insufficient caps" into an exec error), which surfaces as every scan
+# tool failing. Keep AmbientCapabilities a subset too, or the unit refuses to
+# start. testing/test_exec_boundary_parity.js pins both pairings.
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+
+# NoNewPrivileges stays unset, but not for the reason an earlier revision
+# gave. Two facts, so the next hardening pass does not re-litigate blind:
+#  - The seccomp-backed options below do NOT switch no_new_privs on for a
+#    system service: PID 1 is privileged and installs the filters with
+#    CAP_SYS_ADMIN (systemd context_has_no_new_privileges gates the
+#    implication on manager privilege). The unprivileged per-user manager is
+#    the case that implies it — measured on systemd 259: a transient USER
+#    unit gets NoNewPrivs:1 from LockPersonality alone. Either way, a live
+#    deployment of this unit runs SYN scans successfully, so adding the
+#    options below does not change what nmap can do.
+#  - Explicit NoNewPrivileges=yes makes the kernel refuse the file-capability
+#    elevation on /usr/bin/nmap ("file capabilities will not add to the
+#    permitted set"). The AmbientCapabilities line should keep
+#    CAP_NET_RAW/CAP_NET_ADMIN alive through the intersection the kernel
+#    applies instead, but that interaction is subtle and unverified on a real
+#    deployment, so this unit does not bet SYN scans on it.
+# What NNP would add — no setuid binary can raise privileges from here — is
+# mostly delivered already: the bounding set caps ANY elevation, setuid-root
+# included, at the three network capabilities, RestrictSUIDSGID blocks
+# creating new setuid files, and ProtectSystem=strict keeps the system tree
+# unwritable. An operator who wants it anyway: systemctl edit, add
+# NoNewPrivileges=yes, and verify a SYN scan still succeeds before trusting
+# the override.
 
 # The application tree is read-only at runtime; all writes go to DATA_DIR.
 ProtectSystem=strict
@@ -1107,6 +1143,42 @@ ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
+
+# Blocks socket families nothing here uses (AF_VSOCK, AF_BLUETOOTH, AF_ALG,
+# ...). Every listed family is load-bearing: AF_PACKET is how libpcap captures
+# the replies for nmap SYN scans, AF_NETLINK is interface and route
+# enumeration (nmap, getifaddrs), AF_UNIX is nss-resolve and journal
+# plumbing, AF_INET/AF_INET6 is everything else. Removing one breaks
+# discovery tools at runtime, not at unit start — the parity test pins the
+# list. Note this filters socket(2) only.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+# Stops 32-bit-ABI syscalls bypassing the seccomp-backed options around it.
+SystemCallArchitectures=native
+# Neither node nor any spawned discovery tool creates namespaces, and
+# unprivileged user namespaces are a recurring local-privilege-escalation
+# ingredient.
+RestrictNamespaces=yes
+# No module loading, no kernel log access, no clock changes, no sethostname.
+# The bounding set already withholds the capabilities; these close the
+# syscall and filesystem paths as well.
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Minimal private /dev. Raw network access is sockets, which this does not
+# touch; device nodes are not something discovery tools use.
+PrivateDevices=yes
+# No realtime scheduling — a CPU-starvation lever nothing here needs.
+RestrictRealtime=yes
+
+# Considered and REJECTED, with reasons, so a later sweep does not add them:
+#  - MemoryDenyWriteExecute: breaks V8's JIT; node dies at startup.
+#  - SystemCallFilter=@system-service: would need re-auditing against every
+#    binary the exec plugins spawn on every Ubuntu release, and a miss is a
+#    silent SIGSYS kill mid-scan.
+#  - ProtectProc=invisible: hides /proc/1 (whose cgroup file the snmp
+#    plugin's container detection reads — hidden would masquerade as absent)
+#    and other processes' entries that netstat PID attribution reads.
 
 # DEFENCE IN DEPTH ON THE ARCHIVE LIMITS, not a substitute for them.
 #

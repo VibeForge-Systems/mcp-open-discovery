@@ -18,7 +18,7 @@ The measured position (see the companion doc): seven built-in plugins can run un
 any Node flag because running external binaries is their purpose. One needs `--allow-addons`.
 
 Running the seven as separate processes costs **460 MB**; running them together in one process with
-a union grant costs **77.8 MB** and enforces the same boundary *against the host*. So the design is
+a union grant costs **77.8 MB** and enforces the same boundary _against the host_. So the design is
 one shared sandbox process, not one process per plugin.
 
 **Out of scope here:** the marketplace, the signature scheme, the MCP surface exposed to clients,
@@ -30,11 +30,11 @@ and the exec three — those are the step-4 container work.
 
 These are the constraints. Everything below is shaped by them.
 
-| Behaviour | How it works today |
-|---|---|
-| **Capture/replay** | A plugin is loaded and captured **once**; the captured set is replayed onto every session's `McpServer`, because the SDK refuses to bind one server to multiple transports. |
-| **Per-capability disable** | Persisted in `plugin_tools.is_enabled`. Gating a capability calls `handle.remove()` on each live session's registration, and later sessions never receive it. |
-| **Deactivate** | Withdraws a whole plugin's capabilities from live sessions by the same removal path. |
+| Behaviour                  | How it works today                                                                                                                                                                             |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Capture/replay**         | A plugin is loaded and captured **once**; the captured set is replayed onto every session's `McpServer`, because the SDK refuses to bind one server to multiple transports.                    |
+| **Per-capability disable** | Persisted in `plugin_tools.is_enabled`. Gating a capability calls `handle.remove()` on each live session's registration, and later sessions never receive it.                                  |
+| **Deactivate**             | Withdraws a whole plugin's capabilities from live sessions by the same removal path.                                                                                                           |
 | **Refusal classification** | `applyCapturedRegistrations` wraps every handler in `classifyRuntimeRefusals`, so a thrown `ERR_ACCESS_DENIED` becomes a structured `denied {code, permission, resource}` **once, centrally**. |
 
 ### The crux
@@ -42,7 +42,7 @@ These are the constraints. Everything below is shaped by them.
 `CapturedRegistrations` is:
 
 ```ts
-tools: Array<{ name: string; config: unknown; handler: unknown }>
+tools: Array<{ name: string; config: unknown; handler: unknown }>;
 ```
 
 `handler` is a **live JavaScript function reference**. Replay works today because the host and the
@@ -72,17 +72,17 @@ pipe closing is itself the crash signal (§4.3).
 
 Two departures, both host→child, both administrative:
 
-| Message | Direction | Purpose |
-|---|---|---|
-| `sandbox/activate` | host → child | Load a plugin bundle from a path already inside the grant set, run `createPlugin`, return the capability list. |
-| `sandbox/deactivate` | host → child | Drop a plugin's registrations inside the child. |
+| Message              | Direction    | Purpose                                                                                                        |
+| -------------------- | ------------ | -------------------------------------------------------------------------------------------------------------- |
+| `sandbox/activate`   | host → child | Load a plugin bundle from a path already inside the grant set, run `createPlugin`, return the capability list. |
+| `sandbox/deactivate` | host → child | Drop a plugin's registrations inside the child.                                                                |
 
 These are namespaced under `sandbox/` so they cannot be confused with MCP methods. They exist
 because MCP has no concept of a server loading new capability providers at runtime — that is this
 project's plugin lifecycle, not part of the protocol.
 
 **`sandbox/activate` carries a path, never code.** The child reads the bundle itself, from a
-directory in its own grant. A host that shipped plugin *source* over the pipe would make the
+directory in its own grant. A host that shipped plugin _source_ over the pipe would make the
 permission model meaningless: whatever the child was granted would be irrelevant if the host could
 hand it arbitrary code to run.
 
@@ -97,7 +97,7 @@ MCP tool results carry `structuredContent`, which is JSON. `denied` is already a
 strings. **It crosses as ordinary `structuredContent` with no special handling**, and that is the
 argument for putting it there rather than in a side channel.
 
-The failure mode to avoid is an *exception* crossing the boundary, because a thrown `Error` does not
+The failure mode to avoid is an _exception_ crossing the boundary, because a thrown `Error` does not
 serialize — `err.code`, `err.permission` and `err.resource` are lost the moment it becomes a
 JSON-RPC error string. Hence:
 
@@ -106,17 +106,17 @@ JSON-RPC error string. Hence:
 **Decision: `classifyRuntimeRefusals` moves into the sandbox child. The host does not re-classify.**
 
 The refusal is thrown by the child's syscall, in the child's process. It must be converted to a
-structured result *there*, while `err.code` still exists as a live property. By the time anything
+structured result _there_, while `err.code` still exists as a live property. By the time anything
 reaches the host it is already a normal MCP tool result with `structuredContent.denied` populated.
 
 The host must therefore **not** wrap proxied handlers in `classifyRuntimeRefusals` again. Doing so
 would be harmless-looking and wrong: an already-classified result is not an exception, so the host
 wrapper would never fire, and its presence would imply a protection that isn't operating there.
 
-*Consequence:* plugins running **in the host** (the exec three, and see §7) keep the host-side
+_Consequence:_ plugins running **in the host** (the exec three, and see §7) keep the host-side
 wrapper. The two paths are not symmetric, and the code should say so where the wrapper is installed.
 
-*But the wrapper's other half stays host-side either way.* The same wrapper also **logs** every
+_But the wrapper's other half stays host-side either way._ The same wrapper also **logs** every
 failed tool call — a returned `{isError: true}` at `warn`, an escaping throw at `error`. That half is
 about the operator seeing failures, not about classification, and it must keep running over proxied
 results: the child cannot write to the host's log, and a result that arrives already classified is
@@ -127,7 +127,7 @@ still a failure nobody has been told about. Moving classification into the child
 Every proxied `tools/call` is a pending promise in the host. When the pipe closes:
 
 - **every** pending call rejects — with an error naming the sandbox and stating the call's outcome
-  is *unknown*, not that it failed;
+  is _unknown_, not that it failed;
 - the host does **not** retry. A tool that had already executed a side effect before the crash would
   execute it twice, and the host cannot know whether it had. Reporting an uncertain outcome
   truthfully is better than silently doubling one.
@@ -161,10 +161,17 @@ spec needs one specific path.
 `deriveRequiredFsReads(config)` is a pure function of parsed config and already exists. The host
 calls it for every shared-tier plugin, unions the results with the bundle directories, and spawns.
 
-*Consequence:* changing `OPENAPI_BRIDGE_CONFIG` to point at a new `file:` spec requires a sandbox
+_Consequence:_ changing `OPENAPI_BRIDGE_CONFIG` to point at a new `file:` spec requires a sandbox
 **restart**, not just a plugin reactivation. That is an acceptable cost and must be documented; the
 alternative — granting a directory wide enough to cover any future spec — is exactly the
 over-granting `deriveRequiredFsReads` exists to prevent.
+
+_A grant nobody's manifest declares:_ if a `--permission` rollout ever covers `snmp` (out of scope
+for this tier, but grant sets get copied), its load-time container detection reads `/.dockerenv`
+and `/proc/1/cgroup`, and under `--permission` both reads **throw** instead of answering. Omit them
+and detection degrades to `indeterminate` with a boot-time warning. The two `--allow-fs-read`
+entries, and the `MCP_OD_SNMP_IN_CONTAINER` override that sidesteps the probes entirely, are
+recorded with the measurements in [PLUGIN_SANDBOXING.md](./PLUGIN_SANDBOXING.md).
 
 ### 4.3 Crash detection and restart
 
@@ -200,14 +207,14 @@ transports.
   it received over the wire — and **synthesizes a handler**: a host-side function that forwards
   `tools/call` to the child and returns the result.
 - Replay onto each new session server is then exactly what it is today: registering `{name, config,
-  handler}` on an `McpServer`. `CapturedRegistrations` keeps its shape. The handler is simply a
+handler}` on an `McpServer`. `CapturedRegistrations` keeps its shape. The handler is simply a
   proxy closure instead of the plugin's own function.
 
 This is the part worth reviewing hardest, because it is the load-bearing claim: **`applyCaptured
 Registrations` does not need to change.** If that turns out to be false, the blast radius is larger
 than this document assumes.
 
-*Open question for review:* input schemas cross as JSON Schema, but the in-process path registers
+_Open question for review:_ input schemas cross as JSON Schema, but the in-process path registers
 zod objects. The host must reconstitute something the SDK accepts. `zod-to-json-schema` is already a
 dependency in one direction; the reverse (`json-schema-to-zod`) is present as a **dev** dependency.
 Whether the SDK accepts raw JSON Schema at registration, or the host must convert, is unresolved
@@ -244,17 +251,17 @@ seven.
 **A child process cannot be handed a live object reference.** So one of three things must happen,
 and this is the decision most likely to move the architecture:
 
-| Option | Effect |
-|---|---|
-| **A. Keep both in the host** | Shared tier drops to five plugins. They lose sandbox protection but keep working exactly as now. Simplest, and honest. |
-| **B. Make the injection an IPC call** | Child gets a stub whose methods round-trip to the host. Keeps seven in the tier — but hands a sandboxed plugin an RPC channel to the plugin manager, including `install` and `activate`. **A compromised `registry-tools` could install a plugin.** That is a worse boundary than the one being bought. |
-| **C. Narrow the injected surface first** | Reduce what those two actually need to a small read-mostly interface, then do B over that. More work, and the right answer if the tier is worth seven. |
+| Option                                   | Effect                                                                                                                                                                                                                                                                                                  |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **A. Keep both in the host**             | Shared tier drops to five plugins. They lose sandbox protection but keep working exactly as now. Simplest, and honest.                                                                                                                                                                                  |
+| **B. Make the injection an IPC call**    | Child gets a stub whose methods round-trip to the host. Keeps seven in the tier — but hands a sandboxed plugin an RPC channel to the plugin manager, including `install` and `activate`. **A compromised `registry-tools` could install a plugin.** That is a worse boundary than the one being bought. |
+| **C. Narrow the injected surface first** | Reduce what those two actually need to a small read-mostly interface, then do B over that. More work, and the right answer if the tier is worth seven.                                                                                                                                                  |
 
 **Recommendation: A for the first implementation**, with C as the follow-up if the two plugins are
 worth moving. B as specified is rejected: proxying `install`/`activate` into a sandbox would let a
 contained plugin escape by installing an uncontained one.
 
-*This changes the headline number.* Five plugins in the shared tier, not seven. The memory case is
+_This changes the headline number._ Five plugins in the shared tier, not seven. The memory case is
 unaffected — the cost is one process either way — but the coverage claim must be stated as five
 until C lands, and `PLUGIN_SANDBOXING.md` must not say seven are sandboxed when five are.
 
@@ -312,5 +319,5 @@ This paragraph belongs in `SECURITY.md` too, not only here.
    worth doing up front to keep seven?
 3. **§4.2**: is a sandbox restart on `OPENAPI_BRIDGE_CONFIG` change acceptable, or should
    openapi-bridge be excluded from the shared tier to avoid it?
-4. **§3.5**: rejecting in-flight calls as *unknown* rather than *failed* is deliberate. If any
+4. **§3.5**: rejecting in-flight calls as _unknown_ rather than _failed_ is deliberate. If any
    caller treats an error as "safe to retry", that assumption breaks here.

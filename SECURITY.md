@@ -5,10 +5,10 @@
 MCP Open Discovery is in the 3.0 line. Security fixes are provided for the latest
 released 3.0.x version.
 
-| Version        | Supported          |
-| -------------- | ------------------ |
-| 3.0.x          | :white_check_mark: |
-| < 3.0          | :x:                |
+| Version | Supported          |
+| ------- | ------------------ |
+| 3.0.x   | :white_check_mark: |
+| < 3.0   | :x:                |
 
 ## Reporting a Vulnerability
 
@@ -69,7 +69,8 @@ The manifest's `permissions` block (`network`, `fsRead`, `fsWrite`, `exec`) is b
 understood as **the author telling you what the plugin intends to do**. It is useful for
 review. It is not enforced by a security boundary.
 
-Two mechanisms check it today, and both are best-effort:
+Two mechanisms check it today. Both are **review aids, not security controls** — do not
+count either as a boundary when deciding what to install:
 
 - a **static scan** of the shipped JavaScript for imports of restricted core modules, and
 - a **module-load guard** that intercepts `require()` while the plugin is being registered.
@@ -98,29 +99,49 @@ It matters the moment you install a plugin you did not write and do not trust.
 - Run the server as an unprivileged, dedicated user with the narrowest filesystem and
   network reach the deployment allows. The bundled unit does this; keep it that way.
 
-### What a real sandbox could and could not enforce, per plugin
+### Where the boundary is, per plugin tier
 
 The eleven built-in plugins were measured against Node's `--permission` model to find out
-what a non-advisory sandbox would actually be able to hold. Three answers matter enough to
-state here; the full per-plugin table, the measurements and the planned design are in
-[docs/PLUGIN_SANDBOXING.md](docs/PLUGIN_SANDBOXING.md).
+what a non-advisory sandbox would actually be able to hold. The answer splits them into
+three tiers with three different boundaries; the full per-plugin table, the measurements and
+the planned design are in [docs/PLUGIN_SANDBOXING.md](docs/PLUGIN_SANDBOXING.md).
+
+| Tier              | Plugins                                                                                          | The enforcement boundary                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Self-contained    | `credentials`, `marketplace`, `openapi-bridge`, `prompts`, `proxmox`, `registry-tools`, `zabbix` | Node's permission model **can** hold these (a `--allow-fs-read` of their own directory). Today that is planned, not built — see below. |
+| Native addon      | `memory-cmdb`                                                                                    | Needs `--allow-addons`; native code is machine code in the process, outside the permission model. The process/OS is the boundary.      |
+| External binaries | `net-utils`, `nmap`, `snmp`                                                                      | **No Node flag, ever.** The operating-system unit the server runs in is the boundary — see below for what that means per deployment.   |
 
 **`net-utils`, `nmap` and `snmp` cannot be constrained by Node at all.** Running external
 binaries is their entire purpose, so they need `--allow-child-process`, and a spawned child
 does not inherit the parent's permissions — Node itself warns that the flag "could
-invalidate the permission model". **For these three the container is the security boundary,
-and no Node flag changes that.** In the shipped image that boundary contains every installed
-binary (`nmap`, `net-snmp-tools`, `wget`, `curl`, `bash`), an `nmap` carrying
-`cap_net_raw`/`cap_net_admin` file capabilities, the mounted data volume, and every network
-the container joins. Size the container accordingly.
+invalidate the permission model". For these three the boundary is whatever the deployment
+wraps the server process in, and this project ships two deployment shapes:
 
-**`permissions.network` is enforced by nothing.** Node has no network permission on the 22
-or 24 line, so no flag exists that would constrain a plugin's egress. In the manifest,
-`network` only widens the load-time guard's list of core modules the plugin may `require()`
-while it registers.
+- **Docker lab (`docker/compose.yml`)**: the container is the boundary. The `mcp-server`
+  service runs non-root with a read-only root filesystem, every capability dropped except
+  the three the file capabilities on `/usr/bin/nmap` require, and the runtime's default
+  seccomp profile. The boundary still contains every installed binary (`nmap`,
+  `net-snmp-tools`, `wget`, `curl`, `bash`), the mounted data volume, and every network the
+  container joins. Size the container's networks and mounts accordingly.
+- **Bare-host install (`scripts/install_ubuntu.sh`)**: there is no container — the systemd
+  unit is the boundary. It runs the dedicated `mcpod` account under `ProtectSystem=strict`
+  (writes only to `DATA_DIR`), a capability bounding set of exactly the three network
+  capabilities `nmap` needs, restricted address families, and the other unit-level
+  confinement documented in the unit file itself. Everything the `mcpod` account and those
+  three capabilities can reach is inside the boundary.
 
-**`memory-cmdb` needs `--allow-addons` for `better-sqlite3`.** Native code is machine code
-in the process and is not subject to the permission model.
+On a bare-metal deployment, do not read "the container is the boundary" as reassurance:
+there is no container there, and the unit's settings are the entire wall.
+
+**`permissions.network` is enforced by nothing, for any plugin.** Node has no network
+permission on the 22 or 24 line, so no flag exists — for the constrainable tier either —
+that would bound a plugin's egress. In the manifest, `network` only widens the load-time
+guard's list of core modules the plugin may `require()` while it registers. Egress is
+bounded by the container's networks or the host's network position, and by nothing else.
+
+**The operator's real lever for the exec three is per-capability disable** — see the next
+section. Node offers them nothing; not serving the tool is the control that exists.
 
 The other seven built-ins are constrainable: their shipped bundles load and register under
 `--permission` with a read of their own directory.
