@@ -60,8 +60,7 @@ async function waitForApi() {
         username: config.username,
         password: config.password,
       });
-    }
-    catch (error) {
+    } catch (error) {
       lastError = error;
       console.log(`[zabbix-bootstrap] Waiting for API: ${error.message}`);
       await sleep(config.retryDelayMs);
@@ -72,10 +71,14 @@ async function waitForApi() {
 }
 
 async function ensureHostGroup(auth, name) {
-  const existing = await callZabbix('hostgroup.get', {
-    output: ['groupid', 'name'],
-    filter: { name: [name] },
-  }, auth);
+  const existing = await callZabbix(
+    'hostgroup.get',
+    {
+      output: ['groupid', 'name'],
+      filter: { name: [name] },
+    },
+    auth,
+  );
 
   if (existing.length > 0) {
     return existing[0].groupid;
@@ -86,10 +89,14 @@ async function ensureHostGroup(auth, name) {
 }
 
 async function ensureTemplate(auth, name) {
-  const existing = await callZabbix('template.get', {
-    output: ['templateid', 'host', 'name'],
-    filter: { host: [name] },
-  }, auth);
+  const existing = await callZabbix(
+    'template.get',
+    {
+      output: ['templateid', 'host', 'name'],
+      filter: { host: [name] },
+    },
+    auth,
+  );
 
   if (existing.length === 0) {
     throw new Error(`Template not found: ${name}`);
@@ -99,13 +106,17 @@ async function ensureTemplate(auth, name) {
 }
 
 async function getHost(auth, host) {
-  const hosts = await callZabbix('host.get', {
-    output: ['hostid', 'host', 'name', 'status'],
-    filter: { host: [host] },
-    selectInterfaces: ['interfaceid', 'ip', 'dns', 'port', 'type', 'useip', 'main'],
-    selectParentTemplates: ['templateid', 'name'],
-    selectGroups: ['groupid', 'name'],
-  }, auth);
+  const hosts = await callZabbix(
+    'host.get',
+    {
+      output: ['hostid', 'host', 'name', 'status'],
+      filter: { host: [host] },
+      selectInterfaces: ['interfaceid', 'ip', 'dns', 'port', 'type', 'useip', 'main'],
+      selectParentTemplates: ['templateid', 'name'],
+      selectGroups: ['groupid', 'name'],
+    },
+    auth,
+  );
 
   return hosts[0] || null;
 }
@@ -122,37 +133,52 @@ async function ensureHost(auth, hostDefinition) {
   };
 
   if (!existing) {
-    const created = await callZabbix('host.create', {
-      host: hostDefinition.host,
-      name: hostDefinition.name,
-      status: 0,
-      interfaces: [desiredInterface],
-      groups: [{ groupid: hostDefinition.groupId }],
-      templates: [{ templateid: hostDefinition.templateId }],
-    }, auth);
+    const created = await callZabbix(
+      'host.create',
+      {
+        host: hostDefinition.host,
+        name: hostDefinition.name,
+        status: 0,
+        interfaces: [desiredInterface],
+        groups: [{ groupid: hostDefinition.groupId }],
+        templates: [{ templateid: hostDefinition.templateId }],
+      },
+      auth,
+    );
     return { action: 'created', hostId: created.hostids[0] };
   }
 
-  await callZabbix('host.update', {
-    hostid: existing.hostid,
-    name: hostDefinition.name,
-    status: 0,
-    groups: [{ groupid: hostDefinition.groupId }],
-    templates: [{ templateid: hostDefinition.templateId }],
-  }, auth);
+  await callZabbix(
+    'host.update',
+    {
+      hostid: existing.hostid,
+      name: hostDefinition.name,
+      status: 0,
+      groups: [{ groupid: hostDefinition.groupId }],
+      templates: [{ templateid: hostDefinition.templateId }],
+    },
+    auth,
+  );
 
   const primaryInterface = existing.interfaces.find((item) => Number(item.main) === 1) || existing.interfaces[0];
   if (primaryInterface) {
-    await callZabbix('hostinterface.update', {
-      interfaceid: primaryInterface.interfaceid,
-      ...desiredInterface,
-    }, auth);
-  }
-  else {
-    await callZabbix('hostinterface.create', {
-      hostid: existing.hostid,
-      ...desiredInterface,
-    }, auth);
+    await callZabbix(
+      'hostinterface.update',
+      {
+        interfaceid: primaryInterface.interfaceid,
+        ...desiredInterface,
+      },
+      auth,
+    );
+  } else {
+    await callZabbix(
+      'hostinterface.create',
+      {
+        hostid: existing.hostid,
+        ...desiredInterface,
+      },
+      auth,
+    );
   }
 
   return { action: 'updated', hostId: existing.hostid };
@@ -169,7 +195,9 @@ async function removeStaleLoopbackHost(auth, hostName) {
     return { action: 'kept', reason: 'no-agent-interface' };
   }
 
-  const isLoopbackSeed = (agentInterface.ip === '127.0.0.1' || agentInterface.dns === 'localhost') && String(agentInterface.port) === '10050';
+  const isLoopbackSeed =
+    (agentInterface.ip === '127.0.0.1' || agentInterface.dns === 'localhost') &&
+    String(agentInterface.port) === '10050';
   if (!isLoopbackSeed) {
     return { action: 'kept', reason: 'not-loopback-seed' };
   }
@@ -203,11 +231,17 @@ async function main() {
   });
 
   console.log('[zabbix-bootstrap] Completed host sync');
-  console.log(JSON.stringify({
-    staleHost: staleResult,
-    primaryHost: primaryResult,
-    secondaryHost: secondaryResult,
-  }, null, 2));
+  console.log(
+    JSON.stringify(
+      {
+        staleHost: staleResult,
+        primaryHost: primaryResult,
+        secondaryHost: secondaryResult,
+      },
+      null,
+      2,
+    ),
+  );
 
   await callZabbix('user.logout', [], auth);
 }

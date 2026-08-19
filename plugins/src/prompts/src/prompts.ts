@@ -150,7 +150,9 @@ Alert Details:`;
   return asPromptResult('Incident response playbook', promptText);
 }
 
-function normalizePersistCiMap(value: ProxmoxClusterValidationPromptArgs['persistCiMap']): 'yes' | 'no' | 'ask the user' {
+function normalizePersistCiMap(
+  value: ProxmoxClusterValidationPromptArgs['persistCiMap'],
+): 'yes' | 'no' | 'ask the user' {
   if (value === true) {
     return 'yes';
   }
@@ -180,11 +182,14 @@ Known contract details:
 
 Provided context:`;
 
-  if (args.credsId) promptText += `
+  if (args.credsId)
+    promptText += `
 Credential ID: ${args.credsId}`;
-  if (args.clusterEndpoint) promptText += `
+  if (args.clusterEndpoint)
+    promptText += `
 Cluster Endpoint: ${args.clusterEndpoint}`;
-  if (args.nodeScope) promptText += `
+  if (args.nodeScope)
+    promptText += `
 Node Scope: ${args.nodeScope}`;
   promptText += `
 Persist CI Map: ${persistCiMap}`;
@@ -240,7 +245,8 @@ export const promptDefinitions: PromptRegistration[] = [
   },
   {
     name: 'network_topology_analysis',
-    description: 'Network Topology Analysis - Analyzes network topology data and provides insights for infrastructure mapping',
+    description:
+      'Network Topology Analysis - Analyzes network topology data and provides insights for infrastructure mapping',
     inputSchema: NetworkTopologyPromptInputShape,
     handler: async (args) => generateNetworkTopologyPrompt(args as NetworkTopologyPromptArgs),
   },

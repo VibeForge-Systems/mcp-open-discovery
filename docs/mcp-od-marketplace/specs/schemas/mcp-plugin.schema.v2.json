@@ -10,17 +10,17 @@
     "^x-[a-zA-Z0-9_-]+$": {}
   },
   "$defs": {
-    "semver": {"type": "string", "maxLength": 64, "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$"},
-    "sha256": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
-    "packageName": {"type": "string", "pattern": "^[a-zA-Z0-9_.-]+$", "maxLength": 100},
-    "path": {"type": "string", "maxLength": 4096},
+    "semver": { "type": "string", "maxLength": 64, "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$" },
+    "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+    "packageName": { "type": "string", "pattern": "^[a-zA-Z0-9_.-]+$", "maxLength": 100 },
+    "path": { "type": "string", "maxLength": 4096 },
     "hashObject": {
       "type": "object",
       "required": ["alg", "value"],
       "additionalProperties": false,
       "properties": {
-        "alg": {"type": "string", "minLength": 1, "maxLength": 30},
-        "value": {"type": "string", "minLength": 8, "maxLength": 200}
+        "alg": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "value": { "type": "string", "minLength": 8, "maxLength": 200 }
       }
     },
     "integrityEntry": {
@@ -28,8 +28,8 @@
       "required": ["alg", "value"],
       "additionalProperties": false,
       "properties": {
-        "alg": {"type": "string"},
-        "value": {"type": "string"}
+        "alg": { "type": "string" },
+        "value": { "type": "string" }
       }
     },
     "signature": {
@@ -37,10 +37,10 @@
       "required": ["alg", "signature"],
       "additionalProperties": false,
       "properties": {
-        "alg": {"type": "string", "minLength": 2, "maxLength": 40},
-        "signature": {"type": "string", "minLength": 16},
-        "keyId": {"type": "string", "maxLength": 200},
-        "ts": {"type": "string", "format": "date-time"}
+        "alg": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "signature": { "type": "string", "minLength": 16 },
+        "keyId": { "type": "string", "maxLength": 200 },
+        "ts": { "type": "string", "format": "date-time" }
       }
     }
   },
@@ -57,13 +57,13 @@
       "pattern": "^[a-z0-9-_]+$",
       "description": "Plugin unique identifier (lowercase alphanumerics, dash, underscore)."
     },
-  "version": {"$ref": "#/$defs/semver", "description": "Semantic version (no range specifiers)."},
+    "version": { "$ref": "#/$defs/semver", "description": "Semantic version (no range specifiers)." },
     "entry": {
       "type": "string",
       "description": "Relative path to built ESM entry file inside dist/ directory.",
       "pattern": "^dist/.+\\.m?js$"
     },
-    "description": {"type": "string", "maxLength": 300},
+    "description": { "type": "string", "maxLength": 300 },
     "capabilities": {
       "type": "object",
       "additionalProperties": false,
@@ -88,13 +88,13 @@
         }
       }
     },
-    "author": {"type": "string", "maxLength": 120},
-    "license": {"type": "string", "maxLength": 50},
-    "homepage": {"type": "string", "format": "uri"},
-    "repository": {"type": "string", "maxLength": 200},
+    "author": { "type": "string", "maxLength": 120 },
+    "license": { "type": "string", "maxLength": 50 },
+    "homepage": { "type": "string", "format": "uri" },
+    "repository": { "type": "string", "maxLength": 200 },
     "keywords": {
       "type": "array",
-      "items": {"type": "string", "maxLength": 30},
+      "items": { "type": "string", "maxLength": 30 },
       "maxItems": 25,
       "uniqueItems": true
     },
@@ -121,13 +121,17 @@
         },
         "hashes": {
           "type": "array",
-          "items": {"$ref": "#/$defs/hashObject"},
+          "items": { "$ref": "#/$defs/hashObject" },
           "maxItems": 6,
           "description": "Optional additional hashes (e.g., blake3, sha512)."
         },
-        "fileCount": {"type": "integer", "minimum": 1},
-        "totalBytes": {"type": "integer", "minimum": 0},
-        "coverage": {"type": "string", "enum": ["all", "partial"], "description": "Whether checksums cover all files."},
+        "fileCount": { "type": "integer", "minimum": 1 },
+        "totalBytes": { "type": "integer", "minimum": 0 },
+        "coverage": {
+          "type": "string",
+          "enum": ["all", "partial"],
+          "description": "Whether checksums cover all files."
+        },
         "checksums": {
           "type": "object",
           "additionalProperties": false,
@@ -139,8 +143,8 @@
                 "required": ["path", "sha256"],
                 "additionalProperties": false,
                 "properties": {
-                  "path": {"$ref": "#/$defs/path"},
-                  "sha256": {"$ref": "#/$defs/sha256"}
+                  "path": { "$ref": "#/$defs/path" },
+                  "sha256": { "$ref": "#/$defs/sha256" }
                 }
               },
               "maxItems": 2000
@@ -154,10 +158,10 @@
       "description": "DECLARED intent, not an enforced sandbox. The plugin is require()d into the server process and has that process's full privileges. These flags drive a best-effort static scan and a load-time module guard with documented gaps — see the 'Plugin execution' section of SECURITY.md. Use them for review; do not rely on them as a boundary.",
       "additionalProperties": false,
       "properties": {
-        "network": {"type": "boolean"},
-        "fsRead": {"type": "boolean"},
-        "fsWrite": {"type": "boolean"},
-        "exec": {"type": "boolean"}
+        "network": { "type": "boolean" },
+        "fsRead": { "type": "boolean" },
+        "fsWrite": { "type": "boolean" },
+        "exec": { "type": "boolean" }
       }
     },
     "externalDependencies": {
@@ -168,13 +172,20 @@
         "required": ["name", "version"],
         "additionalProperties": false,
         "properties": {
-          "name": {"$ref": "#/$defs/packageName"},
-          "version": {"$ref": "#/$defs/semver"},
-          "integrity": {"type": "string", "maxLength": 200, "description": "Optional Subresource Integrity style hash."},
-          "optional": {"type": "boolean", "description": "If true, plugin may operate with reduced functionality without this dependency."},
-          "source": {"type": "string", "enum": ["npm", "git", "url"], "default": "npm"},
-          "registry": {"type": "string", "format": "uri", "description": "Custom registry base URL when source=npm."},
-          "integrities": {"type": "array", "items": {"$ref": "#/$defs/integrityEntry"}, "maxItems": 5}
+          "name": { "$ref": "#/$defs/packageName" },
+          "version": { "$ref": "#/$defs/semver" },
+          "integrity": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional Subresource Integrity style hash."
+          },
+          "optional": {
+            "type": "boolean",
+            "description": "If true, plugin may operate with reduced functionality without this dependency."
+          },
+          "source": { "type": "string", "enum": ["npm", "git", "url"], "default": "npm" },
+          "registry": { "type": "string", "format": "uri", "description": "Custom registry base URL when source=npm." },
+          "integrities": { "type": "array", "items": { "$ref": "#/$defs/integrityEntry" }, "maxItems": 5 }
         }
       },
       "maxItems": 40
@@ -186,7 +197,7 @@
     },
     "signatures": {
       "type": "array",
-      "items": {"$ref": "#/$defs/signature"},
+      "items": { "$ref": "#/$defs/signature" },
       "maxItems": 5
     },
     "sbom": {
@@ -194,24 +205,24 @@
       "required": ["path", "format"],
       "additionalProperties": false,
       "properties": {
-        "path": {"$ref": "#/$defs/path"},
-        "format": {"type": "string", "enum": ["spdx-2.3"]}
+        "path": { "$ref": "#/$defs/path" },
+        "format": { "type": "string", "enum": ["spdx-2.3"] }
       }
     },
     "hostRequirements": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "os": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
-        "cpuArch": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
-        "features": {"type": "array", "items": {"type": "string"}, "maxItems": 20}
+        "os": { "type": "array", "items": { "type": "string" }, "maxItems": 5 },
+        "cpuArch": { "type": "array", "items": { "type": "string" }, "maxItems": 5 },
+        "features": { "type": "array", "items": { "type": "string" }, "maxItems": 20 }
       }
     },
     "engines": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "node": {"type": "string", "maxLength": 40}
+        "node": { "type": "string", "maxLength": 40 }
       }
     }
   }

@@ -54,7 +54,11 @@ async function check(label, fn) {
 const READINESS_BASELINE = [
   { id: 'server/discover', expected: false, note: 'MUST for 2026-07-28 servers. Needs the 2.0 SDK.' },
   { id: 'resultType on tools/call', expected: true, note: 'Emitted by the canonical response builders.' },
-  { id: 'resultType on tools/list', expected: false, note: 'List results are SDK-built and unreachable until the 2.0 migration.' },
+  {
+    id: 'resultType on tools/list',
+    expected: false,
+    note: 'List results are SDK-built and unreachable until the 2.0 migration.',
+  },
   { id: 'CacheableResult (ttlMs + cacheScope) on tools/list', expected: false, note: 'SDK-built result envelope.' },
   { id: 'deterministic tools/list', expected: true, note: 'Landed via the capability-ordering work.' },
 ];
@@ -86,7 +90,13 @@ async function main() {
   const buildServer = (name) =>
     new McpServer(
       { name, version: '1.0.0' },
-      { capabilities: { tools: { listChanged: true }, resources: { listChanged: true }, prompts: { listChanged: true } } },
+      {
+        capabilities: {
+          tools: { listChanged: true },
+          resources: { listChanged: true },
+          prompts: { listChanged: true },
+        },
+      },
     );
 
   try {
@@ -224,7 +234,10 @@ async function main() {
     const probe = {
       'server/discover': async () => {
         try {
-          await primary.client.request({ method: 'server/discover', params: {} }, types.EmptyResultSchema ?? types.ResultSchema);
+          await primary.client.request(
+            { method: 'server/discover', params: {} },
+            types.EmptyResultSchema ?? types.ResultSchema,
+          );
           return true;
         } catch {
           return false;

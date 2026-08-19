@@ -132,11 +132,7 @@ function mergeInBash(dir, renderedText, existingText) {
     { encoding: 'utf8' },
   );
 
-  assert.strictEqual(
-    result.status,
-    0,
-    `env_merge_write exited ${result.status}: ${result.stderr}`,
-  );
+  assert.strictEqual(result.status, 0, `env_merge_write exited ${result.status}: ${result.stderr}`);
 
   return { merged: fs.readFileSync(outFile, 'utf8'), notes: result.stdout };
 }
@@ -171,11 +167,7 @@ function flagReportInBash(dir, typed, pairs) {
     { encoding: 'utf8' },
   );
 
-  assert.strictEqual(
-    result.status,
-    0,
-    `env_merge_flag_report exited ${result.status}: ${result.stderr}`,
-  );
+  assert.strictEqual(result.status, 0, `env_merge_flag_report exited ${result.status}: ${result.stderr}`);
 
   return result.stdout.split('\n').filter((line) => line !== '');
 }
@@ -233,7 +225,7 @@ function testZeroByteExistingFileIsAFirstInstall(dir) {
   assert.deepStrictEqual(
     kinds.extra,
     [],
-    'a zero-byte server.env made the merge report the template\'s own keys as ' +
+    "a zero-byte server.env made the merge report the template's own keys as " +
       `carried over from a previous install: ${kinds.extra.join(', ')}`,
   );
   assert.strictEqual(
@@ -271,8 +263,7 @@ function testOtherHalfWrittenShapesPassThrough(dir) {
     assert.strictEqual(
       notes,
       '',
-      `an existing server.env holding ${shape} preserved nothing, so it must ` +
-        'report nothing',
+      `an existing server.env holding ${shape} preserved nothing, so it must ` + 'report nothing',
     );
   }
 }
@@ -343,15 +334,8 @@ function testFlagDivergenceNamesKeyAndBothValues(dir) {
       `named no key for it: ${JSON.stringify(lines)}`,
   );
   assert.ok(portLine.includes('--port'), `the report does not name the flag: ${portLine}`);
-  assert.ok(
-    portLine.includes('6280'),
-    `the report does not show the value the flag asked for: ${portLine}`,
-  );
-  assert.match(
-    portLine,
-    /KEPT '?6270/,
-    `the report does not say which value won and what it is: ${portLine}`,
-  );
+  assert.ok(portLine.includes('6280'), `the report does not show the value the flag asked for: ${portLine}`);
+  assert.match(portLine, /KEPT '?6270/, `the report does not say which value won and what it is: ${portLine}`);
 
   assert.ok(
     lines.some((line) => line.startsWith('OAUTH_ENABLED:') && line.includes('--with-oauth')),
@@ -384,11 +368,7 @@ function testFlagDivergenceNamesKeyAndBothValues(dir) {
   const bareRerun = render({ OAUTH_ENABLED: 'false', OAUTH_CLIENT_ID: '' });
   mergeInBash(dir, bareRerun, oauthHost);
 
-  const oauthPairs = [
-    'HTTP_PORT:--port',
-    'OAUTH_ENABLED:--with-oauth',
-    'OAUTH_CLIENT_ID:--with-oauth',
-  ];
+  const oauthPairs = ['HTTP_PORT:--port', 'OAUTH_ENABLED:--with-oauth', 'OAUTH_CLIENT_ID:--with-oauth'];
   const bare = flagReportInBash(dir, '', oauthPairs);
   assert.deepStrictEqual(
     bare,
@@ -424,10 +404,7 @@ function testFlagDivergenceNamesKeyAndBothValues(dir) {
   const oauthTyped = flagReportInBash(dir, '--with-oauth', pairs);
   assert.ok(
     oauthTyped.some(
-      (line) =>
-        line.startsWith('OAUTH_ENABLED:') &&
-        line.includes('--with-oauth') &&
-        /KEPT '?false/.test(line),
+      (line) => line.startsWith('OAUTH_ENABLED:') && line.includes('--with-oauth') && /KEPT '?false/.test(line),
     ),
     '--with-oauth was typed, this run rendered OAUTH_ENABLED=true, the file ' +
       'kept false, and the operator was told nothing — the attribution gate ' +
@@ -467,14 +444,7 @@ function testSecretValuesAreNeverPrinted(dir) {
   ]);
   const printed = lines.join('\n');
 
-  for (const secret of [
-    previousSecret,
-    thisRunSecret,
-    amqpPrevious,
-    amqpThisRun,
-    'synthetic-old',
-    'synthetic-new',
-  ]) {
+  for (const secret of [previousSecret, thisRunSecret, amqpPrevious, amqpThisRun, 'synthetic-old', 'synthetic-new']) {
     assert.ok(
       !printed.includes(secret),
       'env_merge_flag_report printed the value of a secret-bearing key to the ' +
@@ -485,8 +455,7 @@ function testSecretValuesAreNeverPrinted(dir) {
   for (const key of ['MCP_CREDS_KEY', 'AMQP_URL', 'OAUTH_CLIENT_SECRET']) {
     assert.ok(
       printed.includes(key),
-      `${key} diverged and was not reported at all; withholding the value must ` +
-        'not mean withholding the fact',
+      `${key} diverged and was not reported at all; withholding the value must ` + 'not mean withholding the fact',
     );
   }
 }
@@ -505,9 +474,7 @@ function testOperatorEditsSurviveRerun(dir) {
 
   // A fresh run of a NEWER installer: same host, but the template has since
   // gained a key, and this run rendered a different port.
-  const rendered = render({ HTTP_PORT: '6280' }).concat(
-    ['', 'NEWLY_ADDED_SETTING=from-template', ''].join('\n'),
-  );
+  const rendered = render({ HTTP_PORT: '6280' }).concat(['', 'NEWLY_ADDED_SETTING=from-template', ''].join('\n'));
 
   const { merged, notes } = mergeInBash(dir, rendered, previous);
   const before = parseEnv(previous);
@@ -591,10 +558,7 @@ function testOperatorEditsSurviveRerun(dir) {
     merged.indexOf('\nTRANSPORT_MODE=') < merged.indexOf('\nMCP_CREDS_KEY='),
     'template ordering was not preserved',
   );
-  assert.ok(
-    !/\{\{[A-Z_]+\}\}/.test(merged),
-    'an unsubstituted placeholder reached the merged file',
-  );
+  assert.ok(!/\{\{[A-Z_]+\}\}/.test(merged), 'an unsubstituted placeholder reached the merged file');
 
   // The installer prints these, and an operator whose flag was ignored needs to
   // be told which setting ignored it.
@@ -605,10 +569,7 @@ function testOperatorEditsSurviveRerun(dir) {
         'the operator gets no warning that the value they passed was not applied',
     );
   }
-  assert.ok(
-    kinds.extra.includes('SANDBOX_AVAILABLE'),
-    'a carried-over key was not reported',
-  );
+  assert.ok(kinds.extra.includes('SANDBOX_AVAILABLE'), 'a carried-over key was not reported');
   assert.ok(
     kinds.dup.includes('TRUST_PROXY'),
     'a key assigned twice in the previous file was not reported as a duplicate',
@@ -636,11 +597,7 @@ function testUnchangedRerunIsIdentical(dir) {
     'merging a file over an identical render must be a no-op; anything else ' +
       'means the merge rewrites the file on every deploy',
   );
-  assert.strictEqual(
-    notes,
-    '',
-    'an untouched host must report nothing preserved, or the warning becomes noise',
-  );
+  assert.strictEqual(notes, '', 'an untouched host must report nothing preserved, or the warning becomes noise');
 }
 
 // The three cases above prove the merge function behaves. This proves the
@@ -649,19 +606,14 @@ function testUnchangedRerunIsIdentical(dir) {
 function testInstallerUsesTheMerge() {
   const installer = fs.readFileSync(INSTALLER, 'utf8');
 
-  assert.ok(
-    /\.\s+"\$env_merge_lib"/.test(installer),
-    'install_ubuntu.sh no longer sources scripts/lib/env_merge.sh',
-  );
+  assert.ok(/\.\s+"\$env_merge_lib"/.test(installer), 'install_ubuntu.sh no longer sources scripts/lib/env_merge.sh');
   assert.ok(
     /env_merge_write\s/.test(installer),
     'install_ubuntu.sh no longer calls env_merge_write, so nothing preserves ' +
       'operator edits however well the function itself behaves',
   );
 
-  const truncating = installer
-    .split('\n')
-    .filter((line) => /(^|[^>])>\s*"?\$\{?ENV_FILE\}?"?/.test(line));
+  const truncating = installer.split('\n').filter((line) => /(^|[^>])>\s*"?\$\{?ENV_FILE\}?"?/.test(line));
   assert.deepStrictEqual(
     truncating,
     [],
@@ -694,8 +646,7 @@ function testInstallerNamesRealKeysForItsFlags() {
   const pairs = [...installer.matchAll(/^\s*([A-Z][A-Z0-9_]*):(--[a-z][a-z-]*)\s*\\$/gm)];
   assert.ok(
     pairs.length >= 2,
-    'install_ubuntu.sh maps no CLI flags to env keys, so the divergence ' +
-      'warning can never fire',
+    'install_ubuntu.sh maps no CLI flags to env keys, so the divergence ' + 'warning can never fire',
   );
   assert.strictEqual(
     (installer.match(/:--[a-z][a-z-]*/g) || []).length,
@@ -704,9 +655,7 @@ function testInstallerNamesRealKeysForItsFlags() {
       'line, so this check cannot see it and a typo in it would go unnoticed',
   );
 
-  const assigned = new Set(
-    [...template.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)=/gm)].map((m) => m[1]),
-  );
+  const assigned = new Set([...template.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)=/gm)].map((m) => m[1]));
   const unknown = pairs.map((m) => m[1]).filter((key) => !assigned.has(key));
   assert.deepStrictEqual(
     unknown,
@@ -754,7 +703,7 @@ function testInstallerNamesRealKeysForItsFlags() {
     call[0].includes('FLAGS_TYPED'),
     'install_ubuntu.sh calls env_merge_flag_report without the flags the ' +
       'operator actually typed. Every pair is then reported off a rendered ' +
-      "DEFAULT, and a bare re-run of an OAuth-enabled host prints \"--with-oauth " +
+      'DEFAULT, and a bare re-run of an OAuth-enabled host prints "--with-oauth ' +
       "asked for 'false'\" on a command line that never mentioned it",
   );
   assert.ok(

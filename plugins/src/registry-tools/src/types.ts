@@ -46,13 +46,18 @@ export const RemoveAnnotations: ToolAnnotationHints = {
 // unconditionally by the deviation line instead. Turn it on to get the capability -> plugin
 // ownership mapping that disable/enable_capability need for their plugin_id and name arguments.
 export const ListPluginsInputShape = {
-  filter_state: z.enum(['all', 'active', 'inactive', 'installed', 'error']).default('all').describe('Filter by lifecycle state'),
+  filter_state: z
+    .enum(['all', 'active', 'inactive', 'installed', 'error'])
+    .default('all')
+    .describe('Filter by lifecycle state'),
   limit: z.number().int().min(1).max(200).default(50).describe('Results per page'),
   offset: z.number().int().min(0).default(0).describe('Skip N results for pagination'),
   include_capabilities: z
     .boolean()
     .default(false)
-    .describe("List every tool, resource and prompt each plugin registers, with its on/off state. Disabled ones are always shown regardless of this flag."),
+    .describe(
+      'List every tool, resource and prompt each plugin registers, with its on/off state. Disabled ones are always shown regardless of this flag.',
+    ),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 

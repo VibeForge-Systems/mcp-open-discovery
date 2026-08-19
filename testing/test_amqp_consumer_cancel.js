@@ -27,7 +27,9 @@
 const assert = require('node:assert/strict');
 const path = require('node:path');
 
-const { AmqpServerTransport } = require(path.resolve(__dirname, '..', 'dist-ts', 'src', 'transports', 'amqp', 'amqp-server-transport.js'));
+const { AmqpServerTransport } = require(
+  path.resolve(__dirname, '..', 'dist-ts', 'src', 'transports', 'amqp', 'amqp-server-transport.js'),
+);
 
 let failures = 0;
 async function check(label, fn) {

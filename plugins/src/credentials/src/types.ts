@@ -53,7 +53,9 @@ export const AddCredentialInputShape = {
   apiKey: z
     .string()
     .optional()
-    .describe('API key or token SECRET to encrypt. For a Proxmox API token this is the secret alone; its identifier goes in username.'),
+    .describe(
+      'API key or token SECRET to encrypt. For a Proxmox API token this is the secret alone; its identifier goes in username.',
+    ),
   sshKey: z.string().optional().describe('SSH private key to encrypt'),
   oauthToken: z.string().optional().describe('OAuth token to encrypt'),
   certificate: z.string().optional().describe('Client certificate to encrypt'),
@@ -72,7 +74,9 @@ export const AddCredentialInputShape = {
   verify_ssl: z
     .boolean()
     .optional()
-    .describe('Verify the TLS certificate of the target system. Defaults to true; set false only for self-signed certificates you accept.'),
+    .describe(
+      'Verify the TLS certificate of the target system. Defaults to true; set false only for self-signed certificates you accept.',
+    ),
 } satisfies z.ZodRawShape;
 
 // Only the fields it makes sense to correct after the fact. `id` and `type` are identity, and
@@ -100,7 +104,9 @@ export const GetCredentialInputShape = {
   reveal: z
     .boolean()
     .default(false)
-    .describe('Return secret values in plaintext. Default false: secrets are masked. Setting this writes the decrypted secret into the conversation transcript — use only when the value itself is genuinely needed.'),
+    .describe(
+      'Return secret values in plaintext. Default false: secrets are masked. Setting this writes the decrypted secret into the conversation transcript — use only when the value itself is genuinely needed.',
+    ),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 

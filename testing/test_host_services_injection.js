@@ -31,8 +31,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
-const adapterPath = (plugin) =>
-  path.join(REPO_ROOT, 'dist-ts', 'plugins', 'src', plugin, 'src', 'host-adapter.js');
+const adapterPath = (plugin) => path.join(REPO_ROOT, 'dist-ts', 'plugins', 'src', plugin, 'src', 'host-adapter.js');
 
 let failures = 0;
 async function check(label, fn) {
@@ -177,6 +176,9 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error('FAIL test_host_services_injection (suite error)', error instanceof Error ? (error.stack ?? error.message) : String(error));
+  console.error(
+    'FAIL test_host_services_injection (suite error)',
+    error instanceof Error ? (error.stack ?? error.message) : String(error),
+  );
   process.exit(1);
 });

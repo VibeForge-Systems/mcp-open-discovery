@@ -96,14 +96,11 @@ async function startIntrospectionStub() {
 
 function request(method, path, headers = {}) {
   return new Promise((resolve, reject) => {
-    const req = http.request(
-      { hostname: '127.0.0.1', port: httpPort, path, method, headers },
-      (res) => {
-        let body = '';
-        res.on('data', (chunk) => (body += chunk));
-        res.on('end', () => resolve({ status: res.statusCode, body }));
-      },
-    );
+    const req = http.request({ hostname: '127.0.0.1', port: httpPort, path, method, headers }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => (body += chunk));
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
     req.on('error', reject);
     if (method === 'POST') {
       req.setHeader('Content-Type', 'application/json');
@@ -133,8 +130,16 @@ async function main() {
     // (a) Known active token WITH the required mcp:read scope must PASS the auth layer.
     //     It must not be rejected at auth (401) or scope (403); it proceeds to the MCP handler.
     const good = await request('POST', '/mcp', { Authorization: `Bearer ${KNOWN_TOKEN}` });
-    assert.notStrictEqual(good.status, 401, `Known mcp:read token must not 401 at auth (got ${good.status}: ${good.body})`);
-    assert.notStrictEqual(good.status, 403, `Known mcp:read token must not 403 at scope (got ${good.status}: ${good.body})`);
+    assert.notStrictEqual(
+      good.status,
+      401,
+      `Known mcp:read token must not 401 at auth (got ${good.status}: ${good.body})`,
+    );
+    assert.notStrictEqual(
+      good.status,
+      403,
+      `Known mcp:read token must not 403 at scope (got ${good.status}: ${good.body})`,
+    );
 
     // (b) Unknown token introspects inactive -> 401 invalid_token.
     const unknown = await request('POST', '/mcp', { Authorization: `Bearer ${UNKNOWN_TOKEN}` });
@@ -144,12 +149,18 @@ async function main() {
     // (c) Malformed-format token is rejected before introspection -> 401 invalid_token.
     const malformed = await request('POST', '/mcp', { Authorization: `Bearer ${MALFORMED_TOKEN}` });
     assert.strictEqual(malformed.status, 401, `Malformed-format token must 401, got ${malformed.status}`);
-    assert.ok(/invalid_token/.test(malformed.body), `Malformed token 401 must be invalid_token, got: ${malformed.body}`);
+    assert.ok(
+      /invalid_token/.test(malformed.body),
+      `Malformed token 401 must be invalid_token, got: ${malformed.body}`,
+    );
 
     // (d) Active token that LACKS the required mcp:read scope -> 403 insufficient_scope.
     const noScope = await request('POST', '/mcp', { Authorization: `Bearer ${NOSCOPE_TOKEN}` });
     assert.strictEqual(noScope.status, 403, `Active token without mcp:read must 403, got ${noScope.status}`);
-    assert.ok(/insufficient_scope/.test(noScope.body), `Wrong-scope 403 must be insufficient_scope, got: ${noScope.body}`);
+    assert.ok(
+      /insufficient_scope/.test(noScope.body),
+      `Wrong-scope 403 must be insufficient_scope, got: ${noScope.body}`,
+    );
 
     console.log('PASS test_oauth_scope_enforcement (mcp:read passes, inactive=401, malformed=401, wrong-scope=403)');
   } finally {

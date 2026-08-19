@@ -673,11 +673,7 @@ async function testUninstallReclaimCannotDeleteAConcurrentInstall() {
     `the database and the install root must agree: ${rows.plugins} row(s), directory present=${fs.existsSync(targetDir)}`,
   );
   assert.equal(reinstall.ok, false, 'an install racing an uninstall of the same id must be refused, not silently lost');
-  assert.match(
-    reinstall.error,
-    /busy/i,
-    `the refusal must name the conflict, got: ${reinstall.error}`,
-  );
+  assert.match(reinstall.error, /busy/i, `the refusal must name the conflict, got: ${reinstall.error}`);
 
   console.log('  ok an install racing an uninstall of the same id is refused rather than deleted out from under');
 }
@@ -759,9 +755,7 @@ async function testStaleClaimsDoNotWedgeTheSweep() {
   // The claim file of the reclaimed directory must go with it, or one file per crash accumulates
   // in its place — the same leak at a smaller scale.
   assert.deepEqual(
-    fs.existsSync(path.join(installRoot, '.claims'))
-      ? fs.readdirSync(path.join(installRoot, '.claims')).sort()
-      : [],
+    fs.existsSync(path.join(installRoot, '.claims')) ? fs.readdirSync(path.join(installRoot, '.claims')).sort() : [],
     ['live-probe@1.0.0.claim'],
     'the stale claim file must be retired along with the directory it named',
   );
@@ -1070,11 +1064,7 @@ async function testTheClaimIsHonouredWhileItIsBeingTaken() {
 
   // Pre-fix: true — and the caller that asked for it then wrote into a directory another process
   // was deleting.
-  assert.equal(
-    stomp.taken,
-    false,
-    'no caller may override a live holder’s claim, whatever options it passes',
-  );
+  assert.equal(stomp.taken, false, 'no caller may override a live holder’s claim, whatever options it passes');
 
   console.log('  ok a claim being taken is honoured, old debris is not, and a live claim cannot be overridden');
 }

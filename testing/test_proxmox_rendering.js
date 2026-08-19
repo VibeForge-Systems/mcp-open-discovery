@@ -42,11 +42,35 @@ function check(label, fn) {
 // --- Fixtures: PVE 9.2 field names, synthetic values ------------------------------------------
 
 const NODES = [
-  { node: 'node-a', id: 'node/node-a', level: '', status: 'online', type: 'node',
-    cpu: 0.0139576195914224, maxcpu: 8, mem: 5820997632, maxmem: 33539874816,
-    disk: 13525012480, maxdisk: 70608257024, uptime: 68313, ssl_fingerprint: 'AA:BB' },
-  { node: 'node-b', id: 'node/node-b', level: '', status: 'offline', type: 'node',
-    cpu: 0, maxcpu: 4, mem: 0, maxmem: 16769937408, disk: 0, maxdisk: 70608257024, uptime: 0 },
+  {
+    node: 'node-a',
+    id: 'node/node-a',
+    level: '',
+    status: 'online',
+    type: 'node',
+    cpu: 0.0139576195914224,
+    maxcpu: 8,
+    mem: 5820997632,
+    maxmem: 33539874816,
+    disk: 13525012480,
+    maxdisk: 70608257024,
+    uptime: 68313,
+    ssl_fingerprint: 'AA:BB',
+  },
+  {
+    node: 'node-b',
+    id: 'node/node-b',
+    level: '',
+    status: 'offline',
+    type: 'node',
+    cpu: 0,
+    maxcpu: 4,
+    mem: 0,
+    maxmem: 16769937408,
+    disk: 0,
+    maxdisk: 70608257024,
+    uptime: 0,
+  },
 ];
 
 const NODE_STATUS = {
@@ -66,39 +90,124 @@ const NODE_STATUS = {
 
 // qemu and lxc list entries share every column the table renders.
 const GUESTS = [
-  { vmid: 610, name: 'guest-one', status: 'running', cpu: 0.0241, cpus: 2,
-    mem: 2147483648, maxmem: 4294967296, disk: 0, maxdisk: 34359738368, uptime: 68000,
-    netin: 12345678, netout: 8765432, pid: 1234, memhost: 2200000000 },
-  { vmid: 611, name: 'guest-two', status: 'stopped', cpu: 0, cpus: 1,
-    mem: 0, maxmem: 2147483648, disk: 0, maxdisk: 17179869184, uptime: 0 },
+  {
+    vmid: 610,
+    name: 'guest-one',
+    status: 'running',
+    cpu: 0.0241,
+    cpus: 2,
+    mem: 2147483648,
+    maxmem: 4294967296,
+    disk: 0,
+    maxdisk: 34359738368,
+    uptime: 68000,
+    netin: 12345678,
+    netout: 8765432,
+    pid: 1234,
+    memhost: 2200000000,
+  },
+  {
+    vmid: 611,
+    name: 'guest-two',
+    status: 'stopped',
+    cpu: 0,
+    cpus: 1,
+    mem: 0,
+    maxmem: 2147483648,
+    disk: 0,
+    maxdisk: 17179869184,
+    uptime: 0,
+  },
 ];
 
 const GUEST_CONFIG = {
-  agent: '1', boot: 'order=scsi0', cores: 2, cpu: 'x86-64-v2-AES',
-  digest: 'abc123shouldnotberendered', ide2: 'none,media=cdrom', memory: '4096',
-  meta: 'creation-qemu=9.0.2', name: 'guest-one', net0: 'virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0',
+  agent: '1',
+  boot: 'order=scsi0',
+  cores: 2,
+  cpu: 'x86-64-v2-AES',
+  digest: 'abc123shouldnotberendered',
+  ide2: 'none,media=cdrom',
+  memory: '4096',
+  meta: 'creation-qemu=9.0.2',
+  name: 'guest-one',
+  net0: 'virtio=AA:BB:CC:DD:EE:FF,bridge=vmbr0',
 };
 
 const STORAGE = [
-  { storage: 'local', type: 'dir', active: 1, enabled: 1, shared: 0,
-    total: 70608257024, used: 13525012480, avail: 53884203008, content: 'vztmpl,iso,backup' },
-  { storage: 'pool-inactive', type: 'zfspool', active: 0, enabled: 1, shared: 0,
-    total: 0, used: 0, avail: 0, content: 'rootdir,images' },
+  {
+    storage: 'local',
+    type: 'dir',
+    active: 1,
+    enabled: 1,
+    shared: 0,
+    total: 70608257024,
+    used: 13525012480,
+    avail: 53884203008,
+    content: 'vztmpl,iso,backup',
+  },
+  {
+    storage: 'pool-inactive',
+    type: 'zfspool',
+    active: 0,
+    enabled: 1,
+    shared: 0,
+    total: 0,
+    used: 0,
+    avail: 0,
+    content: 'rootdir,images',
+  },
 ];
 
 const NETWORKS = [
-  { iface: 'vmbr0', type: 'bridge', active: 1, autostart: 1, address: '10.0.0.2',
-    cidr: '10.0.0.2/24', gateway: '10.0.0.1', bridge_ports: 'eno1', families: ['inet'] },
+  {
+    iface: 'vmbr0',
+    type: 'bridge',
+    active: 1,
+    autostart: 1,
+    address: '10.0.0.2',
+    cidr: '10.0.0.2/24',
+    gateway: '10.0.0.1',
+    bridge_ports: 'eno1',
+    families: ['inet'],
+  },
   { iface: 'eno1', type: 'eth', active: 1, autostart: 0 },
 ];
 
 const CLUSTER_RESOURCES = [
-  { type: 'node', id: 'node/node-a', node: 'node-a', status: 'online', cpu: 0.01, maxcpu: 8,
-    mem: 5820997632, maxmem: 33539874816 },
-  { type: 'qemu', id: 'qemu/610', vmid: 610, name: 'guest-one', node: 'node-a',
-    status: 'running', cpu: 0.02, mem: 2147483648, maxmem: 4294967296, template: 0 },
-  { type: 'lxc', id: 'lxc/106', vmid: 106, name: 'ct-one', node: 'node-a',
-    status: 'running', cpu: 0.01, mem: 536870912, maxmem: 1073741824, template: 0 },
+  {
+    type: 'node',
+    id: 'node/node-a',
+    node: 'node-a',
+    status: 'online',
+    cpu: 0.01,
+    maxcpu: 8,
+    mem: 5820997632,
+    maxmem: 33539874816,
+  },
+  {
+    type: 'qemu',
+    id: 'qemu/610',
+    vmid: 610,
+    name: 'guest-one',
+    node: 'node-a',
+    status: 'running',
+    cpu: 0.02,
+    mem: 2147483648,
+    maxmem: 4294967296,
+    template: 0,
+  },
+  {
+    type: 'lxc',
+    id: 'lxc/106',
+    vmid: 106,
+    name: 'ct-one',
+    node: 'node-a',
+    status: 'running',
+    cpu: 0.01,
+    mem: 536870912,
+    maxmem: 1073741824,
+    template: 0,
+  },
   { type: 'storage', id: 'storage/node-a/local', storage: 'local', node: 'node-a', status: 'available' },
 ];
 
@@ -404,7 +513,15 @@ function testTokenAuthentication() {
 
   check('token mode sends PVEAPIToken and no cookie', () => {
     const headers = client.buildAuthHeaders(
-      { hostname: 'h', port: 8006, authMode: 'token', tokenId: 'root@pam!ro', tokenSecret: 'S3CR3T', realm: 'pam', verify_ssl: true },
+      {
+        hostname: 'h',
+        port: 8006,
+        authMode: 'token',
+        tokenId: 'root@pam!ro',
+        tokenSecret: 'S3CR3T',
+        realm: 'pam',
+        verify_ssl: true,
+      },
       null,
     );
     assert.equal(headers.Authorization, 'PVEAPIToken=root@pam!ro=S3CR3T');

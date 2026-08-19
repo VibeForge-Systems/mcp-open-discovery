@@ -174,7 +174,11 @@ function beginTracking(server: McpServer, pluginIdValue: string): AppliedRegistr
 // One handle refusing must not strand the rest, so every remove() is attempted
 // and the failures are returned rather than thrown — the caller reports them.
 // The lists are emptied as we go, so a second sweep of the same table is a no-op.
-function removeApplied(applied: AppliedRegistrations, pluginIdValue: string, target: string): RegistrationRemovalOutcome {
+function removeApplied(
+  applied: AppliedRegistrations,
+  pluginIdValue: string,
+  target: string,
+): RegistrationRemovalOutcome {
   const groups: Array<[PluginRegistrationRemovalFailure['kind'], TrackedRegistration[]]> = [
     ['tool', applied.tools],
     ['resource', applied.resources],
@@ -207,7 +211,11 @@ function removeApplied(applied: AppliedRegistrations, pluginIdValue: string, tar
       // undercount in registrationsRemoved — the same silence that hid a whole
       // discarded handle table.
       if (!handle) {
-        reportFailure(kind, name, 'Registration returned no removal handle; the capability is still served by this target');
+        reportFailure(
+          kind,
+          name,
+          'Registration returned no removal handle; the capability is still served by this target',
+        );
         continue;
       }
       try {
@@ -285,7 +293,12 @@ function gateOnServer(
           ? 'Registration exposes no enable(); this target is still withholding the capability'
           : 'Registration exposes no disable(); this target is still serving the capability',
       });
-      logger.warn('A live server cannot honour a capability gate change', { pluginId: pluginIdValue, target, kind, name });
+      logger.warn('A live server cannot honour a capability gate change', {
+        pluginId: pluginIdValue,
+        target,
+        kind,
+        name,
+      });
       continue;
     }
     try {
@@ -487,11 +500,7 @@ function loadBuiltinManifest(pluginName: string): PluginManifestV2 | null {
   return JSON.parse(fsSync.readFileSync(manifestPath, 'utf8')) as PluginManifestV2;
 }
 
-function resolvePluginRoot(
-  pluginIdValue: string,
-  manifest: PluginManifestV2,
-  isBuiltin: boolean,
-): string {
+function resolvePluginRoot(pluginIdValue: string, manifest: PluginManifestV2, isBuiltin: boolean): string {
   if (isBuiltin) {
     const builtinRoot = findBuiltinPluginRoot(manifest.name);
     if (builtinRoot) {
@@ -663,8 +672,16 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
   const sourcePath = path.resolve(source);
   const stats = await fs.stat(sourcePath);
   if (stats.isDirectory()) {
-    if (options.checksum || options.checksumAlgorithm || options.signature || options.publicKey || options.signatureAlgorithm) {
-      throw new Error('Checksum and signature install overrides are supported for plugin archives, not directory installs');
+    if (
+      options.checksum ||
+      options.checksumAlgorithm ||
+      options.signature ||
+      options.publicKey ||
+      options.signatureAlgorithm
+    ) {
+      throw new Error(
+        'Checksum and signature install overrides are supported for plugin archives, not directory installs',
+      );
     }
 
     // Built-in first-party plugins are compiled from in-repo source; their committed
@@ -689,9 +706,10 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
   const payloadChecksumVerified = options.checksum
     ? verifyPayloadChecksum(bundle, options.checksum, options.checksumAlgorithm)
     : false;
-  const payloadSignatureVerified = options.signature && options.publicKey
-    ? verifyPayloadSignature(bundle, options.signature, options.publicKey, options.signatureAlgorithm ?? 'RSA-SHA256')
-    : false;
+  const payloadSignatureVerified =
+    options.signature && options.publicKey
+      ? verifyPayloadSignature(bundle, options.signature, options.publicKey, options.signatureAlgorithm ?? 'RSA-SHA256')
+      : false;
   const imported = await importPluginFromFile(sourcePath);
   return {
     manifest: imported.manifest,
@@ -793,8 +811,9 @@ async function performInstall(
   }
 
   const signatureStatus = verifySignatures(manifest);
-  const envRequireSignatures = /^(1|true|yes|on)$/i.test(process.env.REQUIRE_SIGNATURES ?? '')
-    || /^(1|true|yes|on)$/i.test(process.env.PLUGIN_REQUIRE_SIGNED ?? '');
+  const envRequireSignatures =
+    /^(1|true|yes|on)$/i.test(process.env.REQUIRE_SIGNATURES ?? '') ||
+    /^(1|true|yes|on)$/i.test(process.env.PLUGIN_REQUIRE_SIGNED ?? '');
   // A network (URL) source is untrusted and fail-closed by default: it must be signature-
   // verified against the trusted-key store unless an operator explicitly opts out. The env
   // flags still force enforcement for ALL sources.
@@ -804,7 +823,9 @@ async function performInstall(
   // (same rationale as the dist-hash exemption); enforcement must not brick their bootstrap.
   const requireSignatures = (envRequireSignatures || (isNetwork && !allowUnsignedNetwork)) && !options.isBuiltin;
   if (requireSignatures && !signatureStatus.verified) {
-    throw new Error(`Signature verification failed for plugin ${id}: ${signatureStatus.error ?? 'No valid signature found'}`);
+    throw new Error(
+      `Signature verification failed for plugin ${id}: ${signatureStatus.error ?? 'No valid signature found'}`,
+    );
   }
 
   // Belt and braces. assertValidPluginIdentity in local-import already makes an escaping id
@@ -868,7 +889,9 @@ async function performInstall(
   // when the operator opted out of signature enforcement), require an explicit opt-in before
   // activation; otherwise the plugin is installed but left inactive for manual review.
   const activationBlockedForNetwork =
-    isNetwork && !signatureStatus.verified && !/^(1|true|yes|on)$/i.test(process.env.PLUGIN_ALLOW_NETWORK_AUTOACTIVATE ?? '');
+    isNetwork &&
+    !signatureStatus.verified &&
+    !/^(1|true|yes|on)$/i.test(process.env.PLUGIN_ALLOW_NETWORK_AUTOACTIVATE ?? '');
   if (options.autoActivate && !activationBlockedForNetwork) {
     await activate(id, { actor: options.actor });
   }
@@ -958,13 +981,16 @@ function capabilityCounts(
   };
 }
 
-export async function activate(pluginIdValue: string, options: PluginActivateOptions = {}): Promise<PluginActivateResult> {
+export async function activate(
+  pluginIdValue: string,
+  options: PluginActivateOptions = {},
+): Promise<PluginActivateResult> {
   const plugin = getPlugin(pluginIdValue);
   if (!plugin) {
     throw new Error(`Plugin not found: ${pluginIdValue}`);
   }
   const manifest = plugin.is_builtin
-    ? loadBuiltinManifest(plugin.name) ?? (JSON.parse(plugin.manifest_json) as PluginManifestV2)
+    ? (loadBuiltinManifest(plugin.name) ?? (JSON.parse(plugin.manifest_json) as PluginManifestV2))
     : (JSON.parse(plugin.manifest_json) as PluginManifestV2);
 
   if (plugin.lifecycle_state === 'active') {

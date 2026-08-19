@@ -20,7 +20,9 @@ function envFlag(name: string, defaultValue = false): boolean {
 }
 
 function isRelativeRequest(request: string): boolean {
-  return request.startsWith('./') || request.startsWith('../') || request.startsWith('/') || request.startsWith('file:');
+  return (
+    request.startsWith('./') || request.startsWith('../') || request.startsWith('/') || request.startsWith('file:')
+  );
 }
 
 function isCoreModule(request: string): boolean {
@@ -94,8 +96,7 @@ function getGlobalDependencyAllowlist(): Set<string> | null {
         return new Set(record.dependencies.filter((value): value is string => typeof value === 'string'));
       }
     }
-  } catch {
-  }
+  } catch {}
 
   return null;
 }
@@ -126,7 +127,9 @@ function validateDependencyPolicy(manifest: PluginManifestV2): void {
       return !dependency.integrity && !(Array.isArray(dependency.integrities) && dependency.integrities.length > 0);
     });
     if (missingIntegrity.length > 0) {
-      throw new Error(`STRICT_INTEGRITY: ${missingIntegrity.length} allowlisted externalDependencies missing integrity`);
+      throw new Error(
+        `STRICT_INTEGRITY: ${missingIntegrity.length} allowlisted externalDependencies missing integrity`,
+      );
     }
   }
 }
@@ -238,7 +241,8 @@ function reconcileCapabilities(manifest: PluginManifestV2, captured: CapturedReg
     return;
   }
 
-  const message = `[Plugin Loader] Capability mismatch for '${manifest.name}': ` +
+  const message =
+    `[Plugin Loader] Capability mismatch for '${manifest.name}': ` +
     `tools missing=${toolDiff.missing.join(',')} extra=${toolDiff.extra.join(',')} ` +
     `resources missing=${resourceDiff.missing.join(',')} extra=${resourceDiff.extra.join(',')} ` +
     `prompts missing=${promptDiff.missing.join(',')} extra=${promptDiff.extra.join(',')}`;
@@ -581,13 +585,21 @@ async function importPluginModule(entryPath: string): Promise<Record<string, unk
   return require(entryPath) as Record<string, unknown>;
 }
 
-function extractCreatePlugin(moduleExports: Record<string, unknown>): (server: McpServer, services?: { pluginManager: unknown; pluginDb: unknown }) => Promise<void> | void {
+function extractCreatePlugin(
+  moduleExports: Record<string, unknown>,
+): (server: McpServer, services?: { pluginManager: unknown; pluginDb: unknown }) => Promise<void> | void {
   const defaultExport = moduleExports.default as { createPlugin?: unknown } | undefined;
   const createPlugin =
     typeof moduleExports.createPlugin === 'function'
-      ? (moduleExports.createPlugin as (server: McpServer, services?: { pluginManager: unknown; pluginDb: unknown }) => Promise<void> | void)
+      ? (moduleExports.createPlugin as (
+          server: McpServer,
+          services?: { pluginManager: unknown; pluginDb: unknown },
+        ) => Promise<void> | void)
       : typeof defaultExport?.createPlugin === 'function'
-        ? (defaultExport.createPlugin as (server: McpServer, services?: { pluginManager: unknown; pluginDb: unknown }) => Promise<void> | void)
+        ? (defaultExport.createPlugin as (
+            server: McpServer,
+            services?: { pluginManager: unknown; pluginDb: unknown },
+          ) => Promise<void> | void)
         : null;
 
   if (!createPlugin) {
@@ -727,9 +739,7 @@ function classifyRuntimeRefusals(toolName: string, handler: unknown): unknown {
       );
       const message = error instanceof Error ? error.message : String(error);
       const text =
-        denied.resource && !message.includes(denied.resource)
-          ? `${message} (refused: ${denied.resource})`
-          : message;
+        denied.resource && !message.includes(denied.resource) ? `${message} (refused: ${denied.resource})` : message;
       // Returned directly rather than falling through to the result inspection below: this refusal
       // has just been logged at the throw site, and logging it twice would double-count it.
       return {
@@ -770,7 +780,11 @@ export async function applyCapturedRegistrations(
       );
       recordHandle(into.tools, tool.name, handle);
     } else if (typeof extendedServer.tool === 'function') {
-      recordHandle(into.tools, tool.name, extendedServer.tool(tool.name, tool.config, classifyRuntimeRefusals(tool.name, tool.handler)));
+      recordHandle(
+        into.tools,
+        tool.name,
+        extendedServer.tool(tool.name, tool.config, classifyRuntimeRefusals(tool.name, tool.handler)),
+      );
     }
   }
 
@@ -791,11 +805,17 @@ export async function applyCapturedRegistrations(
 
   for (const prompt of captured.prompts) {
     if (typeof extendedServer.registerPrompt === 'function') {
-      recordHandle(into.prompts, prompt.name, extendedServer.registerPrompt(prompt.name, prompt.config, prompt.handler));
+      recordHandle(
+        into.prompts,
+        prompt.name,
+        extendedServer.registerPrompt(prompt.name, prompt.config, prompt.handler),
+      );
     } else if (typeof extendedServer.prompt === 'function') {
       const promptConfig = prompt.config as { description?: unknown; argsSchema?: unknown } | undefined;
       const handle =
-        promptConfig && typeof promptConfig === 'object' && ('description' in promptConfig || 'argsSchema' in promptConfig)
+        promptConfig &&
+        typeof promptConfig === 'object' &&
+        ('description' in promptConfig || 'argsSchema' in promptConfig)
           ? extendedServer.prompt(prompt.name, promptConfig.description, promptConfig.argsSchema, prompt.handler)
           : extendedServer.prompt(prompt.name, prompt.config, prompt.handler);
       recordHandle(into.prompts, prompt.name, handle);

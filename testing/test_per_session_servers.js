@@ -196,10 +196,7 @@ async function main() {
     failNextConnect = true;
     const releasedBefore = released.length;
     await initSession();
-    assert.ok(
-      released.length > releasedBefore,
-      'a server whose connect() throws must still be released, not leaked',
-    );
+    assert.ok(released.length > releasedBefore, 'a server whose connect() throws must still be released, not leaked');
     console.log('  ok a server that fails to connect is released, not leaked');
 
     // (4) a body that names "initialize" but fails the SDK's InitializeRequest
@@ -214,13 +211,8 @@ async function main() {
     ]) {
       await rawPost(body);
     }
-    const leaked =
-      (created.length - beforeMalformed.created) - (released.length - beforeMalformed.released);
-    assert.strictEqual(
-      leaked,
-      0,
-      `malformed initialize must not leak servers; ${leaked} created without release`,
-    );
+    const leaked = created.length - beforeMalformed.created - (released.length - beforeMalformed.released);
+    assert.strictEqual(leaked, 0, `malformed initialize must not leak servers; ${leaked} created without release`);
     console.log('  ok malformed initialize leaks no servers');
 
     // (5) A schema-valid initialize the SDK still rejects — here by omitting the
@@ -230,7 +222,7 @@ async function main() {
     {
       const before = { created: created.length, released: released.length };
       await rawPost(VALID_INITIALIZE, { Accept: 'application/json' });
-      const net = (created.length - before.created) - (released.length - before.released);
+      const net = created.length - before.created - (released.length - before.released);
       assert.strictEqual(net, 0, `a rejected initialize must not leak a server; net ${net}`);
       console.log('  ok initialize rejected after session setup leaks no servers');
     }
@@ -243,12 +235,8 @@ async function main() {
       const { id: _omitted, ...asNotification } = VALID_INITIALIZE;
       await rawPost(asNotification);
       await rawPost(asNotification);
-      const net = (created.length - before.created) - (released.length - before.released);
-      assert.strictEqual(
-        net,
-        0,
-        `initialize without an id must not open sessions; ${net} server(s) accumulated`,
-      );
+      const net = created.length - before.created - (released.length - before.released);
+      assert.strictEqual(net, 0, `initialize without an id must not open sessions; ${net} server(s) accumulated`);
       console.log('  ok notification-shaped initialize opens no sessions');
     }
 
@@ -293,11 +281,7 @@ async function main() {
     detachSessionServer(a);
     detachSessionServer(b);
     detachSessionServer(b); // detaching twice must not underflow
-    assert.strictEqual(
-      getSessionServerCount(),
-      base,
-      'detach must remove every attached server, leaving no residue',
-    );
+    assert.strictEqual(getSessionServerCount(), base, 'detach must remove every attached server, leaving no residue');
     console.log('  ok session bookkeeping: attach idempotent, detach complete');
   }
 

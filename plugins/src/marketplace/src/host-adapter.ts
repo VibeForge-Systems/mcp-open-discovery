@@ -1,12 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type {
-  PluginExtractionRecord,
-  PluginInstallResult,
-  PluginRecord,
-  PluginSummaryRecord,
-} from './types';
+import type { PluginExtractionRecord, PluginInstallResult, PluginRecord, PluginSummaryRecord } from './types';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -83,7 +78,9 @@ function resolveTypedModule<T>(injected: unknown, modulePath: string): T {
     );
   }
   if (!fs.existsSync(modulePath)) {
-    throw new Error(`Unable to locate typed host module at ${modulePath}. Build the typed host before loading this plugin.`);
+    throw new Error(
+      `Unable to locate typed host module at ${modulePath}. Build the typed host before loading this plugin.`,
+    );
   }
 
   return require(modulePath) as T;
@@ -182,7 +179,10 @@ export function getPluginManager(): {
     ): Promise<PluginInstallResult> {
       return module.install(source, options);
     },
-    async uninstall(pluginId: string, options?: { actor?: string }): Promise<{ uninstalled: boolean; pluginId: string }> {
+    async uninstall(
+      pluginId: string,
+      options?: { actor?: string },
+    ): Promise<{ uninstalled: boolean; pluginId: string }> {
       const result = await module.uninstall(pluginId, options);
       return {
         uninstalled: normalizeBoolean((result as UnknownRecord).uninstalled),

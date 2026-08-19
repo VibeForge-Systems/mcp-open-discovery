@@ -56,12 +56,24 @@ const HOSTS = {
 // restricted one: the estate-wide answer carries synthetic-host-beta's problem too.
 const PROBLEMS = [
   {
-    eventid: '70001', objectid: '80001', clock: '1750000000', name: 'Synthetic: agent unreachable',
-    severity: '4', acknowledged: '0', hosts: [HOSTS[KNOWN_HOST]], acknowledges: [],
+    eventid: '70001',
+    objectid: '80001',
+    clock: '1750000000',
+    name: 'Synthetic: agent unreachable',
+    severity: '4',
+    acknowledged: '0',
+    hosts: [HOSTS[KNOWN_HOST]],
+    acknowledges: [],
   },
   {
-    eventid: '70002', objectid: '80002', clock: '1750000100', name: 'Synthetic: disk space low',
-    severity: '2', acknowledged: '0', hosts: [HOSTS['synthetic-host-beta']], acknowledges: [],
+    eventid: '70002',
+    objectid: '80002',
+    clock: '1750000100',
+    name: 'Synthetic: disk space low',
+    severity: '2',
+    acknowledged: '0',
+    hosts: [HOSTS['synthetic-host-beta']],
+    acknowledges: [],
   },
 ];
 
@@ -139,7 +151,14 @@ async function connectPlugin(entry) {
   await server.connect(serverTransport);
   await client.connect(clientTransport);
 
-  return { server, client, close: async () => { await client.close(); await server.close(); } };
+  return {
+    server,
+    client,
+    close: async () => {
+      await client.close();
+      await server.close();
+    },
+  };
 }
 
 // Credentials are passed as arguments so no ZABBIX_* env var is read and no real endpoint is
@@ -166,37 +185,46 @@ async function runBundle(label, entry) {
     });
     // user.login is bookkeeping — the client authenticates lazily on its first request. What the
     // tool ASKED about the estate is everything after that.
-    const asked = stub.methods().slice(before).filter((m) => m !== 'user.login');
+    const asked = stub
+      .methods()
+      .slice(before)
+      .filter((m) => m !== 'user.login');
 
     await check(`${label}: unresolvable hostFilter returns isError`, () => {
-      assert.equal(unresolved.isError, true,
+      assert.equal(
+        unresolved.isError,
+        true,
         `a hostFilter that resolved to no host must fail, not be dropped — got: ` +
-        `${unresolved.content[0].text.slice(0, 60).replace(/\n/g, ' ')}`);
+          `${unresolved.content[0].text.slice(0, 60).replace(/\n/g, ' ')}`,
+      );
     });
 
     await check(`${label}: the error names the value that did not match`, () => {
       const text = unresolved.content[0].text;
-      assert.match(text, new RegExp(GHOST_HOST),
-        'the caller cannot act on an error that does not name the offending value');
+      assert.match(
+        text,
+        new RegExp(GHOST_HOST),
+        'the caller cannot act on an error that does not name the offending value',
+      );
       // buildErrorResponse attaches structuredContent regardless of response_format, so a
       // structured consumer sees the failure too and cannot mistake it for an empty estate.
-      assert.equal(unresolved.structuredContent?.error, text,
-        'the error must also reach structured consumers');
+      assert.equal(unresolved.structuredContent?.error, text, 'the error must also reach structured consumers');
     });
 
     await check(`${label}: problem.get is never reached with the filter dropped`, () => {
       // The heart of it. Even a caller that ignores isError must not be able to receive an
       // estate-wide answer to a host-scoped question.
-      assert.deepEqual(asked, ['host.get'],
-        `only the host lookup may run; got ${JSON.stringify(asked)}`);
+      assert.deepEqual(asked, ['host.get'], `only the host lookup may run; got ${JSON.stringify(asked)}`);
     });
 
     await check(`${label}: no other host's problems leak into the failure`, () => {
       const text = unresolved.content[0].text;
-      assert.doesNotMatch(text, /synthetic-host-beta/,
-        'an unrelated host appearing in the reply means the estate was queried anyway');
-      assert.doesNotMatch(text, /Active problems/,
-        'a dropped filter must not be reported as a successful listing');
+      assert.doesNotMatch(
+        text,
+        /synthetic-host-beta/,
+        'an unrelated host appearing in the reply means the estate was queried anyway',
+      );
+      assert.doesNotMatch(text, /Active problems/, 'a dropped filter must not be reported as a successful listing');
     });
 
     // --- 2. The happy path must still work, and must still be restricted ------------------------
@@ -222,8 +250,7 @@ async function runBundle(label, entry) {
     await check(`${label}: the resolved filter is actually applied to problem.get`, () => {
       const problemCall = resolvedCalls.find((c) => c.method === 'problem.get');
       assert.ok(problemCall, 'problem.get must run on the happy path');
-      assert.deepEqual(problemCall.params.hostids, ['90001'],
-        'the resolved host IDs must restrict the query');
+      assert.deepEqual(problemCall.params.hostids, ['90001'], 'the resolved host IDs must restrict the query');
     });
 
     // --- 3. No filter at all is a different question, and stays legal ---------------------------
@@ -240,8 +267,10 @@ async function runBundle(label, entry) {
       assert.notEqual(unfiltered.isError, true, `unexpected error: ${unfiltered.content[0].text}`);
       assert.match(unfiltered.content[0].text, /Active problems \(2 problems\)/);
       const problemCall = unfilteredCalls.find((c) => c.method === 'problem.get');
-      assert.ok(problemCall && !('hostids' in problemCall.params),
-        'with no filter supplied there is nothing to restrict');
+      assert.ok(
+        problemCall && !('hostids' in problemCall.params),
+        'with no filter supplied there is nothing to restrict',
+      );
     });
 
     // --- 4. An empty-string hostFilter is "no filter", per the existing guard --------------------
@@ -254,8 +283,10 @@ async function runBundle(label, entry) {
     await check(`${label}: an empty hostFilter is treated as absent, not as unresolvable`, () => {
       assert.notEqual(empty.isError, true, `unexpected error: ${empty.content[0].text}`);
       const calls = stub.calls.slice(emptyBefore);
-      assert.ok(!calls.some((c) => c.method === 'host.get'),
-        'an empty string was never a filter and must not trigger a lookup');
+      assert.ok(
+        !calls.some((c) => c.method === 'host.get'),
+        'an empty string was never a filter and must not trigger a lookup',
+      );
     });
   } finally {
     await close();

@@ -160,11 +160,12 @@ function buildRawZip(entries, options = {}) {
     tail.push(z64, locator);
   }
 
-  const comment = options.comment === undefined
-    ? Buffer.alloc(0)
-    : Buffer.isBuffer(options.comment)
-      ? options.comment
-      : Buffer.from(options.comment, 'utf8');
+  const comment =
+    options.comment === undefined
+      ? Buffer.alloc(0)
+      : Buffer.isBuffer(options.comment)
+        ? options.comment
+        : Buffer.from(options.comment, 'utf8');
 
   const eocd = Buffer.alloc(22 + comment.length);
   eocd.writeUInt32LE(EOCD_SIG, 0);

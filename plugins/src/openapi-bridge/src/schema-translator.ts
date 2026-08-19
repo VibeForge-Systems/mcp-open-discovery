@@ -39,10 +39,7 @@ export function jsonSchemaToZod(schema: JsonSchema): z.ZodTypeAny {
     if (literals.length === 1) {
       return described(literals[0]!, desc);
     }
-    return described(
-      z.union(literals as unknown as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]),
-      desc,
-    );
+    return described(z.union(literals as unknown as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]), desc);
   }
 
   // allOf -> intersection (best-effort merge of constraints).
@@ -62,10 +59,7 @@ export function jsonSchemaToZod(schema: JsonSchema): z.ZodTypeAny {
     if (mapped.length === 1) {
       return described(mapped[0]!, desc);
     }
-    return described(
-      z.union(mapped as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]),
-      desc,
-    );
+    return described(z.union(mapped as [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]]), desc);
   }
 
   const { primary, nullable } = normalizeType(schema.type);

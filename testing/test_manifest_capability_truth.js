@@ -286,6 +286,9 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error('FAIL test_manifest_capability_truth (suite error)', error instanceof Error ? (error.stack ?? error.message) : String(error));
+  console.error(
+    'FAIL test_manifest_capability_truth (suite error)',
+    error instanceof Error ? (error.stack ?? error.message) : String(error),
+  );
   process.exit(1);
 });

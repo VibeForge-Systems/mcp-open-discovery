@@ -128,7 +128,13 @@ async function main() {
     });
 
     const expanded = (
-      await list.handler({ filter_state: 'all', limit: 50, offset: 0, include_capabilities: true, response_format: 'markdown' })
+      await list.handler({
+        filter_state: 'all',
+        limit: 50,
+        offset: 0,
+        include_capabilities: true,
+        response_format: 'markdown',
+      })
     ).content[0].text;
 
     check('include_capabilities exposes the capability -> plugin mapping', () => {

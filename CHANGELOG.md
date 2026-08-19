@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+
 - OAuth HTTP enforcement fixes: the middleware is no longer bypassed on `/mcp`, the
   unauthenticated `/health` endpoint no longer exposes OAuth client credentials, and the
   `mcp_` development-token shortcut is disabled unless `OAUTH_ALLOW_DEV_TOKENS=true`.
@@ -20,16 +21,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `privileged`/`pid: host`.
 
 ### Fixed
+
 - A clean clone now builds the built-in plugins (`npm run build` runs `build:plugins`), so
   the server no longer fails to start on missing plugin `dist/`.
 
 ### Changed
+
 - `typescript` and `@types/node` are now declared devDependencies (previously resolved only
   transitively). Added `@types/express`, `@types/better-sqlite3`, `@types/adm-zip`.
 - Strict TypeScript (`typecheck:strict`, with `exactOptionalPropertyTypes` +
   `noUncheckedIndexedAccess`) now passes with zero errors and is a blocking CI gate.
 
 ### Added
+
 - ESLint + Prettier, a GitHub Actions CI workflow, issue/PR templates, and expanded test
   coverage (plugin tool-handler validation, OAuth scope enforcement, signature verifier,
   env-var doc parity, plugin shared-module sync).

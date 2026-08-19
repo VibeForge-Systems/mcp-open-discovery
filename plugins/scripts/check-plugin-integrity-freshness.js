@@ -171,7 +171,7 @@ function splitNul(raw) {
 function parseNameStatus(raw) {
   const fields = splitNul(raw);
   const entries = [];
-  for (let i = 0; i < fields.length; ) {
+  for (let i = 0; i < fields.length;) {
     const status = fields[i];
     const isPair = status.startsWith('R') || status.startsWith('C');
     const paths = isPair ? fields.slice(i + 1, i + 3) : fields.slice(i + 1, i + 2);

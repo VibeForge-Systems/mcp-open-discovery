@@ -18,6 +18,7 @@ What you expected to happen.
 What actually happened (include error output / logs).
 
 **Environment**
+
 - Transport mode (`TRANSPORT_MODE`): <stdio | http | amqp | combo>
 - Node version (`node --version`):
 - OS:

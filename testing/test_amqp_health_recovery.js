@@ -66,22 +66,19 @@ function buildConfig() {
 
 function fetchHealth(port) {
   return new Promise((resolve, reject) => {
-    const request = http.request(
-      { hostname: '127.0.0.1', port, path: '/health' },
-      (response) => {
-        let body = '';
-        response.on('data', (chunk) => {
-          body += chunk;
-        });
-        response.on('end', () => {
-          try {
-            resolve(JSON.parse(body));
-          } catch (error) {
-            reject(error);
-          }
-        });
-      },
-    );
+    const request = http.request({ hostname: '127.0.0.1', port, path: '/health' }, (response) => {
+      let body = '';
+      response.on('data', (chunk) => {
+        body += chunk;
+      });
+      response.on('end', () => {
+        try {
+          resolve(JSON.parse(body));
+        } catch (error) {
+          reject(error);
+        }
+      });
+    });
 
     request.on('error', reject);
     request.end();
@@ -127,12 +124,22 @@ async function main() {
   };
 
   const config = buildConfig();
-  const { results, managed } = await startConfiguredTransports({ create: createServer }, config, { amqpRuntime: adapter });
+  const { results, managed } = await startConfiguredTransports({ create: createServer }, config, {
+    amqpRuntime: adapter,
+  });
 
   try {
     const httpPort = boundPort(managed);
-    assert.equal(results.transports.find((transport) => transport.mode === 'http')?.started, true, 'HTTP transport should start');
-    assert.equal(results.transports.find((transport) => transport.mode === 'amqp')?.started, false, 'AMQP should fail initial start and recover in background');
+    assert.equal(
+      results.transports.find((transport) => transport.mode === 'http')?.started,
+      true,
+      'HTTP transport should start',
+    );
+    assert.equal(
+      results.transports.find((transport) => transport.mode === 'amqp')?.started,
+      false,
+      'AMQP should fail initial start and recover in background',
+    );
 
     await wait(20);
     const waitingHealth = await fetchHealth(httpPort);
@@ -143,7 +150,11 @@ async function main() {
     await wait(140);
     const attemptingHealth = await fetchHealth(httpPort);
     assert.equal(attemptingHealth.amqp.connected, false, 'AMQP should still be disconnected while retrying');
-    assert.equal(attemptingHealth.amqp.recovery.state, 'attempting', 'Health should expose the attempting recovery state');
+    assert.equal(
+      attemptingHealth.amqp.recovery.state,
+      'attempting',
+      'Health should expose the attempting recovery state',
+    );
 
     await wait(220);
     const recoveredHealth = await fetchHealth(httpPort);

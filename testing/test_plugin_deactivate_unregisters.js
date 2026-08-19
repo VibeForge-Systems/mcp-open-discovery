@@ -262,7 +262,8 @@ async function main() {
   const listedToolNames = async (session) => (await session.client.listTools()).tools.map((tool) => tool.name);
   const listedResourceNames = async (session) =>
     (await session.client.listResources()).resources.map((resource) => resource.name);
-  const listedPromptNames = async (session) => (await session.client.listPrompts()).prompts.map((prompt) => prompt.name);
+  const listedPromptNames = async (session) =>
+    (await session.client.listPrompts()).prompts.map((prompt) => prompt.name);
 
   async function assertServing(session, when) {
     assert.ok((await listedToolNames(session)).includes(TOOL_NAME), `${session.label}: tool must be listed ${when}`);
@@ -418,11 +419,7 @@ async function main() {
     assert.match(failure.target, /^session-\d+$/, 'the report must name the target that failed');
     assert.match(failure.error, /refusing to remove/, 'the underlying error must be carried through, not swallowed');
   }
-  assert.equal(
-    partial.registrationsRemoved,
-    15,
-    'the other targets must still be cleaned when one session refuses',
-  );
+  assert.equal(partial.registrationsRemoved, 15, 'the other targets must still be cleaned when one session refuses');
   for (const session of sessions) {
     await assertNotServing(session, 'after a deactivate where another session refused removal');
   }
@@ -530,7 +527,11 @@ async function main() {
   for (const session of sessions) {
     await assertDupNotServing(session, 'after deactivating the same-name plugin');
   }
-  assert.deepEqual(dupDeactivated.removalFailures, [], 'no session should have refused removal of a same-named resource');
+  assert.deepEqual(
+    dupDeactivated.removalFailures,
+    [],
+    'no session should have refused removal of a same-named resource',
+  );
   // 3 resources x (template + 4 sessions). A name is not a key: three
   // registrations sharing one name are three handles, not one.
   assert.equal(

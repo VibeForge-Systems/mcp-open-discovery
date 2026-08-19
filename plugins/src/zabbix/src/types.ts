@@ -71,7 +71,10 @@ export const InventoryInputShape = {
 export const ProblemsInputShape = {
   ...CredentialsShape,
   hostFilter: z.string().optional().describe('Filter problems by hostname'),
-  severityFilter: z.enum(['not_classified', 'information', 'warning', 'average', 'high', 'disaster']).optional().describe('Filter by severity level'),
+  severityFilter: z
+    .enum(['not_classified', 'information', 'warning', 'average', 'high', 'disaster'])
+    .optional()
+    .describe('Filter by severity level'),
   acknowledged: z.boolean().optional().describe('Filter by acknowledgment status'),
   recent: z.boolean().optional().describe('Show only recent problems'),
   limit: z.number().optional().describe('Maximum number of problems to return'),
@@ -81,7 +84,10 @@ export const ProblemsInputShape = {
 export const EventsInputShape = {
   ...CredentialsShape,
   hostFilter: z.string().optional().describe('Filter events by hostname'),
-  eventType: z.enum(['trigger', 'discovery', 'autoregistration', 'internal']).optional().describe('Filter by event source type'),
+  eventType: z
+    .enum(['trigger', 'discovery', 'autoregistration', 'internal'])
+    .optional()
+    .describe('Filter by event source type'),
   timeFrom: z.string().optional().describe('Start time for events'),
   timeTill: z.string().optional().describe('End time for events'),
   acknowledged: z.boolean().optional().describe('Filter by acknowledgment status'),
@@ -93,7 +99,10 @@ export const TriggersInputShape = {
   ...CredentialsShape,
   hostFilter: z.string().optional().describe('Filter triggers by hostname'),
   statusFilter: z.enum(['enabled', 'disabled']).optional().describe('Filter by trigger status'),
-  severityFilter: z.enum(['not_classified', 'information', 'warning', 'average', 'high', 'disaster']).optional().describe('Filter by trigger severity'),
+  severityFilter: z
+    .enum(['not_classified', 'information', 'warning', 'average', 'high', 'disaster'])
+    .optional()
+    .describe('Filter by trigger severity'),
   activeOnly: z.boolean().optional().describe('Show only triggers with active problems'),
   templated: z.boolean().optional().describe('Include templated triggers'),
   limit: z.number().optional().describe('Maximum number of triggers to return'),

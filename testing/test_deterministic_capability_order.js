@@ -164,7 +164,13 @@ async function main() {
     // Matches how getAllPlugins already orders. Worth pinning: an ordering that disagrees with the
     // other view of the same table is a trap for anyone diffing the two.
     const ids = withDb((db) => {
-      install(db, { id: 'aaa-third-party@1.0.0', name: 'aaa-third-party', version: '1.0.0', tools: ['a'], isBuiltin: 0 });
+      install(db, {
+        id: 'aaa-third-party@1.0.0',
+        name: 'aaa-third-party',
+        version: '1.0.0',
+        tools: ['a'],
+        isBuiltin: 0,
+      });
       install(db, { id: 'zzz-builtin@1.0.0', name: 'zzz-builtin', version: '1.0.0', tools: ['z'], isBuiltin: 1 });
       return db.getActivePlugins().map((plugin) => plugin.id);
     });

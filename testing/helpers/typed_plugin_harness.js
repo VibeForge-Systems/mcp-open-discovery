@@ -42,16 +42,36 @@ async function captureTypedPlugin(pluginName) {
       });
     },
     registerPrompt(name, config, handler) {
-      prompts.push({ name, description: config?.description, inputSchema: normalizeInputSchema(config?.inputSchema), handler });
+      prompts.push({
+        name,
+        description: config?.description,
+        inputSchema: normalizeInputSchema(config?.inputSchema),
+        handler,
+      });
     },
     prompt(name, config, handler) {
-      prompts.push({ name, description: config?.description, inputSchema: normalizeInputSchema(config?.inputSchema), handler });
+      prompts.push({
+        name,
+        description: config?.description,
+        inputSchema: normalizeInputSchema(config?.inputSchema),
+        handler,
+      });
     },
     registerResource(name, config, handler) {
-      resources.push({ name, description: config?.description, inputSchema: normalizeInputSchema(config?.inputSchema), handler });
+      resources.push({
+        name,
+        description: config?.description,
+        inputSchema: normalizeInputSchema(config?.inputSchema),
+        handler,
+      });
     },
     resource(name, config, handler) {
-      resources.push({ name, description: config?.description, inputSchema: normalizeInputSchema(config?.inputSchema), handler });
+      resources.push({
+        name,
+        description: config?.description,
+        inputSchema: normalizeInputSchema(config?.inputSchema),
+        handler,
+      });
     },
   };
 

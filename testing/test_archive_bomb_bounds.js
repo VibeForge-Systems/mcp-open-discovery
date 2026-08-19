@@ -604,10 +604,7 @@ async function testBudgetUsedEqualsTheTruePayload() {
   // Belt and braces on the actual regression: doubling would satisfy all three assertions above
   // if the independent measurement were ever derived from the extractor itself. It is not — it
   // comes from adm-zip directly — but state the bound anyway so the intent survives a refactor.
-  assert.ok(
-    bytes < truePayload * 2,
-    `the charge must not be the two-pass total: ${bytes} vs ${truePayload * 2}`,
-  );
+  assert.ok(bytes < truePayload * 2, `the charge must not be the two-pass total: ${bytes} vs ${truePayload * 2}`);
 
   console.log(
     `  ok budget.used == true payload == bytes on disk (${bytes}, derived not pinned); the second inflate is gone`,
@@ -1126,8 +1123,7 @@ function testExtractionParityWithAdmZip() {
   // frozen at one build.
   const population = archives.reduce(
     (total, archive) =>
-      total +
-      new AdmZip(path.join(BUILTIN_DIR, archive)).getEntries().filter((entry) => !entry.isDirectory).length,
+      total + new AdmZip(path.join(BUILTIN_DIR, archive)).getEntries().filter((entry) => !entry.isDirectory).length,
     0,
   );
   assert.ok(files > 1000, `only ${files} files extracted across the builtins — parity is near-vacuous`);

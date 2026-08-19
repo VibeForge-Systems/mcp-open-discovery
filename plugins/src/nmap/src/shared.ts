@@ -168,9 +168,7 @@ export function buildErrorResponse(
   // A refusal that does not name what was refused is not actionable. Node usually includes the
   // resource in its message, so append only when it is genuinely absent rather than duplicating it.
   const text =
-    denied.resource && !message.includes(denied.resource)
-      ? `${message} (refused: ${denied.resource})`
-      : message;
+    denied.resource && !message.includes(denied.resource) ? `${message} (refused: ${denied.resource})` : message;
 
   return {
     resultType: RESULT_TYPE_COMPLETE,

@@ -90,8 +90,14 @@ function main() {
     // assertion fail against a warning that was in fact being emitted correctly.
     const captured = [];
     const originals = { out: process.stdout.write, err: process.stderr.write };
-    process.stdout.write = (chunk) => { captured.push(String(chunk)); return true; };
-    process.stderr.write = (chunk) => { captured.push(String(chunk)); return true; };
+    process.stdout.write = (chunk) => {
+      captured.push(String(chunk));
+      return true;
+    };
+    process.stderr.write = (chunk) => {
+      captured.push(String(chunk));
+      return true;
+    };
     try {
       oauth.logTokenValidationPosture({
         enabled: true,
@@ -121,14 +127,29 @@ function main() {
   check('a configured audience is reported as enforced, not warned about', () => {
     const captured = [];
     const originals = { out: process.stdout.write, err: process.stderr.write };
-    process.stdout.write = (chunk) => { captured.push(String(chunk)); return true; };
-    process.stderr.write = (chunk) => { captured.push(String(chunk)); return true; };
+    process.stdout.write = (chunk) => {
+      captured.push(String(chunk));
+      return true;
+    };
+    process.stderr.write = (chunk) => {
+      captured.push(String(chunk));
+      return true;
+    };
     try {
       oauth.logTokenValidationPosture({
-        enabled: true, realm: 'r', protectedEndpoints: ['/mcp'], supportedScopes: ['mcp:read'],
-        authorizationServer: ISSUER, introspectionEndpoint: 'http://127.0.0.1/introspect',
-        clientId: 'c', clientSecret: 's', resourceServerUri: AUDIENCE,
-        audience: AUDIENCE, validateIssuer: true, tokenCacheTtl: 300, requireHttps: true,
+        enabled: true,
+        realm: 'r',
+        protectedEndpoints: ['/mcp'],
+        supportedScopes: ['mcp:read'],
+        authorizationServer: ISSUER,
+        introspectionEndpoint: 'http://127.0.0.1/introspect',
+        clientId: 'c',
+        clientSecret: 's',
+        resourceServerUri: AUDIENCE,
+        audience: AUDIENCE,
+        validateIssuer: true,
+        tokenCacheTtl: 300,
+        requireHttps: true,
       });
     } finally {
       process.stdout.write = originals.out;

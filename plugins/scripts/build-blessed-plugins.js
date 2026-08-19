@@ -6,7 +6,7 @@
 
 'use strict';
 
-const fs   = require('fs');
+const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
@@ -14,13 +14,17 @@ const Module = require('module');
 
 // Try AdmZip; fall back to a pure-Node fallback using yazl if available.
 let AdmZip;
-try { AdmZip = require('adm-zip'); } catch { /* handled below */ }
+try {
+  AdmZip = require('adm-zip');
+} catch {
+  /* handled below */
+}
 
-const ROOT        = path.resolve(__dirname, '..', '..');
-const SRC_DIR     = path.join(ROOT, 'plugins', 'src');
+const ROOT = path.resolve(__dirname, '..', '..');
+const SRC_DIR = path.join(ROOT, 'plugins', 'src');
 const BUILTIN_DIR = path.join(ROOT, 'plugins', 'builtin');
 const HOST_PROVIDED_PACKAGES = new Set(['@modelcontextprotocol/sdk']);
-const BUILTIN_MODULES = new Set(Module.builtinModules.map(name => name.replace(/^node:/, '')));
+const BUILTIN_MODULES = new Set(Module.builtinModules.map((name) => name.replace(/^node:/, '')));
 
 // Checked in main() rather than at load, because this file is also REQUIRED as a module (see the
 // exports at the bottom): the hashing half needs no zip reader, and a freshness check must not die
@@ -87,24 +91,22 @@ function getPackageNameFromSpecifier(specifier) {
  * testing/test_ordering_contract.js: scan what the program says, not what it explains.
  */
 function stripComments(source) {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    // (?<!:) keeps the // inside a string literal like https://example.com from eating the rest
-    // of the line, which would hide any real import that followed it.
-    .replace(/(?<!:)\/\/[^\n]*/g, ' ');
+  return (
+    source
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      // (?<!:) keeps the // inside a string literal like https://example.com from eating the rest
+      // of the line, which would hide any real import that followed it.
+      .replace(/(?<!:)\/\/[^\n]*/g, ' ')
+  );
 }
 
 function scanRuntimeDependencies(distDir) {
   const jsFiles = collectFiles(distDir)
-    .map(file => file.full)
-    .filter(file => file.endsWith('.js'));
+    .map((file) => file.full)
+    .filter((file) => file.endsWith('.js'));
 
   const specifiers = new Set();
-  const patterns = [
-    /require\((['"])([^'"]+)\1\)/g,
-    /import\((['"])([^'"]+)\1\)/g,
-    /from\s+(['"])([^'"]+)\1/g,
-  ];
+  const patterns = [/require\((['"])([^'"]+)\1\)/g, /import\((['"])([^'"]+)\1\)/g, /from\s+(['"])([^'"]+)\1/g];
 
   for (const file of jsFiles) {
     const source = stripComments(fs.readFileSync(file, 'utf8'));
@@ -293,18 +295,16 @@ function main() {
 
   if (!fs.existsSync(BUILTIN_DIR)) fs.mkdirSync(BUILTIN_DIR, { recursive: true });
 
-  const pluginDirs = fs.readdirSync(SRC_DIR).filter(d =>
-    fs.statSync(path.join(SRC_DIR, d)).isDirectory()
-  );
+  const pluginDirs = fs.readdirSync(SRC_DIR).filter((d) => fs.statSync(path.join(SRC_DIR, d)).isDirectory());
 
   let built = 0;
   let unchanged = 0;
   let failed = 0;
 
   for (const dir of pluginDirs) {
-    const pluginDir     = path.join(SRC_DIR, dir);
-    const manifestPath  = path.join(pluginDir, 'mcp-plugin.json');
-    const distDir       = path.join(pluginDir, 'dist');
+    const pluginDir = path.join(SRC_DIR, dir);
+    const manifestPath = path.join(pluginDir, 'mcp-plugin.json');
+    const distDir = path.join(pluginDir, 'dist');
 
     if (!fs.existsSync(manifestPath)) {
       console.warn(`[SKIP] ${dir}: no mcp-plugin.json`);
@@ -344,8 +344,8 @@ function main() {
         };
 
         const manifestText = JSON.stringify(zippedManifestWithHash, null, 2);
-        const zipName  = `${name}@${version}.zip`;
-        const zipPath  = path.join(BUILTIN_DIR, zipName);
+        const zipName = `${name}@${version}.zip`;
+        const zipPath = path.join(BUILTIN_DIR, zipName);
         const depLabel = bundledDependencies.length ? `, deps=${bundledDependencies.join(',')}` : '';
 
         // Content-addressed: an unchanged plugin must leave its bundle untouched, or every rebuild
@@ -366,7 +366,9 @@ function main() {
         zip.writeZip(zipPath);
 
         const zipSizeKb = (fs.statSync(zipPath).size / 1024).toFixed(1);
-        console.log(`[OK]   ${zipName}  (${zipSizeKb} KB, hash=${zippedManifestWithHash.dist.hash.slice(0, 20)}…${depLabel})`);
+        console.log(
+          `[OK]   ${zipName}  (${zipSizeKb} KB, hash=${zippedManifestWithHash.dist.hash.slice(0, 20)}…${depLabel})`,
+        );
         built++;
       } finally {
         fs.rmSync(tempRoot, { recursive: true, force: true });

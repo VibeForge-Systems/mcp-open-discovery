@@ -73,7 +73,9 @@ class MemoryDB {
   private readonly db: SQLiteDatabase;
 
   constructor() {
-    const dbPath = process.env.MEMORY_DB_PATH || path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'mcp_memory.db');
+    const dbPath =
+      process.env.MEMORY_DB_PATH ||
+      path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'mcp_memory.db');
     const dataDir = path.dirname(dbPath);
 
     if (!fs.existsSync(dataDir)) {
@@ -113,11 +115,13 @@ class MemoryDB {
 
   storeMemoryData(ciKey: string, ciData: string, ciType: string): void {
     this.db
-      .prepare(`
+      .prepare(
+        `
         INSERT INTO memory_store (ci_key, ci_data, ci_type, updated_at)
         VALUES (?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(ci_key) DO UPDATE SET ci_data=excluded.ci_data, ci_type=excluded.ci_type, updated_at=excluded.updated_at
-      `)
+      `,
+      )
       .run(ciKey, ciData, ciType);
     this.audit('store', ciKey, `type=${ciType}`);
   }
@@ -148,9 +152,10 @@ class MemoryDB {
 
   private audit(action: string, ciKey: string, details: string): void {
     try {
-      this.db.prepare('INSERT INTO memory_audit (action, ci_key, details) VALUES (?, ?, ?)').run(action, ciKey, details);
-    } catch {
-    }
+      this.db
+        .prepare('INSERT INTO memory_audit (action, ci_key, details) VALUES (?, ?, ?)')
+        .run(action, ciKey, details);
+    } catch {}
   }
 }
 
@@ -181,16 +186,14 @@ function ensureInitialized(): GlobalMemoryState {
     for (const row of state.memoryDb.getMemoryData()) {
       try {
         state.ciMemory[row.ci_key] = JSON.parse(row.ci_data) as CiValue;
-      } catch {
-      }
+      } catch {}
     }
 
     if (AUTO_SAVE_ENABLED && !state.autoSaveTimer) {
       state.autoSaveTimer = setInterval(() => {
         try {
           triggerSave();
-        } catch {
-        }
+        } catch {}
       }, AUTO_SAVE_INTERVAL);
 
       // unref so a periodic background save cannot, by itself, hold the process open. Without

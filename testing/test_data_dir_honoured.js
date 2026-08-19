@@ -104,7 +104,8 @@ function main() {
     offenders,
     [],
     'these resolve a data directory from cwd without honouring DATA_DIR, so they ' +
-      'write to a read-only path on a hardened install:\n  ' + offenders.join('\n  '),
+      'write to a read-only path on a hardened install:\n  ' +
+      offenders.join('\n  '),
   );
 
   console.log('PASS test_data_dir_honoured (all data paths respect DATA_DIR)');

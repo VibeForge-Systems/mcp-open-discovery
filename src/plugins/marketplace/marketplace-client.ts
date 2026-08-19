@@ -44,7 +44,9 @@ export class MarketplaceClient {
     return Buffer.from(response.data);
   }
 
-  async checkForUpdates(installedPlugins: Array<{ name: string; version: string }>): Promise<PluginUpdateAvailability[]> {
+  async checkForUpdates(
+    installedPlugins: Array<{ name: string; version: string }>,
+  ): Promise<PluginUpdateAvailability[]> {
     const available = await this.listAvailable();
     const byName = new Map(available.map((plugin) => [plugin.name, plugin]));
 

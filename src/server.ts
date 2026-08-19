@@ -31,7 +31,9 @@ function detectDefaultTransportModes(): Array<'stdio' | 'http' | 'amqp'> {
       .filter((entry): entry is 'stdio' | 'http' | 'amqp' => entry === 'stdio' || entry === 'http' || entry === 'amqp');
   }
 
-  const isContainer = Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST || process.env.container);
+  const isContainer = Boolean(
+    process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST || process.env.container,
+  );
   const isInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   if (isContainer) {
     return ['http', 'amqp'];
@@ -42,7 +44,11 @@ function detectDefaultTransportModes(): Array<'stdio' | 'http' | 'amqp'> {
   return ['stdio', 'http'];
 }
 
-function serverLog(level: 'debug' | 'info' | 'warn' | 'error', message: string, context?: Record<string, unknown>): void {
+function serverLog(
+  level: 'debug' | 'info' | 'warn' | 'error',
+  message: string,
+  context?: Record<string, unknown>,
+): void {
   if (level === 'error') {
     logger.error(message, context);
     void logAndNotify('error', message, context);
@@ -101,7 +107,9 @@ export function createAppConfig(): AppConfig {
       enabled: process.env.OAUTH_ENABLED === 'true',
       realm: process.env.OAUTH_REALM || 'mcp-open-discovery-3',
       protectedEndpoints: (process.env.OAUTH_PROTECTED_ENDPOINTS || '/mcp').split(',').map((entry) => entry.trim()),
-      supportedScopes: (process.env.OAUTH_SUPPORTED_SCOPES || 'mcp:read mcp:tools mcp:resources').split(' ').filter(Boolean),
+      supportedScopes: (process.env.OAUTH_SUPPORTED_SCOPES || 'mcp:read mcp:tools mcp:resources')
+        .split(' ')
+        .filter(Boolean),
       authorizationServer: process.env.OAUTH_AUTHORIZATION_SERVER || null,
       introspectionEndpoint: process.env.OAUTH_INTROSPECTION_ENDPOINT || null,
       clientId: process.env.OAUTH_CLIENT_ID || null,

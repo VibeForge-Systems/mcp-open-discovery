@@ -13,7 +13,10 @@
 
 const assert = require('node:assert/strict');
 
-const { AmqpServerTransport, NativeAmqpRuntimeAdapter } = require('../dist-ts/src/transports/amqp/amqp-server-transport.js');
+const {
+  AmqpServerTransport,
+  NativeAmqpRuntimeAdapter,
+} = require('../dist-ts/src/transports/amqp/amqp-server-transport.js');
 
 function createMockChannel() {
   const consumers = new Map();
@@ -127,16 +130,14 @@ async function testResponseRoutingRewritesIdAndAvoidsCollision() {
   };
 
   // Two concurrent clients that BOTH use JSON-RPC id=1 — the old code collided on the raw id.
-  channel.deliver(
-    queueName,
-    Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })),
-    { correlationId: 'c1', replyTo: 'q1' },
-  );
-  channel.deliver(
-    queueName,
-    Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })),
-    { correlationId: 'c2', replyTo: 'q2' },
-  );
+  channel.deliver(queueName, Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })), {
+    correlationId: 'c1',
+    replyTo: 'q1',
+  });
+  channel.deliver(queueName, Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })), {
+    correlationId: 'c2',
+    replyTo: 'q2',
+  });
 
   assert.equal(received.length, 2, 'both requests should reach onmessage');
   // The transport rewrites the client id to a unique internal id before onmessage.
@@ -256,7 +257,20 @@ async function testReconnectClosesOldConnection() {
   const scheduled = [];
   global.setTimeout = (cb) => {
     scheduled.push(cb);
-    return { hasRef() { return false; }, refresh() { return this; }, ref() { return this; }, unref() { return this; } };
+    return {
+      hasRef() {
+        return false;
+      },
+      refresh() {
+        return this;
+      },
+      ref() {
+        return this;
+      },
+      unref() {
+        return this;
+      },
+    };
   };
   try {
     transport.handleConnectionClosed();
@@ -281,7 +295,20 @@ async function testReconnectSchedulingIsDeduped() {
 
   global.setTimeout = (callback, delay) => {
     scheduled.push({ callback, delay });
-    return { hasRef() { return false; }, refresh() { return this; }, ref() { return this; }, unref() { return this; } };
+    return {
+      hasRef() {
+        return false;
+      },
+      refresh() {
+        return this;
+      },
+      ref() {
+        return this;
+      },
+      unref() {
+        return this;
+      },
+    };
   };
 
   try {
@@ -355,20 +382,29 @@ async function testInitialStartSchedulesBackgroundRecovery() {
   };
 
   const attachedServers = [];
-  const result = await adapter.start({ create: async () => { const s = createMockServer(); attachedServers.push(s); return s; } }, {
-    enabled: true,
-    mode: 'amqp',
-    url: 'amqp://guest:guest@localhost:5672',
-    exchange: 'test.exchange',
-    queuePrefix: 'test.queue',
-    reconnectDelay: 5_000,
-    maxReconnectAttempts: 10,
-    recoveryRetryInterval: 10,
-    recoveryMaxRetries: 2,
-    recoveryBackoffMultiplier: 1,
-    recoveryMaxRetryInterval: 10,
-    autoRecoveryEnabled: true,
-  });
+  const result = await adapter.start(
+    {
+      create: async () => {
+        const s = createMockServer();
+        attachedServers.push(s);
+        return s;
+      },
+    },
+    {
+      enabled: true,
+      mode: 'amqp',
+      url: 'amqp://guest:guest@localhost:5672',
+      exchange: 'test.exchange',
+      queuePrefix: 'test.queue',
+      reconnectDelay: 5_000,
+      maxReconnectAttempts: 10,
+      recoveryRetryInterval: 10,
+      recoveryMaxRetries: 2,
+      recoveryBackoffMultiplier: 1,
+      recoveryMaxRetryInterval: 10,
+      autoRecoveryEnabled: true,
+    },
+  );
 
   assert.equal(result.started, false, 'initial AMQP start should report failure when broker is unavailable');
   assert.match(result.details ?? '', /background recovery scheduled/i);
@@ -421,20 +457,29 @@ async function testPermanentCloseTriggersBackgroundRecovery() {
   };
 
   const attachedServers = [];
-  const result = await adapter.start({ create: async () => { const s = createMockServer(); attachedServers.push(s); return s; } }, {
-    enabled: true,
-    mode: 'amqp',
-    url: 'amqp://guest:guest@localhost:5672',
-    exchange: 'test.exchange',
-    queuePrefix: 'test.queue',
-    reconnectDelay: 5_000,
-    maxReconnectAttempts: 10,
-    recoveryRetryInterval: 10,
-    recoveryMaxRetries: 2,
-    recoveryBackoffMultiplier: 1,
-    recoveryMaxRetryInterval: 10,
-    autoRecoveryEnabled: true,
-  });
+  const result = await adapter.start(
+    {
+      create: async () => {
+        const s = createMockServer();
+        attachedServers.push(s);
+        return s;
+      },
+    },
+    {
+      enabled: true,
+      mode: 'amqp',
+      url: 'amqp://guest:guest@localhost:5672',
+      exchange: 'test.exchange',
+      queuePrefix: 'test.queue',
+      reconnectDelay: 5_000,
+      maxReconnectAttempts: 10,
+      recoveryRetryInterval: 10,
+      recoveryMaxRetries: 2,
+      recoveryBackoffMultiplier: 1,
+      recoveryMaxRetryInterval: 10,
+      autoRecoveryEnabled: true,
+    },
+  );
 
   assert.equal(result.started, true, 'initial AMQP start should succeed');
 

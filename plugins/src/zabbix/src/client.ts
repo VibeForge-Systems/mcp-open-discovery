@@ -53,11 +53,11 @@ class ZabbixApiClient {
 
   private buildRequest(method: string, params: UnknownRecord): JsonRpcRequest<UnknownRecord> {
     const payload: JsonRpcRequest<UnknownRecord> = {
-        jsonrpc: '2.0',
-        method,
-        params,
-        id: Date.now(),
-      };
+      jsonrpc: '2.0',
+      method,
+      params,
+      id: Date.now(),
+    };
 
     if (this.sessionId) {
       payload.auth = this.sessionId;
@@ -90,18 +90,17 @@ class ZabbixApiClient {
 }
 
 export function resolveZabbixConfig(args: UnknownRecord): ZabbixClientConfig {
-  const username = (typeof args.username === 'string' && args.username)
-    ? args.username
-    : process.env.ZABBIX_USERNAME;
+  const username = typeof args.username === 'string' && args.username ? args.username : process.env.ZABBIX_USERNAME;
   if (!username) throw new Error('Zabbix username is required: set ZABBIX_USERNAME or pass username as an argument');
 
-  const password = (typeof args.password === 'string' && args.password)
-    ? args.password
-    : process.env.ZABBIX_PASSWORD;
+  const password = typeof args.password === 'string' && args.password ? args.password : process.env.ZABBIX_PASSWORD;
   if (!password) throw new Error('Zabbix password is required: set ZABBIX_PASSWORD or pass password as an argument');
 
   return {
-    baseUrl: typeof args.baseUrl === 'string' && args.baseUrl ? args.baseUrl : process.env.ZABBIX_BASE_URL || 'http://localhost:8080',
+    baseUrl:
+      typeof args.baseUrl === 'string' && args.baseUrl
+        ? args.baseUrl
+        : process.env.ZABBIX_BASE_URL || 'http://localhost:8080',
     username,
     password,
   };
@@ -130,7 +129,7 @@ export function parseTimeString(value?: string): number | undefined {
     if (!unit) {
       return Math.floor(Date.now() / 1000) - 3600;
     }
-    return Math.floor(Date.now() / 1000) - (magnitude * (multipliers[unit] ?? 3600));
+    return Math.floor(Date.now() / 1000) - magnitude * (multipliers[unit] ?? 3600);
   }
 
   const parsed = Date.parse(value);

@@ -70,7 +70,11 @@ function getExtractionPath(pluginId: string, pluginName: string, pluginVersion: 
     return extraction.extraction_path;
   }
 
-  return path.join(process.env.DATA_DIR || path.join(process.cwd(), 'data'), 'plugin_extractions', `${pluginName}_at_${pluginVersion}`);
+  return path.join(
+    process.env.DATA_DIR || path.join(process.cwd(), 'data'),
+    'plugin_extractions',
+    `${pluginName}_at_${pluginVersion}`,
+  );
 }
 
 /**
@@ -127,7 +131,12 @@ const toolDefinitions: ToolRegistration[] = [
             tools: plugin.manifest.capabilities?.tools?.length ?? 0,
           })),
         };
-        const rows = data.plugins.map((plugin) => [plugin.id, plugin.state, `${plugin.tools} tools`, plugin.description]);
+        const rows = data.plugins.map((plugin) => [
+          plugin.id,
+          plugin.state,
+          `${plugin.tools} tools`,
+          plugin.description,
+        ]);
         const markdown = `## Installed Plugins (${data.stats.total} total, ${data.stats.active} active)\n\n${toMarkdownTable(['ID', 'State', 'Tools', 'Description'], rows)}`;
         return buildTextResponse(data, markdown, response_format);
       } catch (error) {
@@ -254,7 +263,10 @@ const toolDefinitions: ToolRegistration[] = [
             issues.push(`Checksum path missing: ${entry.path}`);
             continue;
           }
-          const actualHash = require('node:crypto').createHash('sha256').update(fs.readFileSync(absolutePath)).digest('hex');
+          const actualHash = require('node:crypto')
+            .createHash('sha256')
+            .update(fs.readFileSync(absolutePath))
+            .digest('hex');
           if (actualHash.toLowerCase() !== entry.sha256.toLowerCase()) {
             mismatches.push({ path: entry.path, declared: entry.sha256, actual: actualHash });
           }
@@ -281,7 +293,10 @@ const toolDefinitions: ToolRegistration[] = [
         // {"signatureVerified": true} in its own zip was reported as signed by the operator's only
         // signature check. See install-lock.ts.
         const verdict = databaseSignatureVerdict(plugin);
-        const installLockFile = inspectInstallLock(rootDir, { verified: verdict.verified, signerKeyId: verdict.signerKeyId });
+        const installLockFile = inspectInstallLock(rootDir, {
+          verified: verdict.verified,
+          signerKeyId: verdict.signerKeyId,
+        });
         report.signature = { ...verdict, installLockFile };
         // Surfaced as an issue, not swallowed: a file that disagrees with the authority is a
         // finding in its own right, and the operator reading `issues` is the one who needs it.
@@ -307,7 +322,12 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: InstallAnnotations,
     handler: async (args) => {
       try {
-        const source = typeof args.url === 'string' && args.url ? args.url : typeof args.filePath === 'string' ? args.filePath : undefined;
+        const source =
+          typeof args.url === 'string' && args.url
+            ? args.url
+            : typeof args.filePath === 'string'
+              ? args.filePath
+              : undefined;
         if (!source) {
           return buildErrorResponse('Either url or filePath is required');
         }
@@ -468,8 +488,9 @@ const toolDefinitions: ToolRegistration[] = [
             // summary should see "three archives are claiming signatures the database never
             // recorded" without having to read every plugin's detail block.
             pluginsWithUnexpectedInstallLock: details.filter((detail) => detail.installLockFile.present).length,
-            pluginsWithContradictoryInstallLock: details.filter((detail) => detail.installLockFile.status === 'tampering')
-              .length,
+            pluginsWithContradictoryInstallLock: details.filter(
+              (detail) => detail.installLockFile.status === 'tampering',
+            ).length,
           },
         };
         return buildTextResponse(data, JSON.stringify(data, null, 2), response_format);

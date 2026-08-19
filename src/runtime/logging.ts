@@ -4,16 +4,7 @@ import { getManagedTransports } from './transport-state';
 
 const logger = createLogger('RUNTIME_LOGGING');
 
-export const LOG_LEVELS = [
-  'debug',
-  'info',
-  'notice',
-  'warning',
-  'error',
-  'critical',
-  'alert',
-  'emergency',
-] as const;
+export const LOG_LEVELS = ['debug', 'info', 'notice', 'warning', 'error', 'critical', 'alert', 'emergency'] as const;
 
 export type RuntimeLogLevel = (typeof LOG_LEVELS)[number];
 
@@ -44,14 +35,18 @@ export function setSessionLevel(sessionId: string | undefined, level: string): b
 }
 
 export function getSessionLevel(sessionId?: string): RuntimeLogLevel {
-  return sessionId ? sessionLevels.get(sessionId) ?? defaultLevel : defaultLevel;
+  return sessionId ? (sessionLevels.get(sessionId) ?? defaultLevel) : defaultLevel;
 }
 
 export function shouldSend(level: RuntimeLogLevel, minimumLevel: RuntimeLogLevel): boolean {
   return LOG_LEVELS.indexOf(level) >= LOG_LEVELS.indexOf(minimumLevel);
 }
 
-export async function emitLog(level: RuntimeLogLevel, data: Record<string, unknown>, loggerName = 'mcp-open-discovery-3'): Promise<void> {
+export async function emitLog(
+  level: RuntimeLogLevel,
+  data: Record<string, unknown>,
+  loggerName = 'mcp-open-discovery-3',
+): Promise<void> {
   const notification = buildNotification('notifications/message', {
     level,
     logger: loggerName,
@@ -73,7 +68,11 @@ export async function emitLog(level: RuntimeLogLevel, data: Record<string, unkno
   }
 }
 
-export async function logAndNotify(level: RuntimeLogLevel, message: string, extra?: Record<string, unknown>): Promise<void> {
+export async function logAndNotify(
+  level: RuntimeLogLevel,
+  message: string,
+  extra?: Record<string, unknown>,
+): Promise<void> {
   const payload = {
     message,
     timestamp: new Date().toISOString(),
@@ -89,7 +88,9 @@ export async function logAndNotify(level: RuntimeLogLevel, message: string, extr
   }
 }
 
-export function createSetLevelHandler(): (request: { params?: { level?: string; _meta?: { sessionId?: string } } }) => Promise<Record<string, never>> {
+export function createSetLevelHandler(): (request: {
+  params?: { level?: string; _meta?: { sessionId?: string } };
+}) => Promise<Record<string, never>> {
   return async (request) => {
     const level = request.params?.level;
     const sessionId = request.params?._meta?.sessionId;

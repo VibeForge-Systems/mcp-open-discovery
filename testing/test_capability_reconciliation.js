@@ -132,7 +132,11 @@ function main() {
       });
 
       assert.deepEqual(names(db), ['openapi_bridge_list_specs', 'openapi_bridge_status']);
-      assert.deepEqual(changed.toolsRemoved.sort(), ['petstore_createpets', 'petstore_listpets', 'petstore_showpetbyid']);
+      assert.deepEqual(changed.toolsRemoved.sort(), [
+        'petstore_createpets',
+        'petstore_listpets',
+        'petstore_showpetbyid',
+      ]);
       assert.equal(
         names(db).some((n) => n.startsWith('petstore')),
         false,

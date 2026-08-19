@@ -18,10 +18,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const AdmZip = require('adm-zip');
 
-const {
-  assertSafeZipEntry,
-  importPluginFromFile,
-} = require('../dist-ts/src/plugins/marketplace/local-import.js');
+const { assertSafeZipEntry, importPluginFromFile } = require('../dist-ts/src/plugins/marketplace/local-import.js');
 const { computeDistHashFromZip } = require('../dist-ts/src/plugins/integrity/hash-utils.js');
 const { buildRawZip } = require('./helpers/raw-zip.js');
 
@@ -59,8 +56,11 @@ function testZipSlipRejected() {
     '',
   ];
   for (const name of malicious) {
-    assert.throws(() => assertSafeZipEntry(name), /unsafe zip entry|path traversal/i,
-      `must reject unsafe entry: ${JSON.stringify(name)}`);
+    assert.throws(
+      () => assertSafeZipEntry(name),
+      /unsafe zip entry|path traversal/i,
+      `must reject unsafe entry: ${JSON.stringify(name)}`,
+    );
   }
 
   // Legitimate relative entries must pass.
@@ -272,10 +272,7 @@ async function testHostileArchiveRejectedEndToEnd() {
   //
   // So: nest the extraction root at least as deep as the deepest traversal, watch the OUTERMOST
   // directory, and additionally assert realpath containment of every file actually written.
-  const deepestTraversal = Math.max(
-    ...hostile.map((entry) => (entry.name.match(/\.\.\//g) || []).length),
-    1,
-  );
+  const deepestTraversal = Math.max(...hostile.map((entry) => (entry.name.match(/\.\.\//g) || []).length), 1);
   assert.equal(deepestTraversal, 2, 'fixture precondition: ../../evil.js traverses two levels');
 
   const sentinel = fs.realpathSync(tmpDir('mcpod-contain-'));
@@ -356,7 +353,11 @@ function testSymlinkEntryIsNotMaterialised() {
   ).extractAllTo(dest, true);
 
   const link = path.join(dest, 'dist/link.js');
-  assert.strictEqual(fs.lstatSync(link).isSymbolicLink(), false, 'a symlink-attributed entry must not become a symlink');
+  assert.strictEqual(
+    fs.lstatSync(link).isSymbolicLink(),
+    false,
+    'a symlink-attributed entry must not become a symlink',
+  );
   assert.strictEqual(fs.readFileSync(link, 'utf8'), '/etc/passwd', 'it must be a regular file holding the target text');
 
   console.log('  ok symlink-attributed entry is extracted as a regular file, not a symlink');
@@ -439,7 +440,12 @@ function testCredentialsCrypto() {
     let enc = cipher.update('legacy-secret', 'utf8', 'base64');
     enc += cipher.final('base64');
     const legacy = JSON.parse(fs.readFileSync(storePath, 'utf8'));
-    legacy.c2 = { id: 'c2', type: 'password', password: `${iv.toString('base64')}:${enc}`, createdAt: new Date().toISOString() };
+    legacy.c2 = {
+      id: 'c2',
+      type: 'password',
+      password: `${iv.toString('base64')}:${enc}`,
+      createdAt: new Date().toISOString(),
+    };
     fs.writeFileSync(storePath, JSON.stringify(legacy));
     // Fresh require to reload the store from disk on next call is not needed; getCredential reads file.
     assert.equal(store.getCredential('c2', true).password, 'legacy-secret', 'legacy CBC value still decrypts');

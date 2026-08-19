@@ -26,9 +26,7 @@ const REALM_JSON = path.join(REPO, 'docker', 'keycloak-realm.json');
 function importMountTarget() {
   const compose = fs.readFileSync(COMPOSE, 'utf8');
   // - ./keycloak-realm.json:/opt/keycloak/data/import/<target>:ro
-  const match = compose.match(
-    /\.\/keycloak-realm\.json:\/opt\/keycloak\/data\/import\/([^:\s]+)/,
-  );
+  const match = compose.match(/\.\/keycloak-realm\.json:\/opt\/keycloak\/data\/import\/([^:\s]+)/);
   assert.ok(match, 'could not find the keycloak-realm.json import mount in docker/compose.yml');
   return match[1];
 }

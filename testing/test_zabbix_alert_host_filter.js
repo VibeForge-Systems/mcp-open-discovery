@@ -168,14 +168,22 @@ async function main() {
       { 'host.get': [], 'alert.get': ALERT_GET_RESULT },
     );
 
-    assert.equal(response.isError, true, 'an unresolvable hostFilter must be an error, not a silent estate-wide answer');
+    assert.equal(
+      response.isError,
+      true,
+      'an unresolvable hostFilter must be an error, not a silent estate-wide answer',
+    );
     assert.ok(
       textOf(response).includes(UNKNOWN_HOST),
       `the error must name the value that did not match, got: ${textOf(response)}`,
     );
     // Erroring after fetching the estate would still leak the wrong answer into logs and cost a
     // pointless query; the filter must fail closed before alert.get is reached.
-    assert.equal(stub.callsTo('alert.get').length, 0, 'alert.get must not run once the filter is known to be unresolvable');
+    assert.equal(
+      stub.callsTo('alert.get').length,
+      0,
+      'alert.get must not run once the filter is known to be unresolvable',
+    );
   });
 
   await check('an unresolvable hostFilter does not enumerate the estate in the error', async () => {
@@ -186,16 +194,16 @@ async function main() {
     );
     // Naming valid values is only allowed "where cheap"; for a hostname the only source is
     // another estate-wide host.get, and this tool's errors land in CMDB logs. One lookup only.
-    assert.equal(stub.callsTo('host.get').length, 1, 'must not issue a second, unbounded host.get to build a suggestion list');
+    assert.equal(
+      stub.callsTo('host.get').length,
+      1,
+      'must not issue a second, unbounded host.get to build a suggestion list',
+    );
     assert.ok(textOf(response).length < 500, 'the error must stay readable, not dump the estate');
   });
 
   await check('omitting hostFilter still returns the estate-wide result (unchanged behaviour)', async () => {
-    const { response, stub } = await invoke(
-      handler,
-      { response_format: 'json' },
-      { 'alert.get': ALERT_GET_RESULT },
-    );
+    const { response, stub } = await invoke(handler, { response_format: 'json' }, { 'alert.get': ALERT_GET_RESULT });
 
     assert.notEqual(response.isError, true, `must succeed, got: ${textOf(response)}`);
     assert.equal(stub.callsTo('host.get').length, 0, 'no host lookup when no hostFilter was supplied');

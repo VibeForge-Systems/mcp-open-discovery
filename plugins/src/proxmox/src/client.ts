@@ -228,7 +228,9 @@ function resolveDefaultCredentialId(): string {
 
   const firstCandidate = candidates[0];
   if (!firstCandidate) {
-    throw new Error('No Proxmox credentials found. Use credentials_add with type="password" and url="https://hostname:8006".');
+    throw new Error(
+      'No Proxmox credentials found. Use credentials_add with type="password" and url="https://hostname:8006".',
+    );
   }
 
   return firstCandidate.id;
@@ -459,13 +461,7 @@ export async function proxmoxApiRequest<T>(endpoint: string, credsId?: string): 
             resolve((payload.data ?? payload) as T);
           } catch (error) {
             reject(
-              describeNonJsonResponse(
-                'Proxmox API',
-                `${url.pathname}${url.search}`,
-                response.statusCode,
-                body,
-                error,
-              ),
+              describeNonJsonResponse('Proxmox API', `${url.pathname}${url.search}`, response.statusCode, body, error),
             );
           }
         });

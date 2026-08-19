@@ -13,45 +13,55 @@ function routingKey(method, messageType = 'request') {
 async function waitForResponse(channel, queue, correlationId, timeoutMs = 10000) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      void channel.checkQueue(queue).then((status) => {
-        reject(new Error(`Timed out waiting for response ${correlationId}; reply queue ${queue} has ${status.messageCount} pending messages and ${status.consumerCount} consumers`));
-      }).catch(() => {
-        reject(new Error(`Timed out waiting for response ${correlationId}`));
-      });
+      void channel
+        .checkQueue(queue)
+        .then((status) => {
+          reject(
+            new Error(
+              `Timed out waiting for response ${correlationId}; reply queue ${queue} has ${status.messageCount} pending messages and ${status.consumerCount} consumers`,
+            ),
+          );
+        })
+        .catch(() => {
+          reject(new Error(`Timed out waiting for response ${correlationId}`));
+        });
     }, timeoutMs);
 
-    channel.consume(
-      queue,
-      (message) => {
-        if (!message) {
-          return;
-        }
-
-        try {
-          if (message.properties.correlationId !== correlationId) {
-            channel.nack(message, false, true);
+    channel
+      .consume(
+        queue,
+        (message) => {
+          if (!message) {
             return;
           }
 
-          const payload = JSON.parse(message.content.toString('utf8'));
-          channel.ack(message);
-          clearTimeout(timer);
-          void channel.cancel(consumerTag);
-          resolve(payload);
-        } catch (error) {
-          channel.nack(message, false, false);
-          clearTimeout(timer);
-          void channel.cancel(consumerTag);
-          reject(error);
-        }
-      },
-      { noAck: false },
-    ).then(({ consumerTag }) => {
-      resolve({ consumerTag, ready: true });
-    }).catch((error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
+          try {
+            if (message.properties.correlationId !== correlationId) {
+              channel.nack(message, false, true);
+              return;
+            }
+
+            const payload = JSON.parse(message.content.toString('utf8'));
+            channel.ack(message);
+            clearTimeout(timer);
+            void channel.cancel(consumerTag);
+            resolve(payload);
+          } catch (error) {
+            channel.nack(message, false, false);
+            clearTimeout(timer);
+            void channel.cancel(consumerTag);
+            reject(error);
+          }
+        },
+        { noAck: false },
+      )
+      .then(({ consumerTag }) => {
+        resolve({ consumerTag, ready: true });
+      })
+      .catch((error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
   });
 }
 
@@ -69,43 +79,50 @@ async function sendRequest(channel, replyQueue, id, method, params = {}) {
       reject(new Error(`Timed out registering consumer for ${correlationId}`));
     }, 5000);
 
-    channel.consume(
-      replyQueue,
-      (message) => {
-        if (!message) {
-          return;
-        }
-
-        try {
-          if (message.properties.correlationId !== correlationId) {
-            channel.nack(message, false, true);
+    channel
+      .consume(
+        replyQueue,
+        (message) => {
+          if (!message) {
             return;
           }
 
-          const payload = JSON.parse(message.content.toString('utf8'));
-          channel.ack(message);
-          clearTimeout(timer);
-          resolveResponse(payload);
-        } catch (error) {
-          channel.nack(message, false, false);
-          clearTimeout(timer);
-          rejectResponse(error);
-        }
-      },
-      { noAck: false },
-    ).then(({ consumerTag }) => {
-      clearTimeout(timer);
-      resolve({ consumerTag });
-    }).catch((error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
+          try {
+            if (message.properties.correlationId !== correlationId) {
+              channel.nack(message, false, true);
+              return;
+            }
+
+            const payload = JSON.parse(message.content.toString('utf8'));
+            channel.ack(message);
+            clearTimeout(timer);
+            resolveResponse(payload);
+          } catch (error) {
+            channel.nack(message, false, false);
+            clearTimeout(timer);
+            rejectResponse(error);
+          }
+        },
+        { noAck: false },
+      )
+      .then(({ consumerTag }) => {
+        clearTimeout(timer);
+        resolve({ consumerTag });
+      })
+      .catch((error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
   });
 
   const responseTimeout = setTimeout(async () => {
     try {
       const status = await channel.checkQueue(replyQueue);
-      rejectResponse(new Error(`Timed out waiting for response ${correlationId}; reply queue ${replyQueue} has ${status.messageCount} pending messages and ${status.consumerCount} consumers`));
+      rejectResponse(
+        new Error(
+          `Timed out waiting for response ${correlationId}; reply queue ${replyQueue} has ${status.messageCount} pending messages and ${status.consumerCount} consumers`,
+        ),
+      );
     } catch {
       rejectResponse(new Error(`Timed out waiting for response ${correlationId}`));
     }
@@ -118,18 +135,13 @@ async function sendRequest(channel, replyQueue, id, method, params = {}) {
     params,
   };
 
-  channel.publish(
-    ROUTING_EXCHANGE,
-    routingKey(method),
-    Buffer.from(JSON.stringify(message)),
-    {
-      correlationId,
-      replyTo: replyQueue,
-      contentType: 'application/json',
-      timestamp: Date.now(),
-      persistent: false,
-    },
-  );
+  channel.publish(ROUTING_EXCHANGE, routingKey(method), Buffer.from(JSON.stringify(message)), {
+    correlationId,
+    replyTo: replyQueue,
+    contentType: 'application/json',
+    timestamp: Date.now(),
+    persistent: false,
+  });
 
   try {
     return await responsePromise;
@@ -146,16 +158,11 @@ async function sendNotification(channel, method, params = {}) {
     params,
   };
 
-  channel.publish(
-    ROUTING_EXCHANGE,
-    routingKey(method, 'notification'),
-    Buffer.from(JSON.stringify(message)),
-    {
-      contentType: 'application/json',
-      timestamp: Date.now(),
-      persistent: false,
-    },
-  );
+  channel.publish(ROUTING_EXCHANGE, routingKey(method, 'notification'), Buffer.from(JSON.stringify(message)), {
+    contentType: 'application/json',
+    timestamp: Date.now(),
+    persistent: false,
+  });
 }
 
 async function main() {
@@ -192,13 +199,19 @@ async function main() {
     assert.ok(toolsListResponse.result, 'tools/list should return a result');
     assert.ok(Array.isArray(toolsListResponse.result.tools), 'tools/list result should include a tools array');
 
-    console.log(JSON.stringify({
-      initialize: initializeResponse.result,
-      toolsCount: toolsListResponse.result.tools.length,
-      sampleTools: toolsListResponse.result.tools.slice(0, 5).map((tool) => tool.name),
-      exchange: EXCHANGE,
-      queuePrefix: SERVER_QUEUE_PREFIX,
-    }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          initialize: initializeResponse.result,
+          toolsCount: toolsListResponse.result.tools.length,
+          sampleTools: toolsListResponse.result.tools.slice(0, 5).map((tool) => tool.name),
+          exchange: EXCHANGE,
+          queuePrefix: SERVER_QUEUE_PREFIX,
+        },
+        null,
+        2,
+      ),
+    );
     console.log('PASS test_amqp_broker_smoke');
   } finally {
     await channel.close();

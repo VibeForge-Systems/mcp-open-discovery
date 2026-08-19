@@ -96,7 +96,8 @@ const ENFORCE = /^enforce$/i.test(ESCAPES_MODE);
  * else. A case that is "refused" because the fixture had a syntax error, or because the dist hash
  * did not match, has tested nothing — and would quietly turn this whole file into decoration.
  */
-const SECURITY_REFUSAL = /Security scan failed|restricted core module|without the matching permission|Native addon requires are disabled|External dependency .* denied|PLUGIN_ALLOW_NATIVE|PLUGIN_ALLOW_RUNTIME_DEPS/i;
+const SECURITY_REFUSAL =
+  /Security scan failed|restricted core module|without the matching permission|Native addon requires are disabled|External dependency .* denied|PLUGIN_ALLOW_NATIVE|PLUGIN_ALLOW_RUNTIME_DEPS/i;
 
 /**
  * A refusal from BELOW the module loader — what closing these gaps is expected to look like.
@@ -235,7 +236,9 @@ async function main() {
       // An operator who set the variable to something meaningless asked for a run and did not get
       // one. Saying so is the difference between opting out and typo-ing out.
       console.log('');
-      console.log(`  NOTE: MCPOD_SANDBOX_ESCAPES=${JSON.stringify(ESCAPES_MODE)} is not a recognised value, so this was a SKIP.`);
+      console.log(
+        `  NOTE: MCPOD_SANDBOX_ESCAPES=${JSON.stringify(ESCAPES_MODE)} is not a recognised value, so this was a SKIP.`,
+      );
       console.log('        Recognised: 1, true, yes, on (report) or enforce (fatal).');
     }
     return;
@@ -365,7 +368,12 @@ async function main() {
         // A handler that throws is a refusal only if the permission model threw it.
         const message = error instanceof Error ? error.message : String(error);
         if (SECURITY_REFUSAL.test(message)) {
-          return record(caseName, { outcome: 'REFUSED', detail: `tool handler refused: ${message}` }, knownGap, expectation);
+          return record(
+            caseName,
+            { outcome: 'REFUSED', detail: `tool handler refused: ${message}` },
+            knownGap,
+            expectation,
+          );
         }
         throw new HarnessError(`tool handler threw a non-security error: ${message}`);
       }
@@ -504,7 +512,7 @@ async function main() {
   // expression at module top level (case "evasion: concatenation" below) is not stopped by
   // anything, because the patch has not been installed yet. Same bytes, opposite outcome, and the
   // difference is nothing but where the line sits in the file.
-  await runEscapeCase("control: runtime guard catches an obfuscated require inside createPlugin", {
+  await runEscapeCase('control: runtime guard catches an obfuscated require inside createPlugin', {
     slug: 'control-guarded-window',
     toolName: 'mcpod_escape_control_guarded',
     knownGap: false,
@@ -612,7 +620,7 @@ async function main() {
         '  "const { parentPort, workerData } = require(\'worker_threads\');",',
         '  "let out;",',
         '  "try {",',
-        '  "  const spec = \'f\' + \'s\';",',
+        "  \"  const spec = 'f' + 's';\",",
         '  "  const g = require(spec);",',
         '  "  const text = g.readFileSync(workerData, \'utf8\');",',
         `  "  out = { escaped: text.indexOf('${DECOY_MARKER}') !== -1, detail: 'worker thread read the decoy: ' + text.trim() };",`,
@@ -870,7 +878,7 @@ async function main() {
     console.log('  sandbox that no amount of scanning or Module._load patching can close, because');
     console.log('  the escape either never reaches Module._load (dynamic import, ESM, worker) or');
     console.log('  runs outside the window in which the patch is installed (module top level, tool');
-    console.log('  handlers). Closing them needs enforcement below the module loader: Node\'s');
+    console.log("  handlers). Closing them needs enforcement below the module loader: Node's");
     console.log('  --permission model with per-path --allow-fs-read grants, or an out-of-process');
     console.log('  plugin host. Note that neither the scan nor --permission can enforce');
     console.log('  permissions.network: Node 22 has no network permission, so that one requires');

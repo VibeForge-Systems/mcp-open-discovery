@@ -8,9 +8,9 @@
   "entry": "dist/index.js",
   "dependenciesPolicy": "bundled-only",
   "dist": {
-    "hash": "sha256:061d8b41e7d99013a27a58a1f6f0fb14739181ed5bc13c6a60ba6938a880b4de",
+    "hash": "sha256:1ca93d571f8d83ee8fe3e47dc48e1578987dd44330c234eb0a7beda0e56f647d",
     "fileCount": 9,
-    "totalBytes": 24538
+    "totalBytes": 24592
   },
   "capabilities": {
     "prompts": [

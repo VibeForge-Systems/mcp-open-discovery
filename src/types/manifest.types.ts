@@ -73,11 +73,7 @@ export interface IntegrityEntry {
   value: string;
 }
 
-export type DependenciesPolicy =
-  | 'bundled-only'
-  | 'external-allowed'
-  | 'external-allowlist'
-  | 'sandbox-required';
+export type DependenciesPolicy = 'bundled-only' | 'external-allowed' | 'external-allowlist' | 'sandbox-required';
 
 export interface PluginSignature {
   alg: string;

@@ -52,11 +52,25 @@ async function main() {
     const store = require(path.join(CREDS_DIST, 'store.js'));
 
     // Three postures an operator needs to tell apart at a glance.
-    store.addCredential({ id: 'verifying', type: 'password', password: 'p', url: 'https://a:8006', verify_ssl: true, realm: 'pve' });
+    store.addCredential({
+      id: 'verifying',
+      type: 'password',
+      password: 'p',
+      url: 'https://a:8006',
+      verify_ssl: true,
+      realm: 'pve',
+    });
     store.addCredential({ id: 'insecure', type: 'password', password: 'p', url: 'https://b:8006', verify_ssl: false });
     store.addCredential({ id: 'legacy', type: 'password', password: 'p', url: 'https://c:8006' });
     // A Proxmox API token: identity in username, secret in apiKey, realm embedded in the identity.
-    store.addCredential({ id: 'token', type: 'apiKey', username: 'root@pam!mcp-readonly', apiKey: 's3cr3t', url: 'https://d:8006', verify_ssl: true });
+    store.addCredential({
+      id: 'token',
+      type: 'apiKey',
+      username: 'root@pam!mcp-readonly',
+      apiKey: 's3cr3t',
+      url: 'https://d:8006',
+      verify_ssl: true,
+    });
 
     const plugin = await captureTypedPlugin('credentials');
     const list = plugin.tools.find((tool) => tool.name === 'mcp_od_credentials_list');

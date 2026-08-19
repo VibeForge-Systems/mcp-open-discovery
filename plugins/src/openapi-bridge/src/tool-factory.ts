@@ -28,11 +28,7 @@ function slug(path: string): string {
  * Register every operation of `loaded` as an MCP tool on `server`.
  * Returns the list of tool names actually registered (post-dedupe).
  */
-export function registerSpecTools(
-  server: McpServer,
-  loaded: LoadedSpec,
-  spec: SpecConfig,
-): string[] {
+export function registerSpecTools(server: McpServer, loaded: LoadedSpec, spec: SpecConfig): string[] {
   const cap = spec.nameCap ?? 64;
   const prefix = spec.toolPrefix ?? spec.apiId;
   const used = new Set<string>();
@@ -63,8 +59,7 @@ export function registerSpecTools(
       openWorldHint: true,
     };
 
-    const handler = async (args: Record<string, unknown>) =>
-      dispatchOperation(op, args ?? {}, spec, loaded.baseUrl);
+    const handler = async (args: Record<string, unknown>) => dispatchOperation(op, args ?? {}, spec, loaded.baseUrl);
 
     server.registerTool(name, { description, inputSchema, annotations }, handler as never);
     registered.push(name);

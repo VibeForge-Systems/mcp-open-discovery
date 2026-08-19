@@ -286,20 +286,29 @@ function testCorruptStoreIsNotTreatedAsEmpty() {
     );
 
     const after = fs.readFileSync(storePath, 'utf8');
-    assert.equal(after.length, before.slice(0, Math.floor(before.length / 2)).length,
-      'the corrupt file must be left exactly as found — never overwritten');
+    assert.equal(
+      after.length,
+      before.slice(0, Math.floor(before.length / 2)).length,
+      'the corrupt file must be left exactly as found — never overwritten',
+    );
     assert.doesNotMatch(after, /new-one/, 'the refused write must not have landed');
 
-    assert.throws(() => store.listCredentials(), /not valid JSON|could not be read/i,
-      'listing must not report an unreadable store as zero credentials');
+    assert.throws(
+      () => store.listCredentials(),
+      /not valid JSON|could not be read/i,
+      'listing must not report an unreadable store as zero credentials',
+    );
   });
   console.log('  ok a corrupt store is refused instead of being overwritten as if it were empty');
 
   withStore({}, (store, dir) => {
     // A JSON scalar parses fine and would index like an empty record — the same hole by another route.
     fs.writeFileSync(path.join(dir, 'mcp_creds_store.json'), '"not-an-object"');
-    assert.throws(() => store.listCredentials(), /expected a JSON object/i,
-      'valid JSON that is not an object must also be refused');
+    assert.throws(
+      () => store.listCredentials(),
+      /expected a JSON object/i,
+      'valid JSON that is not an object must also be refused',
+    );
   });
   console.log('  ok valid JSON of the wrong shape is refused too');
 
@@ -352,8 +361,11 @@ function testUnreadableStorePreservesTheUnderlyingErrno() {
         assert.throws(
           () => store.listCredentials(),
           (err) => {
-            assert.equal(err.cause && err.cause.code, 'EACCES',
-              'a permission denial must arrive as EACCES, distinguishable from EISDIR');
+            assert.equal(
+              err.cause && err.cause.code,
+              'EACCES',
+              'a permission denial must arrive as EACCES, distinguishable from EISDIR',
+            );
             return true;
           },
         );
@@ -378,8 +390,10 @@ function testUnparseableStorePreservesTheSyntaxError() {
       () => store.listCredentials(),
       (err) => {
         assert.match(err.message, /not valid JSON/, 'the operator-facing wording must not change');
-        assert.ok(err.cause instanceof SyntaxError,
-          'the parse failure itself must survive as cause, carrying its position');
+        assert.ok(
+          err.cause instanceof SyntaxError,
+          'the parse failure itself must survive as cause, carrying its position',
+        );
         return true;
       },
     );

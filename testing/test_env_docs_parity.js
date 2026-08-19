@@ -46,11 +46,33 @@ function collectDocumentedVars() {
 }
 
 // Vars that appear in the doc as words but are not env vars, or are intentionally reserved.
-const DOC_NON_VARS = new Set(['NOTE', 'HTTP', 'AMQP', 'SNMP', 'OAUTH', 'JSON', 'HTTPS', 'TODO', 'MCP', 'SBOM', 'TTL', 'URL', 'CMDB', 'BASE', 'YAML']);
+const DOC_NON_VARS = new Set([
+  'NOTE',
+  'HTTP',
+  'AMQP',
+  'SNMP',
+  'OAUTH',
+  'JSON',
+  'HTTPS',
+  'TODO',
+  'MCP',
+  'SBOM',
+  'TTL',
+  'URL',
+  'CMDB',
+  'BASE',
+  'YAML',
+]);
 // Documented as explicitly reserved (declared historically, not read by the current runtime).
 const RESERVED_VARS = new Set(['DEBUG_REGISTRY', 'PLUGIN_TRUSTED_KEY_IDS']);
 
-const SECURITY_SENSITIVE = ['OAUTH_ALLOW_DEV_TOKENS', 'MCP_CREDS_KEY', 'REQUIRE_SIGNATURES', 'MCP_ALLOW_RUNTIME_TRUST_ANCHOR', 'PLUGIN_ALLOW_UNSIGNED_NETWORK'];
+const SECURITY_SENSITIVE = [
+  'OAUTH_ALLOW_DEV_TOKENS',
+  'MCP_CREDS_KEY',
+  'REQUIRE_SIGNATURES',
+  'MCP_ALLOW_RUNTIME_TRUST_ANCHOR',
+  'PLUGIN_ALLOW_UNSIGNED_NETWORK',
+];
 
 function main() {
   const read = collectReadVars();
@@ -64,11 +86,14 @@ function main() {
   //     is not obviously prose) but never read anywhere is drift. Only flag names that look like
   //     real env vars (contain an underscore) to avoid false positives on doc words.
   const ghosts = [...documented].filter(
-    (v) => v.includes('_') && !DOC_NON_VARS.has(v) && !RESERVED_VARS.has(v) && !read.has(v) && /^[A-Z][A-Z0-9_]+$/.test(v),
+    (v) =>
+      v.includes('_') && !DOC_NON_VARS.has(v) && !RESERVED_VARS.has(v) && !read.has(v) && /^[A-Z][A-Z0-9_]+$/.test(v),
   );
   assert.equal(ghosts.length, 0, `documented vars that no code reads (ghosts): ${ghosts.join(', ')}`);
 
-  console.log(`PASS test_env_docs_parity (${read.size} read vars, ${SECURITY_SENSITIVE.length} security vars documented)`);
+  console.log(
+    `PASS test_env_docs_parity (${read.size} read vars, ${SECURITY_SENSITIVE.length} security vars documented)`,
+  );
 }
 
 try {

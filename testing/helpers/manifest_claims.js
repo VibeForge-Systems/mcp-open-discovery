@@ -31,7 +31,8 @@ const path = require('node:path');
 const CRYPTO_TERM =
   /\b(?:aes(?:[-\s]?(?:128|192|256))?(?:[-\s](?:gcm|cbc|ctr|ccm))?|encrypt(?:s|ed|ing|ion)?|decrypt(?:s|ed|ing|ion)?|cipher(?:s|ed|text)?)\b/i;
 
-const NEGATOR = /\b(?:no|not|never|without|none|neither|nor|lacks?|lacking|refuses?|plaintext|plain[-\s]text|cleartext|clear[-\s]text|un-?encrypted)\b/i;
+const NEGATOR =
+  /\b(?:no|not|never|without|none|neither|nor|lacks?|lacking|refuses?|plaintext|plain[-\s]text|cleartext|clear[-\s]text|un-?encrypted)\b/i;
 
 // Call-shaped, not word-shaped. Plugins that retracted an encryption claim now DISCUSS ciphers at
 // length in their comments — memory-cmdb's store.ts says "there is not one cipher call in it" —
