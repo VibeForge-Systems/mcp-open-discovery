@@ -44,9 +44,14 @@ export const SANDBOX_DEACTIVATE_METHOD = 'sandbox/deactivate';
  *
  * Input schemas are zod objects in-process and cannot cross a process boundary, so the child
  * converts with the SDK's own converter (zod-to-json-schema underneath) and the host reconstitutes
- * — §5's open question, ratified 2026-08-19: the host promotes json-schema-to-zod and converts at
- * replay, and the CHILD re-validates with the real zod schema at execution. Both halves matter:
- * the host's copy exists so the SDK will accept the registration, and it is NOT the enforcement.
+ * — §5's open question, ratified 2026-08-19. The ratified TWO-LAYER property holds and is what
+ * makes this shape safe: the host's copy exists so the SDK will accept the registration and is NOT
+ * the enforcement, while the CHILD re-validates with the real zod schema at execution.
+ *
+ * The ratified MECHANISM does not: the host does not promote json-schema-to-zod, because that
+ * package returns generated SOURCE and using it would put `new Function` over child-derived text
+ * inside the host. `src/sandbox/schema-bridge.ts` converts directly instead, and its header carries
+ * the measurement. Flagged for re-ratification rather than settled here.
  */
 export type JsonSchema = Record<string, unknown>;
 

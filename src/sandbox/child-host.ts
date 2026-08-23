@@ -363,6 +363,24 @@ export async function activatePlugin(server: McpServer, params: SandboxActivateP
   // is a truthful answer to the wrong question.
   const applied = createAppliedRegistrations();
   loadedPlugins.set(pluginId, { rootDir, applied });
+  // THE SECOND LAYER OF A TWO-LAYER PROPERTY. DO NOT "OPTIMISE" THIS INTO A REGISTRATION WITHOUT
+  // THE PLUGIN'S SCHEMA.
+  //
+  // `captured` still holds the plugin's OWN config, schema and all, and registering it here is what
+  // makes the SDK in this process validate every call against the schema the plugin actually
+  // declared. The host has a schema too, but the host's is a RECONSTRUCTION: a zod object cannot be
+  // serialised, so what crossed the boundary was JSON Schema and `schema-bridge.ts` built a zod
+  // shape back out of it. That copy exists so the SDK will accept the proxied registration and so
+  // `tools/list` describes the tool honestly — it is deliberately PERMISSIVE where the conversion
+  // loses information, and some information is not merely hard to convert but absent: a
+  // `.refine()` renders to nothing at all in JSON Schema, so the host's copy cannot see it in
+  // principle.
+  //
+  // The two layers therefore do different jobs and neither substitutes for the other. Dropping the
+  // schema here on the grounds that "the host already validated" would leave every unconvertible
+  // constraint unchecked on BOTH sides, and the plugin would receive arguments its own declared
+  // schema rejects. testing/test_sandbox_supervisor.js pins it end to end: the host forwards a
+  // value only the plugin's real schema can refuse, and the refusal comes from here.
   await applyCapturedRegistrations(server, captured, applied);
 
   return { pluginId, capabilities: advertise(captured) };

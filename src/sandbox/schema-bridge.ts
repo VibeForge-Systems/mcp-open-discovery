@@ -3,30 +3,58 @@
  *
  * docs/PLUGIN_SANDBOX_DESIGN.md §10 question 1, restated: input schemas cross the boundary as JSON
  * Schema (a zod object is a live object graph and cannot be serialised), but `McpServer` does not
- * accept JSON Schema at registration. Measured against SDK 1.26: `registerTool` funnels its config
- * through `getZodSchemaObject`, which either treats the value as a zod RAW SHAPE or passes it
- * through as a zod schema — a plain `{type:'object', properties:{…}}` is neither, and what happens
- * next is not an error but something worse. `normalizeObjectSchema` fails to recognise it, and
- * `validateToolInput` then calls `safeParseAsync` on a non-schema, so every call to that tool dies
- * inside the SDK. So the host must reconstitute.
+ * accept JSON Schema at registration. So the host must reconstitute. That premise is measured on
+ * both SDK versions this branch has had to care about, and it got STRONGER, not weaker:
  *
- * WHY THIS IS NOT `json-schema-to-zod`. The ratified answer to question 1 named that package, and
- * it was not promoted, for a reason found on inspection rather than assumed: **it is a CODE
- * GENERATOR.** `jsonSchemaToZod(schema)` returns the STRING `z.object({ … })`. Using it at runtime
- * means `new Function` over text derived from data the sandboxed child sent — evaluating the output
- * of the thing being contained, in the process doing the containing. Its escaping looks careful
- * today; that is not the point. A boundary whose host side evals child-derived text is a boundary
- * with a hole in it by construction, and adding a runtime dependency to get one is a poor trade
- * against the ~200 lines below.
+ *   1.26 (installed) `registerTool` funnels its config through `normalizeObjectSchema`, which
+ *                    either treats the value as a zod RAW SHAPE or passes it through as a zod
+ *                    schema. A plain `{type:'object', properties:{…}}` is neither, and what happens
+ *                    next is not an error but something worse: normalisation returns undefined and
+ *                    `validateToolInput` then calls `safeParseAsync` on a non-schema, so every call
+ *                    to that tool dies inside the SDK.
+ *   1.30 (declared) The type says it outright. `server/zod-compat.d.ts`:
+ *                     export type AnySchema = z3.ZodTypeAny | z4.$ZodType;
+ *                     export type ZodRawShapeCompat = Record<string, AnySchema>;
+ *                   and `registerTool<… InputArgs extends undefined | ZodRawShapeCompat | AnySchema>`
+ *                   admits nothing else. What was a runtime trap is now a compile error.
  *
- * THIS IS NOT THE ENFORCEMENT, AND THAT IS WHAT MAKES A PARTIAL CONVERTER SAFE. The child
- * re-validates every call against the plugin's REAL zod schema (pinned by
- * testing/test_sandbox_child_ipc.js, "input is validated in the child against the real zod
- * schema"). The host's copy exists so the SDK will accept the registration and so `tools/list`
- * describes the tool honestly. A keyword this converter does not understand therefore degrades to
- * `z.unknown()` — PERMISSIVE, not strict — and is reported. The opposite choice would be the
- * dangerous one: a host copy stricter than the plugin's own schema silently refuses valid calls
- * before they ever reach the child, and the refusal names the wrong culprit.
+ * NOTE FOR WHOEVER RUNS THIS NEXT: package.json and package-lock.json declare 1.30.0 (PR #83) while
+ * the node_modules this branch was built and measured against holds 1.26.0 — `npm ci` has not been
+ * run since the bump. The 1.30 facts above were read from the published tarball, not from a build.
+ * `testing/test_sandbox_schema_bridge.js` asserts the premise against whichever SDK is installed, so
+ * an install that changes the answer fails there rather than here.
+ *
+ * WHY THIS IS NOT `json-schema-to-zod`, WHICH IS A RATIFIED DECISION NOT FOLLOWED — SEE §10.
+ * The ratified answer to question 1 named that package and stage 3 was asked to promote it. It was
+ * not promoted, for a reason found on inspection rather than assumed: **it is a CODE GENERATOR.**
+ * `jsonSchemaToZod(schema)` returns the STRING `z.object({ … })` — pinned by a live call in
+ * testing/test_sandbox_schema_bridge.js, not asserted here. Using it at runtime therefore means
+ * `new Function` over text derived from data the sandboxed child sent: the container evaluating the
+ * output of the thing it contains. Its escaping looks careful today; that is not the point. A
+ * boundary whose host side evals child-derived text has a hole in it by construction, and adding a
+ * runtime dependency to get one is a poor trade against the ~200 lines below.
+ *
+ * The MEASURED FACT the ratification rests on is not in dispute and is recorded above: the SDK
+ * accepts only zod, so the host must convert. That settles WHETHER, not WITH WHAT. If the package
+ * ever grows an API that returns a schema instead of source text, the suite's pin fails and this
+ * module can be deleted in favour of it.
+ *
+ * THIS IS NOT THE ENFORCEMENT, AND THAT IS WHAT MAKES A PARTIAL CONVERTER SAFE. Validation is TWO
+ * LAYERS and neither substitutes for the other. The child re-validates every call against the
+ * plugin's REAL zod schema — pinned by testing/test_sandbox_child_ipc.js ("input is validated in
+ * the child against the real zod schema") and end to end by testing/test_sandbox_supervisor.js
+ * ("the host forwards what its converted copy cannot check, and the CHILD refuses it"), which is
+ * the assertion that fails if anyone ever deletes the child's half as a duplicate of this one.
+ * The host's copy exists so the SDK will accept the registration and so `tools/list` describes the
+ * tool honestly.
+ *
+ * So a keyword this converter does not understand degrades to `z.unknown()` — PERMISSIVE, not
+ * strict — and is reported. The opposite choice would be the dangerous one: a host copy stricter
+ * than the plugin's own schema silently refuses valid calls before they ever reach the child, and
+ * the refusal names the wrong culprit. Some constraints are not merely unconverted but INVISIBLE:
+ * `.refine()` renders to nothing whatsoever in JSON Schema, so no converter — this one, or a
+ * perfect one — could reproduce it. That is a property of the wire format, and it is the whole
+ * reason the second layer is not optional.
  *
  * THE SUBSET IS MEASURED, NOT GUESSED. Across the five shared-tier plugins the zod surface in use
  * is: string, number, boolean, enum, array, object, union, literal, any, intersection, with

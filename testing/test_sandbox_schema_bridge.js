@@ -158,8 +158,12 @@ function main() {
   });
 
   check('raw JSON Schema is still unusable at registration, which is why this module exists', () => {
-    // The whole justification, pinned against the SDK rather than asserted in a comment. If a future
-    // SDK starts accepting JSON Schema directly, this fails and the converter can be deleted.
+    // The whole justification, pinned against WHATEVER SDK IS INSTALLED rather than asserted in a
+    // comment. It is measured on both versions this branch has had to care about and it got
+    // stronger, not weaker: 1.26 silently fails to normalise raw JSON Schema and then safeParses a
+    // non-schema, while 1.30's `zod-compat.d.ts` narrows the registration surface to
+    // `AnySchema = z3.ZodTypeAny | z4.$ZodType` and makes it a compile error. If a future SDK
+    // starts accepting JSON Schema directly, this fails and the converter can be deleted.
     assert.equal(
       normalizeObjectSchema({ type: 'object', properties: { a: { type: 'string' } } }),
       undefined,
@@ -167,10 +171,27 @@ function main() {
     );
   });
 
+  check('json-schema-to-zod returns SOURCE TEXT, which is why the ratified answer was not followed', () => {
+    // THE REASON, MEASURED RATHER THAN ASSERTED IN A COMMENT. §10 question 1 was ratified as "the
+    // host promotes json-schema-to-zod and converts at replay". The package is a CODE GENERATOR:
+    // the call below returns the STRING `z.object({…})`, so following the ratification means the
+    // host running `new Function` over text derived from data the sandboxed child sent — the
+    // container evaluating the output of the thing it contains.
+    //
+    // This is the pin that decides the question either way. If the package ever grows an API that
+    // returns a schema instead of source text, this fails, and src/sandbox/schema-bridge.ts can be
+    // deleted in favour of the ratified answer.
+    const { jsonSchemaToZod } = require(path.join(REPO_ROOT, 'node_modules', 'json-schema-to-zod'));
+    const generated = jsonSchemaToZod({ type: 'object', properties: { a: { type: 'string' } }, required: ['a'] });
+    assert.equal(
+      typeof generated,
+      'string',
+      'json-schema-to-zod no longer generates source; the ratified answer is now usable without eval',
+    );
+    assert.match(generated, /^z\.object\(/, 'the returned text is zod source, which only runs through eval');
+  });
+
   check('the converter does not evaluate anything the child sent', () => {
-    // json-schema-to-zod is a CODE GENERATOR: it returns the string `z.object({…})`. Using it at
-    // runtime means new Function over text derived from data the sandboxed child supplied, which is
-    // the host evaluating output of the thing it is containing. It stays a dev dependency.
     const source = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sandbox', 'schema-bridge.ts'), 'utf8');
     const code = source
       .split('\n')

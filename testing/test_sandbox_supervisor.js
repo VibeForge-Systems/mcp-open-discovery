@@ -10,7 +10,7 @@
 // `applyCapturedRegistrations` — not a copy, not a sandbox-aware variant — on what the supervisor
 // returns, and then talks to the resulting server as a client.
 //
-// FIVE PROPERTIES, in the order they can break:
+// SIX PROPERTIES, in the order they can break:
 //
 //   1. THE PROXY IS A ROUND TRIP, NOT A DESCRIPTION. Arguments reach the plugin in another process
 //      and its result comes back, through a session server the plugin never sees.
@@ -23,7 +23,13 @@
 //   4. A CONFIG CHANGE IS A RESTART, NOT A WIDER GRANT (§4.2). The new child is granted the new spec
 //      file and NOT the old one, and sessions replayed against the old child keep working — because
 //      a proxy closure reads the connection at call time.
-//   5. THE CRASH CONTRACT (§3.5). The child is SIGKILLed with a call in flight. The call reports the
+//   5. VALIDATION IS TWO LAYERS, AND THE CHILD'S IS THE ENFORCEMENT. The host registers a
+//      RECONSTRUCTED schema — a zod object cannot be serialised, so JSON Schema crossed and
+//      `schema-bridge.ts` built a zod shape back out of it — and that copy is permissive where the
+//      conversion loses information. A `.refine()` is the extreme case: it renders to NOTHING in
+//      JSON Schema, so the host cannot see it even in principle. The suite forwards a value only
+//      the plugin's real schema can refuse and watches the refusal come from the child.
+//   6. THE CRASH CONTRACT (§3.5). The child is SIGKILLed with a call in flight. The call reports the
 //      ratified UNKNOWN code, which is not a refusal code; the tool body ran EXACTLY ONCE; and
 //      nothing respawned underneath it.
 //
@@ -101,6 +107,20 @@ async function createPlugin(server) {
   server.registerTool('fixture_no_args', { description: 'Takes nothing at all.' }, async () => ({
     content: [{ type: 'text', text: 'no arguments needed' }],
   }));
+
+  server.registerTool(
+    'fixture_refined',
+    {
+      description: 'Its constraint is invisible in JSON Schema, so only the CHILD can enforce it.',
+      // A refinement renders to nothing at all: what crosses the boundary is {"type":"string"}, so
+      // the host's reconstructed copy accepts anything a string. Not a gap in the converter — the
+      // information is absent from the wire format, which is why the child re-validates.
+      inputSchema: { code: z.string().refine((value) => value.startsWith('ok-'), 'code must start with ok-') },
+    },
+    async (args) => ({
+      content: [{ type: 'text', text: 'accepted by the plugin: ' + args.code }],
+    }),
+  );
 
   server.registerTool(
     'fixture_reads_outside_grant',
@@ -242,7 +262,7 @@ async function main() {
       // §5's claim in one assertion: what comes back from a process boundary is the same structure
       // the host has always replayed, with a synthesized function where the plugin's own used to be.
       assert.deepEqual(Object.keys(captured).sort(), ['prompts', 'resources', 'tools']);
-      assert.equal(captured.tools.length, 4);
+      assert.equal(captured.tools.length, 5);
       assert.equal(typeof captured.tools[0].handler, 'function');
       assert.equal(typeof captured.tools[0].config, 'object');
       assert.equal(captured.resources.length, 1);
@@ -292,6 +312,37 @@ async function main() {
         assert.equal(result.content[0].text, 'no arguments needed');
       },
     );
+
+    await check('the host forwards what its converted copy cannot check, and the CHILD refuses it', async () => {
+      // THE TWO-LAYER PROPERTY, end to end. It is the reason the child re-validates, and the reason
+      // nobody may delete that as a duplicate of the host's check.
+      const listed = await session.client.listTools();
+      const refined = listed.tools.find((tool) => tool.name === 'fixture_refined');
+      assert.deepEqual(
+        refined.inputSchema.properties.code,
+        { type: 'string' },
+        'the refinement survived into the host copy; then this test is measuring the wrong thing',
+      );
+
+      // The host's copy accepts it — a bare string is all it has — so the call is FORWARDED.
+      const refused = await session.client.callTool({ name: 'fixture_refined', arguments: { code: 'nope' } });
+      assert.equal(refused.isError, true, 'the plugin was called with arguments its own schema rejects');
+      assert.match(
+        refused.content[0].text,
+        /code must start with ok-/,
+        `the refusal must come from the plugin's real schema: ${JSON.stringify(refused).slice(0, 200)}`,
+      );
+      assert.equal(
+        refused.structuredContent && refused.structuredContent.denied,
+        undefined,
+        'a validation failure is not a permission refusal',
+      );
+
+      // And a value the plugin's own schema accepts still reaches it.
+      const accepted = await session.client.callTool({ name: 'fixture_refined', arguments: { code: 'ok-1' } });
+      assert.equal(accepted.isError, undefined, `expected success, got ${JSON.stringify(accepted).slice(0, 200)}`);
+      assert.equal(accepted.content[0].text, 'accepted by the plugin: ok-1');
+    });
 
     await check('a read outside the grant is refused BY NODE and arrives as structured denied', async () => {
       // CONTAINMENT DEMONSTRATED, NOT DESIGNED. Nothing in this suite fabricates this refusal: the
