@@ -134,6 +134,28 @@ function validateDependencyPolicy(manifest: PluginManifestV2): void {
   }
 }
 
+/**
+ * ADVISORY AUTHOR-TIME LINT. NOT A SECURITY CONTROL, AND NOTHING SHOULD DESCRIBE IT AS ONE.
+ *
+ * A regex over the *.js/*.cjs/*.mjs text in dist/. It catches a careless restricted import and says
+ * so before the plugin loads, which is worth having and is the whole of what it is for. It does not
+ * stop a plugin that does not want to be stopped:
+ *
+ *   - it is TEXT MATCHING, so any specifier it cannot spell is invisible to it. Six spellings of
+ *     `require('fs')` — a backtick, a space before the paren, a comment, a hex escape, string
+ *     concatenation, `import e from"fs"` — walk straight past it;
+ *   - it reads only files whose EXTENSION is .js/.cjs/.mjs, while `require()` will execute a file
+ *     with any extension at all. A payload in dist/p.dat is never opened;
+ *   - it says nothing about dynamic `import()` or `worker_threads`, which are not `require()`.
+ *
+ * Eleven such escapes are demonstrated by testing/test_plugin_sandbox_escapes.js, which is opt-in
+ * because they are known rather than because they are unimportant. The thing that actually refuses
+ * them is Node's permission model in the sandbox child (src/sandbox/), measured by
+ * testing/test_sandbox_escape_containment.js — and this function is NOT on that path: the child
+ * requires the bundle with no scan, because containment there is the operating system's job.
+ *
+ * Keep it, keep it honest, and do not let a caller treat a clean scan as a permission budget.
+ */
 function staticSecurityScan(distDir: string, manifest: PluginManifestV2): void {
   const permissions = manifest.permissions ?? {};
   const allowedModules = new Set<string>();
@@ -254,6 +276,23 @@ function reconcileCapabilities(manifest: PluginManifestV2, captured: CapturedReg
   console.warn(message);
 }
 
+/**
+ * ADVISORY AUTHOR-TIME LINT, the second of two. NOT A SECURITY CONTROL.
+ *
+ * Installs a `Module._load` patch, runs `createPlugin`, and removes the patch in its finally block.
+ * The window is the problem and it is not fixable from here:
+ *
+ *   - the patch is NOT installed while the entry module's own top level runs — importPluginModule
+ *     happens first — so a handle grabbed at top level is never seen;
+ *   - it is long gone by the time a TOOL HANDLER runs, which is where a plugin that wanted to hide
+ *     would do its work;
+ *   - it patches CommonJS `Module._load` only. Dynamic `import()`, ESM `import`, and worker threads
+ *     never touch it, so it cannot see them even inside its window.
+ *
+ * It is genuinely useful for catching an honest mistake early, and testing/test_plugin_sandbox_escapes.js
+ * has a control proving it still does. It is not a boundary. See staticSecurityScan above for where
+ * the real refusal lives.
+ */
 async function runCreatePluginWithRuntimeGuards(
   server: McpServer,
   rootDir: string,
@@ -480,7 +519,18 @@ function normalizePromptConfig(descriptionOrConfig: unknown, schemaOrHandler: un
   return descriptionOrConfig;
 }
 
-function createCaptureProxy(server: McpServer, captured: CapturedRegistrations): McpServer {
+/**
+ * The server a plugin is handed instead of a real one, so its registrations can be captured.
+ *
+ * EXPORTED FOR THE SANDBOX CHILD, and that is the whole reason it is not private. The child hosting
+ * process (src/sandbox/child-host.ts) drives `createPlugin` exactly as this file does, and it must
+ * intercept the SAME set of registration methods: a method captured here but not there is a
+ * capability the sandbox silently drops — it would register on the child's own server, work inside
+ * the child, and never be advertised to the host, so the plugin would look loaded and serve nothing.
+ * That guarantee used to be a copy of this function kept in step by a source-scanning assertion;
+ * one definition removes the possibility of drift instead of detecting it.
+ */
+export function createCaptureProxy(server: McpServer, captured: CapturedRegistrations): McpServer {
   return new Proxy(server, {
     get(target, property, receiver) {
       if (property === 'registerTool') {
@@ -764,6 +814,21 @@ export async function applyCapturedRegistrations(
   into: AppliedRegistrations = createAppliedRegistrations(),
 ): Promise<AppliedRegistrations> {
   const extendedServer = server as ExtendedMcpServer;
+
+  // THE WRAPPER BELOW DOES TWO JOBS, AND ONLY ONE OF THEM APPLIES ON BOTH PATHS.
+  //
+  // This function is also how a SANDBOXED plugin reaches a session server: the supervisor turns the
+  // child's advertisement into the same CapturedRegistrations shape, with a proxy closure where the
+  // plugin's own handler would be, and hands it here unchanged (docs/PLUGIN_SANDBOX_DESIGN.md §5).
+  // So `classifyRuntimeRefusals` wraps proxied handlers too, and §3.4 says the host must not
+  // classify a second time. It does not: a refusal from a sandboxed plugin was already converted to
+  // a structured `denied` RESULT inside the child, while err.code was still a live property, so
+  // nothing throws here and the classification branch never fires. The wrapper's other half — the
+  // logging — does fire, and must: the child cannot write to the host's log, and a result that
+  // arrives already classified is still a failure nobody has been told about.
+  //
+  // The two paths are therefore not symmetric. In-process plugins are classified AND logged here;
+  // sandboxed ones are classified in the child and logged here.
 
   for (const tool of captured.tools) {
     if (typeof server.registerTool === 'function') {

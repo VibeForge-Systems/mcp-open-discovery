@@ -74,9 +74,12 @@ const NOT_GATED = {
     'so it cannot run on a bare checkout. Tracked as smoke-tests-excluded-from-npm-test in ' +
     'docs/LAUNCH_READINESS_AUDIT_2026-07.md.',
   'test_plugin_sandbox_escapes.js':
-    'the sandbox SPECIFICATION rather than a passing suite — 11 of its 15 cases escape today ' +
-    '(docs/PLUGIN_SANDBOX_DESIGN.md). Gating it would gate a known-red file. Run it with ' +
-    '`npm run test:sandbox-escapes`.',
+    'the sandbox SPECIFICATION rather than a passing suite — 11 of its 15 cases escape on the ' +
+    "IN-PROCESS path, which is every plugin's path until plugin-manager routes activation through " +
+    'the supervisor. Gating it would gate a known-red file. Run it with ' +
+    '`npm run test:sandbox-escapes`. The sandboxed half of the same catalogue IS gated and IS ' +
+    'fatal: test_sandbox_escape_containment.js runs these fixtures inside `node --permission` and ' +
+    'fails the build if any of the eleven stops being refused.',
 };
 
 // The deletion floor: suites whose FILE going missing must fail this check rather than
@@ -136,7 +139,15 @@ const MUST_EXIST = [
   'test_marketplace_signature_provenance.js',
   'test_plugin_deactivate_unregisters.js',
   'test_manifest_capability_truth.js',
-  // sandbox and host surface — clause (b)
+  // sandbox and host surface — clause (b). test_sandbox_escape_containment.js is the ONLY
+  // proof that the shared sandbox tier actually refuses the eleven escapes that succeed on
+  // the in-process path: delete it and the exemption above still says the sandboxed half of
+  // the catalogue "IS gated and IS fatal" while nothing measures it. Its sibling sandbox
+  // suites stay OFF the floor on purpose — a grant or supervisor regression reddens the
+  // containment suite too (mutating buildNodeArgs or extraNodeArgs flips fixtures from
+  // CONTAINED to ESCAPED), so they are defended by something. The containment suite is
+  // defended by nothing but this line.
+  'test_sandbox_escape_containment.js',
   'test_permission_denial_classification.js',
   'test_tool_error_logging.js',
   'test_host_helper_parity.js',

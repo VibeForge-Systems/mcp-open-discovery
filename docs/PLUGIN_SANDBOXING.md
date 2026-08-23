@@ -1,22 +1,42 @@
 # Plugin Sandboxing: What Is And Is Not Enforced
 
-`SECURITY.md` states the position in one sentence: the plugin sandbox is advisory. This document
-is the detail behind that sentence — per plugin, what a real sandbox could enforce, what it could
-never enforce for three of them, and what the planned design gives up in exchange for being
-affordable.
+This document is the detail behind `SECURITY.md`'s position — per plugin, what a real sandbox can
+enforce, what it can never enforce for four of them, and what the shared-tier design gives up in
+exchange for being affordable.
 
-Read `SECURITY.md` first. It describes what runs today. **Everything under "Planned tiers" below is
-design, not code.** Today all eleven built-in plugins are `require()`d into the server process and
-the only checks are a static scan of the shipped bundle plus a `require()` guard that is installed
-while the plugin registers and removed afterwards.
+**The one-line state of play.** A containment layer for the shared tier is **built and measured**;
+it is **not routed**. `src/plugins/plugin-manager.ts` contains no reference to the supervisor, so
+every one of the eleven built-in plugins is still `require()`d into the server process, and the only
+checks on that path are a static scan of the shipped bundle plus a `require()` guard installed while
+the plugin registers and removed afterwards. **Both of those are advisory author-time lint, not
+security controls** — this document does not describe them as boundaries anywhere, and neither
+should anything else.
 
-Sources of truth: `src/plugins/plugin-loader.ts`, each `plugins/src/<name>/mcp-plugin.json`,
-`docker/Dockerfile`, `docker/compose.yml`.
+Read `SECURITY.md` first: it states what a running server is doing. This document states what each
+tier's boundary is, and — in the "Enforced today?" column of `SECURITY.md`'s table — which of them
+are load-bearing right now.
 
-The gaps in today's advisory checks are demonstrable rather than theoretical: `npm run
-test:sandbox-escapes` installs inert hostile fixtures that each attempt one concrete escape and
-reports which ones still work. It is opt-in and reports rather than fails, because every gap it
-names is already known and written down in `SECURITY.md`.
+Sources of truth: `src/sandbox/`, `src/plugins/plugin-loader.ts`, each
+`plugins/src/<name>/mcp-plugin.json`, `docker/Dockerfile`, `docker/compose.yml`.
+
+### The two measurements this document rests on
+
+Neither is an argument; both are suites that run.
+
+- **The in-process gaps are real.** `npm run test:sandbox-escapes` installs fifteen inert hostile
+  fixtures that each attempt one concrete escape against an in-process plugin. **Eleven succeed**:
+  dynamic `import()` of `fs`/`child_process` from a tool handler, a `worker_threads` isolate, six
+  spellings of a specifier the scanner cannot match, an evaded specifier deferred past the load
+  guard, and a payload in a `dist/p.dat` the scanner never opens. It is opt-in and reports rather
+  than fails, because every gap it names is known and written down.
+- **The shared sandbox refuses all eleven.** `testing/test_sandbox_escape_containment.js` runs the
+  _same fixtures_ — shared source, not a second copy — inside the real supervisor's child under
+  `--permission`. Every one is refused by Node at the syscall: `ERR_ACCESS_DENIED` for the
+  filesystem cases, `Access to this API has been restricted` for exec and for worker creation. That
+  suite is part of `npm run test:policy` and **fails the build** if any fixture stops being refused.
+
+So the eleven gaps are no longer a standing disclosure with no owner. They are open on the
+in-process path, closed on the sandbox path, and the closure is gated.
 
 ## What Node's permission model can constrain
 
@@ -42,7 +62,8 @@ any plugin.
 ### There is no network permission
 
 Node has no network permission on either line, so `permissions.network` in a plugin manifest is
-enforced by nothing — not today, and not under the planned design.
+enforced by nothing — not in-process, and not inside the shared sandbox that now exists. A plugin
+in that sandbox has its filesystem contained and its egress entirely unbounded.
 
 Measured on Node 22.22.1: a script run with `--permission` and a single `--allow-fs-read` of its own
 directory still creates a listening socket and connects to it. There is no flag that would have
@@ -115,11 +136,24 @@ It is not a complete runtime budget:
   warning on every boot and an execution mode chosen on no evidence.
 - Nothing here bounds outbound network, because nothing can. See above.
 
-### The seven self-contained plugins
+### The seven self-contained plugins — of which five can actually be sandboxed
 
 Their bundles load and register under `--permission` with one `--allow-fs-read` of their own
 directory: no child process, no addon, no worker. Together they serve 44 tools (`prompts`
 contributes prompts rather than tools).
+
+**Self-contained is not the same as sandbox-able, and the difference is two plugins.**
+`marketplace` and `registry-tools` receive the plugin manager and the plugin database as _live
+object references_, and a live reference does not cross a process boundary. Proxying their
+`install`/`activate` calls back into the host would be worse than not sandboxing them: a contained
+plugin could then escape by installing an uncontained one. They stay in the host process with no
+boundary at all, and their protection is that they are first-party and reviewable — nothing else.
+
+The shared tier is therefore **five** plugins: `credentials`, `openapi-bridge`, `prompts`,
+`proxmox`, `zabbix`. That list is `SHARED_TIER_PLUGINS` in `src/sandbox/grants.ts`, and
+`testing/test_sandbox_grants.js` fails if it stops agreeing with the self-containment measurement
+minus those two. Where this document says five it means five; seven is the measurement, not the
+tier.
 
 They are self-contained only because host modules are now handed to them rather than `require()`d
 out of the build tree. `marketplace` and `registry-tools` previously reached into `dist-ts` at
@@ -241,17 +275,24 @@ something on its own initiative. For untrusted plugin code, the answer remains n
 only by the `sandbox-required` dependency policy in `src/plugins/plugin-loader.ts`. Setting it
 creates no sandbox, and no built-in plugin uses that policy.
 
-## Planned tiers — design, not code
+## The tiers — what is built, and what is not
 
 > The mechanism — the host/sandbox IPC contract, process lifecycle, and how capture/replay and the
 > per-capability gate survive a process boundary — is specified separately in
-> [PLUGIN_SANDBOX_DESIGN.md](./PLUGIN_SANDBOX_DESIGN.md). That document also records a decision that
-> changes the numbers below: `marketplace` and `registry-tools` receive host objects **by reference**,
-> which a child process cannot receive, so the first implementation of the shared tier covers **five**
-> plugins rather than seven.
+> [PLUGIN_SANDBOX_DESIGN.md](./PLUGIN_SANDBOX_DESIGN.md).
 
-None of this is implemented. It is recorded here so the docs describe the same shape the code is
-heading toward, and so the trade it makes is visible before it lands rather than after.
+**Built, in `src/sandbox/`:** the grant computation, the supervisor that spawns the child under
+`--permission`, the child host, the schema bridge that lets a proxied registration describe itself,
+the host-side per-capability gate, and the crash contract. Its containment is measured against the
+escape suite on every gated run.
+
+**Not built:** the routing. Nothing calls `SandboxSupervisor` outside its own tests, so no plugin
+runs in the shared tier today — the tier exists as a mechanism and a list, not as a place any code
+puts anything. Also outstanding: the per-plugin process for untrusted plugins, list-changed
+reconciliation, and shutdown ordering.
+
+Read the table in `SECURITY.md` for which of the four boundaries below is actually holding a
+deployment right now. Only the last one is.
 
 Measured cost, which is why the shape is what it is:
 
@@ -285,8 +326,19 @@ difference. It is defensible only for first-party plugins whose source is in thi
 reviewable. A plugin you did not write does not belong in that tier, which is why the design gives
 untrusted plugins their own process even though that is the expensive option.
 
+**This is measured, not assumed.** `testing/test_sandbox_escape_containment.js` activates two
+synthetic plugins in one sandbox and has the first read a file out of the second's bundle. It
+succeeds, and the suite asserts that it succeeds — so this paragraph is pinned to the code from
+both directions. If a future change ever isolates co-tenants, that assertion fails and names this
+document and `SECURITY.md` as the two files to correct in the same commit. A weakness nobody
+re-measures is how a security document starts lying.
+
 ## What none of this changes
 
-Installing a plugin still means running its code as the server's user account. Process isolation,
-once it exists, will change what a plugin reaches _after_ it is running; it will not make an
-unreviewed plugin safe to install. `SECURITY.md` remains the statement of record on that.
+Installing a plugin still means running its code as the server's user account. Process isolation
+changes what a plugin reaches _after_ it is running; it does not make an unreviewed plugin safe to
+install, and it does not bound egress in any tier. `SECURITY.md` remains the statement of record on
+that.
+
+And the containment described here protects nothing until a plugin is routed into it. The suites
+prove the wall holds; they cannot prove anyone is standing behind it.

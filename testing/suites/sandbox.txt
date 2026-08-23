@@ -11,3 +11,9 @@ test_permission_denial_classification.js
 test_tool_error_logging.js
 test_host_services_injection.js
 test_openapi_bridge_grants.js
+test_sandbox_child_ipc.js
+test_sandbox_grants.js
+test_sandbox_schema_bridge.js
+test_sandbox_supervisor.js
+test_sandbox_capability_gate.js
+test_sandbox_escape_containment.js
