@@ -424,9 +424,10 @@ async function ensureSupervisor(): Promise<SandboxSupervisor> {
   try {
     return await startup;
   } catch (error) {
-    // Only the handle THIS attempt would have installed. Blanket-nulling would let a failed spawn
-    // erase a supervisor a concurrent path had legitimately established.
-    if (supervisor === null || stopEpoch === epoch) {
+    // Only when no stop has landed since this attempt began. Blanket-nulling would let a failed
+    // spawn erase a handle a shutdown had already cleared and a later path had legitimately
+    // re-established.
+    if (stopEpoch === epoch) {
       supervisor = null;
     }
     throw error;
