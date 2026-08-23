@@ -44,6 +44,9 @@ const TOOL_NAME = 'regression_removable_tool';
 const RESOURCE_NAME = 'regression_removable_resource';
 const RESOURCE_URI = 'test://regression/removable';
 const PROMPT_NAME = 'regression_removable_prompt';
+// Imported from the module under test rather than restated, so a rename cannot make the priming
+// assertions below quietly stop distinguishing anything.
+const { CAPABILITY_PRIMING_NAME: PRIMING_NAME } = require('../dist-ts/src/plugins/capability-priming.js');
 
 // One NAME, three registrations. Legal: the SDK keys static resources by URI
 // (`this._registeredResources[uri]`) and only rejects a duplicate URI, while
@@ -144,16 +147,29 @@ async function writeFixturePlugin(rootDir, name, entrySource, capabilities) {
 // A session server the manager cannot clean up: its handles refuse to be
 // removed. Stands in for a session whose removal throws, which must not stop
 // the other sessions from being cleaned.
+//
+// PRIMING REMOVALS ARE COUNTED SEPARATELY, and that separation is the point of
+// the split rather than bookkeeping. `attachSessionServer` registers and
+// immediately removes one throwaway capability of each kind so a session that
+// joins mid-activation can still be given a kind it has none of (see
+// src/plugins/capability-priming.ts). Against this fake those three removals
+// throw like every other, so folding them into `refusedRemovals` would make the
+// guard below — "the plugin's capabilities have not been swept yet" — read 3
+// when nothing of the plugin's had been touched. Keeping them apart also gives
+// the assertion afterwards something real to say: priming must be attempted,
+// and its failure must not have stopped the attach.
 function createObstinateSessionServer() {
   const refusedRemovals = [];
+  const refusedPrimings = [];
   const handleFor = (kind, name) => ({
     remove() {
-      refusedRemovals.push(`${kind}:${name}`);
+      (name === PRIMING_NAME ? refusedPrimings : refusedRemovals).push(`${kind}:${name}`);
       throw new Error(`refusing to remove ${kind} ${name}`);
     },
   });
   return {
     refusedRemovals,
+    refusedPrimings,
     registerTool: (name) => handleFor('tool', name),
     registerResource: (name) => handleFor('resource', name),
     registerPrompt: (name) => handleFor('prompt', name),
@@ -165,14 +181,22 @@ function createObstinateSessionServer() {
 // SDK that stops returning RegisteredTool/RegisteredResource/RegisteredPrompt.
 // Every one of its registrations is live and irreversible, so a deactivate that
 // reports no failures for it is lying.
+//
+// Priming is recorded separately here for the same reason as in the obstinate
+// server above: `attachSessionServer` primes all three kinds, and against this
+// fake `register().remove()` is a TypeError rather than a refusal. Folding
+// those into `registered` would make the guard below — which is about what the
+// PLUGIN registered — read six entries and stop meaning anything.
 function createHandlelessSessionServer() {
   const registered = [];
+  const primed = [];
   const record = (kind, name) => {
-    registered.push(`${kind}:${name}`);
+    (name === PRIMING_NAME ? primed : registered).push(`${kind}:${name}`);
     return true;
   };
   return {
     registered,
+    primed,
     registerTool: (name) => record('tool', name),
     registerResource: (name) => record('resource', name),
     registerPrompt: (name) => record('prompt', name),
@@ -400,7 +424,14 @@ async function main() {
   assert.equal(
     obstinate.refusedRemovals.length,
     0,
-    'guard: the obstinate session must not have been asked to remove anything yet',
+    'guard: the obstinate session must not have been asked to remove any of the PLUGIN capabilities yet',
+  );
+  // The attach primed all three kinds and every priming removal threw — and the attach survived it.
+  // A priming failure must degrade the session, never abolish it.
+  assert.deepEqual(
+    obstinate.refusedPrimings.sort(),
+    [`prompt:${PRIMING_NAME}`, `resource:${PRIMING_NAME}`, `tool:${PRIMING_NAME}`],
+    'attachSessionServer must prime all three kinds, and must survive each priming removal throwing',
   );
 
   const partial = await pluginManager.deactivate(pluginId, { actor: 'deactivate_regression' });
@@ -439,6 +470,13 @@ async function main() {
     handleless.registered.sort(),
     [`prompt:${PROMPT_NAME}`, `resource:${RESOURCE_NAME}`, `tool:${TOOL_NAME}`],
     'guard: the handleless session must have received all three registrations',
+  );
+  // A server that hands back no removal handle makes priming a TypeError rather than a refusal, and
+  // the attach must survive that too.
+  assert.deepEqual(
+    handleless.primed.sort(),
+    [`prompt:${PRIMING_NAME}`, `resource:${PRIMING_NAME}`, `tool:${PRIMING_NAME}`],
+    'attachSessionServer must attempt priming even on a server that returns no handles',
   );
 
   const untracked = await pluginManager.deactivate(pluginId, { actor: 'deactivate_regression' });

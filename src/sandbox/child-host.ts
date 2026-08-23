@@ -58,6 +58,7 @@ import {
   type CapturedRegistrations,
   type TrackedRegistration,
 } from '../plugins/plugin-loader';
+import { primeCapabilityHandlers } from '../plugins/capability-priming';
 import { APP_VERSION } from '../runtime/metadata';
 import {
   SandboxActivateRequestSchema,
@@ -77,14 +78,6 @@ export const SANDBOX_SERVER_NAME = 'mcp-open-discovery-sandbox';
 
 /** The manifest filename a plugin bundle root must contain. Same name the host reads. */
 const MANIFEST_FILENAME = 'mcp-plugin.json';
-
-/**
- * The name used for the throwaway registrations that prime the SDK's request handlers.
- *
- * Prefixed and suffixed so it cannot collide with a real capability, and so it is obvious in a
- * stack trace or a stray tools/list that something primed rather than something leaked.
- */
-const PRIMING_NAME = '__sandbox_priming__';
 
 interface LoadedPlugin {
   rootDir: string;
@@ -151,24 +144,13 @@ export function isolateProtocolChannel(): Writable {
 /**
  * Install the SDK's tools/resources/prompts request handlers BEFORE the transport is connected.
  *
- * THE SDK WART THIS EXISTS FOR, and it is not hypothetical — without this the FIRST activation
- * always fails. `McpServer.registerTool` lazily calls `setToolRequestHandlers()`, which calls
- * `Server.registerCapabilities()`, which throws `Cannot register capabilities after connecting to
- * transport` once a transport is attached. A sandbox child is connected first and activated
- * afterwards — activation arrives OVER the connection — so every plugin load would land on the far
- * side of that throw.
- *
- * The host never hits this because its session servers replay their registrations before connecting
- * (see createSessionServer), and later activations find the handlers already initialised. This
- * process has no such first pass, so it makes one: register one capability of each kind and remove
- * it immediately. `remove()` deletes the entry, leaves `_toolHandlersInitialized` true and the
- * capability declared, and its list-changed notification is a no-op while disconnected.
+ * THE MECHANISM AND ITS REASONING NOW LIVE IN `plugins/capability-priming.ts`, because the host's
+ * session servers turned out to need exactly the same treatment for exactly the same SDK wart — a
+ * session that connects DURING an activation is in the same position this child is: connected
+ * first, registered afterwards. Re-exported here so this file still reads as the thing that primes
+ * itself, and so nothing that imports it from the child has to move.
  */
-export function primeCapabilityHandlers(server: McpServer): void {
-  server.registerTool(PRIMING_NAME, { description: PRIMING_NAME }, () => ({ content: [] })).remove();
-  server.registerResource(PRIMING_NAME, `sandbox://${PRIMING_NAME}`, {}, () => ({ contents: [] })).remove();
-  server.registerPrompt(PRIMING_NAME, { description: PRIMING_NAME }, () => ({ messages: [] })).remove();
-}
+export { primeCapabilityHandlers };
 
 interface BundleManifest {
   name?: unknown;

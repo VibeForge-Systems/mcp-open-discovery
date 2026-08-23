@@ -53,6 +53,7 @@ import {
   releaseDirectoryClaim,
   withDirectoryClaim,
 } from './directory-claims';
+import { primeCapabilityHandlers } from './capability-priming';
 import { assertContainedIn, pluginId } from './manifest-identity';
 import type { SandboxRestartResult } from '../sandbox/supervisor';
 import { resolvePluginTier, routedPluginNames } from './plugin-tier';
@@ -860,6 +861,32 @@ export async function attachSessionServer(server: McpServer): Promise<void> {
     return;
   }
 
+  // PRIME ALL THREE KINDS WHILE THIS SERVER IS STILL DISCONNECTED, whatever the replay below is
+  // about to register. The fix already existed inside this branch, applied to the wrong side of the
+  // boundary: `child-host.ts` primes for exactly this SDK constraint, and the host's session
+  // servers were assumed exempt because they replay before connecting.
+  //
+  // THEY ARE NOT EXEMPT, AND ROUTING WIDENED THE WINDOW ~40x. A session that connects DURING an
+  // activation replays an `activeRegistrations` map the activating plugin is not in yet — so it
+  // connects having registered nothing of that plugin's kinds — and `fanOutCaptured` then reaches
+  // it moments later, where the SDK throws `Cannot register capabilities after connecting to
+  // transport`. `fanOutCaptured` logs and continues, so the session is SILENTLY degraded for its
+  // whole life. Measured: sessions attached at 22/38/41/44/123/302/703/1103/1502 ms into a routed
+  // activation permanently lacked the plugin (`-32601 Method not found`), against a host-tier
+  // activation of 32 ms where every equivalent attach succeeded. Bounded honestly: only kinds
+  // where the activating plugin is the SOLE provider are lost — but in the shipped set `prompts`
+  // is the only prompt provider and it routes by default.
+  //
+  // See capability-priming.ts for why registering and immediately removing is safe here, and why a
+  // kind that cannot be primed is reported rather than thrown or swallowed.
+  const unprimed = primeCapabilityHandlers(server);
+  if (unprimed.length > 0) {
+    logger.debug('Could not prime capability handlers on a new session server', {
+      target: describeTarget(server),
+      kinds: unprimed,
+    });
+  }
+
   for (const [pluginIdValue, captured] of activeRegistrations) {
     try {
       await applyTracked(server, pluginIdValue, captured);
@@ -1133,10 +1160,56 @@ async function activatePluginCapabilities(
   //
   // The position is the point: after the template apply, before activeRegistrations.set — the last
   // instant before a session can obtain a proxy closure — and with nothing that yields in between.
+  //
+  // BOTH DIRECTIONS, NOT JUST `false`. This seed used to iterate `getDisabledCapabilities` alone
+  // and could only ever gate OFF, which made the supervisor's gate a RATCHET: it never opened
+  // again. §6.1 says "the database stays the authority once the manager is wired: it re-asserts
+  // every gate at activation" — and a seed that can only close is not re-asserting, it is
+  // accumulating.
+  //
+  // THE STUCK-CLOSED SEQUENCE, REPRODUCED. Disable a routed capability, deactivate the plugin,
+  // re-enable it (`mcp_od_registry_enable_capability` permits that while the plugin is inactive,
+  // and the row duly flips back), then re-activate. `SandboxSupervisor.disabled` is deliberately
+  // never cleared by deactivate, and `tierRuntimeForActive()` returns the INERT host runtime once
+  // the id has left `routedIds`, so the re-enable's `gate(..., true)` went nowhere at all.
+  // Measured after re-activation: the database said nothing was disabled, every session — old and
+  // new — listed the tool, and every call to it came back
+  // `structuredContent.sandbox = {code:'ERR_SANDBOX_CAPABILITY_WITHHELD', reason:'disabled'}`. The
+  // only recovery was an off/on toggle while the plugin was active. Host-tier plugins were never
+  // affected, because the host's `gate` is a no-op and the SDK handles are rebuilt by the replay.
+  //
+  // So seed from the CAPTURED set — what actually registered, which for a routed plugin is the
+  // child's own advertisement — and assert each name to whatever the database currently says.
   const disabled = getDisabledCapabilities(pluginIdValue);
-  for (const name of disabled.tools) runtime.gate(pluginIdValue, 'tool', name, false);
-  for (const name of disabled.resources) runtime.gate(pluginIdValue, 'resource', name, false);
-  for (const name of disabled.prompts) runtime.gate(pluginIdValue, 'prompt', name, false);
+  const seedGate = (kind: PluginCapabilityKind, names: readonly string[], disabledNames: readonly string[]): void => {
+    const off = new Set(disabledNames);
+    for (const name of names) {
+      runtime.gate(pluginIdValue, kind, name, !off.has(name));
+    }
+    // A row the database disables but the plugin no longer advertises still has to be closed. The
+    // capture cannot name it, and an unnamed capability that later comes back must not come back
+    // open.
+    for (const name of off) {
+      if (!names.includes(name)) {
+        runtime.gate(pluginIdValue, kind, name, false);
+      }
+    }
+  };
+  seedGate(
+    'tool',
+    produced.captured.tools.map((tool) => tool.name),
+    disabled.tools,
+  );
+  seedGate(
+    'resource',
+    produced.captured.resources.map((resource) => resource.name),
+    disabled.resources,
+  );
+  seedGate(
+    'prompt',
+    produced.captured.prompts.map((prompt) => prompt.name),
+    disabled.prompts,
+  );
 
   activeRegistrations.set(pluginIdValue, produced.captured);
   await fanOutCaptured(pluginIdValue, produced.captured);
@@ -1315,12 +1388,7 @@ export async function reconcileAfterSandboxRestart(result: SandboxRestartResult)
       : (JSON.parse(plugin.manifest_json) as PluginManifestV2);
 
     try {
-      const fresh = await activatePluginCapabilities(
-        mcpServerRef,
-        pluginIdValue,
-        manifest,
-        Boolean(plugin.is_builtin),
-      );
+      const fresh = await activatePluginCapabilities(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
       markMoved(capturedKindsThatDiffer(removal.captured, fresh));
       outcome.reconciled.push(pluginIdValue);
       auditLog(plugin.id, plugin.name, plugin.version, 'activated', 'system', {
