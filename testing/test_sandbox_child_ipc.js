@@ -136,6 +136,13 @@ async function createPlugin(server, services) {
     { description: 'A prompt, to prove prompts are advertised too.', argsSchema: { topic: z.string() } },
     async () => ({ messages: [] }),
   );
+
+  server.registerResource(
+    'fixture_resource',
+    'sandbox-fixture://status',
+    { description: 'A static resource. Its reader is a live function and cannot cross the wire.' },
+    async (uri) => ({ contents: [{ uri: uri.href, text: 'read from inside the sandbox' }] }),
+  );
 }
 
 module.exports = { createPlugin };
@@ -157,6 +164,7 @@ function writeFixture() {
         capabilities: {
           tools: ['fixture_reads_a_file', 'fixture_plain_failure', 'fixture_reports_services'],
           prompts: ['fixture_prompt'],
+          resources: ['fixture_resource'],
         },
       },
       null,
@@ -246,6 +254,21 @@ async function main() {
       const prompt = activated.capabilities.prompts[0];
       assert.equal(prompt.argsSchema.type, 'object');
       assert.equal(prompt.argsSchema.properties.topic.type, 'string');
+    });
+
+    await check('resources are advertised by uri, with the reader left behind', async () => {
+      assert.deepEqual(activated.capabilities.resources, [
+        {
+          name: 'fixture_resource',
+          uri: 'sandbox-fixture://status',
+          metadata: { description: 'A static resource. Its reader is a live function and cannot cross the wire.' },
+        },
+      ]);
+      // And the reader still works, from where it stayed. This is §5's claim in miniature: what
+      // crossed is the addressing information, the function did not, and the call goes back over
+      // the pipe to reach it.
+      const read = await client.readResource({ uri: 'sandbox-fixture://status' }, { timeout: REQUEST_TIMEOUT_MS });
+      assert.equal(read.contents[0].text, 'read from inside the sandbox');
     });
 
     // --- 2. THE CLASSIFICATION SURVIVES SERIALISATION ------------------------------------------
@@ -342,6 +365,7 @@ async function main() {
       );
       assert.equal(result.removed.tools, 3);
       assert.equal(result.removed.prompts, 1);
+      assert.equal(result.removed.resources, 1);
       assert.deepEqual(result.removalFailures, []);
       const listed = await client.listTools();
       assert.deepEqual(listed.tools, [], 'a deactivated plugin must not still be listed by the child');
