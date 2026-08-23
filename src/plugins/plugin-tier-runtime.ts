@@ -9,8 +9,10 @@
  * THE INERTNESS GUARANTEE. With routing off, the only executed difference per activation is one
  * `resolvePluginTier` call. `hostTierRuntime.produce` makes the SAME `loadAndRegisterPlugin` call
  * with the same five arguments in the same positions that `plugin-manager` made before this
- * boundary existed; `withdraw` and `gate` do nothing at all. That is what lets Stage 1 land with a
- * default of "route nothing" and mean it.
+ * boundary existed; `withdraw` and `gate` do nothing at all. That is what let the routing land with
+ * a default of "route nothing" and mean it, and it is what `MCPOD_SANDBOX_TIER=off` still buys now
+ * that the default routes: an operator turning the tier off gets the old code path, not a
+ * differently-configured new one.
  *
  * WHY THE SUPERVISOR LIVES HERE AND NOWHERE ELSE. One shared child serves the whole tier, so there
  * is exactly one supervisor per host process and something has to own it. Putting it in

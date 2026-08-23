@@ -100,17 +100,6 @@ const DEFAULT_ROUTED: readonly string[] = Object.freeze(['prompts', 'openapi-bri
 
 const TIER_ENV_VAR = 'MCPOD_SANDBOX_TIER';
 
-/**
- * STAGE 1 SHIPS WITH THIS OFF, ON PURPOSE.
- *
- * Routing spawns a child, and nothing reaps that child until `stopPluginSandbox()` is wired into
- * the server's shutdown path. Between those two commits a startup failure would leave a live child
- * whose stdio pipes hold the event loop open, turning `main.ts`'s clean `exit 1` into a permanent
- * hang. The unset default becomes DEFAULT_ROUTED in the same commit that makes reaping possible,
- * so no intermediate commit can hang a deployment.
- */
-const UNSET_DEFAULT: readonly string[] = Object.freeze([]);
-
 interface RoutedMemo {
   raw: string | undefined;
   names: readonly string[];
@@ -133,7 +122,13 @@ function parseRouted(raw: string | undefined): readonly string[] {
   const value = (raw ?? '').trim();
 
   if (value === '' || value.toLowerCase() === 'default') {
-    return UNSET_DEFAULT;
+    // THE DEFAULT IS NOW THE TIER, and this line is where the sandbox got real tenants. It landed
+    // only once `stopPluginSandbox()` was wired into `stopServer` and into `startServer`'s failure
+    // path — before that, routing by default meant a startup failure could leave a live child, and
+    // main.ts sets `process.exitCode` rather than calling `process.exit`, so a clean `exit 1` would
+    // have become a permanent hang. `off` remains one env var away for an operator who wants the
+    // previous behaviour back.
+    return DEFAULT_ROUTED;
   }
   if (value.toLowerCase() === 'off') {
     return Object.freeze([]);
