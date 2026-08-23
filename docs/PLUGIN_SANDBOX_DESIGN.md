@@ -337,10 +337,18 @@ harness needs no grant of its own — and it is the price of hosting plugins in 
 itself has dependencies. Narrowing it (a vendored child with its own minimal `node_modules`) is a
 real option and is not taken here.
 
-_One more thing the runtime found:_ symlinks. The permission model checks the path the syscall
-opens, while the CommonJS resolver reads `package.json` through the unresolved path, so a symlinked
-`node_modules` — a git worktree, a container bind mount — needs **both** forms granted or the child
-dies on one or the other.
+_One more thing the runtime found:_ symlinks, and the first version of this paragraph was wrong in a
+way that reads as right. The permission model checks the path the syscall opens, while the CommonJS
+resolver reads through the unresolved path, so a symlinked `node_modules` — a git worktree, a
+container bind mount — needs the alias granted as well as the target. "**Both** forms", which is
+what this said, is sufficient for exactly ONE link. Chain two —
+`node_modules -> nm_a -> nm_b -> <real>` — and the MIDDLE form is granted by neither end, which is
+precisely the form `realpathSync` stats inside `toRealPath`/`Module._resolveFilename`. Measured: the
+child dies in `node:fs` with ERR_ACCESS_DENIED before it can speak one MCP message, and because the
+default now routes, that is not two lost plugins but a server that exits 1. `addPath` therefore
+walks the WHOLE chain and grants **every** form along it, bounded at 40 hops to match the kernel's
+own ELOOP limit. `test_sandbox_grants.js` builds a three-link chain, shows the two-ends grant being
+refused, and shows the every-hop grant loading through it.
 
 _A grant nobody's manifest declares:_ if a `--permission` rollout ever covers `snmp` (out of scope
 for this tier, but grant sets get copied), its load-time container detection reads `/.dockerenv`
@@ -437,9 +445,26 @@ a shutdown path, so a rejecting `stop()` counts as "not observed gone" and escal
 
 **What shutdown deliberately does NOT wait for.** An in-flight reconciliation. Waiting on it would
 make the host's shutdown depend on IPC into the very child being reaped — the thing this section
-refuses. The epoch fence makes an in-flight reconciliation unable to resurrect a child; its
-host-side half can still run against servers being torn down, where it degrades to the same sweep it
-already performs when a re-activation fails.
+refuses. Its host-side half can still run against servers being torn down, where it degrades to the
+same sweep it already performs when a re-activation fails.
+
+**A shutdown is terminal, and the epoch counter alone did not make it so.** This section used to say
+"the epoch fence makes an in-flight reconciliation unable to resurrect a child". That was measured
+false and is corrected here and in the code. The counter fences a spawn that is _already in flight_
+when the stop lands, because such a spawn captured the pre-stop value. It cannot fence a caller that
+reaches `ensureSupervisor` _after_ the reap has finished: that caller reads the post-stop value and
+compares it against itself. Reproduced against the real manager, supervisor and `node --permission`
+child — a `manager.activate()` queued behind the lifecycle claim spawned a fresh child immediately
+after the host logged "Plugin sandbox stopped", and `sandboxStatus()` then reported
+`{running:true, pid:<new>, activePlugins:1}` with that pid alive. In the shipped binary the leak was
+bounded (a resurrected child EOFs and dies when the host really exits, so the exposure is the
+remaining shutdown — HTTP drain up to 5 s, AMQP unbounded — during which `/health` reports a fresh
+pid); in any in-process embedder or suite that stops the server and keeps running it was permanent.
+What closes it is a one-way latch, `sandboxShutdown`, set beside the epoch and cleared by nothing:
+`ensureSupervisor` refuses outright once it is set, and `reapIfStoppedDuring` reaps anything that
+gets past it. Nothing in this repository stops the sandbox and then legitimately wants it back —
+`refreshSandboxGrants` and the crashed branch both use `restart()` — so the latch needs no escape
+hatch, and an activation arriving after a shutdown gets `ERR_SANDBOX_SHUT_DOWN` instead of a child.
 
 **Observability.** `/health` carries `{running, pid, activePlugins}` from sync getters. It refuses
 `listChildTools()` by name: an unauthenticated probe must not be able to turn itself into a request
@@ -767,6 +792,54 @@ deleting them quietly.
   no automatic respawn, deliberately (§3.5), so there is no crash loop to protect against. What
   moved is that the two explicit restart entry points now exist, are serialised, and reconcile.
 
+### Repaired after the stage-4 review
+
+Six defects were found by attacking this branch after it was built, five of them by DELETING a
+mechanism and watching the whole sandbox group stay green. All six are fixed here, and each now has
+a suite that reddens when the mechanism is removed again — the mutation is named in the suite so the
+next person can re-run it rather than trust a comment.
+
+- **A failed spawn discarded the child's stderr.** `forwardChildStderr` was attached only after
+  `client.connect()` resolved, so an operator whose child could not start got
+  `McpError: MCP error -32000: Connection closed` and an SDK stack naming neither the sandbox nor
+  `MCPOD_SANDBOX_TIER`. Reproduced twice against the real binary (a partial build with
+  `child-host.js` absent; a `node_modules` reached through a symlink chain), and newly reachable by
+  every deployment now that the default routes. Stderr is now attached BEFORE connect — SDK 1.30's
+  `StdioClientTransport` returns its PassThrough from the constructor for exactly this reason — and
+  a failed start throws a `SandboxStartupError` quoting the child's last lines, the entry it tried,
+  and `MCPOD_SANDBOX_TIER=off`.
+- **`addPath` granted only the two ENDS of a symlink chain.** See §4.2a; the doc's own "both forms"
+  wording was the bug written down.
+- **`z.record` arguments were silently emptied.** `schema-bridge` tested `additionalProperties` only
+  for `=== true`, so a schema-valued one fell through to `z.object({})`: the routed tool advertised
+  `{properties:{}, additionalProperties:false}` where the in-process source advertised the record,
+  and strip semantics DELETED every key of the argument before the call reached the plugin — with no
+  `report()`. The converter's own header promises it degrades PERMISSIVELY and loudly; this degraded
+  stricter and silently. Now `catchall`/`record`, and the round trip is byte-identical.
+- **The supervisor's capability gate could stick permanently CLOSED.** The activation seed iterated
+  `getDisabledCapabilities` and could only gate OFF, so re-enabling a capability while its routed
+  plugin was deactivated left a tool the database called enabled, every client could see, and every
+  call to which returned `ERR_SANDBOX_CAPABILITY_WITHHELD`. §6.1 says the database re-asserts every
+  gate at activation; a seed that can only close is not re-asserting. It now seeds from the CAPTURED
+  set in both directions.
+- **A session that connected DURING an activation was silently degraded** — see the (now struck)
+  entry below.
+- **`stopPluginSandbox()` did not keep the sandbox stopped** — see §4.4.
+
+And one found while repairing the others, which nothing had reported:
+
+- **A gated suite had silently stopped running four of its checks.** `detachChildFromEventLoop`
+  (new in this branch) unrefs the child and all three of its stdio sockets, which is right for a
+  REQUEST — the SDK's per-request timeout is a ref'd timer — but a CLOSE has no such timer, so an
+  in-process host awaiting `stop()` on an otherwise idle loop simply exits, mid-await, at code 0,
+  printing nothing. `test_sandbox_supervisor.js` had been stopping dead after its tenth check ever
+  since: the config-change restart, the replay-after-restart and BOTH halves of the §3.5 crash
+  contract never ran, and `run-suites.js` reported the file as a pass because the exit code was 0.
+  `stop()` now holds a ref'd timer for the duration of its (already bounded) close, and
+  `testing/helpers/suite-completion.js` turns any future early exit into a failure that names the
+  suite. Four checks disappearing from a gated suite is worse than four checks failing, because the
+  report is identical to success.
+
 ### Still open after stage 4
 
 - **The escape suite's headline, for the record.** 11 of 15 cases escape in-process; 11 of 11 of
@@ -796,7 +869,18 @@ deleting them quietly.
 - **`refreshSandboxGrants()` has no caller in production.** It is the operator lever and the
   configuration-reload seam, exercised only by suites. Not dead code — unwired, on purpose, until an
   admin tool or endpoint claims it.
-- **`reconcileAfterSandboxRestart` takes no lifecycle claim**, deliberately: it runs from inside
+- **`reconcileAfterSandboxRestart` takes no lifecycle claim** — now DEMONSTRATED rather than
+  theoretical, and left for the maintainer. An operator `deactivate` landing inside the
+  reconciliation's re-activation of the SAME plugin is reported as fully successful while the plugin
+  keeps serving: the row goes to `inactive` and the audit says `registrationsRemoved: 12`, yet
+  `activeRegistrations`, `routedIds`, the child's active list and every live session still hold the
+  capabilities and clients can still call them. A SECOND deactivate clears it — `deactivateInner`
+  has no already-inactive early return — but the operator has no reason to issue one, having been
+  told it worked. Reachability is genuinely narrow: `capabilitiesChanged` is only populated when a
+  plugin's advertisement differs across spawns, so the real-world trigger is a grant refresh or a
+  crash across an `OPENAPI_BRIDGE_CONFIG` change. NOT fixed here because the safe fix is a
+  held-set-aware wait and that is a change to the claim mechanism itself, which deserves its own
+  review rather than a rider on this one. The original reasoning, unchanged: it runs from inside
   another plugin's claim, and queueing behind a SECOND plugin name from there is a deadlock the
   re-entrancy check cannot see (the held set is keyed by name and the operation waited on belongs to
   a different name). What bounds concurrency instead is that reconciliations are serialised against
@@ -809,10 +893,21 @@ deleting them quietly.
   already on the box, but it is a new fact exposed to an anonymous prober. Dropping `pid` and
   keeping `{running, activePlugins}` would cost nothing operationally; keeping it is a decision the
   maintainer should make on purpose.
-- **A session server that connects to a transport BEFORE any plugin has registered its first tool
-  can never receive one afterwards** (`Cannot register capabilities after connecting to transport`).
-  Pre-existing and unrelated to routing, but every existing suite opens sessions after activation,
-  so nothing catches it, and it shapes any new lifecycle suite.
+- ~~**A session server that connects to a transport BEFORE any plugin has registered its first tool
+  can never receive one afterwards**~~ — **FIXED.** It was listed here as "pre-existing and
+  unrelated to routing", and that understated it by about a factor of 40. A session that connects
+  DURING an activation replays an `activeRegistrations` map the activating plugin is not in yet, so
+  it connects having registered nothing of that plugin's kinds; `fanOutCaptured` reaches it moments
+  later, the SDK throws, and the manager logs one warning and carries on — leaving that session
+  silently degraded for its whole life. Routing widened the window from ~32 ms (a module import) to
+  ~1.4 s (a child spawn plus `sandbox/activate`); measured, sessions attached anywhere inside it
+  permanently answered `-32601 Method not found` for every kind the activating plugin was the sole
+  provider of, and in the shipped set `prompts` is the only prompt provider and routes by default.
+  The fix already existed in this branch on the wrong side of the boundary: `child-host.ts` primes
+  all three kinds with a register-and-remove for exactly this SDK constraint. That mechanism now
+  lives in `plugins/capability-priming.ts` and `attachSessionServer` calls it while the session is
+  still disconnected. Bounded honestly: only kinds where the activating plugin is the SOLE provider
+  were ever lost.
 
 ### Two pre-existing defects found while building this, and NOT fixed here
 
