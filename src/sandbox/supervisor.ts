@@ -24,8 +24,12 @@
  *     The host does not classify again — but note that `applyCapturedRegistrations` still wraps
  *     these handlers, and that is correct: the wrapper's OTHER half logs failed calls, and the child
  *     cannot write to the host's log.
- *   NO GATE (§6). Per-capability disable and deactivate are the host's, applied by removing
- *     registrations from live session servers. Nothing here asks the child's permission.
+ *   NO CHILD-SIDE GATE (§6). Per-capability disable and deactivate are the HOST's. The primary
+ *     control is still `plugin-manager` disabling the registration on every live session server;
+ *     what this file adds is the backstop on the proxy path, so a capability the operator withheld
+ *     is never forwarded even when some server could not disable its own registration. The child is
+ *     never told, goes on holding the plugin, and would go on serving the call — that asymmetry is
+ *     the point, because a gate the child enforced would be enforced by the thing being contained.
  *   NO RETRY, AND NO AUTOMATIC RESPAWN (§3.5). Both are the same decision seen twice: a tool that
  *     had already executed a side effect before the crash would execute it twice, and the host
  *     cannot know whether it had. A restart is something a caller asks for, and it is never
@@ -44,13 +48,18 @@ import { createLogger, type Logger } from '../utils/logger';
 import { computeSharedTierGrants, type SandboxGrantSet } from './grants';
 import {
   SANDBOX_ACTIVATE_METHOD,
+  SANDBOX_CAPABILITY_WITHHELD_CODE,
   SANDBOX_DEACTIVATE_METHOD,
   SANDBOX_OUTCOME_UNKNOWN_CODE,
   SandboxActivateResultSchema,
   SandboxDeactivateResultSchema,
+  buildSandboxCapabilityWithheldResult,
   buildSandboxOutcomeUnknownResult,
+  sandboxCapabilityWithheldMessage,
   type SandboxCapabilityAdvertisement,
+  type SandboxCapabilityKind,
   type SandboxDeactivateResult,
+  type SandboxWithholdReason,
 } from './protocol';
 import { jsonSchemaToZodShape } from './schema-bridge';
 
@@ -79,6 +88,30 @@ export class SandboxOutcomeUnknownError extends Error {
         `The outcome of this call is UNKNOWN: it may have completed, and it has NOT been retried.`,
     );
     this.name = 'SandboxOutcomeUnknownError';
+  }
+}
+
+/**
+ * The non-tool form of a HOST-SIDE refusal (§6).
+ *
+ * Same argument as `SandboxOutcomeUnknownError`: `resources/read` and `prompts/get` have no result
+ * channel to report a failure through, so the refusal has to throw. It carries the same code the
+ * tool-shaped result carries, so one test can tell a withheld capability from a denial, from a
+ * crash, and from an ordinary failure on all three paths.
+ */
+export class SandboxCapabilityWithheldError extends Error {
+  readonly code = SANDBOX_CAPABILITY_WITHHELD_CODE;
+  readonly outcome = 'refused' as const;
+
+  constructor(
+    readonly sandbox: string,
+    readonly pluginId: string,
+    readonly kind: SandboxCapabilityKind,
+    readonly name: string,
+    readonly reason: SandboxWithholdReason,
+  ) {
+    super(sandboxCapabilityWithheldMessage({ sandbox, pluginId, kind, name, reason }));
+    this.name = 'SandboxCapabilityWithheldError';
   }
 }
 
@@ -147,6 +180,17 @@ function namesOf(capabilities: SandboxCapabilityAdvertisement): string {
   });
 }
 
+/**
+ * The gate's key.
+ *
+ * NUL-joined rather than colon-joined because a plugin id and a capability name are both operator
+ * text: `a:b` + `c` and `a` + `b:c` are different capabilities that a colon would collapse into one
+ * key, and the collapse would show up as the wrong tool being disabled.
+ */
+function gateKey(pluginId: string, kind: SandboxCapabilityKind, name: string): string {
+  return `${pluginId}\u0000${kind}\u0000${name}`;
+}
+
 function isConnectionClosed(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -170,6 +214,20 @@ export class SandboxSupervisor {
   private transport: StdioClientTransport | null = null;
   private grantSet: SandboxGrantSet | null = null;
   private active = new Map<string, ActivePlugin>();
+  /**
+   * The capabilities the operator has switched OFF, as `pluginId\0kind\0name`.
+   *
+   * NOT CLEARED BY A RESTART OR BY DEACTIVATE, and that is the whole of §6's replay problem seen a
+   * second time. A restart re-issues `sandbox/activate` and the child comes back serving everything
+   * it served before; a gate that lived on the child, or that was rebuilt from the child's
+   * advertisement, would silently re-enable a tool an operator had turned off. This set is the
+   * host's own memory, so the sandbox cannot be the reason a disabled capability comes back.
+   *
+   * The database remains the authority when the plugin manager is wired to this (§6): the manager
+   * re-asserts every gate at activation, and this set is the fail-closed copy the proxy consults on
+   * the call path, where reading the database per call is not an option.
+   */
+  private readonly disabled = new Set<string>();
   private alive = false;
   /**
    * Bumped on every spawn.
@@ -311,20 +369,38 @@ export class SandboxSupervisor {
   }
 
   /**
-   * Tell the child to stop holding a plugin.
+   * Withdraw a plugin — host side FIRST, then tell the child.
    *
-   * HOUSEKEEPING, not enforcement (§6). What makes deactivate true is the host removing the
-   * registrations from every live session server; if the child ignored this message no capability
-   * would be served regardless.
+   * THE ORDER IS THE POINT (§6). What makes deactivate true is the host: the plugin leaves `active`
+   * on the line below, and from that moment every proxy closure refuses. The `sandbox/deactivate`
+   * message is HOUSEKEEPING — it stops the child holding the module — and a child that ignored it,
+   * lied about it, or never received it would still serve nobody, because nothing is asking it any
+   * more. Sending the message first and recording the withdrawal only on success would invert that:
+   * a child that hung, crashed, or refused would leave the host proxying a plugin the operator has
+   * deactivated, with the contained process deciding whether the deactivation took effect.
+   *
+   * This is also why a dead sandbox is not an error here. There is nothing left to tell, the host
+   * has already stopped proxying, and the removal counts are reported as zero rather than thrown —
+   * an operator deactivating a plugin whose sandbox has crashed has got exactly what they asked
+   * for.
    */
   async deactivate(pluginId: string): Promise<SandboxDeactivateResult> {
-    const client = this.requireClient(`sandbox/deactivate ${pluginId}`);
+    this.active.delete(pluginId);
+
+    const client = this.client;
+    if (!client || !this.alive) {
+      this.logger.warn('Deactivated a plugin the sandbox was no longer running; nothing to tell the child', {
+        sandbox: this.name,
+        pluginId,
+      });
+      return { pluginId, removed: { tools: 0, resources: 0, prompts: 0 }, removalFailures: [] };
+    }
+
     const result = await client.request(
       { method: SANDBOX_DEACTIVATE_METHOD, params: { pluginId } },
       SandboxDeactivateResultSchema,
       { timeout: this.requestTimeoutMs },
     );
-    this.active.delete(pluginId);
     if (result.removalFailures.length > 0) {
       this.logger.warn('Sandbox could not reverse every registration for a deactivated plugin', {
         pluginId,
@@ -332,6 +408,76 @@ export class SandboxSupervisor {
       });
     }
     return result;
+  }
+
+  // --- §6: the host-side capability gate --------------------------------------------------------
+
+  /**
+   * Switch one capability of one sandboxed plugin on or off, host side.
+   *
+   * §6 decided the gate lives here and NOT in the child, for a reason that survives restating: a
+   * child-side gate is enforced by the thing being contained. A compromised plugin that could serve
+   * a capability the operator disabled would make the gate advisory, which is the exact property
+   * this boundary was built to remove. So the child is never told; it goes on holding the plugin
+   * and would go on serving the call. The host simply stops asking.
+   *
+   * IN FRONT OF THE SDK'S OWN GATE, NOT INSTEAD OF IT. `plugin-manager` disables the registration
+   * on every live session server, and the SDK enforces that flag on both `tools/list` and
+   * `tools/call` — that remains the primary control and the one a client can see. This is the
+   * backstop for the case that path already reports as a FAILURE and cannot fix: a server that
+   * handed back a registration with no `disable()` keeps serving the capability, and without this
+   * the call would still reach the child.
+   */
+  setCapabilityEnabled(pluginId: string, kind: SandboxCapabilityKind, name: string, isEnabled: boolean): void {
+    const key = gateKey(pluginId, kind, name);
+    if (isEnabled) {
+      this.disabled.delete(key);
+    } else {
+      this.disabled.add(key);
+    }
+    this.logger.info(isEnabled ? 'Sandbox capability re-enabled host-side' : 'Sandbox capability disabled host-side', {
+      sandbox: this.name,
+      pluginId,
+      kind,
+      name,
+    });
+  }
+
+  /** Every capability this supervisor is currently refusing to proxy, for reporting. */
+  get disabledCapabilities(): Array<{ pluginId: string; kind: SandboxCapabilityKind; name: string }> {
+    return [...this.disabled].map((key) => {
+      const [pluginId, kind, name] = key.split('\u0000');
+      return { pluginId: pluginId ?? '', kind: (kind ?? 'tool') as SandboxCapabilityKind, name: name ?? '' };
+    });
+  }
+
+  /**
+   * Why the host would refuse this call, or null if it would not.
+   *
+   * DEACTIVATION IS CHECKED FIRST because it is the larger fact: reporting "this tool is disabled"
+   * for a plugin that is not loaded at all sends an operator to re-enable a capability that would
+   * still not be served.
+   */
+  private withholdReason(pluginId: string, kind: SandboxCapabilityKind, name: string): SandboxWithholdReason | null {
+    if (!this.active.has(pluginId)) {
+      return 'deactivated';
+    }
+    return this.disabled.has(gateKey(pluginId, kind, name)) ? 'disabled' : null;
+  }
+
+  /**
+   * The tools the CHILD currently serves, asked of the child itself.
+   *
+   * The two views are allowed to differ, and §6 is why: a capability the host withholds is still
+   * registered in the child, which was never told. Reconciling them is the caller's business — this
+   * exists so a caller (and testing/test_sandbox_capability_gate.js) can SEE the difference rather
+   * than infer it, and so list-changed reconciliation has something to reconcile against when the
+   * plugin manager is wired to this.
+   */
+  async listChildTools(): Promise<string[]> {
+    const client = this.requireClient('tools/list');
+    const listed = await client.listTools(undefined, { timeout: this.requestTimeoutMs });
+    return listed.tools.map((tool) => tool.name).sort();
   }
 
   /**
@@ -489,8 +635,8 @@ export class SandboxSupervisor {
       // always read its first argument as arguments would receive the request context instead —
       // and forward it to the child as the tool's arguments.
       const handler = inputSchema
-        ? (args: unknown) => this.callTool(tool.name, args)
-        : () => this.callTool(tool.name, undefined);
+        ? (args: unknown) => this.callTool(pluginId, tool.name, args)
+        : () => this.callTool(pluginId, tool.name, undefined);
       captured.tools.push({ name: tool.name, config, handler });
     }
 
@@ -501,7 +647,7 @@ export class SandboxSupervisor {
           name: resource.name,
           uriOrTemplate: resource.uri,
           metadata,
-          reader: (uri: URL) => this.readResource(uri),
+          reader: (uri: URL) => this.readResource(pluginId, resource.name, uri),
         });
         continue;
       }
@@ -513,7 +659,7 @@ export class SandboxSupervisor {
           name: resource.name,
           uriOrTemplate: new ResourceTemplate(resource.uriTemplate, { list: undefined }),
           metadata,
-          reader: (uri: URL) => this.readResource(uri),
+          reader: (uri: URL) => this.readResource(pluginId, resource.name, uri),
         });
         continue;
       }
@@ -542,8 +688,8 @@ export class SandboxSupervisor {
         config.argsSchema = argsSchema;
       }
       const handler = argsSchema
-        ? (args: unknown) => this.getPrompt(prompt.name, args)
-        : () => this.getPrompt(prompt.name, undefined);
+        ? (args: unknown) => this.getPrompt(pluginId, prompt.name, args)
+        : () => this.getPrompt(pluginId, prompt.name, undefined);
       captured.prompts.push({ name: prompt.name, config, handler });
     }
 
@@ -557,7 +703,22 @@ export class SandboxSupervisor {
    * the old one would keep every already-replayed session pointed at a dead pipe, and the failure
    * would look like "the sandbox is down" forever rather than "the sandbox restarted".
    */
-  private async callTool(toolName: string, args: unknown): Promise<unknown> {
+  private async callTool(pluginId: string, toolName: string, args: unknown): Promise<unknown> {
+    // THE GATE IS READ BEFORE THE CONNECTION, not after. A withheld capability must report that it
+    // was withheld even while the sandbox is down: "the host refused" is the precise and larger
+    // fact, and "the sandbox died" would send an operator to restart a process that would still
+    // not have been asked.
+    const withheld = this.withholdReason(pluginId, 'tool', toolName);
+    if (withheld) {
+      this.refused(pluginId, 'tool', toolName, withheld);
+      return buildSandboxCapabilityWithheldResult({
+        sandbox: this.name,
+        pluginId,
+        kind: 'tool',
+        name: toolName,
+        reason: withheld,
+      });
+    }
     const generation = this.generation;
     const client = this.client;
     if (!client || !this.alive) {
@@ -580,7 +741,12 @@ export class SandboxSupervisor {
     }
   }
 
-  private async readResource(uri: URL): Promise<unknown> {
+  private async readResource(pluginId: string, resourceName: string, uri: URL): Promise<unknown> {
+    const withheld = this.withholdReason(pluginId, 'resource', resourceName);
+    if (withheld) {
+      this.refused(pluginId, 'resource', resourceName, withheld);
+      throw new SandboxCapabilityWithheldError(this.name, pluginId, 'resource', resourceName, withheld);
+    }
     const generation = this.generation;
     const client = this.client;
     if (!client || !this.alive) {
@@ -596,7 +762,12 @@ export class SandboxSupervisor {
     }
   }
 
-  private async getPrompt(promptName: string, args: unknown): Promise<unknown> {
+  private async getPrompt(pluginId: string, promptName: string, args: unknown): Promise<unknown> {
+    const withheld = this.withholdReason(pluginId, 'prompt', promptName);
+    if (withheld) {
+      this.refused(pluginId, 'prompt', promptName, withheld);
+      throw new SandboxCapabilityWithheldError(this.name, pluginId, 'prompt', promptName, withheld);
+    }
     const generation = this.generation;
     const client = this.client;
     if (!client || !this.alive) {
@@ -613,6 +784,25 @@ export class SandboxSupervisor {
       }
       throw error;
     }
+  }
+
+  /**
+   * One refused call, logged.
+   *
+   * DEBUG, not warn, and the level is a decision rather than an oversight. A client that has not yet
+   * processed a list-changed notification will keep calling a capability that was just disabled,
+   * and that is ordinary behaviour, not an incident — logging it at warn hands any remote caller a
+   * lever for filling the operator's log. The decision itself was already logged once, by
+   * `setCapabilityEnabled`.
+   */
+  private refused(pluginId: string, kind: SandboxCapabilityKind, name: string, reason: SandboxWithholdReason): void {
+    this.logger.debug('Refused to proxy a withheld capability into the sandbox', {
+      sandbox: this.name,
+      pluginId,
+      kind,
+      name,
+      reason,
+    });
   }
 
   /**

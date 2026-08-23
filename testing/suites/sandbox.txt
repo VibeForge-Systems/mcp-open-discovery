@@ -15,3 +15,4 @@ test_sandbox_child_ipc.js
 test_sandbox_grants.js
 test_sandbox_schema_bridge.js
 test_sandbox_supervisor.js
+test_sandbox_capability_gate.js

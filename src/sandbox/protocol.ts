@@ -235,3 +235,100 @@ export function buildSandboxOutcomeUnknownResult(
     },
   };
 }
+
+/**
+ * A capability the HOST refused to proxy (§6).
+ *
+ * NOT A WIRE MESSAGE, and it is here anyway, for the reason `buildSandboxOutcomeUnknownResult` is:
+ * this file is the single place either side learns what a structured sandbox outcome looks like,
+ * and a second convention for "the call did not happen" is one more thing for a caller to get
+ * wrong. §3.3's failure mode — a structured thing arriving as prose — does not care which side of
+ * the boundary invented the prose.
+ *
+ * FOUR THINGS NOW HAVE TO STAY TELLABLE APART BY A MACHINE, and this is the fourth:
+ *
+ *   `denied`   the runtime refused a syscall inside the child. Actionable: grant, or don't.
+ *   an error   the tool ran and failed.
+ *   `unknown`  the child died mid-call; nobody knows whether the side effect landed.
+ *   this       the HOST declined to ask. The child was never told, is still holding the plugin,
+ *              and would still serve the call — the asymmetry §6 exists to create.
+ *
+ * Its code is deliberately outside `RUNTIME_REFUSAL_CODES`: an operator who reads a withheld
+ * capability as a permission problem grants a permission that changes nothing, because the refusal
+ * never reached the runtime.
+ */
+export const SANDBOX_CAPABILITY_WITHHELD_CODE = 'ERR_SANDBOX_CAPABILITY_WITHHELD';
+
+export type SandboxCapabilityKind = 'tool' | 'resource' | 'prompt';
+
+/**
+ * Why the host declined.
+ *
+ * `disabled`    the operator gated this ONE capability; the plugin's others still proxy.
+ * `deactivated` the whole plugin is withdrawn, so nothing of it proxies.
+ *
+ * Both are the host's own state. Neither is anything the child was asked about.
+ */
+export type SandboxWithholdReason = 'disabled' | 'deactivated';
+
+export interface SandboxCapabilityWithheld {
+  code: typeof SANDBOX_CAPABILITY_WITHHELD_CODE;
+  /** Which sandbox, for an operator staring at more than one. */
+  sandbox: string;
+  pluginId: string;
+  kind: SandboxCapabilityKind;
+  name: string;
+  reason: SandboxWithholdReason;
+  /** The call did not happen. Nothing ran, nowhere. */
+  outcome: 'refused';
+}
+
+export interface SandboxWithholdDetails {
+  sandbox: string;
+  pluginId: string;
+  kind: SandboxCapabilityKind;
+  name: string;
+  reason: SandboxWithholdReason;
+}
+
+/**
+ * One wording, shared by the tool result and the thrown form.
+ *
+ * `resources/read` and `prompts/get` can only fail by throwing, so the refusal has two carriers.
+ * Writing the sentence twice is how they drift, and an operator correlating a log line with a
+ * client-visible message is exactly who pays for that.
+ */
+export function sandboxCapabilityWithheldMessage(details: SandboxWithholdDetails): string {
+  const because =
+    details.reason === 'deactivated'
+      ? `plugin '${details.pluginId}' is deactivated`
+      : `${details.kind} '${details.name}' is disabled for plugin '${details.pluginId}'`;
+  return (
+    `The host refused to proxy ${details.kind} '${details.name}' into sandbox '${details.sandbox}': ${because}. ` +
+    `The call was NOT forwarded, and the sandbox was not consulted.`
+  );
+}
+
+/**
+ * The result the HOST returns for a tool call it declined to proxy.
+ *
+ * Structurally parallel to `buildSandboxOutcomeUnknownResult` — `isError` with the machine-readable
+ * object beside the human text — because that is the pattern PR #56 established.
+ */
+export function buildSandboxCapabilityWithheldResult(details: SandboxWithholdDetails): {
+  resultType: 'complete';
+  isError: true;
+  content: Array<{ type: 'text'; text: string }>;
+  structuredContent: { error: string; sandbox: SandboxCapabilityWithheld };
+} {
+  const text = sandboxCapabilityWithheldMessage(details);
+  return {
+    resultType: 'complete',
+    isError: true,
+    content: [{ type: 'text', text }],
+    structuredContent: {
+      error: text,
+      sandbox: { code: SANDBOX_CAPABILITY_WITHHELD_CODE, ...details, outcome: 'refused' },
+    },
+  };
+}
