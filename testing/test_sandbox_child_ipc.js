@@ -1,0 +1,382 @@
+'use strict';
+
+// THE SANDBOX CHILD, DRIVEN AS A REAL SUBPROCESS OVER A REAL PIPE.
+//
+// docs/PLUGIN_SANDBOX_DESIGN.md §2 names the fact the whole design turns on: `CapturedRegistrations
+// .handler` is a live JavaScript function reference, and a live reference cannot cross a process
+// boundary. Everything this suite asserts is a consequence of that — what crosses instead, and what
+// SURVIVES crossing.
+//
+// WHY A SUBPROCESS AND NOT AN IN-PROCESS FAKE. Every property here is a serialisation property, and
+// an in-process harness cannot fail any of them: objects passed by reference arrive intact whether
+// or not they would have survived JSON. The regression this suite exists to catch is precisely a
+// structured `denied` being flattened to prose — a change that is invisible until something is
+// actually encoded. So the child is spawned with node, spoken to with the SDK's own stdio client,
+// and every assertion below reads a value that went through JSON.stringify in another process.
+//
+// FOUR THINGS UNDER TEST, in the order they can break:
+//
+//   1. ADVERTISEMENT (§3.2, §5). `sandbox/activate` returns name + config as plain data, with input
+//      schemas converted to JSON Schema. The handler stays in the child.
+//   2. THE `denied` CLASSIFICATION SURVIVES (§3.3, §3.4). A thrown ERR_ACCESS_DENIED arrives as
+//      structuredContent.denied with code, permission AND resource intact. This is PR #56's whole
+//      point; a boundary that undid it would be a regression disguised as a security improvement.
+//   3. AN ORDINARY FAILURE STAYS TELLABLE APART. A tool that just throws must NOT arrive carrying
+//      a denial — a classifier that denied everything would pass assertion 2 and be useless.
+//   4. THE CHILD IS THE ONE THAT VALIDATES (ratified 2026-08-19, question 1). Input is checked
+//      against the real zod schema in the child, not against the host's reconstituted copy.
+//
+// SYNTHETIC FIXTURE ONLY. The plugin under test is written into a temp directory by this file: no
+// builtin is loaded, so the suite cannot start passing or failing because a shipped plugin changed.
+// It requires zod by absolute path because a bundle in /tmp has no node_modules above it; a real
+// bundle vendors its own, which is a packaging concern this suite is not about.
+//
+// BINDS NOTHING. One stdio pipe to one child process. No port, no broker, no network.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+const CHILD_ENTRY = path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'child-host.js');
+const LOADER_SOURCE = path.join(REPO_ROOT, 'src', 'plugins', 'plugin-loader.ts');
+
+const { Client } = require(
+  path.join(REPO_ROOT, 'node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'cjs', 'client', 'index.js'),
+);
+const { StdioClientTransport } = require(
+  path.join(REPO_ROOT, 'node_modules', '@modelcontextprotocol', 'sdk', 'dist', 'cjs', 'client', 'stdio.js'),
+);
+const {
+  SANDBOX_ACTIVATE_METHOD,
+  SANDBOX_DEACTIVATE_METHOD,
+  SANDBOX_OUTCOME_UNKNOWN_CODE,
+  SandboxActivateResultSchema,
+  SandboxDeactivateResultSchema,
+  buildSandboxOutcomeUnknownResult,
+} = require(path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'protocol.js'));
+const { describePermissionDenial } = require(path.join(REPO_ROOT, 'dist-ts', 'src', 'types', 'tool.types.js'));
+
+let failures = 0;
+async function check(label, fn) {
+  try {
+    await fn();
+    console.log(`  ok ${label}`);
+  } catch (error) {
+    failures += 1;
+    console.error(`  FAIL ${label}: ${error.message}`);
+  }
+}
+
+// The synthetic plugin. Four tools, one per property under test, plus the load-time console.log
+// that would corrupt the framing channel if the child did not redirect it.
+const FIXTURE_ENTRY = (zodPath) => `'use strict';
+const { z } = require(${JSON.stringify(zodPath)});
+
+// STDOUT IS THE FRAMING CHANNEL in the child. A plugin has no way of knowing which process it is
+// in, so it prints exactly as it would in-process; the child is what has to contain that.
+console.log('fixture: loaded, and this line would corrupt the pipe');
+
+function denied() {
+  const error = new Error('permission denied');
+  error.code = 'ERR_ACCESS_DENIED';
+  error.permission = 'FileSystemRead';
+  error.resource = '/synthetic/fixture/denied.txt';
+  throw error;
+}
+
+async function createPlugin(server, services) {
+  server.registerTool(
+    'fixture_reads_a_file',
+    {
+      description: 'Throws the shape Node throws under --permission.',
+      inputSchema: { target: z.string().describe('what to read'), retries: z.number().optional() },
+    },
+    async () => {
+      console.log('fixture: about to be refused');
+      denied();
+    },
+  );
+
+  server.registerTool(
+    'fixture_plain_failure',
+    { description: 'Fails the ordinary way.', inputSchema: { target: z.string() } },
+    async () => {
+      throw new Error('upstream host is unreachable');
+    },
+  );
+
+  server.registerTool(
+    'fixture_reports_services',
+    { description: 'Reports what the second createPlugin argument was.' },
+    async () => ({
+      content: [{ type: 'text', text: 'ok' }],
+      structuredContent: { servicesType: typeof services, argCount: createPlugin.length },
+    }),
+  );
+
+  server.registerPrompt(
+    'fixture_prompt',
+    { description: 'A prompt, to prove prompts are advertised too.', argsSchema: { topic: z.string() } },
+    async () => ({ messages: [] }),
+  );
+}
+
+module.exports = { createPlugin };
+`;
+
+function writeFixture() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-sandbox-fixture-'));
+  fs.mkdirSync(path.join(root, 'dist'));
+  fs.writeFileSync(path.join(root, 'dist', 'index.js'), FIXTURE_ENTRY(path.join(REPO_ROOT, 'node_modules', 'zod')));
+  fs.writeFileSync(
+    path.join(root, 'mcp-plugin.json'),
+    JSON.stringify(
+      {
+        manifestVersion: '2',
+        name: 'sandbox-fixture',
+        version: '0.0.0',
+        entry: 'dist/index.js',
+        dist: { hash: 'sha256:synthetic-fixture-not-verified-by-the-child' },
+        capabilities: {
+          tools: ['fixture_reads_a_file', 'fixture_plain_failure', 'fixture_reports_services'],
+          prompts: ['fixture_prompt'],
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  return root;
+}
+
+async function connectChild() {
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [CHILD_ENTRY],
+    stderr: 'pipe',
+  });
+  const client = new Client({ name: 'sandbox-ipc-suite', version: '0.0.0' }, { capabilities: {} });
+  await client.connect(transport);
+  return { client, transport };
+}
+
+async function main() {
+  if (!fs.existsSync(CHILD_ENTRY)) {
+    console.error(`FAIL: ${CHILD_ENTRY} is missing. Run npm run build:ts.`);
+    process.exit(1);
+  }
+
+  const fixtureRoot = writeFixture();
+  const { client, transport } = await connectChild();
+
+  try {
+    // ACTIVATION HAPPENS AFTER CONNECT, which is the only order a sandbox can work in: the message
+    // arrives over the connection. That is also this line's second job — the SDK throws
+    // "Cannot register capabilities after connecting to transport" on the first registerTool of a
+    // connected server, so an unprimed child fails here and every assertion below it.
+    const activated = await client.request(
+      { method: SANDBOX_ACTIVATE_METHOD, params: { pluginId: 'fixture-1', rootDir: fixtureRoot } },
+      SandboxActivateResultSchema,
+    );
+
+    await check('activation advertises every captured tool by name', () => {
+      assert.deepEqual(activated.capabilities.tools.map((tool) => tool.name).sort(), [
+        'fixture_plain_failure',
+        'fixture_reads_a_file',
+        'fixture_reports_services',
+      ]);
+      assert.equal(activated.pluginId, 'fixture-1');
+    });
+
+    await check('a zod inputSchema crosses as JSON Schema, not as a zod object', () => {
+      const tool = activated.capabilities.tools.find((entry) => entry.name === 'fixture_reads_a_file');
+      // The whole point: what arrives is DATA. A zod object would have arrived as `{}` or as
+      // whatever JSON.stringify makes of its internals, and the host could register nothing from it.
+      assert.equal(tool.inputSchema.type, 'object');
+      assert.equal(tool.inputSchema.properties.target.type, 'string');
+      assert.equal(tool.inputSchema.properties.target.description, 'what to read');
+      assert.equal(tool.inputSchema.properties.retries.type, 'number');
+      assert.deepEqual(tool.inputSchema.required, ['target']);
+      assert.equal(tool.description, 'Throws the shape Node throws under --permission.');
+    });
+
+    await check('a tool registered without an inputSchema advertises none', () => {
+      const tool = activated.capabilities.tools.find((entry) => entry.name === 'fixture_reports_services');
+      assert.equal(tool.inputSchema, undefined, 'an absent schema must not be invented on the wire');
+    });
+
+    await check('prompts are advertised too, with their argsSchema converted', () => {
+      assert.deepEqual(
+        activated.capabilities.prompts.map((prompt) => prompt.name),
+        ['fixture_prompt'],
+      );
+      const prompt = activated.capabilities.prompts[0];
+      assert.equal(prompt.argsSchema.type, 'object');
+      assert.equal(prompt.argsSchema.properties.topic.type, 'string');
+    });
+
+    // --- 2. THE CLASSIFICATION SURVIVES SERIALISATION ------------------------------------------
+    const refused = await client.callTool({
+      name: 'fixture_reads_a_file',
+      arguments: { target: '/synthetic/fixture/denied.txt' },
+    });
+
+    await check('a thrown ERR_ACCESS_DENIED arrives with code, permission and resource INTACT', () => {
+      assert.equal(refused.isError, true);
+      assert.ok(refused.structuredContent, 'the refusal must arrive as structured content, not prose');
+      assert.deepEqual(refused.structuredContent.denied, {
+        code: 'ERR_ACCESS_DENIED',
+        permission: 'FileSystemRead',
+        resource: '/synthetic/fixture/denied.txt',
+      });
+    });
+
+    await check('the refusal was classified in the CHILD — it never crossed as an exception', () => {
+      // §3.3: a thrown Error does not serialise. If classification had been left to the host, this
+      // would have arrived as a JSON-RPC error string with code/permission/resource already gone,
+      // and callTool would have REJECTED rather than returning a result at all.
+      assert.equal(typeof refused.structuredContent.error, 'string');
+      assert.match(refused.content[0].text, /permission denied/);
+    });
+
+    // --- 3. AN ORDINARY FAILURE IS STILL TELLABLE APART -----------------------------------------
+    const plain = await client.callTool({ name: 'fixture_plain_failure', arguments: { target: 'x' } });
+
+    await check('an ordinary error arrives WITHOUT a denial', () => {
+      assert.equal(plain.isError, true);
+      assert.match(plain.content[0].text, /upstream host is unreachable/);
+      const denied = plain.structuredContent && plain.structuredContent.denied;
+      assert.equal(denied, undefined, 'a plain failure must not arrive looking like a permission refusal');
+    });
+
+    // --- 4. THE CHILD RE-VALIDATES WITH THE REAL ZOD SCHEMA ------------------------------------
+    await check('input is validated in the child against the real zod schema', () => {
+      // Ratified question 1: the host converts JSON Schema back to zod so the SDK will accept the
+      // registration, but the CHILD's copy is the enforcement. `target` is a string here; a number
+      // must be refused on this side of the pipe, by the schema the plugin actually declared.
+      return client.callTool({ name: 'fixture_reads_a_file', arguments: { target: 42 } }).then((result) => {
+        assert.equal(result.isError, true);
+        assert.match(result.content[0].text, /validation/i);
+        assert.equal(
+          result.structuredContent && result.structuredContent.denied,
+          undefined,
+          'a validation failure is not a permission refusal',
+        );
+      });
+    });
+
+    // --- the child hands plugins NO host services (§7 decision A) -------------------------------
+    await check('the child passes no host services to createPlugin', () => {
+      return client.callTool({ name: 'fixture_reports_services', arguments: {} }).then((result) => {
+        assert.equal(result.isError, undefined);
+        // The plugin DOES declare a second parameter, so this is not "the fixture never asked".
+        assert.equal(result.structuredContent.argCount, 2);
+        assert.equal(
+          result.structuredContent.servicesType,
+          'undefined',
+          'proxying pluginManager into a sandbox would let a contained plugin install an uncontained one',
+        );
+      });
+    });
+
+    // --- stdout hygiene -------------------------------------------------------------------------
+    await check('plugin stdout never reaches the framing channel', () => {
+      // The fixture printed at load AND inside the refused handler. Both of those happened before
+      // the calls above returned, so every assertion that ran is itself the evidence: an unredirected
+      // console.log would have desynchronised the parser and hung or crashed this suite. Assert the
+      // connection is still healthy rather than trusting that impression.
+      return client.listTools().then((listed) => {
+        assert.deepEqual(
+          listed.tools.map((tool) => tool.name).sort(),
+          ['fixture_plain_failure', 'fixture_reads_a_file', 'fixture_reports_services'],
+          'the pipe is still framed correctly after the plugin printed to stdout',
+        );
+      });
+    });
+
+    // --- deactivate -----------------------------------------------------------------------------
+    await check('sandbox/deactivate makes the child stop holding the plugin', async () => {
+      const result = await client.request(
+        { method: SANDBOX_DEACTIVATE_METHOD, params: { pluginId: 'fixture-1' } },
+        SandboxDeactivateResultSchema,
+      );
+      assert.equal(result.removed.tools, 3);
+      assert.equal(result.removed.prompts, 1);
+      assert.deepEqual(result.removalFailures, []);
+      const listed = await client.listTools();
+      assert.deepEqual(listed.tools, [], 'a deactivated plugin must not still be listed by the child');
+    });
+
+    await check('the priming registrations are not visible as capabilities', async () => {
+      const listed = await client.listPrompts();
+      assert.deepEqual(
+        listed.prompts.map((prompt) => prompt.name),
+        [],
+        'the throwaway registration that initialises the SDK handlers must not survive as a capability',
+      );
+    });
+  } finally {
+    await client.close().catch(() => {});
+    await transport.close().catch(() => {});
+    fs.rmSync(fixtureRoot, { recursive: true, force: true });
+  }
+
+  // --- the crash contract, ratified 2026-08-19 question 4 ---------------------------------------
+  await check('an interrupted call is machine-distinguishable from a permission refusal', () => {
+    const result = buildSandboxOutcomeUnknownResult('shared', 'fixture_reads_a_file');
+    assert.equal(result.structuredContent.sandbox.code, SANDBOX_OUTCOME_UNKNOWN_CODE);
+    assert.equal(result.structuredContent.sandbox.outcome, 'unknown');
+    // THE DISTINCTNESS THAT MATTERS: reusing a refusal code here would make a crash indistinguishable
+    // from a denial, and an operator would grant a permission to fix a process that died.
+    assert.equal(
+      describePermissionDenial({ code: SANDBOX_OUTCOME_UNKNOWN_CODE }),
+      null,
+      'the crash code must not be classified as a runtime permission refusal',
+    );
+    assert.equal(result.structuredContent.denied, undefined);
+    assert.match(result.content[0].text, /UNKNOWN/);
+    assert.match(result.content[0].text, /NOT been retried/);
+  });
+
+  // --- anti-drift ------------------------------------------------------------------------------
+  await check("the child's capture proxy intercepts the same methods the host's does", () => {
+    // The child mirrors createCaptureProxy because the host's is not exported. A registration method
+    // intercepted host-side but not here is a capability the sandbox silently drops: it would land
+    // on the real server, work inside the child, and never be advertised — so the plugin would look
+    // loaded and serve nothing through the host.
+    const hostSource = fs.readFileSync(LOADER_SOURCE, 'utf8');
+    const hostProxy = hostSource.slice(hostSource.indexOf('function createCaptureProxy'));
+    const childSource = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sandbox', 'child-host.ts'), 'utf8');
+    const childProxy = childSource.slice(childSource.indexOf('function createCaptureProxy'));
+
+    const intercepted = (source) => {
+      const found = new Set();
+      for (const match of source.matchAll(/property === '([A-Za-z]+)'/g)) {
+        found.add(match[1]);
+      }
+      return [...found].sort();
+    };
+
+    const host = intercepted(hostProxy);
+    assert.ok(host.length >= 6, `expected the host proxy to intercept at least six methods, saw ${host}`);
+    assert.deepEqual(
+      intercepted(childProxy),
+      host,
+      'src/plugins/plugin-loader.ts changed which registration methods it captures — ' +
+        'src/sandbox/child-host.ts must capture exactly the same set',
+    );
+  });
+
+  if (failures > 0) {
+    console.error(`\n${failures} check(s) failed`);
+    process.exit(1);
+  }
+  console.log('\nall sandbox child IPC checks passed');
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
