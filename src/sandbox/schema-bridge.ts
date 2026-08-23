@@ -6,23 +6,22 @@
  * accept JSON Schema at registration. So the host must reconstitute. That premise is measured on
  * both SDK versions this branch has had to care about, and it got STRONGER, not weaker:
  *
- *   1.26 (installed) `registerTool` funnels its config through `normalizeObjectSchema`, which
+ *   1.26 (historic)  `registerTool` funnels its config through `normalizeObjectSchema`, which
  *                    either treats the value as a zod RAW SHAPE or passes it through as a zod
  *                    schema. A plain `{type:'object', properties:{…}}` is neither, and what happens
  *                    next is not an error but something worse: normalisation returns undefined and
  *                    `validateToolInput` then calls `safeParseAsync` on a non-schema, so every call
  *                    to that tool dies inside the SDK.
- *   1.30 (declared) The type says it outright. `server/zod-compat.d.ts`:
- *                     export type AnySchema = z3.ZodTypeAny | z4.$ZodType;
- *                     export type ZodRawShapeCompat = Record<string, AnySchema>;
- *                   and `registerTool<… InputArgs extends undefined | ZodRawShapeCompat | AnySchema>`
- *                   admits nothing else. What was a runtime trap is now a compile error.
+ *   1.30 (INSTALLED) The type says it outright. `server/zod-compat.d.ts`:
+ *                      export type AnySchema = z3.ZodTypeAny | z4.$ZodType;
+ *                      export type ZodRawShapeCompat = Record<string, AnySchema>;
+ *                    and `registerTool<… InputArgs extends undefined | ZodRawShapeCompat | AnySchema>`
+ *                    admits nothing else. What was a runtime trap is now a compile error.
  *
- * NOTE FOR WHOEVER RUNS THIS NEXT: package.json and package-lock.json declare 1.30.0 (PR #83) while
- * the node_modules this branch was built and measured against holds 1.26.0 — `npm ci` has not been
- * run since the bump. The 1.30 facts above were read from the published tarball, not from a build.
- * `testing/test_sandbox_schema_bridge.js` asserts the premise against whichever SDK is installed, so
- * an install that changes the answer fails there rather than here.
+ * THE 1.26 NOTE THAT USED TO STAND HERE IS SPENT. `npm ci` has been run: package.json, the lockfile
+ * and node_modules now all say 1.30.0, and every sandbox suite in this branch was built and measured
+ * against it. `testing/test_sandbox_schema_bridge.js` asserts the premise against whichever SDK is
+ * installed, so an install that changes the answer fails there rather than here.
  *
  * WHY THIS IS NOT `json-schema-to-zod`, WHICH IS A RATIFIED DECISION NOT FOLLOWED — SEE §10.
  * The ratified answer to question 1 named that package and stage 3 was asked to promote it. It was
@@ -275,6 +274,30 @@ function convertNode(node: unknown, pointer: string, report: UnsupportedReporter
     case 'object': {
       const shape = shapeFromObjectNode(node, pointer, report);
       const object = z.object(shape ?? {});
+
+      // `additionalProperties` HAS THREE READINGS, NOT TWO, and missing the third made this
+      // converter STRICTER than the plugin's own schema — the one direction this module's header
+      // says it must never take. `z.record(z.string())` renders as
+      // `{type:'object', additionalProperties:{type:'string'}}`: a SCHEMA, not `true`. Tested only
+      // against `=== true`, that fell through to `z.object({})`, whose strip semantics deleted
+      // every key of the argument on its way to the child AND advertised
+      // `{properties:{}, additionalProperties:false}` in tools/list — a routed map argument arrived
+      // empty and silently, with no report(), while the identical source in-process took it whole.
+      //
+      //   true            -> unconstrained extra keys: passthrough.
+      //   <schema>        -> extra keys constrained by that schema: catchall/record. This arm.
+      //   false/undefined -> the SDK's own default rendering for a plain z.object: strip.
+      //
+      // record() for a bare map and catchall() for a node that ALSO declares properties. Both parse
+      // the same; they do not RENDER the same, and the fifth invariant is that a routed capability
+      // advertises byte-identically to the same source in-process. `z.record(v)` renders as
+      // `{type:'object', additionalProperties:v}` with no `properties` key, which is what the
+      // plugin's own `z.record(v)` rendered on its way across the wire; `z.object({}).catchall(v)`
+      // would add `properties:{}` and put the two tiers one key apart in tools/list.
+      if (isRecord(node.additionalProperties)) {
+        const values = convertNode(node.additionalProperties, `${pointer}/additionalProperties`, report);
+        return decorate(shape === null ? z.record(values) : object.catchall(values), node);
+      }
       return decorate(node.additionalProperties === true ? object.passthrough() : object, node);
     }
     default:
