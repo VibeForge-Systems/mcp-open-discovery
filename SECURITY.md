@@ -69,13 +69,21 @@ The manifest's `permissions` block (`network`, `fsRead`, `fsWrite`, `exec`) is b
 understood as **the author telling you what the plugin intends to do**. It is useful for
 review. It is not enforced by a security boundary.
 
-Two mechanisms check it today. Both are **review aids, not security controls** — do not
-count either as a boundary when deciding what to install:
+Two mechanisms look at it while a plugin loads in-process:
 
 - a **static scan** of the shipped JavaScript for imports of restricted core modules, and
 - a **module-load guard** that intercepts `require()` while the plugin is being registered.
 
-Known limitations, stated so you can weigh them rather than discover them:
+**Both are advisory author-time lint. Neither is a security control, and this document does
+not treat either as one.** They catch a careless import and say so early, which is worth
+having; they do not stop a plugin that does not want to be stopped, and they are not on the
+sandbox's activation path at all — the sandbox child `require()`s the bundle with no scan
+and no load guard, because containment there is the operating system's job rather than a
+regex's.
+
+The limits are demonstrable rather than theoretical. `npm run test:sandbox-escapes` installs
+inert hostile fixtures that each attempt one concrete escape, and **eleven of them succeed
+against an in-process plugin**:
 
 - The load guard is active only while the plugin **registers**. Code inside a tool handler
   runs later, after the guard has been removed.
@@ -91,6 +99,39 @@ None of this is exploitable by an MCP client, and it does not affect a deploymen
 only the built-in plugins shipped in this repository — their source is here and reviewable.
 It matters the moment you install a plugin you did not write and do not trust.
 
+### The sandbox: built and measured, not yet on any plugin's path
+
+A containment layer now exists in `src/sandbox/`: a child process spawned under Node's
+`--permission` model with one `--allow-fs-read` per plugin bundle directory, hosting plugins
+over an MCP-shaped IPC channel.
+
+**What it holds, measured rather than predicted.**
+`testing/test_sandbox_escape_containment.js` runs the _same eleven hostile fixtures_ inside
+that child and every one of them is refused **by Node, at the syscall** — `ERR_ACCESS_DENIED`
+for the filesystem cases, `Access to this API has been restricted` for exec and for worker
+creation. That suite is part of `npm run test:policy` and it **fails the build** if any
+fixture stops being refused. The eleven are no longer a standing disclosure; they are a
+gated assertion.
+
+**What it is not.** No plugin is routed through it yet. `src/plugins/plugin-manager.ts`
+contains no reference to the supervisor, so on a running server today **all eleven built-in
+plugins load in-process exactly as described above**, and the eleven escapes above are open
+against any plugin you install. The containment is real, proven and unused; treat the tier
+table below as what each tier _will_ get when activation is routed, not as what is running
+in front of you.
+
+Three things stay open even for a plugin that is routed through the sandbox, and they are
+asserted to still be open by that same suite, so this text cannot quietly drift away from
+the code:
+
+- **Co-tenants in the shared sandbox are not isolated from each other.** They share one JS
+  heap and one union grant, so one plugin can monkey-patch another's functions and read the
+  others' bundle directories. Measured, not assumed. See the note at the end of this
+  section.
+- **`--allow-child-process` invalidates the model.** A child holding that flag spawns
+  processes the model does not constrain, which is why the exec three cannot be in this tier.
+- **Network is enforced by no flag in any tier.** Node 22 has no network permission.
+
 ### What to do about it
 
 - Install only plugins you would be willing to run as the service account.
@@ -102,15 +143,26 @@ It matters the moment you install a plugin you did not write and do not trust.
 ### Where the boundary is, per plugin tier
 
 The eleven built-in plugins were measured against Node's `--permission` model to find out
-what a non-advisory sandbox would actually be able to hold. The answer splits them into
-three tiers with three different boundaries; the full per-plugin table, the measurements and
-the planned design are in [docs/PLUGIN_SANDBOXING.md](docs/PLUGIN_SANDBOXING.md).
+what a non-advisory sandbox would actually be able to hold. The answer splits them into four
+tiers with four different boundaries; the full per-plugin table, the measurements and the
+design are in [docs/PLUGIN_SANDBOXING.md](docs/PLUGIN_SANDBOXING.md).
 
-| Tier              | Plugins                                                                                          | The enforcement boundary                                                                                                               |
-| ----------------- | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| Self-contained    | `credentials`, `marketplace`, `openapi-bridge`, `prompts`, `proxmox`, `registry-tools`, `zabbix` | Node's permission model **can** hold these (a `--allow-fs-read` of their own directory). Today that is planned, not built — see below. |
-| Native addon      | `memory-cmdb`                                                                                    | Needs `--allow-addons`; native code is machine code in the process, outside the permission model. The process/OS is the boundary.      |
-| External binaries | `net-utils`, `nmap`, `snmp`                                                                      | **No Node flag, ever.** The operating-system unit the server runs in is the boundary — see below for what that means per deployment.   |
+**Read the "Enforced today?" column before the others.** It is the difference between a
+boundary that exists in this repository and a boundary that is holding your deployment.
+
+| Tier                   | Plugins                                                         | The enforcement boundary                                                                                                                                                                                                                                                                                           | Enforced today?                                         |
+| ---------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| Shared sandbox (5)     | `credentials`, `openapi-bridge`, `prompts`, `proxmox`, `zabbix` | One child under `--permission` with an `--allow-fs-read` per bundle root. Holds all eleven escape fixtures, at the syscall. Co-tenants are **not** isolated from each other.                                                                                                                                       | **No — built and proven, not routed.** Runs in-process. |
+| Host, by necessity (2) | `marketplace`, `registry-tools`                                 | **None, by design.** They take the plugin manager and plugin database _by reference_, which cannot cross a process boundary, and proxying install/activate into a sandbox would let a contained plugin escape by installing an uncontained one. First-party and reviewable; that is the whole of their protection. | No, and no plan to. Never sandbox-able as written.      |
+| Native addon (1)       | `memory-cmdb`                                                   | Needs `--allow-addons`; native code is machine code in the process, outside the permission model. The process/OS is the boundary.                                                                                                                                                                                  | No. Not a sandbox candidate.                            |
+| External binaries (3)  | `net-utils`, `nmap`, `snmp`                                     | **No Node flag, ever.** `--allow-child-process` invalidates the model, so the OS unit the server runs in is the boundary — container or systemd, per deployment.                                                                                                                                                   | Yes — by the container or the unit, not by Node.        |
+
+The first row is the one to be careful about. The mechanism is built, and
+`testing/test_sandbox_escape_containment.js` proves on every gated run that it refuses all
+eleven escapes. **What is missing is the routing**: `plugin-manager.ts` still activates every
+plugin in-process, so those five are in the shared-sandbox tier on paper and in the
+in-process tier in fact. Until that changes, the honest summary of a running server is the
+one at the top of this section: eleven plugins, one process, advisory checks.
 
 **`net-utils`, `nmap` and `snmp` cannot be constrained by Node at all.** Running external
 binaries is their entire purpose, so they need `--allow-child-process`, and a spawned child
@@ -134,17 +186,22 @@ wraps the server process in, and this project ships two deployment shapes:
 On a bare-metal deployment, do not read "the container is the boundary" as reassurance:
 there is no container there, and the unit's settings are the entire wall.
 
-**`permissions.network` is enforced by nothing, for any plugin.** Node has no network
-permission on the 22 or 24 line, so no flag exists — for the constrainable tier either —
-that would bound a plugin's egress. In the manifest, `network` only widens the load-time
+**`permissions.network` is enforced by nothing, for any plugin, in any tier.** Node has no
+network permission on the 22 or 24 line, so no flag exists — not for the shared sandbox
+either — that would bound a plugin's egress. A sandboxed plugin's filesystem is contained
+and its network is not. In the manifest, `network` only widens the load-time
 guard's list of core modules the plugin may `require()` while it registers. Egress is
 bounded by the container's networks or the host's network position, and by nothing else.
 
 **The operator's real lever for the exec three is per-capability disable** — see the next
 section. Node offers them nothing; not serving the tool is the control that exists.
 
-The other seven built-ins are constrainable: their shipped bundles load and register under
-`--permission` with a read of their own directory.
+Seven of the eleven bundles are _constrainable_ — they load and register under `--permission`
+with a read of their own directory, which is what `testing/test_bundle_self_containment.js`
+measures. Only **five** of those seven can actually be moved into the shared sandbox:
+`marketplace` and `registry-tools` receive the plugin manager and plugin database by
+reference, and a live object reference does not cross a process boundary. Where a number
+appears in this document it is five, not seven, and the two are not interchangeable.
 
 ### The control that exists today: the per-capability gate
 
@@ -159,9 +216,19 @@ want without serving the scan tools you do not.
 It reduces what a client can reach. It is not a sandbox: it does not constrain plugin code
 that is already loaded, and it does nothing about a plugin acting on its own initiative.
 
-A redesign that makes the remaining guarantees real is planned and not built: a host
-process, one shared sandbox process for first-party constrainable built-ins, one process per
-untrusted plugin, and container confinement for the three above. Note that plugins sharing
-the shared-sandbox process would **not** be isolated from each other — one JS heap means one
-co-tenant can monkey-patch another, which is why untrusted plugins get their own process.
-This section will be rewritten, not quietly deleted, when it lands.
+A redesign that makes the remaining guarantees real is **partly built**: the shared sandbox
+process exists, is spawned under `--permission`, and demonstrably holds every escape the
+in-process path lets through. What does not exist yet is the routing that would put a plugin
+inside it, the per-plugin process for untrusted plugins, and the shutdown/reconciliation
+work around both. Container confinement for the exec three is real today and is the only
+part of this picture currently defending a deployment.
+
+Note that plugins sharing the shared-sandbox process are **not** isolated from each other —
+one JS heap means one co-tenant can monkey-patch another, and the union grant means each can
+read the others' bundle directories. That is measured, not assumed: a fixture in
+`testing/test_sandbox_escape_containment.js` reads a co-tenant's bundle and the suite asserts
+it still succeeds, so if this ever stops being true the build fails and points here. It is
+the reason untrusted plugins are specified to get their own process, and the reason nothing
+you did not write belongs in the shared tier.
+
+This section will be rewritten, not quietly deleted, as the remaining pieces land.
