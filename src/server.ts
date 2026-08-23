@@ -4,6 +4,7 @@ import { SetLevelRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { AppConfig } from './config';
 import { bootstrapBuiltinPlugins, getStats, initialize } from './plugins/plugin-registry';
 import { attachSessionServer, detachSessionServer } from './plugins/plugin-manager';
+import { stopPluginSandbox, type SandboxStopOutcome } from './plugins/plugin-tier-runtime';
 import { APP_DESCRIPTION, APP_PACKAGE_NAME, APP_VERSION } from './runtime/metadata';
 import { createSetLevelHandler, logAndNotify } from './runtime/logging';
 import {
@@ -19,6 +20,34 @@ let serverInstance: McpServer | null = null;
 let managedTransports: ManagedTransports | null = null;
 let serverInitialization: Promise<McpServer> | null = null;
 let processHandlersInstalled = false;
+
+/**
+ * WHAT THE LAST SHUTDOWN ACTUALLY DID, IN ORDER.
+ *
+ * §4.4's ordering is the kind of correctness that is invisible once it works: the sandbox goes down
+ * BEFORE the transports stop accepting work, and if someone later swaps those two lines nothing
+ * fails loudly — a session simply becomes able to receive a proxied call whose child is already
+ * gone. An ordering that is correct but unprovable is one the next person quietly breaks, so the
+ * order is recorded here as two timestamps a caller can compare rather than left as code order for
+ * a reader to trust.
+ */
+export interface ShutdownTrace {
+  /** What the reap did, or null when stopPluginSandbox was never reached. */
+  sandbox: SandboxStopOutcome | null;
+  /** When the sandbox reap returned. Always <= transportsStoppedAt when both are set. */
+  sandboxStoppedAt: number;
+  /** When the transports finished closing, or null when there were none to close. */
+  transportsStoppedAt: number | null;
+  /** False on the mid-boot path: a signal arrived before startServer assigned any transports. */
+  hadManagedTransports: boolean;
+}
+
+let lastShutdownTrace: ShutdownTrace | null = null;
+
+/** The last shutdown this process performed, as a copy. Null until stopServer() has run. */
+export function getLastShutdownTrace(): ShutdownTrace | null {
+  return lastShutdownTrace ? { ...lastShutdownTrace } : null;
+}
 
 const logger = createLogger('SERVER');
 
@@ -237,38 +266,72 @@ export async function startServer(config: AppConfig = createAppConfig()): Promis
   // closes, and "audience is not validated" is exactly that kind of gap.
   logTokenValidationPosture(config.oauth);
 
-  // Bootstrap plugins once. The returned template carries the canonical
-  // registration state; transports get a factory so each connection gets its
-  // own server instance rather than sharing this one.
-  const server = await createMcpServer();
-  const started = await startConfiguredTransports(
-    { create: createSessionServer, release: releaseSessionServer },
-    config,
-    {
-      oauthMiddleware: createOauthMiddlewareFactory(config.oauth),
-      protectedResourceMetadataHandler: createProtectedResourceMetadataHandler(config.oauth),
-    },
-  );
-  managedTransports = started.managed;
+  // EVERYTHING FROM createMcpServer() ON IS GUARDED, because createMcpServer() is where the sandbox
+  // child is spawned. Without this guard a failed boot leaves that child alive, and main.ts only
+  // sets `process.exitCode = 1` — it does not call process.exit — so the host would sit there
+  // instead of exiting non-zero. Two throws reach here: 'No transports could be started' below, and
+  // the transport manager's own rollback rethrow. A boot that failed must not leave a contained
+  // process holding a grant set and a pipe.
+  try {
+    // Bootstrap plugins once. The returned template carries the canonical
+    // registration state; transports get a factory so each connection gets its
+    // own server instance rather than sharing this one.
+    const server = await createMcpServer();
+    const started = await startConfiguredTransports(
+      { create: createSessionServer, release: releaseSessionServer },
+      config,
+      {
+        oauthMiddleware: createOauthMiddlewareFactory(config.oauth),
+        protectedResourceMetadataHandler: createProtectedResourceMetadataHandler(config.oauth),
+      },
+    );
+    managedTransports = started.managed;
 
-  if (!started.results.transports.some((result) => result.started)) {
-    throw new Error('No transports could be started');
+    if (!started.results.transports.some((result) => result.started)) {
+      throw new Error('No transports could be started');
+    }
+
+    return {
+      server,
+      stats: getStats(),
+    };
+  } catch (error) {
+    // Best-effort and swallowed: the boot failure is the news, and a reap that also failed must not
+    // replace it with a less useful error. stopPluginSandbox does not throw in the first place.
+    await stopPluginSandbox().catch(() => undefined);
+    throw error;
   }
-
-  return {
-    server,
-    stats: getStats(),
-  };
 }
 
 export async function stopServer(): Promise<void> {
+  // §4.4: THE CHILD DIES FIRST, before the transports stop accepting work. That is the opposite of
+  // the intuitive order and it is the whole point — no session may receive a proxied call whose
+  // child is already gone. Stopping first gives every in-flight proxied call a DEFINED outcome
+  // (ERR_SANDBOX_OUTCOME_UNKNOWN); the other ordering lets a call complete and then find its own
+  // session transport closed underneath the reply.
+  //
+  // ABOVE THE GUARD, and not merely for tidiness. installProcessHandlers() runs before startServer,
+  // so a SIGTERM arriving during createMcpServer() reaches this function with `managedTransports`
+  // still null and a child already spawned. Below the guard, that signal would return without
+  // reaping anything.
+  const sandbox = await stopPluginSandbox();
+  const sandboxStoppedAt = Date.now();
+
   if (!managedTransports) {
+    lastShutdownTrace = { sandbox, sandboxStoppedAt, transportsStoppedAt: null, hadManagedTransports: false };
     clearManagedTransports();
     return;
   }
 
-  await stopConfiguredTransports(managedTransports);
-  managedTransports = null;
+  try {
+    await stopConfiguredTransports(managedTransports);
+    managedTransports = null;
+  } finally {
+    // Recorded even when the transport stop threw. A shutdown that fails part way through is
+    // exactly when someone needs to know the child was already reaped — and it was, because the
+    // reap ran first and cannot throw.
+    lastShutdownTrace = { sandbox, sandboxStoppedAt, transportsStoppedAt: Date.now(), hadManagedTransports: true };
+  }
 }
 
 export function installProcessHandlers(): void {
@@ -284,7 +347,15 @@ export function installProcessHandlers(): void {
       // Bound the stop so a hung transport cannot block SIGTERM shutdown forever. The timeout
       // RESOLVES (does not reject), so we still exit with the intended code. Transport stops
       // are already best-effort, so reaching the catch below should be reserved for unexpected
-      // fatal errors, which correctly exit non-zero.
+      // fatal errors, which correctly exit non-zero. And because stopServer reaps the sandbox
+      // FIRST, an error thrown later in the shutdown still exits with the child already gone —
+      // the ordering is what keeps a failed shutdown from leaving an orphan.
+      //
+      // STAYS 10000 NOW THAT THE SANDBOX IS IN THE CHAIN. The bounded part is 2s (the sandbox
+      // reap) + 5s (HTTP) = 7s, leaving 3s for AMQP's close, which is not bounded at all. Raising
+      // this to buy AMQP more room would mask that pre-existing hole rather than fix it; the hole
+      // is worth its own change, and the budget is stated here so the next person adding a stage
+      // to this chain can see what is left.
       const SHUTDOWN_TIMEOUT_MS = 10000;
       let shutdownTimer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<void>((resolve) => {
