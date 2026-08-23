@@ -384,7 +384,7 @@ async function testRequestIsServedWithNoPriorInitialize() {
 
     await transport.send({ jsonrpc: '2.0', id: internalId, result: { tools: [] } }, { relatedRequestId: internalId });
     assert.equal(channel.sentToQueue.length, 1, 'a request with no prior initialize must be answered (§6.3)');
-    assert.equal(channel.sentToQueue[0].queue, 'reply.first', 'the answer goes to that request own replyTo (§6.3)');
+    assert.equal(channel.sentToQueue[0].queue, 'reply.first', 'the answer goes to the replyTo of that request (§6.3)');
     assert.equal(
       JSON.parse(channel.sentToQueue[0].content.toString()).id,
       99,
@@ -463,7 +463,7 @@ async function testNoServerInitiatedRequestPath() {
     const ownBindings = channel.bindings.map((binding) => binding.pattern);
     assert.ok(
       ownBindings.some((pattern) => topicPatternToRegExp(pattern).test(routingKey)),
-      `a server-initiated request has no outbound namespace: '${routingKey}' must still land on the endpoint own ` +
+      `a server-initiated request has no outbound namespace: '${routingKey}' must still land on the endpoint's own ` +
         `queue, so sampling/elicitation stay structurally absent (§6.5)`,
     );
   } finally {
