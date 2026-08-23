@@ -120,6 +120,69 @@ export class SandboxCapabilityWithheldError extends Error {
   }
 }
 
+/** How many trailing stderr lines a failed spawn quotes back. */
+const STARTUP_STDERR_LINES = 40;
+
+/** How long a failed spawn waits for the child's stderr to drain before composing its message. */
+const STARTUP_STDERR_SETTLE_MS = 200;
+
+/**
+ * How long `stop()` will hold the host's event loop open while it waits for the child to go.
+ *
+ * The SDK's own close ladder is up to four seconds (stdin.end → race 2 s → SIGTERM → race 2 s →
+ * SIGKILL), so this is that plus a margin. See the comment in `stop()` for why it exists at all.
+ */
+const SANDBOX_CLOSE_KEEPALIVE_MS = 5000;
+
+/**
+ * THE CHILD COULD NOT START, AND THIS SAYS WHY IN THE HOST'S OWN WORDS.
+ *
+ * WHAT USED TO HAPPEN, MEASURED. `forwardChildStderr` was attached AFTER `client.connect()`
+ * resolved, so a child that died during the handshake had its stderr — the only diagnostic that
+ * exists for it — piped into a stream nobody was reading. What reached the operator was the SDK's
+ * own `McpError: MCP error -32000: Connection closed` and an SDK-internal stack, naming neither the
+ * sandbox, nor `MCPOD_SANDBOX_TIER`, nor the file that was missing. Two ordinary triggers were
+ * reproduced against the real binary: a partial build with `dist-ts/src/sandbox/child-host.js`
+ * absent, and a `node_modules` reached through a symlink chain. In both the child had already
+ * printed the real cause — `Cannot find module …/child-host.js`, or `Error: Access to this API has
+ * been restricted. Use --allow-fs-read to manage permissions.` — and in both it was discarded.
+ *
+ * Now that the shipped default ROUTES, an unstartable child is not a degraded server: it is a
+ * server that exits 1. So this carries the child's own last words, names the sandbox and the entry
+ * it tried, and tells the operator the one environment variable that turns routing off. That escape
+ * hatch is named DELIBERATELY, even though it disables a security boundary: an operator who cannot
+ * boot will find a way to boot, and the supported way is better than the ways they would otherwise
+ * find.
+ */
+export class SandboxStartupError extends Error {
+  readonly code = 'ERR_SANDBOX_STARTUP_FAILED';
+
+  constructor(
+    readonly sandbox: string,
+    readonly childEntry: string,
+    readonly childStderr: readonly string[],
+    readonly cause: unknown,
+  ) {
+    const underlying = cause instanceof Error ? cause.message : String(cause);
+    const tail =
+      childStderr.length > 0
+        ? childStderr.map((line) => `    ${line}`).join('\n')
+        : '    (the child wrote nothing to stderr before it went away)';
+    super(
+      [
+        `The '${sandbox}' plugin sandbox child could not start, so the server cannot come up.`,
+        `  child entry: ${childEntry}`,
+        `  underlying:  ${underlying}`,
+        '  the child said:',
+        tail,
+        '  Set MCPOD_SANDBOX_TIER=off to run every plugin in the host process as before; that',
+        '  disables the sandbox boundary, so treat it as a way to get booted, not a fix.',
+      ].join('\n'),
+    );
+    this.name = 'SandboxStartupError';
+  }
+}
+
 export interface SandboxSupervisorOptions {
   /** Which sandbox this is, for an operator staring at more than one. */
   name?: string;
@@ -232,6 +295,19 @@ export class SandboxSupervisor {
 
   private client: Client | null = null;
   private transport: StdioClientTransport | null = null;
+  /**
+   * The transport of a spawn that has not finished connecting yet.
+   *
+   * Exists so the child is not invisible during the one window where it is most likely to die:
+   * `transport` is assigned only after `connect()` resolves, and a start that fails never assigns
+   * it at all — which is why `get stderr()` used to return null for exactly the failure it was
+   * there to diagnose.
+   */
+  private startingTransport: StdioClientTransport | null = null;
+  /** The last few lines the child wrote, so a failed start can quote them. See forwardChildStderr. */
+  private readonly startupStderr: string[] = [];
+  /** Whether the child's stderr has already ended. See settleStartupStderr for why this exists. */
+  private stderrEnded = false;
   private grantSet: SandboxGrantSet | null = null;
   private active = new Map<string, ActivePlugin>();
   /**
@@ -302,7 +378,12 @@ export class SandboxSupervisor {
 
   /** The child's stderr, which is where plugin output goes (see child-host's isolateProtocolChannel). */
   get stderr(): Stream | null {
-    return this.transport?.stderr ?? null;
+    return this.transport?.stderr ?? this.startingTransport?.stderr ?? null;
+  }
+
+  /** The last lines the child wrote to stderr, newest last. Survives a start that failed. */
+  get recentStderr(): readonly string[] {
+    return [...this.startupStderr];
   }
 
   get activePluginIds(): string[] {
@@ -352,7 +433,32 @@ export class SandboxSupervisor {
       }
     };
 
-    await client.connect(transport);
+    // STDERR IS ATTACHED BEFORE `connect`, AND THE ORDERING IS THE WHOLE POINT — see
+    // SandboxStartupError for what the old ordering cost. This is safe because
+    // `StdioClientTransport` (SDK 1.30) constructs its PassThrough in its CONSTRUCTOR when
+    // `stderr: 'pipe'` is asked for, and its own doc says so: "a PassThrough stream is returned
+    // _immediately_, allowing callers to attach listeners before the start method is invoked. This
+    // prevents loss of any early error output emitted by the child process." If a future SDK
+    // withdraws that, `transport.stderr` is null here, nothing is attached, and the
+    // post-connect attach below is still there to pick it up — the diagnosis degrades, the boot
+    // does not.
+    this.startingTransport = transport;
+    this.startupStderr.length = 0;
+    this.stderrEnded = false;
+    const attachedEarly = this.forwardChildStderr(transport);
+
+    try {
+      await client.connect(transport);
+    } catch (error) {
+      // The child's stderr and the SDK's rejection race: the rejection comes from the process
+      // 'close' event, and Node emits 'close' after the stdio streams have closed, so the lines are
+      // normally already here. Normally is not always, and a bounded wait costs nothing on a path
+      // that is about to abort the boot anyway.
+      await this.settleStartupStderr();
+      this.startingTransport = null;
+      throw new SandboxStartupError(this.name, this.childEntry, [...this.startupStderr], error);
+    }
+    this.startingTransport = null;
     // Before `alive`, and therefore before anything can ask the child to load a plugin — which is
     // the only thing that makes it emit these. See installChildNotificationSinks.
     this.installChildNotificationSinks(client);
@@ -362,7 +468,9 @@ export class SandboxSupervisor {
     this.alive = true;
 
     this.detachChildFromEventLoop(transport);
-    this.forwardChildStderr(transport);
+    if (!attachedEarly) {
+      this.forwardChildStderr(transport);
+    }
     this.logger.info('Sandbox started', {
       sandbox: this.name,
       pid: transport.pid,
@@ -453,13 +561,14 @@ export class SandboxSupervisor {
    * warning below names what to fix, rather than the hang coming back with no explanation.
    */
   private detachChildFromEventLoop(transport: StdioClientTransport): void {
-    const child = (transport as unknown as { _process?: { unref?: () => void; stdin?: unknown; stdout?: unknown; stderr?: unknown } })
-      ._process;
+    const child = (
+      transport as unknown as { _process?: { unref?: () => void; stdin?: unknown; stdout?: unknown; stderr?: unknown } }
+    )._process;
     if (!child || typeof child.unref !== 'function') {
-      this.logger.warn(
-        'Could not unref the sandbox child; a host with no other work will not exit while it lives',
-        { sandbox: this.name, reason: 'StdioClientTransport no longer exposes the child process as _process' },
-      );
+      this.logger.warn('Could not unref the sandbox child; a host with no other work will not exit while it lives', {
+        sandbox: this.name,
+        reason: 'StdioClientTransport no longer exposes the child process as _process',
+      });
       this.detached = false;
       return;
     }
@@ -481,17 +590,71 @@ export class SandboxSupervisor {
    * §3.4's other half: the child cannot write to the host's log, and a plugin that printed a
    * diagnostic in-process would otherwise print it into a pipe nobody reads.
    */
-  private forwardChildStderr(transport: StdioClientTransport): void {
+  private forwardChildStderr(transport: StdioClientTransport): boolean {
+    const stream = transport.stderr;
+    if (!stream) {
+      return false;
+    }
     let buffered = '';
-    transport.stderr?.on('data', (chunk: Buffer) => {
+    const emit = (line: string): void => {
+      if (line.trim() === '') {
+        return;
+      }
+      // Kept as well as logged. A spawn that fails has no other diagnostic at all, and by the time
+      // the failure is known the lines have already gone past. Bounded, because a chatty child must
+      // not be able to grow the host's heap through the one channel it is allowed to write to.
+      this.startupStderr.push(line);
+      if (this.startupStderr.length > STARTUP_STDERR_LINES) {
+        this.startupStderr.shift();
+      }
+      this.logger.warn(`[${this.name}] ${line}`);
+    };
+    stream.on('data', (chunk: Buffer) => {
       buffered += chunk.toString();
       const lines = buffered.split('\n');
       buffered = lines.pop() ?? '';
       for (const line of lines) {
-        if (line.trim() !== '') {
-          this.logger.warn(`[${this.name}] ${line}`);
-        }
+        emit(line);
       }
+    });
+    // A child that dies mid-line — which is exactly what a fatal error with no trailing newline
+    // looks like — would otherwise leave its last and most useful line in `buffered` forever.
+    const flush = (): void => {
+      const remainder = buffered;
+      buffered = '';
+      this.stderrEnded = true;
+      emit(remainder);
+    };
+    stream.on('end', flush);
+    stream.on('close', flush);
+    return true;
+  }
+
+  /**
+   * Give the child's stderr a bounded moment to arrive before a failed start quotes it.
+   *
+   * THE FLAG IS NOT OPTIONAL, and getting it wrong once is why it is spelled out. In the common
+   * case the child has ALREADY gone by the time `connect()` rejects — the rejection comes from the
+   * process 'close' event, which Node emits after the stdio streams have closed — so 'end' and
+   * 'close' have both fired and a listener registered here would wait for an event that can never
+   * come again. A timer alone does not save it either: an unref'd one lets a host with nothing else
+   * on its loop exit silently instead of reporting, which is exactly the symptom this whole change
+   * exists to remove. So: return immediately when the stream is known to have ended, and otherwise
+   * hold the loop open for the (short, bounded) wait.
+   */
+  private async settleStartupStderr(budgetMs = STARTUP_STDERR_SETTLE_MS): Promise<void> {
+    const stream = this.startingTransport?.stderr;
+    if (!stream || this.stderrEnded) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, Math.max(0, budgetMs));
+      const done = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      stream.once('end', done);
+      stream.once('close', done);
     });
   }
 
@@ -720,13 +883,38 @@ export class SandboxSupervisor {
     this.client = null;
     this.transport = null;
     this.grantSet = null;
-    if (client) {
-      await client.close().catch(() => {});
-    }
-    if (transport) {
-      // Closing the transport is what actually reaps the process; StdioClientTransport escalates to
-      // a kill on its own if the child does not leave.
-      await transport.close().catch(() => {});
+    // A REF'D TIMER FOR THE DURATION OF THE CLOSE, AND IT IS NOT BELT AND BRACES.
+    //
+    // `detachChildFromEventLoop` unreffed the child and all three of its stdio sockets, so nothing
+    // about the child can hold this process open. That is correct for a REQUEST — the SDK's own
+    // per-request timeout is a ref'd timer, which is why `sandbox/activate` and a proxied tool call
+    // complete on an otherwise idle loop — but a CLOSE has no such timer: `StdioClientTransport`
+    // unrefs every timer in its own ladder. So an in-process host awaiting `stop()` with nothing
+    // else on its loop simply EXITS, mid-await, exit code 0, having printed nothing.
+    //
+    // MEASURED, AND IT HAD ALREADY EATEN A SUITE. `testing/test_sandbox_supervisor.js` stopped
+    // dead after its tenth check the moment this branch unreffed the child: the config-change
+    // restart, the replay-after-restart, and BOTH halves of the §3.5 crash contract never ran
+    // again, and `run-suites.js` went on reporting the file as a pass because the process exited 0.
+    // A suite that stops running is worse than a suite that fails, because the report is identical
+    // to success.
+    //
+    // BOUNDED BY THE SDK'S OWN LADDER, so this cannot become a hang. `close()` ends stdin, races
+    // 2 s, SIGTERMs, races 2 s, SIGKILLs; five seconds is that ladder plus a margin. If a close
+    // somehow outlives the timer the loop is released again and the old behaviour is exactly what
+    // is left, which is the right way for a keepalive to fail.
+    const keepAlive = setTimeout(() => {}, SANDBOX_CLOSE_KEEPALIVE_MS);
+    try {
+      if (client) {
+        await client.close().catch(() => {});
+      }
+      if (transport) {
+        // Closing the transport is what actually reaps the process; StdioClientTransport escalates
+        // to a kill on its own if the child does not leave.
+        await transport.close().catch(() => {});
+      }
+    } finally {
+      clearTimeout(keepAlive);
     }
   }
 

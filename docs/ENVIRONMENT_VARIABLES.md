@@ -191,6 +191,13 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
     also lands at first tool call rather than at activation.
   - Changing this changes the child's grant set, which is fixed at spawn, so it takes effect at
     the next start (or an explicit grant refresh) — never on a running child.
+  - **If the child cannot start, the server does not start.** That is deliberate: a routed plugin
+    silently falling back into the host process would turn a boundary failure into a silent
+    downgrade. The host aborts with a `SandboxStartupError`, which quotes the child's own
+    stderr — the actual cause, e.g. `Cannot find module .../child-host.js` for a partial build, or
+    `Access to this API has been restricted` for a grant that does not cover the deployment's
+    layout — and names `MCPOD_SANDBOX_TIER=off`. Setting `off` is the supported way to get booted
+    while the cause is fixed; it is not a fix, because it disables the boundary.
 
 - `PLUGIN_ALLOW_NATIVE`
   - Default: `false`
