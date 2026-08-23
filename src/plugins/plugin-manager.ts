@@ -42,7 +42,6 @@ import {
 import {
   applyCapturedRegistrations,
   createAppliedRegistrations,
-  loadAndRegisterPlugin,
   type AppliedRegistrations,
   type CapturedRegistrations,
   type TrackedRegistration,
@@ -133,6 +132,18 @@ interface InstalledArtifact {
 interface RegistrationRemovalOutcome {
   removed: number;
   failures: PluginRegistrationRemovalFailure[];
+}
+
+/**
+ * What `unregisterCaptured` took away, plus WHAT it took away.
+ *
+ * The captured set is carried out rather than looked up again because by the time the caller wants
+ * it — to decide which capability lists actually moved — it has already been deleted from
+ * `activeRegistrations`. Undefined when the plugin held no registrations at all, which is exactly
+ * the case where no list moved.
+ */
+interface CapturedRemovalOutcome extends RegistrationRemovalOutcome {
+  captured: CapturedRegistrations | undefined;
 }
 
 // A fresh object each time: the failures array is handed straight to the caller
@@ -442,16 +453,37 @@ function registrationTargets(): McpServer[] {
   return targets;
 }
 
-async function publishCapabilityListChanged(manifest: PluginManifestV2): Promise<void> {
+/**
+ * Tell every connected client which of its capability lists just moved (§3.6).
+ *
+ * FROM WHAT RECONCILED, NOT FROM WHAT WAS DECLARED. `captured` is the set that actually registered
+ * — in this process on the host path, and over the pipe on the sandbox path — and it is the only
+ * honest answer to "did the tool list change?". The manifest is the fallback for the one case where
+ * there is no captured set to speak of: activation with no template server, where nothing
+ * registered anywhere and the declaration is all there is.
+ *
+ * NAMED BEHAVIOUR DELTA, ON BOTH PATHS. A manifest that declares a prompt the plugin never
+ * registers used to provoke a `prompts/list_changed` that no client could act on; now it does not.
+ * That is a correction on the host path as much as the sandbox one, and it is deliberate rather
+ * than incidental — see the two lists diverging for real on the sandbox path, where
+ * `SandboxSupervisor.sandboxCaptured` skips a resource advertising neither `uri` nor `uriTemplate`.
+ *
+ * WHAT IS PUBLISHED IS ALWAYS THE HOST'S OWN NOTIFICATION. Nothing here relays anything a child
+ * sent; the child's own announcements are counted and dropped in `installChildNotificationSinks`.
+ */
+async function publishCapabilityListChanged(
+  manifest: PluginManifestV2,
+  captured?: CapturedRegistrations | undefined,
+): Promise<void> {
   const tasks: Array<Promise<boolean>> = [];
 
-  if ((manifest.capabilities?.tools?.length ?? 0) > 0) {
+  if ((captured ? captured.tools.length : (manifest.capabilities?.tools?.length ?? 0)) > 0) {
     tasks.push(publishToolsListChanged());
   }
-  if ((manifest.capabilities?.resources?.length ?? 0) > 0) {
+  if ((captured ? captured.resources.length : (manifest.capabilities?.resources?.length ?? 0)) > 0) {
     tasks.push(publishResourcesListChanged());
   }
-  if ((manifest.capabilities?.prompts?.length ?? 0) > 0) {
+  if ((captured ? captured.prompts.length : (manifest.capabilities?.prompts?.length ?? 0)) > 0) {
     tasks.push(publishPromptsListChanged());
   }
 
@@ -551,10 +583,10 @@ function resolvePluginRoot(pluginIdValue: string, manifest: PluginManifestV2, is
 // Tools, resources AND prompts. All three come back from the SDK with the same
 // remove(), and a deactivate that withdrew tools while leaving prompts and
 // resources answering is the same defect with a smaller blast radius.
-function unregisterCaptured(pluginIdValue: string): RegistrationRemovalOutcome {
+function unregisterCaptured(pluginIdValue: string): CapturedRemovalOutcome {
   const captured = activeRegistrations.get(pluginIdValue);
   if (!captured) {
-    return noRemovals();
+    return { ...noRemovals(), captured: undefined };
   }
 
   // Delete FIRST. attachSessionServer replays whatever is in activeRegistrations,
@@ -574,7 +606,9 @@ function unregisterCaptured(pluginIdValue: string): RegistrationRemovalOutcome {
     failures.push(...outcome.failures);
   }
 
-  return { removed, failures };
+  // The swept set travels out with the counts so the caller can publish list_changed for the kinds
+  // that actually moved. Read at the top, before the delete — nothing here re-reads the map.
+  return { removed, failures, captured };
 }
 
 function verifyPayloadChecksum(bundle: Buffer, checksum: string, algorithm?: string): boolean {
@@ -1177,7 +1211,9 @@ async function activateInner(
   }
   setPluginLifecycleState(pluginIdValue, 'active');
   auditLog(plugin.id, plugin.name, plugin.version, 'activated', options.actor ?? 'system');
-  await publishCapabilityListChanged(manifest);
+  // What actually registered. `captured` is undefined only when there was no template server to
+  // register onto, and then the manifest is genuinely all there is to go on.
+  await publishCapabilityListChanged(manifest, captured);
   return {
     activated: true,
     pluginId: pluginIdValue,
@@ -1326,7 +1362,9 @@ async function deactivateInner(
   // Tolerant by construction: withdraw() catches the child's refusal and never rejects, so this
   // cannot turn a deactivation that fully succeeded into a thrown one.
   await withdrawal;
-  await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2);
+  // The set that was swept, not the set that was declared: a manifest over-declaring a prompt must
+  // not provoke a prompts/list_changed on a deactivation that removed no prompt.
+  await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2, removal.captured);
   return {
     deactivated: true,
     pluginId: pluginIdValue,
@@ -1586,7 +1624,8 @@ async function uninstallInner(
     // filesystem path is exactly the disclosure `error-message-leakage` is about.
     extractionReclaimed,
   });
-  await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2);
+  // Same as deactivate: publish from what was swept.
+  await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2, removal.captured);
   return {
     uninstalled: true,
     pluginId: pluginIdValue,
