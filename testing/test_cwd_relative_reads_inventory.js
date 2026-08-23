@@ -53,6 +53,16 @@
 // file:line stays exact. unwrapSource is pinned by synthetic fixtures below rather than trusted,
 // because a detector nobody tests is the one that quietly stops detecting.
 //
+// THE HOSTAGE IS STILL STANDING, and this suite no longer needs it. plugins/src/snmp/src/tools.ts
+// still splits its anchor into `const cwd = process.cwd();` plus a comment asking authors not to
+// reflow it, and the entry below still records that two-statement shape. Removing the comment is a
+// plugins/src/ edit, and tsc emits comments, so dist/tools.js changes bytes and mcp-plugin.json's
+// dist.hash goes stale with it — a plugin rebuild, which is why the removal did not ride along with
+// the detector fix. Whoever picks it up: delete both comment lines, fold the two statements back
+// into one `const cwdParts = process.cwd().split(/[\\/]+/).filter(Boolean);` however prettier wants
+// to wrap it, and update that entry's pattern to the unwrapped one-line form. Checked against a
+// scratch copy of the tree: this suite stays green on the four-line wrapped shape.
+//
 // THE SCAN IS A TEXTUAL PROXY, and says so: it matches `process.cwd(` and fs calls handed a
 // relative string literal. Aliasing (`const cwd = process.cwd`) would evade it, and so would a
 // comment wedged into the middle of a chain (`process // note` then `.cwd()`), which unwrapping
