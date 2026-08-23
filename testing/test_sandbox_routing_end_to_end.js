@@ -59,6 +59,14 @@ const {
   UNROUTED,
 } = require('./helpers/routed_builtin_fixture.js');
 
+const { expectCompletion } = require('./helpers/suite-completion.js');
+
+// Every suite that spawns a sandbox child inherits the hazard that ate
+// test_sandbox_supervisor.js: the child's handles are unreffed, so an await with nothing
+// ref-counted behind it ends the process at exit 0 mid-suite. This turns that into a failure
+// that names itself. See testing/helpers/suite-completion.js.
+const suiteDone = expectCompletion('test_sandbox_routing_end_to_end');
+
 let failures = 0;
 async function check(label, fn) {
   try {
@@ -413,13 +421,16 @@ async function main() {
 
   if (failures > 0) {
     console.error(`\nFAIL test_sandbox_routing_end_to_end (${failures} check(s) failed)`);
+    suiteDone();
     process.exit(1);
   }
   console.log('\nPASS test_sandbox_routing_end_to_end (the routed plugin ran in another process, and was contained)');
+  suiteDone();
 }
 
 main().catch((error) => {
   console.error('FAIL test_sandbox_routing_end_to_end');
   console.error(error);
+  suiteDone();
   process.exit(1);
 });
