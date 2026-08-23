@@ -1,0 +1,237 @@
+/**
+ * THE HOST/SANDBOX IPC CONTRACT. One module, imported by BOTH sides.
+ *
+ * docs/PLUGIN_SANDBOX_DESIGN.md §3 is the specification; this file is its executable form. It is
+ * deliberately the only place either side learns the shape of a message, because the failure this
+ * whole boundary exists to prevent is a structured thing arriving as prose (§3.3). Two independent
+ * definitions of "what `denied` looks like on the wire" is exactly how that regression gets in:
+ * one side stops sending a field, the other side keeps reading it as undefined, and a permission
+ * refusal quietly becomes an anonymous tool failure again.
+ *
+ * WHAT IS NOT HERE, AND WHY. There is no framing, no request correlation and no error encoding in
+ * this file. §3.1 settles that: the child runs an `McpServer` over stdio and the host holds an MCP
+ * client, so JSON-RPC framing, id correlation and error shape are the SDK's, already implemented on
+ * both sides and already exercised by testing/test_conformance_harness.js. The only additions are
+ * the two administrative methods below, namespaced under `sandbox/` so they cannot be mistaken for
+ * MCP methods (§3.2).
+ *
+ * WHY ZOD SCHEMAS AND NOT BARE INTERFACES. The SDK's `setRequestHandler` takes a zod schema and
+ * derives the method name from its `method` literal, so the child needs real schemas regardless.
+ * Exporting them means the host parses replies with the SAME schema the child answers to, and a
+ * field one side stops sending fails at the parse rather than surfacing as `undefined` three
+ * layers away.
+ */
+
+import { z } from 'zod';
+
+import type { PermissionDenial } from '../types/tool.types';
+
+/**
+ * Load a plugin bundle from a path the child can already read, and return what it registered.
+ *
+ * CARRIES A PATH, NEVER CODE (§3.2). The child reads the bundle itself, out of a directory inside
+ * its own grant. A host that shipped plugin source over the pipe would make the permission model
+ * meaningless — whatever the child was granted would be irrelevant if the host could hand it
+ * arbitrary code to run.
+ */
+export const SANDBOX_ACTIVATE_METHOD = 'sandbox/activate';
+
+/** Drop a plugin's registrations inside the child. Housekeeping only — see §6. */
+export const SANDBOX_DEACTIVATE_METHOD = 'sandbox/deactivate';
+
+/**
+ * A JSON Schema as it crosses the wire.
+ *
+ * Input schemas are zod objects in-process and cannot cross a process boundary, so the child
+ * converts with the SDK's own converter (zod-to-json-schema underneath) and the host reconstitutes
+ * — §5's open question, ratified 2026-08-19: the host promotes json-schema-to-zod and converts at
+ * replay, and the CHILD re-validates with the real zod schema at execution. Both halves matter:
+ * the host's copy exists so the SDK will accept the registration, and it is NOT the enforcement.
+ */
+export type JsonSchema = Record<string, unknown>;
+
+const jsonSchema = z.record(z.unknown());
+
+// --- host -> child: sandbox/activate ---------------------------------------------------------
+
+export const SandboxActivateRequestSchema = z.object({
+  method: z.literal(SANDBOX_ACTIVATE_METHOD),
+  params: z.object({
+    /** The host's identity for this plugin. Echoed back, and the key `sandbox/deactivate` takes. */
+    pluginId: z.string().min(1),
+    /**
+     * ABSOLUTE path to the plugin bundle root (the directory holding mcp-plugin.json).
+     *
+     * Absolute because the child must not resolve against its own cwd: the grant set is computed
+     * by the host before spawn (§4.2) and names absolute paths, so a relative path would be
+     * checked against one thing and granted for another.
+     */
+    rootDir: z.string().min(1),
+  }),
+});
+
+export const SandboxToolAdvertisementSchema = z.object({
+  name: z.string(),
+  title: z.string().optional(),
+  description: z.string().optional(),
+  /** Absent when the plugin registered the tool without one. */
+  inputSchema: jsonSchema.optional(),
+  outputSchema: jsonSchema.optional(),
+  annotations: z.record(z.unknown()).optional(),
+});
+
+export const SandboxResourceAdvertisementSchema = z.object({
+  name: z.string(),
+  /** Set for a static resource. */
+  uri: z.string().optional(),
+  /**
+   * Set for a template. The SDK's `ResourceTemplate` is a live object with callbacks on it, so
+   * only its uriTemplate string crosses; the host rebuilds a template around its proxy reader.
+   */
+  uriTemplate: z.string().optional(),
+  metadata: z.record(z.unknown()).optional(),
+});
+
+export const SandboxPromptAdvertisementSchema = z.object({
+  name: z.string(),
+  title: z.string().optional(),
+  description: z.string().optional(),
+  /** The prompt's argsSchema, converted the same way a tool's inputSchema is. */
+  argsSchema: jsonSchema.optional(),
+});
+
+/**
+ * What one plugin registered, as plain data.
+ *
+ * This is the crux of §2 restated on the wire: `CapturedRegistrations.handler` is a live function
+ * reference, and a live function reference cannot cross a process boundary. So the child sends
+ * `name` and `config` only, and the host synthesizes a handler that forwards `tools/call` back
+ * over this same connection (§5).
+ */
+export const SandboxCapabilityAdvertisementSchema = z.object({
+  tools: z.array(SandboxToolAdvertisementSchema),
+  resources: z.array(SandboxResourceAdvertisementSchema),
+  prompts: z.array(SandboxPromptAdvertisementSchema),
+});
+
+export const SandboxActivateResultSchema = z
+  .object({
+    pluginId: z.string(),
+    capabilities: SandboxCapabilityAdvertisementSchema,
+  })
+  .passthrough();
+
+// --- host -> child: sandbox/deactivate -------------------------------------------------------
+
+export const SandboxDeactivateRequestSchema = z.object({
+  method: z.literal(SANDBOX_DEACTIVATE_METHOD),
+  params: z.object({
+    pluginId: z.string().min(1),
+  }),
+});
+
+export const SandboxDeactivateResultSchema = z
+  .object({
+    pluginId: z.string(),
+    removed: z.object({
+      tools: z.number(),
+      resources: z.number(),
+      prompts: z.number(),
+    }),
+    /**
+     * Registrations the child could not reverse, reported rather than dropped — the same judgement
+     * `AppliedRegistrations` makes host-side. An unreversed registration inside the child is not a
+     * capability anyone can reach (the host-side removal is what makes deactivate true, §6), but it
+     * IS a plugin the child is still holding, and silence about it is how a leak becomes invisible.
+     */
+    removalFailures: z.array(z.object({ kind: z.string(), name: z.string(), reason: z.string() })),
+  })
+  .passthrough();
+
+export type SandboxActivateParams = z.infer<typeof SandboxActivateRequestSchema>['params'];
+export type SandboxDeactivateParams = z.infer<typeof SandboxDeactivateRequestSchema>['params'];
+export type SandboxToolAdvertisement = z.infer<typeof SandboxToolAdvertisementSchema>;
+export type SandboxResourceAdvertisement = z.infer<typeof SandboxResourceAdvertisementSchema>;
+export type SandboxPromptAdvertisement = z.infer<typeof SandboxPromptAdvertisementSchema>;
+export type SandboxCapabilityAdvertisement = z.infer<typeof SandboxCapabilityAdvertisementSchema>;
+export type SandboxActivateResult = z.infer<typeof SandboxActivateResultSchema>;
+export type SandboxDeactivateResult = z.infer<typeof SandboxDeactivateResultSchema>;
+
+// --- errors ------------------------------------------------------------------------------------
+
+/**
+ * A tool result as it crosses the boundary.
+ *
+ * `denied` is a plain object of strings, so it crosses as ordinary `structuredContent` with no
+ * special handling — which is §3.3's argument for putting it there rather than in a side channel.
+ * The type is IMPORTED from the host's tool.types rather than restated, so the two cannot drift:
+ * a field added host-side that the child never sends would not typecheck here.
+ *
+ * The failure mode this shape exists to prevent is an EXCEPTION crossing the boundary. A thrown
+ * Error does not serialize — `err.code`, `err.permission` and `err.resource` are gone the moment it
+ * becomes a JSON-RPC error string — which is why classification happens in the child (§3.4) while
+ * those properties are still live, and why what arrives here is always a normal result.
+ */
+export interface SandboxToolResultStructuredContent {
+  error?: string;
+  denied?: PermissionDenial;
+  [key: string]: unknown;
+}
+
+/**
+ * The outcome of a call that was in flight when the sandbox died (§3.5, ratified 2026-08-19).
+ *
+ * DISTINCT FROM A DENIAL ON PURPOSE, and distinct from an ordinary failure. Three different things
+ * have to stay tellable apart by a machine:
+ *
+ *   `denied`   the runtime refused a syscall. The call did not happen. Actionable: grant or don't.
+ *   an error   the tool ran and failed. The call happened.
+ *   this       nobody knows. The child died mid-call and the host cannot tell whether the side
+ *              effect landed, so it reports the uncertainty truthfully instead of guessing.
+ *
+ * AND IT IS NOT A RETRY SIGNAL. §3.5 is explicit: the host does not retry, because a tool that had
+ * already executed a side effect before the crash would execute it twice and the host cannot know
+ * whether it had. `outcome: 'unknown'` is the machine-readable statement of that; any caller that
+ * treats "error" as "safe to retry" is wrong here, which is the open question §10.4 raised.
+ */
+export const SANDBOX_OUTCOME_UNKNOWN_CODE = 'ERR_SANDBOX_OUTCOME_UNKNOWN';
+
+export interface SandboxOutcomeUnknown {
+  code: typeof SANDBOX_OUTCOME_UNKNOWN_CODE;
+  /** Which sandbox died, for an operator staring at more than one. */
+  sandbox: string;
+  /** The call that was in flight. */
+  tool: string;
+  outcome: 'unknown';
+}
+
+/**
+ * The result the HOST returns for a call the sandbox death interrupted.
+ *
+ * Lives here, in the shared contract, rather than host-side, so the host stage cannot invent a
+ * second shape for it. Structurally parallel to `buildErrorResponse`'s denial branch — isError with
+ * the machine-readable object beside the human text — because that is the pattern PR #56
+ * established and a second convention for the same job is one more thing to get wrong.
+ */
+export function buildSandboxOutcomeUnknownResult(
+  sandbox: string,
+  tool: string,
+): {
+  resultType: 'complete';
+  isError: true;
+  content: Array<{ type: 'text'; text: string }>;
+  structuredContent: { error: string; sandbox: SandboxOutcomeUnknown };
+} {
+  const text =
+    `Sandbox '${sandbox}' exited while '${tool}' was in flight. ` +
+    `The outcome of this call is UNKNOWN: it may have completed, and it has NOT been retried.`;
+  return {
+    resultType: 'complete',
+    isError: true,
+    content: [{ type: 'text', text }],
+    structuredContent: {
+      error: text,
+      sandbox: { code: SANDBOX_OUTCOME_UNKNOWN_CODE, sandbox, tool, outcome: 'unknown' },
+    },
+  };
+}
