@@ -156,9 +156,12 @@ const MUST_EXIST = [
   // file the host can read. test_sandbox_list_changed_isolation.js pins an ABSENCE — the child's
   // capability announcements reaching nobody — which is one line (a fallback notification handler)
   // from being destroyed with no local symptom, and which is what stops a compromised child
-  // announcing capabilities the operator disabled.
+  // announcing capabilities the operator disabled. test_sandbox_shutdown_ordering.js is clause (c):
+  // a failed boot that leaks a contained process still prints its boot error, so the orphan holding
+  // a grant set and a pipe is invisible to everything except this suite.
   'test_sandbox_routing_end_to_end.js',
   'test_sandbox_list_changed_isolation.js',
+  'test_sandbox_shutdown_ordering.js',
   'test_permission_denial_classification.js',
   'test_tool_error_logging.js',
   'test_host_helper_parity.js',
