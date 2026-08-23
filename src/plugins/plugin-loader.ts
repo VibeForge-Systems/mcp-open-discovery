@@ -776,6 +776,21 @@ export async function applyCapturedRegistrations(
 ): Promise<AppliedRegistrations> {
   const extendedServer = server as ExtendedMcpServer;
 
+  // THE WRAPPER BELOW DOES TWO JOBS, AND ONLY ONE OF THEM APPLIES ON BOTH PATHS.
+  //
+  // This function is also how a SANDBOXED plugin reaches a session server: the supervisor turns the
+  // child's advertisement into the same CapturedRegistrations shape, with a proxy closure where the
+  // plugin's own handler would be, and hands it here unchanged (docs/PLUGIN_SANDBOX_DESIGN.md §5).
+  // So `classifyRuntimeRefusals` wraps proxied handlers too, and §3.4 says the host must not
+  // classify a second time. It does not: a refusal from a sandboxed plugin was already converted to
+  // a structured `denied` RESULT inside the child, while err.code was still a live property, so
+  // nothing throws here and the classification branch never fires. The wrapper's other half — the
+  // logging — does fire, and must: the child cannot write to the host's log, and a result that
+  // arrives already classified is still a failure nobody has been told about.
+  //
+  // The two paths are therefore not symmetric. In-process plugins are classified AND logged here;
+  // sandboxed ones are classified in the child and logged here.
+
   for (const tool of captured.tools) {
     if (typeof server.registerTool === 'function') {
       // The plugin tool-definition shapes are structurally compatible with the SDK's
