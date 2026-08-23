@@ -221,6 +221,12 @@ export interface SandboxStopOutcome {
   stopSettled: boolean;
   /** Whether the host escalated to SIGKILL by pid. Only ever true when the bound won. */
   killedByPid: boolean;
+  /**
+   * Whether a spawn was in flight and this stop waited for it. See stopPluginSandbox.
+   *
+   * True is the mid-boot case: a signal arrived while the child was still coming up.
+   */
+  awaitedPendingSpawn: boolean;
   /** Wall clock at entry and exit, so a caller can assert this finished before anything else did. */
   startedAt: number;
   finishedAt: number;
@@ -263,14 +269,14 @@ let stopEpoch = 0;
  * leaves the child holding a grant set and a pipe, which is the failure this function exists to
  * prevent — so a rejecting `stop()` is treated as "not observed gone" and escalated, not raised.
  */
-async function reapSupervisor(sup: SandboxSupervisor): Promise<SandboxStopOutcome> {
+async function reapSupervisor(sup: SandboxSupervisor, budgetMs = SANDBOX_STOP_TIMEOUT_MS): Promise<SandboxStopOutcome> {
   const startedAt = Date.now();
   const pid = sup.pid;
 
   let stopSettled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const bound = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, SANDBOX_STOP_TIMEOUT_MS);
+    timer = setTimeout(resolve, Math.max(0, budgetMs));
   });
   const stopped = sup
     .stop()
@@ -307,6 +313,7 @@ async function reapSupervisor(sup: SandboxSupervisor): Promise<SandboxStopOutcom
     pid,
     stopSettled,
     killedByPid,
+    awaitedPendingSpawn: false,
     startedAt,
     finishedAt: Date.now(),
   };
@@ -653,11 +660,40 @@ export function sandboxStatus(): { running: boolean; pid: number | null; activeP
  */
 export async function stopPluginSandbox(): Promise<SandboxStopOutcome> {
   const startedAt = Date.now();
+  const deadline = startedAt + SANDBOX_STOP_TIMEOUT_MS;
   stopEpoch += 1;
 
   const sup = supervisor;
   supervisor = null;
   routedIds.clear();
+
+  // A SPAWN IN FLIGHT IS STILL THIS HOST'S CHILD, and this is the mid-boot case made deterministic.
+  // `installProcessHandlers` runs before `startServer`, so a SIGTERM can arrive while the child is
+  // still coming up — at which point `supervisor` is null and there is, literally, nothing to stop.
+  // Measured without this join: the host exited cleanly and the child lived on for another 1261ms,
+  // until it finished booting and noticed its own stdin had closed. No permanent orphan, but a
+  // window in which a contained process outlives the host that is answerable for it.
+  //
+  // So join the spawn, bounded. The startup's OWN epoch fence does the reaping — it comes up, sees
+  // the epoch has moved, and reaps the child it just brought up — and all this wait does is refuse
+  // to return until that has happened. Bounded by the same deadline as everything else here,
+  // because a spawn that will not finish is not a reason to hold a shutdown open.
+  let awaitedPendingSpawn = false;
+  const pendingSpawn = supervisorStartup;
+  if (pendingSpawn) {
+    awaitedPendingSpawn = true;
+    let joinTimer: ReturnType<typeof setTimeout> | undefined;
+    const joinBound = new Promise<void>((resolve) => {
+      joinTimer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
+    });
+    try {
+      await Promise.race([pendingSpawn.then(() => undefined, () => undefined), joinBound]);
+    } finally {
+      if (joinTimer) {
+        clearTimeout(joinTimer);
+      }
+    }
+  }
 
   if (!sup) {
     lastStopOutcome = {
@@ -665,13 +701,16 @@ export async function stopPluginSandbox(): Promise<SandboxStopOutcome> {
       pid: null,
       stopSettled: true,
       killedByPid: false,
+      awaitedPendingSpawn,
       startedAt,
       finishedAt: Date.now(),
     };
     return { ...lastStopOutcome };
   }
 
-  const outcome = await reapSupervisor(sup);
-  lastStopOutcome = { ...outcome, startedAt };
+  // Whatever is left of the budget. At zero the bound wins immediately and the child is signalled
+  // rather than asked, which is the right answer for a shutdown that has already been patient.
+  const outcome = await reapSupervisor(sup, deadline - Date.now());
+  lastStopOutcome = { ...outcome, awaitedPendingSpawn, startedAt };
   return { ...lastStopOutcome };
 }
