@@ -26,3 +26,4 @@ test_suite_coverage.js
 test_exec_boundary_parity.js
 test_stateless_http_post.js
 test_cwd_relative_reads_inventory.js
+test_core_bare_sentinel.js
