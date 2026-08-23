@@ -27,6 +27,9 @@
 //      the hook that caught it, and the parent process with its command line.
 //   3. A healthy repository is neither repaired nor logged — the log records incidents, not
 //      commits.
+//   3b. The forensic line keeps the promise its own comment makes: no argv shape that carries a
+//      secret — any-case `KEY=value`, `--flag value`, `--flag=value`, an auth header, url
+//      userinfo — reaches the log with its value intact, and the file is not group-readable.
 //   4. A push whose every local ref is the null SHA skips the bar; a push carrying content, a
 //      mixed push, a malformed ref line and an empty ref list all still run it.
 //   5. The log path is gitignored, because it names local paths and local pids in a public repo.
@@ -256,6 +259,102 @@ function testTheRecordSurvivesANewlineInTheAncestryCommandLine() {
   );
 }
 
+// REGRESSION. The sentinel's own comment promises the log is "not somewhere to write down a
+// token", and the first cut did not keep that promise. Its scrubber was case-sensitive
+// (`[Tt]oken`, `[Pp]assword`, ...) and handled only `key=value`, so the DOMINANT real-world shape
+// went through untouched: ALL-CAPS env assignments (`VAR=val cmd`, `env VAR=val cmd`,
+// `bash -c 'TOKEN=x git commit'` all put one straight into argv) and every space-separated flag.
+// That matters more than an ordinary leak because pasting this file into a public issue is the
+// file's entire stated purpose.
+//
+// FIXTURES ARE SYNTHETIC. The values below are placeholder strings generated for this test. They
+// are not credentials, are not derived from any, and grant access to nothing.
+const SCRUB_PLACEHOLDER = 'PLACEHOLDER-NOT-A-SECRET';
+const SCRUB_MARKER = 'forensic-marker-keep-me';
+const SCRUB_SHAPES = [
+  { label: 'lowercase key=value assignment', text: 'lowercase_token=VALUE' },
+  { label: 'ALL-CAPS env assignment', text: 'GITHUB_TOKEN=VALUE' },
+  { label: 'ALL-CAPS password assignment', text: 'PASSWORD=VALUE' },
+  { label: 'ALL-CAPS multi-word assignment', text: 'AWS_SECRET_ACCESS_KEY=VALUE' },
+  { label: 'flag carrying =value', text: '--api-key=VALUE' },
+  { label: 'space-separated --token flag', text: '--token VALUE' },
+  { label: 'space-separated --password flag', text: '--password VALUE' },
+  { label: 'authorization header', text: 'Authorization: Bearer VALUE' },
+  { label: 'url userinfo', text: 'https://user:VALUE@example.invalid/r.git' },
+];
+
+function testTheForensicLineIsNotSomewhereToWriteDownAToken() {
+  const dir = makeScratchRepo({ bare: true });
+  const hook = path.join(dir, '.vibeforge', 'hooks', 'pre-commit');
+
+  // Each shape gets its own placeholder so a failure names the shape that leaked. They ride in as
+  // shell comments: inert to bash, but every byte of them is in the parent process argv, which is
+  // exactly what the sentinel reads out of /proc and writes to the log.
+  const shapes = SCRUB_SHAPES.map((shape, index) => ({
+    ...shape,
+    value: `${SCRUB_PLACEHOLDER}-${String(index + 1).padStart(2, '0')}`,
+  }));
+  const wrapper = [
+    `# ${SCRUB_MARKER}`,
+    ...shapes.map((shape) => `# ${shape.text.replace('VALUE', shape.value)}`),
+    'bash "$0"',
+    'exit $?',
+  ].join('\n');
+
+  const result = spawnSync('bash', ['-c', wrapper, hook], {
+    cwd: dir,
+    encoding: 'utf8',
+    env: isolatedEnv(),
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  assert.equal(result.status, 0, `pre-commit exited ${result.status}: ${result.stderr}`);
+
+  const lines = logLines(dir);
+  assert.equal(lines.length, 1, `one incident must be one line, got ${lines.length}`);
+  const line = lines[0];
+
+  // Guard against a false green: if the ancestry was never captured at all, nothing could leak
+  // and every assertion below would pass for the wrong reason.
+  assert.ok(line.includes(SCRUB_MARKER), 'the parent argv was never recorded, so this proves nothing');
+  assert.ok(line.includes('<redacted>'), `nothing was redacted at all: ${line}`);
+
+  for (const shape of shapes) {
+    assert.equal(
+      line.includes(shape.value),
+      false,
+      `${shape.label} (${shape.text}) landed in the forensic log verbatim`,
+    );
+  }
+
+  // Over-redaction is the intended bias, but it must stop short of erasing the evidence. The
+  // program names and the auth SCHEME are not credentials and have to stay readable, or the log
+  // no longer names the suspect it exists to name.
+  assert.ok(line.includes('Authorization: Bearer <redacted>'), `the auth scheme was eaten: ${line}`);
+  assert.ok(line.includes('bash'), `the ancestry no longer names the program that ran: ${line}`);
+}
+
+// The log quotes argv, and argv is where secrets ride. Under the default umask it was created
+// 0664 — group-readable and group-WRITABLE, so a second account on the box could both read the
+// forensics and forge them.
+function testTheForensicLogIsNotReadableByTheRestOfTheBox() {
+  if (process.platform === 'win32') return; // POSIX mode bits are not meaningful here.
+
+  const dir = makeScratchRepo({ bare: true });
+  runHook(dir, 'pre-commit');
+  const mode = fs.statSync(path.join(dir, LOG_RELATIVE)).mode & 0o777;
+  assert.equal(mode & 0o077, 0, `the forensic log is mode ${mode.toString(8)}, readable outside the owner`);
+
+  // A log an older hook already left at 0664 must be tightened, not left as it was found.
+  const stale = makeScratchRepo({ bare: true });
+  const staleLog = path.join(stale, LOG_RELATIVE);
+  fs.mkdirSync(path.dirname(staleLog), { recursive: true });
+  fs.writeFileSync(staleLog, '');
+  fs.chmodSync(staleLog, 0o664);
+  runHook(stale, 'pre-commit');
+  const repaired = fs.statSync(staleLog).mode & 0o777;
+  assert.equal(repaired & 0o077, 0, `a pre-existing 0664 log stayed at ${repaired.toString(8)}`);
+}
+
 function testHealthyRepositoryIsNeitherRepairedNorLogged() {
   const dir = makeScratchRepo();
   // `git init` writes core.bare=false itself, so the healthy value is 'false', not absent.
@@ -400,6 +499,11 @@ function main() {
       'one incident is one line even when a parent command line contains newlines',
       testTheRecordSurvivesANewlineInTheAncestryCommandLine,
     );
+    check(
+      'the forensic line is not somewhere to write down a token, in any argv shape',
+      testTheForensicLineIsNotSomewhereToWriteDownAToken,
+    );
+    check('the forensic log is not readable by the rest of the box', testTheForensicLogIsNotReadableByTheRestOfTheBox);
     check('a healthy repository is neither repaired nor logged', testHealthyRepositoryIsNeitherRepairedNorLogged);
     check('a deletion-only push skips the merge bar', testDeletionOnlyPushSkipsTheBar);
     check('a push carrying content still runs the merge bar', testPushWithContentStillRunsTheBar);
