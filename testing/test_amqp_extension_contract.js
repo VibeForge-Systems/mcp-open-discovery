@@ -183,6 +183,36 @@ function topicPatternToRegExp(pattern) {
   return new RegExp(`^${body}$`);
 }
 
+// Read the WHOLE declared type of a .d.ts parameter, from the colon to the top-level comma or
+// closing paren, with whitespace collapsed. A regex that stops at the first identifier reads
+// `JsonRpcNotification` out of `JsonRpcNotification | { id: string | number; ... }` and so lets
+// the smallest, most natural widening of a signature through; the scanner below reads the union
+// whole. Depth is tracked over (), [], {} and <> so a generic or an inline object literal cannot
+// end the parameter early; `=>` is not a closing angle bracket.
+function readParameterType(declarations, fromIndex, parameterPrefix) {
+  const head = declarations.indexOf(parameterPrefix, fromIndex);
+  if (head === -1) {
+    return null;
+  }
+  const openers = { '(': true, '[': true, '{': true, '<': true };
+  const closers = { ')': true, ']': true, '}': true, '>': true };
+  let depth = 0;
+  let text = '';
+  for (let i = head + parameterPrefix.length; i < declarations.length; i += 1) {
+    const character = declarations[i];
+    if (depth === 0 && (character === ',' || character === ')')) {
+      return text.replace(/\s+/g, ' ').trim();
+    }
+    if (openers[character]) {
+      depth += 1;
+    } else if (closers[character] && !(character === '>' && declarations[i - 1] === '=')) {
+      depth -= 1;
+    }
+    text += character;
+  }
+  return null;
+}
+
 // --- §6.1 the endpoint ------------------------------------------------------------------------
 
 // One endpoint per process: one exclusive, auto-deleting queue, bound to exactly the two inbound
@@ -447,10 +477,13 @@ async function testNoServerInitiatedRequestPath() {
   const declarations = fs.readFileSync(TRANSPORT_DTS, 'utf8');
   const adapterIndex = declarations.indexOf('declare class NativeAmqpRuntimeAdapter');
   assert.notEqual(adapterIndex, -1, 'NativeAmqpRuntimeAdapter must exist in the compiled declarations');
-  const sendMatch = /send\(message:\s*(\w+)/.exec(declarations.slice(adapterIndex));
-  assert.notEqual(sendMatch, null, 'NativeAmqpRuntimeAdapter must declare a send method');
+  const sendParameterType = readParameterType(declarations, adapterIndex, 'send(message:');
+  assert.notEqual(sendParameterType, null, 'NativeAmqpRuntimeAdapter must declare a send(message: ...) method');
+  // The whole declared type, not its first identifier: widening this to
+  // `JsonRpcNotification | { jsonrpc: '2.0'; id: ...; method: string }` is a smaller edit than
+  // introducing a named alias, and it is exactly the edit §6.5 exists to stop.
   assert.equal(
-    sendMatch[1],
+    sendParameterType,
     'JsonRpcNotification',
     'the AMQP adapter must accept only notifications, never server-initiated requests (§6.5)',
   );
