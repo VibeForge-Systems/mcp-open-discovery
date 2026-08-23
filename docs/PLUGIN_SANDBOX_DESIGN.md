@@ -334,6 +334,52 @@ Deactivate works the same way: the host removes the registrations, then sends `s
 so the child stops holding the plugin. **The host-side removal is what makes it true**; the child
 message is housekeeping. If the child ignored it, no capability would be served regardless.
 
+### 6.1 What stage 3 built, and the one thing this section had understated
+
+Both halves are implemented in `SandboxSupervisor` and pinned by
+`testing/test_sandbox_capability_gate.js`. Three things came out of building it.
+
+**The gate needed a second layer, and this section's point 1 is why.** "It already works there" is
+true of the primary control — `plugin-manager` disables the registration on every live session
+server and the SDK enforces the flag on both `tools/list` and `tools/call`. But `gateOnServer`
+already **reports as a failure** the case it cannot fix: a server that hands back a registration
+with no `disable()` goes on serving the capability, and the operator is told about it and left with
+it. In-process that is a capability still being served; across the boundary it is a call still
+reaching a contained process. So every proxy closure now consults the host's own gate before it
+consults the connection, and a withheld call is never forwarded. `plugin-manager` remains the
+primary control and is unchanged.
+
+**The asymmetry is measured, not asserted.** With a capability disabled, the suite asks the child
+what it serves — a real `tools/list` over the real pipe — and the child still lists it, because the
+child is never told. The same call through a real MCP client is refused by the host, and an in-child
+counter shows nothing arrived. That disagreement between the two views is the whole of this
+section's argument, and it is now an assertion rather than a paragraph.
+
+**The gate is the host's own memory, and survives a restart.** §4.2's restart re-issues
+`sandbox/activate`, and the child comes back serving everything it served before. A gate that lived
+on the child, or that was rebuilt from the child's advertisement, would silently re-enable a tool
+the operator had switched off — the same replay problem `applyCapabilityGates` solves for in-process
+plugins. The supervisor's set is not cleared by a restart, and not cleared by deactivate either
+(fail closed). The database stays the authority once the manager is wired: it re-asserts every gate
+at activation, and the supervisor's copy is what the call path can consult without a database read.
+
+**Deactivate is now host-side FIRST.** The plugin leaves the supervisor's active set, and only then
+is the child told. The previous order — send `sandbox/deactivate`, record the withdrawal on success
+— let the contained process decide whether the deactivation took effect, and made deactivating a
+plugin whose sandbox had already crashed fail with an `ERR_SANDBOX_OUTCOME_UNKNOWN`, sending an
+operator to restart a sandbox in order to finish a withdrawal that needs nobody's cooperation.
+
+**A withheld capability is its own machine-readable outcome**, `ERR_SANDBOX_CAPABILITY_WITHHELD`,
+deliberately outside `RUNTIME_REFUSAL_CODES`. Four things now have to stay tellable apart: a
+`denied` syscall, an ordinary failure, an `unknown` outcome after a crash, and this — the host
+declining to ask. An operator who read a withheld capability as a permission problem would grant a
+permission that changes nothing, because the refusal never reached the runtime.
+
+**Still not wired.** `plugin-manager.ts` does not route any plugin through a sandbox yet, so
+`setCapabilityEnabled` on the supervisor is called by tests and by nothing else. The wiring is one
+call from `plugin-manager.setCapabilityEnabled` and one from `deactivate`, and it belongs with the
+rest of the wiring rather than half-landed ahead of it.
+
 ---
 
 ## 7. The problem that may change this plan: `getHostServices`
@@ -409,8 +455,20 @@ This paragraph belongs in `SECURITY.md` too, not only here.
 
 1. **§5**, schema reconstitution: does the SDK accept JSON Schema at registration, or must the host
    convert back to zod? Affects whether `json-schema-to-zod` becomes a runtime dependency.
-   **ANSWERED (§5.1): it does not accept it, the host converts, and `json-schema-to-zod` stays a dev
-   dependency because it is a code generator and using it would mean evaluating child-derived text.**
+   **ANSWERED, WITH ONE HALF OF THE RATIFIED ANSWER NOT FOLLOWED — NEEDS RE-RATIFYING.**
+   The SDK does not accept JSON Schema, so the host converts; that premise is measured on both SDK
+   versions this branch has had to care about and it got stronger, not weaker (1.26 fails to
+   normalise raw JSON Schema and then `safeParse`s a non-schema; 1.30's `server/zod-compat.d.ts`
+   narrows registration to `AnySchema = z3.ZodTypeAny | z4.$ZodType` and makes it a compile error).
+   The ratified MECHANISM — promote `json-schema-to-zod` — was **not** followed: the package is a
+   code generator whose call returns the string `z.object({…})`, so using it means `new Function`
+   over text derived from what the sandboxed child sent. `src/sandbox/schema-bridge.ts` converts
+   directly instead. Both facts are pinned by live assertions in
+   `testing/test_sandbox_schema_bridge.js`, including the one that would DELETE this module: if the
+   package ever returns a schema rather than source text, that assertion fails and the ratified
+   answer becomes usable. The two-layer property the ratification rests on is unchanged and is now
+   pinned end to end (`test_sandbox_supervisor.js`, "the host forwards what its converted copy
+   cannot check, and the CHILD refuses it").
 2. **§7**, the `getHostServices` decision: is the shared tier worth five plugins, or is option C
    worth doing up front to keep seven? **ANSWERED: A, five.** `SHARED_TIER_PLUGINS` is derived from
    the recorded self-containment measurement minus `marketplace` and `registry-tools`, and a suite
@@ -423,11 +481,16 @@ This paragraph belongs in `SECURITY.md` too, not only here.
    caller treats an error as "safe to retry", that assumption breaks here. **ANSWERED: the code is
    `ERR_SANDBOX_OUTCOME_UNKNOWN` (§3.5), and it is not a refusal code.**
 
-### Still open after stage 2
+### Still open after stage 3
 
-- **Nothing is wired.** `plugin-manager.ts` does not route any plugin through a sandbox, so the
-  containment is real but unused. That is the next stage, and it is where per-capability disable
-  (§6) and the list-changed reconciliation (§3.6) have to be made to work against a proxied set.
+- **Nothing is wired.** `plugin-manager.ts` still does not route any plugin through a sandbox, so
+  the containment is real but unused. The §6 gate it will call is built and tested (§6.1); what
+  remains is the routing itself, the list-changed reconciliation (§3.6), and shutdown ordering.
+- **The SDK the branch was measured against is not the one it declares.** `package.json` and
+  `package-lock.json` pin 1.30.0 (PR #83); the `node_modules` these suites run against holds 1.26.0,
+  because `npm ci` has not been run since the bump. Every sandbox suite passes on 1.26 and the 1.30
+  facts above were read from the published tarball rather than from a build. Re-run
+  `test:policy:sandbox` after the next install.
 - **§4.3's backoff and restart policy** is not implemented. Restart is explicit; there is no
   automatic respawn, deliberately (§3.5), and no crash-loop protection is needed until there is.
 - **Resource templates cross as a string only.** The host rebuilds a `ResourceTemplate` around its
