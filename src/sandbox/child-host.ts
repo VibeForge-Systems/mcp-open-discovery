@@ -415,6 +415,11 @@ export async function activatePlugin(server: McpServer, params: SandboxActivateP
 
   // Claimed BEFORE applying, so a mid-apply throw still leaves every registration that landed
   // reachable and removable — the same reason loadAndRegisterPlugin takes `applied` from its caller.
+  //
+  // PART OF THE CONTRACT, and the host has to know it: a `sandbox/activate` that FAILS here leaves
+  // the id claimed, because what it left behind is half-registered rather than absent. The host's
+  // recovery is `sandbox/deactivate`, not a second activate — a retry gets "already active", which
+  // is a truthful answer to the wrong question.
   const applied = createAppliedRegistrations();
   loadedPlugins.set(pluginId, { rootDir, applied });
   await applyCapturedRegistrations(server, captured, applied);

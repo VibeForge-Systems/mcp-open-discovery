@@ -174,6 +174,30 @@ function writeFixture() {
   return root;
 }
 
+/**
+ * A bundle whose manifest points `entry` at a file OUTSIDE its own dist/, one directory up.
+ *
+ * The bundle root is nested so the escape target has somewhere to live that is still inside the
+ * temp tree this suite cleans up — the point is the relationship between entry and dist/, not how
+ * far the traversal reaches.
+ */
+function writeEscapingFixture() {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-sandbox-escape-'));
+  const root = path.join(parent, 'bundle');
+  fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, 'mcp-plugin.json'),
+    JSON.stringify({
+      manifestVersion: '2',
+      name: 'sandbox-escaper',
+      version: '0.0.0',
+      entry: '../outside.js',
+      dist: { hash: 'sha256:synthetic-fixture-not-verified-by-the-child' },
+    }),
+  );
+  return root;
+}
+
 // Bounded so the suite reports a failure instead of hanging. An unprotected framing channel loses
 // the response rather than corrupting it visibly, and a lost response is a promise that never
 // settles — the one failure mode a test runner cannot attribute to anything.
@@ -203,6 +227,7 @@ async function main() {
   }
 
   const fixtureRoot = writeFixture();
+  const escapingRoot = writeEscapingFixture();
   const { client, transport, readStderr } = await connectChild();
 
   try {
@@ -379,10 +404,47 @@ async function main() {
         'the throwaway registration that initialises the SDK handlers must not survive as a capability',
       );
     });
+
+    // --- what the child refuses to load ---------------------------------------------------------
+    await check('an entry that escapes the bundle dist/ is refused, not required', async () => {
+      // `entry` is the one field on this path the PLUGIN controls, so it is the one the child cannot
+      // take on trust. Under --permission a read outside the grant would be refused anyway — but the
+      // union grant covers every shared-tier bundle directory (§9: co-tenants are not isolated from
+      // each other), so "outside dist" and "outside the grant" are different sets, and this check is
+      // the one that still holds inside the grant.
+      const escaped = path.dirname(escapingRoot);
+      fs.writeFileSync(
+        path.join(escaped, 'outside.js'),
+        'module.exports = { createPlugin() { throw new Error("this file must never be required"); } };\n',
+      );
+      await assert.rejects(
+        client.request(
+          { method: SANDBOX_ACTIVATE_METHOD, params: { pluginId: 'escaper', rootDir: escapingRoot } },
+          SandboxActivateResultSchema,
+          { timeout: REQUEST_TIMEOUT_MS },
+        ),
+        /escapes the bundle's dist\/ directory/,
+      );
+    });
+
+    await check('a relative rootDir is refused rather than resolved against the child’s cwd', async () => {
+      // The grant set is computed by the host BEFORE spawn and names absolute paths (§4.2). A
+      // relative one would be checked against one path and granted for another, and the mismatch
+      // would surface as a permission refusal that looks like a sandbox bug.
+      await assert.rejects(
+        client.request(
+          { method: SANDBOX_ACTIVATE_METHOD, params: { pluginId: 'relative', rootDir: 'plugins/somewhere' } },
+          SandboxActivateResultSchema,
+          { timeout: REQUEST_TIMEOUT_MS },
+        ),
+        /absolute rootDir/,
+      );
+    });
   } finally {
     await client.close().catch(() => {});
     await transport.close().catch(() => {});
     fs.rmSync(fixtureRoot, { recursive: true, force: true });
+    fs.rmSync(path.dirname(escapingRoot), { recursive: true, force: true });
   }
 
   // --- the crash contract, ratified 2026-08-19 question 4 ---------------------------------------
