@@ -60,6 +60,15 @@ const READINESS_BASELINE = [
     note: 'List results are SDK-built and unreachable until the 2.0 migration.',
   },
   { id: 'CacheableResult (ttlMs + cacheScope) on tools/list', expected: false, note: 'SDK-built result envelope.' },
+  {
+    id: 'CacheableResult (ttlMs + cacheScope) on prompts/list',
+    expected: false,
+    // Same SDK-built envelope as tools/list, but worth pinning separately: the 2.0 migration could
+    // land the envelope on one list method and not the other, and one pin covering both would
+    // report "done" on a half-done job. Real plugins register prompts here, so this reads a live
+    // response rather than an empty one — see the non-vacuity guard in the asserted half.
+    note: 'SDK-built result envelope, same gap as tools/list.',
+  },
   { id: 'deterministic tools/list', expected: true, note: 'Landed via the capability-ordering work.' },
 ];
 
@@ -229,6 +238,56 @@ async function main() {
       assert.deepEqual(offenders, [], `reserved for the MCP spec — pick one in -32000..-32019 instead`);
     });
 
+    // ---- ASSERTED: the ground the baselined half stands on -----------------------------------
+    //
+    // A pin that reads an empty surface is not coverage, it is a "not met" that can never move.
+    // These two keep the baselined half from quietly becoming that.
+
+    await check('prompts/list serves prompts, so the prompts/list pin is reading a live response', async () => {
+      // The CacheableResult pin below asks whether prompts/list carries ttlMs + cacheScope. With
+      // no prompts registered that pin would answer "not met" forever for the wrong reason, and
+      // would go on answering it after the SDK started emitting the envelope.
+      const result = await primary.client.listPrompts();
+      assert.ok(
+        result.prompts.length > 0,
+        'no prompts are registered: the CacheableResult pin on prompts/list is now vacuous',
+      );
+    });
+
+    await check('NO plugin registers a resource — the resources/* pins cannot be written until one does', async () => {
+      // Three 2026-07-28 items are missing from READINESS_BASELINE for exactly one reason: there is
+      // nothing to read. ttlMs + cacheScope on resources/list, the same on resources/read, and
+      // resource-not-found answering -32602 rather than the old -32002 all need a registered
+      // resource to probe. Until this line that reason was an assumption nobody had written down.
+      //
+      // So it is asserted instead: the day a plugin registers its first resource, this fails, and
+      // the fix is to WRITE THOSE THREE PINS — not to relax this check.
+      let served;
+      try {
+        served = (await primary.client.listResources()).resources.length;
+      } catch (error) {
+        // SDK 1.30 only installs the resources/* handlers once something registers one, so a
+        // server with no resources answers "method not found". That is zero, definitively.
+        if (error.code !== -32601) throw error;
+        served = 0;
+      }
+      assert.equal(
+        served,
+        0,
+        `resources/list now serves ${served} resource(s): add the resources/list, resources/read and ` +
+          'resource-not-found (-32602) pins to READINESS_BASELINE',
+      );
+      // Both sides, for the same reason the tool count is checked both ways up at the top: a
+      // resource registered into the DB but not onto the session server is still a resource, and
+      // it still makes those three pins writable.
+      assert.equal(
+        registry.getStats().activeResources,
+        0,
+        'the registry counts resources the wire does not serve: add the resources/list, resources/read ' +
+          'and resource-not-found (-32602) pins to READINESS_BASELINE',
+      );
+    });
+
     // ---- BASELINED: the 2026-07-28 gap, pinned so progress is noticed --------------------------
 
     const probe = {
@@ -253,6 +312,10 @@ async function main() {
       'resultType on tools/list': async () => 'resultType' in (await primary.client.listTools()),
       'CacheableResult (ttlMs + cacheScope) on tools/list': async () => {
         const result = await primary.client.listTools();
+        return 'ttlMs' in result && 'cacheScope' in result;
+      },
+      'CacheableResult (ttlMs + cacheScope) on prompts/list': async () => {
+        const result = await primary.client.listPrompts();
         return 'ttlMs' in result && 'cacheScope' in result;
       },
       'deterministic tools/list': async () => {
