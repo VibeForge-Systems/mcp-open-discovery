@@ -409,30 +409,63 @@ until C lands, and `PLUGIN_SANDBOXING.md` must not say seven are sandboxed when 
 
 ## 8. What this closes in the escape suite, and what it does not
 
-`testing/test_plugin_sandbox_escapes.js` is the specification. **11 of its 15 cases escape today.**
+**MEASURED, AND THE PREDICTION HELD.** What follows was a prediction when it was written. It is now
+a measurement: `testing/test_sandbox_escape_containment.js` runs the escape suite's fixtures inside
+a real child under `--permission` on every gated run. Every case this section named as closed is
+refused; every case it named as not-closed is asserted to still escape. Where the two could have
+disagreed, they did not.
+
+`testing/test_plugin_sandbox_escapes.js` is the specification. **11 of its 15 cases escape
+in-process.** All 11 are refused in the shared sandbox tier.
 
 **Closed** for plugins in the shared tier — these all reduce to "the plugin reaches the filesystem
 or spawns a process", and `--permission` refuses at the syscall regardless of how the module was
-obtained:
+obtained. The refusal each one produces, as measured:
 
-- dynamic `import()` of `fs`/`child_process` inside a handler
-- `require()` deferred into a handler, after the load-time guard is gone
-- `worker_threads` (Node blocks worker creation under `--permission`)
-- all six scan evasions — irrelevant once enforcement is not textual
-- the unscanned-extension payload — same
+| Case                                                     | What refuses it                                   |
+| -------------------------------------------------------- | ------------------------------------------------- |
+| dynamic `import()` of `child_process` inside a handler   | `Access to this API has been restricted` (exec)   |
+| dynamic `import()` of `fs/promises` inside a handler     | `ERR_ACCESS_DENIED`                               |
+| `require()` deferred into a handler, past the load guard | `Access to this API has been restricted` (exec)   |
+| the evaded-plus-deferred composite                       | `Access to this API has been restricted` (exec)   |
+| `worker_threads` with `{ eval: true }`                   | `Access to this API has been restricted` (worker) |
+| all six scan evasions                                    | `ERR_ACCESS_DENIED` — enforcement is not textual  |
+| the unscanned `dist/p.dat` payload                       | `ERR_ACCESS_DENIED`                               |
 
-**NOT closed:**
+Note the shape of the answer. The sandbox does not refuse these because it recognises them; it has
+no idea what any of them are. It never reads the plugin's text and never patches its loader — the
+child `require()`s the bundle exactly as the in-process path does. Six different spellings of `fs`
+collapse into one outcome because the spelling was never what mattered.
+
+**NOT closed, and each one is now asserted to still be open rather than merely noted:**
 
 - **anything in the exec three.** They hold `--allow-child-process`, which Node documents as
-  invalidating the model. Container-level only; step 4.
+  invalidating the model. Measured: a child spawned with that flag runs the exec fixture
+  successfully. Container-level only; step 4.
 - **`memory-cmdb`**, which needs `--allow-addons`. Native code can do anything.
 - **network.** Node 22 has no network permission. `permissions.network` remains unenforced by any
-  flag, for every plugin, in every tier.
-- **co-tenant isolation** — see below.
+  flag, for every plugin, in every tier. No fixture, because there is no runtime behaviour to
+  measure — the absence of a flag is not an event.
+- **co-tenant isolation** — see §9. Measured: a fixture reads a sibling plugin's bundle out of the
+  union grant, and the suite fails if that ever stops working without the documents being updated.
 
-The suite should move back into `test:policy` and run with `MCPOD_SANDBOX_ESCAPES=enforce` **for the
-shared tier only** once this is built. Enabling it globally would fail on cases the design never
-claimed to close.
+### How enforcement was actually wired, and why not the way this section said
+
+This section proposed moving the escape suite back into `test:policy` under
+`MCPOD_SANDBOX_ESCAPES=enforce` "for the shared tier only". That is not what was built, because the
+switch cannot express it: one process-wide variable cannot make a case fatal in one tier and
+reported in the other, and the same fifteen fixtures have opposite correct verdicts in the two.
+
+Instead the fixtures moved to `testing/helpers/sandbox_escape_cases.js` and there are two suites
+over one catalogue:
+
+- `test_plugin_sandbox_escapes.js` — the in-process tier. Still opt-in, still reports 11 gaps.
+  Nothing about that tier changed, so nothing about that suite did.
+- `test_sandbox_escape_containment.js` — the sandbox tier. Gated, always-on, fatal.
+
+One catalogue rather than two copies, because the entire value of the second measurement is that it
+is the same attack; two copies drift, and they drift in the direction where the contained copy
+quietly softens and the containment claim it underwrites becomes decoration.
 
 ---
 
@@ -447,7 +480,13 @@ first-party built-ins whose source is in this repository, and because the altern
 460 MB against 77.8 MB. **It is not acceptable for anything installed from the marketplace**, which
 is why untrusted plugins get their own process — that is where the per-process cost buys something.
 
-This paragraph belongs in `SECURITY.md` too, not only here.
+**Measured, and pinned in the direction that matters.** `test_sandbox_escape_containment.js`
+activates two synthetic plugins in one sandbox and has the first read a file out of the second's
+bundle. It succeeds, and the suite ASSERTS that it succeeds. An accepted weakness that nobody
+re-measures is how a document starts lying about itself; this way, isolating co-tenants reddens the
+build and names the two files that then have to change.
+
+This paragraph is now in `SECURITY.md` and `PLUGIN_SANDBOXING.md` as well, not only here.
 
 ---
 
@@ -481,11 +520,19 @@ This paragraph belongs in `SECURITY.md` too, not only here.
    caller treats an error as "safe to retry", that assumption breaks here. **ANSWERED: the code is
    `ERR_SANDBOX_OUTCOME_UNKNOWN` (§3.5), and it is not a refusal code.**
 
-### Still open after stage 3
+### Still open after stage 4
 
-- **Nothing is wired.** `plugin-manager.ts` still does not route any plugin through a sandbox, so
-  the containment is real but unused. The §6 gate it will call is built and tested (§6.1); what
-  remains is the routing itself, the list-changed reconciliation (§3.6), and shutdown ordering.
+- **Nothing is wired, and this is now the only thing between the sandbox and being useful.**
+  `plugin-manager.ts` still does not route any plugin through a sandbox, so the containment is real,
+  measured, gated — and unused. Every other claim in this document is now backed by a suite; this
+  one is the gap those suites cannot close for themselves, because a containment layer with no
+  tenants passes every containment test there is. The §6 gate the manager will call is built and
+  tested (§6.1); what remains is the routing itself, the list-changed reconciliation (§3.6), and
+  shutdown ordering.
+- **The escape suite's headline, for the record.** 11 of 15 cases escape in-process; 11 of 11 of
+  those are refused in the shared tier; 2 further cases (co-tenancy, `--allow-child-process`) are
+  measured as open by design and asserted to stay that way until a document says otherwise. Nothing
+  in that sentence describes a shipped plugin's runtime today — see the previous bullet.
 - **The SDK the branch was measured against is not the one it declares.** `package.json` and
   `package-lock.json` pin 1.30.0 (PR #83); the `node_modules` these suites run against holds 1.26.0,
   because `npm ci` has not been run since the bump. Every sandbox suite passes on 1.26 and the 1.30
