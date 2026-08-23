@@ -97,8 +97,20 @@ export interface SandboxGrantSet {
 }
 
 export interface ComputeGrantsOptions {
-  /** Repository/deployment root. Bundle roots and the host build are resolved against it. */
-  repoRoot?: string;
+  /**
+   * Repository/deployment root. Bundle roots and the host build resolve against it.
+   *
+   * REQUIRED, AND NOT DEFAULTED TO THE WORKING DIRECTORY, which is the obvious thing to do and the
+   * wrong one. `plugin-manager.ts` resolves builtin bundle roots against its own working-directory
+   * anchor; a second, independent read here would agree with it only by coincidence, and the day
+   * they disagreed the child would be granted one tree and sent a path in another — surfacing as a
+   * permission refusal that looks like a sandbox bug. The caller passes the root it is already
+   * using, so there is one answer rather than two.
+   *
+   * testing/test_cwd_relative_reads_inventory.js enumerates every working-directory anchor in this
+   * repository for the same reason: the set has to be deliberate. This module adds none.
+   */
+  repoRoot: string;
   /** Overrides where a shared-tier plugin's bundle lives. Returns null when it is not installed. */
   resolvePluginRoot?: (pluginName: string) => string | null;
   /** Which plugins the tier holds. Defaults to SHARED_TIER_PLUGINS. */
@@ -158,8 +170,8 @@ function defaultPluginRootResolver(repoRoot: string): (pluginName: string) => st
  * configuration says, and returns data. Nothing is spawned here, which is why the supervisor can
  * call it again later and compare fingerprints without disturbing a running child.
  */
-export function computeSharedTierGrants(options: ComputeGrantsOptions = {}): SandboxGrantSet {
-  const repoRoot = options.repoRoot ?? process.cwd();
+export function computeSharedTierGrants(options: ComputeGrantsOptions): SandboxGrantSet {
+  const repoRoot = options.repoRoot;
   const plugins = options.plugins ?? SHARED_TIER_PLUGINS;
   const resolveRoot = options.resolvePluginRoot ?? defaultPluginRootResolver(repoRoot);
 

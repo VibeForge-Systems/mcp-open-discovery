@@ -85,8 +85,14 @@ export class SandboxOutcomeUnknownError extends Error {
 export interface SandboxSupervisorOptions {
   /** Which sandbox this is, for an operator staring at more than one. */
   name?: string;
-  /** Deployment root. Grants and the child entry point resolve against it. */
-  repoRoot?: string;
+  /**
+   * Deployment root. Grants and the child entry point resolve against it.
+   *
+   * Required for the reason `ComputeGrantsOptions.repoRoot` is: the sandbox must be granted the same
+   * tree the plugin loader is resolving bundle roots in, and two independent working-directory reads
+   * agree only by coincidence.
+   */
+  repoRoot: string;
   /** The compiled child. Defaults to the sandbox host in this build. */
   childEntry?: string;
   /**
@@ -174,8 +180,8 @@ export class SandboxSupervisor {
    */
   private generation = 0;
 
-  constructor(options: SandboxSupervisorOptions = {}) {
-    const repoRoot = options.repoRoot ?? process.cwd();
+  constructor(options: SandboxSupervisorOptions) {
+    const repoRoot = options.repoRoot;
     this.name = options.name ?? DEFAULT_SANDBOX_NAME;
     this.childEntry = options.childEntry ?? `${repoRoot}/dist-ts/src/sandbox/child-host.js`;
     this.execPath = options.execPath ?? process.execPath;
