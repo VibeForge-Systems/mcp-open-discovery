@@ -74,9 +74,12 @@ const NOT_GATED = {
     'so it cannot run on a bare checkout. Tracked as smoke-tests-excluded-from-npm-test in ' +
     'docs/LAUNCH_READINESS_AUDIT_2026-07.md.',
   'test_plugin_sandbox_escapes.js':
-    'the sandbox SPECIFICATION rather than a passing suite — 11 of its 15 cases escape today ' +
-    '(docs/PLUGIN_SANDBOX_DESIGN.md). Gating it would gate a known-red file. Run it with ' +
-    '`npm run test:sandbox-escapes`.',
+    'the sandbox SPECIFICATION rather than a passing suite — 11 of its 15 cases escape on the ' +
+    "IN-PROCESS path, which is every plugin's path until plugin-manager routes activation through " +
+    'the supervisor. Gating it would gate a known-red file. Run it with ' +
+    '`npm run test:sandbox-escapes`. The sandboxed half of the same catalogue IS gated and IS ' +
+    'fatal: test_sandbox_escape_containment.js runs these fixtures inside `node --permission` and ' +
+    'fails the build if any of the eleven stops being refused.',
 };
 
 // The deletion floor: suites whose FILE going missing must fail this check rather than
