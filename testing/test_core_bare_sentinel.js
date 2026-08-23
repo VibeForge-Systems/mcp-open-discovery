@@ -1,6 +1,6 @@
 'use strict';
 
-// The sentinel that sits at the top of .vibeforge/hooks/pre-commit and pre-push, under test.
+// The two guards that sit at the top of .vibeforge/hooks/pre-commit and pre-push, under test.
 //
 // THE DEFECT THEY CLOSE. Something on the dev box intermittently sets `core.bare=true` in the
 // repository config. Three occurrences, each repaired by hand. The dangerous presentation was
@@ -15,6 +15,10 @@
 // forensic line naming $GIT_DIR, the cwd and the process ancestry that were live at the moment it
 // found the repository bare. The next flip arrives with evidence attached instead of a shrug.
 //
+// The second guard is unrelated except in file: a pre-push that ran the FULL merge bar for a
+// DELETION-ONLY push (measured 2026-08-19 — deleting four already-merged branches started the
+// whole ci-suite). Both live in the hook files, so both are asserted here.
+//
 // WHAT THIS FILE ASSERTS:
 //   1. Run against a repository whose core.bare is true, each hook repairs it, writes a forensic
 //      line that names the cwd, and STILL REACHES the gate — proving the sentinel runs before the
@@ -23,9 +27,11 @@
 //      the hook that caught it, and the parent process with its command line.
 //   3. A healthy repository is neither repaired nor logged — the log records incidents, not
 //      commits.
-//   4. The log path is gitignored, because it names local paths and local pids in a public repo.
-//   5. The sentinel is byte-identical in both hooks, and sits ahead of --show-toplevel in each.
-//   6. Running this suite does not touch the repository it runs inside — every case works in a
+//   4. A push whose every local ref is the null SHA skips the bar; a push carrying content, a
+//      mixed push, a malformed ref line and an empty ref list all still run it.
+//   5. The log path is gitignored, because it names local paths and local pids in a public repo.
+//   6. The sentinel is byte-identical in both hooks, and sits ahead of --show-toplevel in each.
+//   7. Running this suite does not touch the repository it runs inside — every case works in a
 //      throwaway repo under the OS temp dir, and the ambient config is compared before and after.
 //
 // FIXTURES ARE SYNTHETIC. The throwaway repositories are `git init`-ed empty trees with a stub
@@ -153,6 +159,10 @@ function logLines(dir) {
     .filter((line) => line.trim() !== '');
 }
 
+function pushLine(localRef, localSha, remoteRef, remoteSha) {
+  return `${localRef} ${localSha} ${remoteRef} ${remoteSha}\n`;
+}
+
 // ---------------------------------------------------------------------------------------------
 // 1 + 2. The sentinel repairs, records, and lets the hook carry on.
 // ---------------------------------------------------------------------------------------------
@@ -183,7 +193,7 @@ function testPreCommitRepairsAndRecords() {
 function testPrePushRepairsAndRecords() {
   const dir = makeScratchRepo({ bare: true });
   const result = runHook(dir, 'pre-push', {
-    input: `refs/heads/main ${REAL_SHA} refs/heads/main ${NULL_SHA}\n`,
+    input: pushLine('refs/heads/main', REAL_SHA, 'refs/heads/main', NULL_SHA),
   });
 
   assert.equal(result.status, 0, `pre-push exited ${result.status}: ${result.stderr}`);
@@ -268,7 +278,62 @@ function testHealthyRepositoryIsNeitherRepairedNorLogged() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 4 + 5 + 6. The log is ignored, the sentinel does not drift, the real repo is untouched.
+// 4. The deletion-only shortcut, and the four cases that must NOT take it.
+// ---------------------------------------------------------------------------------------------
+
+function testDeletionOnlyPushSkipsTheBar() {
+  const dir = makeScratchRepo();
+  const result = runHook(dir, 'pre-push', {
+    input:
+      pushLine('(delete)', NULL_SHA, 'refs/heads/gone-a', REAL_SHA) +
+      pushLine('(delete)', NULL_SHA, 'refs/heads/gone-b', REAL_SHA),
+  });
+
+  assert.equal(result.status, 0, `pre-push exited ${result.status}: ${result.stderr}`);
+  assert.equal(gateRan(dir), false, 'the merge bar ran for a push that carries no content');
+  assert.ok(result.stdout.includes('deletion-only push'), `the skip must say why it skipped: ${result.stdout}`);
+}
+
+function testPushWithContentStillRunsTheBar() {
+  const dir = makeScratchRepo();
+  const result = runHook(dir, 'pre-push', {
+    input: pushLine('refs/heads/main', REAL_SHA, 'refs/heads/main', NULL_SHA),
+  });
+
+  assert.equal(result.status, 0, `pre-push exited ${result.status}: ${result.stderr}`);
+  assert.ok(gateRan(dir), 'the merge bar was skipped for a push that carries content');
+}
+
+function testMixedPushStillRunsTheBar() {
+  const dir = makeScratchRepo();
+  const result = runHook(dir, 'pre-push', {
+    input:
+      pushLine('(delete)', NULL_SHA, 'refs/heads/gone', REAL_SHA) +
+      pushLine('refs/heads/main', REAL_SHA, 'refs/heads/main', NULL_SHA),
+  });
+
+  assert.equal(result.status, 0, `pre-push exited ${result.status}: ${result.stderr}`);
+  assert.ok(gateRan(dir), 'a push containing one deletion and one update skipped the bar');
+}
+
+function testMalformedRefLineIsNotMistakenForADeletion() {
+  const dir = makeScratchRepo();
+  const result = runHook(dir, 'pre-push', { input: 'refs/heads/main\n' });
+
+  assert.equal(result.status, 0, `pre-push exited ${result.status}: ${result.stderr}`);
+  assert.ok(gateRan(dir), 'a ref line with no sha was read as a deletion and skipped the bar');
+}
+
+function testEmptyRefListStillRunsTheBar() {
+  const dir = makeScratchRepo();
+  const result = runHook(dir, 'pre-push', { input: '' });
+
+  assert.equal(result.status, 0, `pre-push exited ${result.status}: ${result.stderr}`);
+  assert.ok(gateRan(dir), 'a push with no ref lines at all must not be read as a deletion');
+}
+
+// ---------------------------------------------------------------------------------------------
+// 5 + 6 + 7. The log is ignored, the sentinel does not drift, the real repo is untouched.
 // ---------------------------------------------------------------------------------------------
 
 function testTheForensicLogIsGitignored() {
@@ -319,7 +384,7 @@ function testTheAmbientRepositoryIsNeverTouched(before) {
 }
 
 function main() {
-  console.log('test_core_bare_sentinel: the hook guard for the intermittent core.bare flip');
+  console.log('test_core_bare_sentinel: the hook guards for the intermittent core.bare flip');
 
   const ambient = git(REPO, ['config', '--local', '--get', 'core.bare'], { allowFailure: true });
   const ambientBefore = ambient.status === 0 ? ambient.stdout.trim() : null;
@@ -336,6 +401,11 @@ function main() {
       testTheRecordSurvivesANewlineInTheAncestryCommandLine,
     );
     check('a healthy repository is neither repaired nor logged', testHealthyRepositoryIsNeitherRepairedNorLogged);
+    check('a deletion-only push skips the merge bar', testDeletionOnlyPushSkipsTheBar);
+    check('a push carrying content still runs the merge bar', testPushWithContentStillRunsTheBar);
+    check('a mixed deletion-and-update push still runs the merge bar', testMixedPushStillRunsTheBar);
+    check('a malformed ref line is not mistaken for a deletion', testMalformedRefLineIsNotMistakenForADeletion);
+    check('an empty ref list is not mistaken for a deletion', testEmptyRefListStillRunsTheBar);
     check('the forensic log is gitignored', testTheForensicLogIsGitignored);
     check('both hooks carry the same sentinel, ahead of --show-toplevel', testBothHooksCarryTheSameSentinelFirst);
     check('the ambient repository is never touched', () => testTheAmbientRepositoryIsNeverTouched(ambientBefore));
@@ -347,7 +417,7 @@ function main() {
     console.error(`\n${failures} check(s) failed`);
     process.exit(1);
   }
-  console.log('PASS test_core_bare_sentinel (core.bare repaired and recorded by both hooks)');
+  console.log('PASS test_core_bare_sentinel (core.bare repaired + recorded; deletion-only push skips the bar)');
 }
 
 main();
