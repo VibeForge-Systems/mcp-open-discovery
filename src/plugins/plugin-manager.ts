@@ -97,7 +97,7 @@ const BUILTIN_SOURCE_ROOT = path.join(process.cwd(), 'plugins', 'src');
  *
  * The sandbox's grant set and the child's entry point both resolve against this, and the whole
  * point of `ComputeGrantsOptions.repoRoot` being required rather than defaulted is that two
- * independent `process.cwd()` reads agree only by coincidence: the day they disagreed the child
+ * independent working-directory reads agree only by coincidence: the day they disagreed the child
  * would be granted one tree and sent a path in another, surfacing as a permission refusal that
  * reads like a sandbox bug.
  *
