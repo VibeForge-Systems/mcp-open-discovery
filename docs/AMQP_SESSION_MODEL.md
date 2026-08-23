@@ -268,7 +268,7 @@ What Option 3 is _not_: it does not rename `sessionId` (the SDK surfaces it as
 `extra.sessionId`; renaming is API churn for no wire effect). The documentation names it an
 endpoint-instance id and moves on.
 
-## 6. The extension contract (draft — ratification of this section is the decision)
+## 6. The extension contract (ratified 2026-08-19)
 
 Normative statements of what the AMQP transport promises, all true of the current code:
 
