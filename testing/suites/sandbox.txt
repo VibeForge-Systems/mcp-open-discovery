@@ -16,3 +16,4 @@ test_sandbox_grants.js
 test_sandbox_schema_bridge.js
 test_sandbox_supervisor.js
 test_sandbox_capability_gate.js
+test_sandbox_escape_containment.js
