@@ -1,0 +1,294 @@
+/**
+ * JSON SCHEMA BACK TO A ZOD SHAPE, HOST-SIDE.
+ *
+ * docs/PLUGIN_SANDBOX_DESIGN.md §10 question 1, restated: input schemas cross the boundary as JSON
+ * Schema (a zod object is a live object graph and cannot be serialised), but `McpServer` does not
+ * accept JSON Schema at registration. Measured against SDK 1.26: `registerTool` funnels its config
+ * through `getZodSchemaObject`, which either treats the value as a zod RAW SHAPE or passes it
+ * through as a zod schema — a plain `{type:'object', properties:{…}}` is neither, and what happens
+ * next is not an error but something worse. `normalizeObjectSchema` fails to recognise it, and
+ * `validateToolInput` then calls `safeParseAsync` on a non-schema, so every call to that tool dies
+ * inside the SDK. So the host must reconstitute.
+ *
+ * WHY THIS IS NOT `json-schema-to-zod`. The ratified answer to question 1 named that package, and
+ * it was not promoted, for a reason found on inspection rather than assumed: **it is a CODE
+ * GENERATOR.** `jsonSchemaToZod(schema)` returns the STRING `z.object({ … })`. Using it at runtime
+ * means `new Function` over text derived from data the sandboxed child sent — evaluating the output
+ * of the thing being contained, in the process doing the containing. Its escaping looks careful
+ * today; that is not the point. A boundary whose host side evals child-derived text is a boundary
+ * with a hole in it by construction, and adding a runtime dependency to get one is a poor trade
+ * against the ~200 lines below.
+ *
+ * THIS IS NOT THE ENFORCEMENT, AND THAT IS WHAT MAKES A PARTIAL CONVERTER SAFE. The child
+ * re-validates every call against the plugin's REAL zod schema (pinned by
+ * testing/test_sandbox_child_ipc.js, "input is validated in the child against the real zod
+ * schema"). The host's copy exists so the SDK will accept the registration and so `tools/list`
+ * describes the tool honestly. A keyword this converter does not understand therefore degrades to
+ * `z.unknown()` — PERMISSIVE, not strict — and is reported. The opposite choice would be the
+ * dangerous one: a host copy stricter than the plugin's own schema silently refuses valid calls
+ * before they ever reach the child, and the refusal names the wrong culprit.
+ *
+ * THE SUBSET IS MEASURED, NOT GUESSED. Across the five shared-tier plugins the zod surface in use
+ * is: string, number, boolean, enum, array, object, union, literal, any, intersection, with
+ * `.describe()`, `.optional()`, `.default()`, `.min()`, `.max()`, `.int()`, `.regex()`,
+ * `.nullable()` and `.passthrough()`. Everything in that list round-trips below; the round trip
+ * itself is asserted in testing/test_sandbox_supervisor.js against the SDK's OWN renderer, which is
+ * the only definition of "correct" that matters here.
+ */
+
+import { z } from 'zod';
+
+import type { JsonSchema } from './protocol';
+
+/** A zod raw shape: what `registerTool({inputSchema})` and `registerPrompt({argsSchema})` take. */
+export type ZodRawShape = Record<string, z.ZodTypeAny>;
+
+/** Called with a human-readable note whenever a node degrades to `z.unknown()`. */
+export type UnsupportedReporter = (note: string) => void;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function asStringArray(value: unknown): string[] | null {
+  return Array.isArray(value) && value.every((entry) => typeof entry === 'string') ? (value as string[]) : null;
+}
+
+function asNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** `.describe()` and `.default()`, applied last so they sit on the outermost wrapper. */
+function decorate(schema: z.ZodTypeAny, node: Record<string, unknown>): z.ZodTypeAny {
+  let result = schema;
+  if ('default' in node) {
+    // A defaulted property is already absent from `required`, so this is the whole of its
+    // optionality — applying `.optional()` on top would render as an anyOf and break the round trip.
+    result = result.default(node.default as never);
+  }
+  if (typeof node.description === 'string') {
+    result = result.describe(node.description);
+  }
+  return result;
+}
+
+function buildString(node: Record<string, unknown>): z.ZodTypeAny {
+  let schema = z.string();
+  const minLength = asNumber(node.minLength);
+  const maxLength = asNumber(node.maxLength);
+  if (minLength !== null) {
+    schema = schema.min(minLength);
+  }
+  if (maxLength !== null) {
+    schema = schema.max(maxLength);
+  }
+  if (typeof node.pattern === 'string') {
+    // The regex is compiled from data the child sent, and it runs host-side during argument
+    // validation. That is not a NEW exposure: on the in-process path the plugin hands the host SDK
+    // its zod schema directly, so the plugin has always chosen the regex the host validates with.
+    // Dropping it here would only make `tools/list` describe the tool less accurately than the
+    // plugin does.
+    schema = schema.regex(new RegExp(node.pattern));
+  }
+  switch (node.format) {
+    case 'email':
+      return schema.email();
+    case 'uri':
+    case 'url':
+      return schema.url();
+    case 'uuid':
+      return schema.uuid();
+    case 'date-time':
+      return schema.datetime();
+    default:
+      return schema;
+  }
+}
+
+function buildNumber(node: Record<string, unknown>, integer: boolean): z.ZodTypeAny {
+  let schema = integer ? z.number().int() : z.number();
+  const minimum = asNumber(node.minimum);
+  const maximum = asNumber(node.maximum);
+  const exclusiveMinimum = asNumber(node.exclusiveMinimum);
+  const exclusiveMaximum = asNumber(node.exclusiveMaximum);
+  const multipleOf = asNumber(node.multipleOf);
+  if (minimum !== null) {
+    schema = schema.min(minimum);
+  }
+  if (maximum !== null) {
+    schema = schema.max(maximum);
+  }
+  if (exclusiveMinimum !== null) {
+    schema = schema.gt(exclusiveMinimum);
+  }
+  if (exclusiveMaximum !== null) {
+    schema = schema.lt(exclusiveMaximum);
+  }
+  if (multipleOf !== null) {
+    schema = schema.multipleOf(multipleOf);
+  }
+  return schema;
+}
+
+function buildEnum(values: unknown[], pointer: string, report: UnsupportedReporter): z.ZodTypeAny {
+  const strings = asStringArray(values);
+  if (strings && strings.length > 0) {
+    return z.enum(strings as [string, ...string[]]);
+  }
+  const literals = values.map((value) => z.literal(value as never));
+  if (literals.length === 0) {
+    report(`${pointer}: empty enum`);
+    return z.unknown();
+  }
+  const [first, second, ...rest] = literals;
+  if (!second) {
+    return first as z.ZodTypeAny;
+  }
+  return z.union([first as z.ZodTypeAny, second, ...rest]);
+}
+
+function buildUnion(members: unknown[], pointer: string, report: UnsupportedReporter): z.ZodTypeAny {
+  const converted = members.map((member, index) => convertNode(member, `${pointer}/${index}`, report));
+  const [first, second, ...rest] = converted;
+  if (!first) {
+    report(`${pointer}: empty union`);
+    return z.unknown();
+  }
+  if (!second) {
+    return first;
+  }
+  return z.union([first, second, ...rest]);
+}
+
+/**
+ * One JSON Schema node to one zod schema.
+ *
+ * `pointer` exists only for the report: a tool with twelve properties needs the message to say
+ * WHICH one degraded, or the operator is told something is imprecise and not where.
+ */
+function convertNode(node: unknown, pointer: string, report: UnsupportedReporter): z.ZodTypeAny {
+  if (!isRecord(node)) {
+    report(`${pointer}: not a schema object`);
+    return z.unknown();
+  }
+
+  // `{}` — what the SDK's renderer emits for `z.any()`. Round-tripped deliberately rather than
+  // reported: it is not an unsupported keyword, it is the plugin saying "anything".
+  if (Object.keys(node).length === 0) {
+    return z.any();
+  }
+
+  if ('const' in node) {
+    return decorate(z.literal(node.const as never), node);
+  }
+
+  if (Array.isArray(node.enum)) {
+    return decorate(buildEnum(node.enum, pointer, report), node);
+  }
+
+  const anyOf = Array.isArray(node.anyOf) ? node.anyOf : Array.isArray(node.oneOf) ? node.oneOf : null;
+  if (anyOf) {
+    return decorate(buildUnion(anyOf, pointer, report), node);
+  }
+
+  if (Array.isArray(node.allOf)) {
+    const parts = node.allOf.map((member, index) => convertNode(member, `${pointer}/allOf/${index}`, report));
+    const [first, ...rest] = parts;
+    if (!first) {
+      report(`${pointer}: empty allOf`);
+      return z.unknown();
+    }
+    return decorate(
+      rest.reduce<z.ZodTypeAny>((left, right) => z.intersection(left, right), first),
+      node,
+    );
+  }
+
+  // A type ARRAY is how the SDK's renderer spells both a nullable and a union of primitives, so it
+  // has to be understood in both readings or `z.string().nullable()` comes back as unknown.
+  if (Array.isArray(node.type)) {
+    const types = asStringArray(node.type) ?? [];
+    const nonNull = types.filter((entry) => entry !== 'null');
+    const nullable = types.length !== nonNull.length;
+    const built = buildUnion(
+      nonNull.map((entry) => ({ ...node, type: entry })),
+      pointer,
+      report,
+    );
+    return decorate(nullable ? built.nullable() : built, node);
+  }
+
+  switch (node.type) {
+    case 'string':
+      return decorate(buildString(node), node);
+    case 'number':
+      return decorate(buildNumber(node, false), node);
+    case 'integer':
+      return decorate(buildNumber(node, true), node);
+    case 'boolean':
+      return decorate(z.boolean(), node);
+    case 'null':
+      return decorate(z.null(), node);
+    case 'array': {
+      const items = node.items === undefined ? z.any() : convertNode(node.items, `${pointer}/items`, report);
+      let array = z.array(items);
+      const minItems = asNumber(node.minItems);
+      const maxItems = asNumber(node.maxItems);
+      if (minItems !== null) {
+        array = array.min(minItems);
+      }
+      if (maxItems !== null) {
+        array = array.max(maxItems);
+      }
+      return decorate(array, node);
+    }
+    case 'object': {
+      const shape = shapeFromObjectNode(node, pointer, report);
+      const object = z.object(shape ?? {});
+      return decorate(node.additionalProperties === true ? object.passthrough() : object, node);
+    }
+    default:
+      report(`${pointer}: unsupported schema (${JSON.stringify(node).slice(0, 120)})`);
+      return z.unknown();
+  }
+}
+
+function shapeFromObjectNode(
+  node: Record<string, unknown>,
+  pointer: string,
+  report: UnsupportedReporter,
+): ZodRawShape | null {
+  if (!isRecord(node.properties)) {
+    return null;
+  }
+  const required = new Set(asStringArray(node.required) ?? []);
+  const shape: ZodRawShape = {};
+  for (const [key, property] of Object.entries(node.properties)) {
+    const converted = convertNode(property, `${pointer}/${key}`, report);
+    // `.default()` already carries the optionality; stacking `.optional()` on it renders an anyOf
+    // and the round trip stops matching what the plugin declared.
+    const hasDefault = isRecord(property) && 'default' in property;
+    shape[key] = required.has(key) || hasDefault ? converted : converted.optional();
+  }
+  return shape;
+}
+
+/**
+ * The top-level entry point: an advertised JSON Schema to the raw shape `registerTool` wants.
+ *
+ * Returns undefined when there is nothing to register a schema from — no schema at all, or an
+ * object schema with no properties. That is not a failure and must not become `{}`: an EMPTY raw
+ * shape is the one input the SDK's `normalizeObjectSchema` refuses to recognise as a shape, and it
+ * then tries to `safeParse` the bare object. Undefined means "this tool takes no arguments", which
+ * is what an empty property set says.
+ */
+export function jsonSchemaToZodShape(schema: JsonSchema | undefined, report?: UnsupportedReporter): ZodRawShape | null {
+  if (!schema || !isRecord(schema)) {
+    return null;
+  }
+  const shape = shapeFromObjectNode(schema, '#', report ?? (() => {}));
+  if (!shape || Object.keys(shape).length === 0) {
+    return null;
+  }
+  return shape;
+}
