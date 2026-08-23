@@ -41,7 +41,12 @@ import type { Stream } from 'stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+import {
+  ErrorCode,
+  PromptListChangedNotificationSchema,
+  ResourceListChangedNotificationSchema,
+  ToolListChangedNotificationSchema,
+} from '@modelcontextprotocol/sdk/types.js';
 
 import type { CapturedRegistrations } from '../plugins/plugin-loader';
 import { createLogger, type Logger } from '../utils/logger';
@@ -172,6 +177,21 @@ export interface SandboxRestartResult {
   capabilitiesChanged: string[];
 }
 
+/**
+ * How many raw `list_changed` notifications the child has sent, per kind, since this host started.
+ *
+ * A COUNTER OF THINGS DELIBERATELY NOT FORWARDED. It exists so "the host never relays the child's
+ * capability announcements" is a property a test can watch move rather than an absence it can only
+ * fail to observe. Monotonic across restarts: the sinks are reinstalled on every spawn but the
+ * tally belongs to the supervisor, so a restart that re-activated everything shows up as a jump
+ * rather than as a reset to zero.
+ */
+export interface SandboxChildListChangedCounts {
+  tools: number;
+  resources: number;
+  prompts: number;
+}
+
 function namesOf(capabilities: SandboxCapabilityAdvertisement): string {
   return JSON.stringify({
     tools: capabilities.tools.map((tool) => tool.name).sort(),
@@ -228,6 +248,11 @@ export class SandboxSupervisor {
    * the call path, where reading the database per call is not an option.
    */
   private readonly disabled = new Set<string>();
+  /**
+   * The child's own `list_changed` notifications, counted and dropped. See §3.6 and
+   * `installChildNotificationSinks`.
+   */
+  private readonly childListChangedDropped: SandboxChildListChangedCounts = { tools: 0, resources: 0, prompts: 0 };
   private alive = false;
   /**
    * Bumped on every spawn.
@@ -316,6 +341,9 @@ export class SandboxSupervisor {
     };
 
     await client.connect(transport);
+    // Before `alive`, and therefore before anything can ask the child to load a plugin — which is
+    // the only thing that makes it emit these. See installChildNotificationSinks.
+    this.installChildNotificationSinks(client);
     this.client = client;
     this.transport = transport;
     this.grantSet = grants;
@@ -328,6 +356,54 @@ export class SandboxSupervisor {
       grants: grants.readPaths.length,
       fingerprint: grants.fingerprint.slice(0, 12),
     });
+  }
+
+  /**
+   * COUNT THE CHILD'S `list_changed` NOTIFICATIONS, AND FORWARD NONE OF THEM (§3.6).
+   *
+   * WHY THIS IS A SECURITY BOUNDARY AND NOT PLUMBING. What a host advertises is the host's own
+   * business. The child re-announces its capability lists as a matter of course — `child-host.ts`
+   * registers each capability on its own `McpServer`, and the SDK emits one notification per
+   * `registerTool`/`registerResource`/`registerPrompt`, so a twenty-tool plugin sends twenty during
+   * a single `sandbox/activate`. Relaying any of them would hand the CONTAINED process a channel
+   * for telling every connected client that a capability list has changed — including a list the
+   * operator's gate has deliberately narrowed. The host reconciles instead: it decides what the set
+   * now is, applies its own gate, and emits its OWN notification. See
+   * `plugin-manager.reconcileAfterSandboxRestart`.
+   *
+   * WHY EXPLICIT HANDLERS RATHER THAN LETTING THEM FALL ON THE FLOOR. Without a handler the SDK
+   * drops an unknown notification silently, which looks identical to this — until somebody wires
+   * progress. `Protocol` routes to `fallbackNotificationHandler` FIRST for any method with no
+   * specific handler, so a single line added elsewhere for `notifications/progress` would silently
+   * opt this connection into receiving list-changed as well, and whoever wrote it would have no
+   * reason to think they had touched §3.6 at all. Three explicit handlers make the drop a decision
+   * that is written down, and make the count something a suite can watch move while no session
+   * sees anything.
+   *
+   * NEVER SET `fallbackNotificationHandler` ON THIS CLIENT. Progress plumbing (§3.6's second half)
+   * is a NAMED NON-GOAL, and when it is built the only admissible mechanism is a
+   * `notifications/progress`-specific `setNotificationHandler`. Reaching for the fallback is exactly
+   * how the paragraph above comes true.
+   */
+  private installChildNotificationSinks(client: Client): void {
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      this.childListChangedDropped.tools += 1;
+    });
+    client.setNotificationHandler(ResourceListChangedNotificationSchema, () => {
+      this.childListChangedDropped.resources += 1;
+    });
+    client.setNotificationHandler(PromptListChangedNotificationSchema, () => {
+      this.childListChangedDropped.prompts += 1;
+    });
+  }
+
+  /**
+   * How many child `list_changed` notifications have been counted and dropped, per kind.
+   *
+   * A snapshot, so a caller cannot hold a live reference to the supervisor's own tally.
+   */
+  get childListChangedCounts(): SandboxChildListChangedCounts {
+    return { ...this.childListChangedDropped };
   }
 
   /**
