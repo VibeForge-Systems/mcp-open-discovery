@@ -19,6 +19,71 @@
 
 set -euo pipefail
 
+# --- BEGIN core.bare sentinel — kept byte-identical in pre-commit and pre-push ---
+#
+# Something on this machine intermittently sets `core.bare=true` in this
+# repository's config. Three occurrences so far, each repaired by hand. The
+# dangerous presentation was 2026-08-16: `git commit` recorded NOTHING while
+# this gate ran and reported PASS. It has also swallowed a `git pull`. The tell
+# is `fatal: this operation must be run in a work tree`.
+#
+# No writer has ever been caught. Only a bare-flavoured init/clone or an
+# explicit `git config core.bare true` writes that key, so the flip belongs to
+# some process nobody has identified — and these hooks are the only code that
+# runs on every commit and every push, which makes them the tripwire.
+#
+# Two jobs, in this order:
+#   1. REPAIR. `git config --local core.bare false` needs no work tree, so it
+#      works from inside the broken state. This half alone kills the silent
+#      empty-commit failure mode.
+#   2. RECORD. Append one timestamped line naming $GIT_DIR, the cwd and the
+#      process ancestry, so the NEXT flip arrives carrying evidence.
+#
+# This must run FIRST — before the hook asks git for `--show-toplevel`, which
+# is precisely the question a bare repository refuses to answer.
+#
+# Nothing in here may abort the hook: a repaired repository has to go on and
+# commit normally, so every command is guarded against `set -e`.
+if [ "$(git config --get core.bare 2>/dev/null || true)" = "true" ]; then
+  git config --local core.bare false 2>/dev/null || true
+
+  vf_hook="$(basename "$0" 2>/dev/null || echo hook)"
+  vf_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -n "$vf_root" ] || vf_root="$PWD"
+  vf_log="${VF_CORE_BARE_LOG:-$vf_root/.vibeforge/core-bare-sentinel.log}"
+  mkdir -p "$(dirname "$vf_log")" 2>/dev/null || true
+
+  # Walk up the process tree. The parent is git itself; ITS parent is whatever
+  # invoked git, and that is the suspect. Command lines are scrubbed of URL
+  # userinfo and `key=value` secrets on the way in — this log is forensics, not
+  # somewhere to write down a token.
+  vf_chain=''
+  vf_pid="$PPID"
+  vf_depth=0
+  while [ "$vf_depth" -lt 6 ] && [ -n "$vf_pid" ] && [ "$vf_pid" != "0" ]; do
+    # NUL separates argv entries, but an entry may itself contain newlines (any `bash -c` script
+    # does). One incident is ONE line or the log cannot be read, so every whitespace byte becomes
+    # a space here. The line is then scrubbed of URL userinfo and `key=value` secrets — this is
+    # forensics, not somewhere to write down a token — and capped, because argv can be megabytes.
+    vf_cmd="$(tr '\0\n\r\t' ' ' <"/proc/$vf_pid/cmdline" 2>/dev/null || true)"
+    [ -n "$vf_cmd" ] || vf_cmd="$(tr '\0\n\r\t' ' ' <"/proc/$vf_pid/comm" 2>/dev/null || echo '(unreadable)')"
+    vf_cmd="$(printf '%s' "$vf_cmd" | sed -E -e 's#(://)[^/@[:space:]]*@#\1<redacted>@#g' -e 's#([Tt]oken|[Pp]assword|[Ss]ecret|[Pp]asswd)=[^[:space:]]*#\1=<redacted>#g' | cut -c 1-500 || true)"
+    vf_chain="$vf_chain${vf_chain:+ <- }$vf_pid:$vf_cmd"
+    vf_pid="$(awk '/^PPid:/{print $2}' "/proc/$vf_pid/status" 2>/dev/null || true)"
+    vf_depth=$((vf_depth + 1))
+  done
+  [ -n "$vf_chain" ] || vf_chain="$PPID:(no /proc on this platform)"
+
+  printf '%s core.bare=true REPAIRED hook=%s cwd=%s GIT_DIR=%s git_dir=%s ancestry=%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown-time)" \
+    "$vf_hook" "$PWD" "${GIT_DIR:-<unset>}" \
+    "$(git rev-parse --absolute-git-dir 2>/dev/null || echo '<unknown>')" \
+    "$vf_chain" >>"$vf_log" 2>/dev/null || true
+
+  echo "$vf_hook: core.bare was TRUE — repaired to false. Forensics appended to $vf_log" >&2
+fi
+# --- END core.bare sentinel ---
+
 ROOT="$(git rev-parse --show-toplevel)"
 echo "pre-push: running the local merge bar (.vibeforge/gate.sh) — bypass with 'git push --no-verify'"
 exec "$ROOT/.vibeforge/gate.sh"
