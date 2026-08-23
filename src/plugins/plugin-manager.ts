@@ -1368,7 +1368,8 @@ async function updateInner(
   // Host-tier ordering is byte-identical to before: this branch is not taken. The cost for a routed
   // plugin is that its tools are absent for the duration of the install rather than hot-swapped,
   // which is the honest price of one shared server per tier.
-  if (isRoutedPluginId(previous.id) || routedPluginNames().includes(pluginName)) {
+  const coldSwap = isRoutedPluginId(previous.id) || routedPluginNames().includes(pluginName);
+  if (coldSwap) {
     await deactivateInner(previous.id, options);
   }
 
@@ -1378,11 +1379,13 @@ async function updateInner(
     throw new Error(`Installed plugin not found after update: ${installed.pluginId}`);
   }
 
-  // Idempotent for the cold-swap case above: unregisterCaptured returns no removals for a plugin
-  // that is already withdrawn, and withdraw() early-returns for an id it no longer routes. Left
-  // unconditional so the lifecycle row, the audit entry and the list_changed happen exactly where
-  // they always did.
-  await deactivateInner(previous.id, options);
+  // Skipped only when the cold swap above already did it — running it twice would work (the sweep
+  // finds nothing left and withdraw early-returns) but would write a second 'deactivated' audit row
+  // and publish a second list_changed for a withdrawal that happened once. The host path is
+  // byte-identical: `coldSwap` is false for every plugin this deployment does not route.
+  if (!coldSwap) {
+    await deactivateInner(previous.id, options);
+  }
 
   // GIVE THE SUPERSEDED VERSION'S BYTES BACK. Every update used to leak exactly one extraction
   // directory: update() installs the new version under its own id (`name@version`, so a new
