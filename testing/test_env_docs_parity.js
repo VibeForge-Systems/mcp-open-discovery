@@ -23,6 +23,37 @@ function walk(dir, out = []) {
   return out;
 }
 
+/**
+ * Env vars read through a NAMED CONSTANT rather than a dotted property.
+ *
+ * `process.env.FOO` is the shape the scan below was written for, and it is not the only shape in
+ * this repository: `plugin-tier.ts` reads `process.env[TIER_ENV_VAR]` with
+ * `const TIER_ENV_VAR = 'MCPOD_SANDBOX_TIER'` beside it. That variable decides which plugins run
+ * inside the sandbox child and which run in the server process, and it was invisible to this file
+ * in BOTH directions: undocumented and unnoticed, and — the way it was actually found —
+ * impossible to document, because documenting it made the ghost check fail.
+ *
+ * So a computed read counts too, resolved from a string-literal constant in the SAME file. That is
+ * deliberately the whole of the resolution: no cross-module tracking, no expression evaluation. A
+ * name assembled at runtime is out of reach of any static scan and would need its own answer.
+ */
+function computedEnvReads(text) {
+  const literals = new Map();
+  for (const m of text.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*['"]([A-Z][A-Z0-9_]+)['"]/g)) {
+    literals.set(m[1], m[2]);
+  }
+  const found = [];
+  for (const m of text.matchAll(/process\.env\[\s*(?:['"]([A-Z][A-Z0-9_]+)['"]|([A-Za-z_$][\w$]*))\s*\]/g)) {
+    if (m[1]) {
+      found.push(m[1]);
+      continue;
+    }
+    const resolved = literals.get(m[2]);
+    if (resolved) found.push(resolved);
+  }
+  return found;
+}
+
 function collectReadVars() {
   const vars = new Set();
   for (const dir of ['src', path.join('plugins', 'src')]) {
@@ -30,6 +61,9 @@ function collectReadVars() {
       const text = fs.readFileSync(file, 'utf8');
       for (const m of text.matchAll(/process\.env\.([A-Z][A-Z0-9_]+)/g)) {
         vars.add(m[1]);
+      }
+      for (const name of computedEnvReads(text)) {
+        vars.add(name);
       }
     }
   }
