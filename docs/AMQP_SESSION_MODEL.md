@@ -304,9 +304,23 @@ Normative statements of what the AMQP transport promises, all true of the curren
    `test_amqp_health_recovery.js`, `test_amqp_consumer_cancel.js` and `test_amqp_broker_smoke.js`
    still runs unmodified; the pins added below are a new file. This item is also **now enforced
    rather than merely stated**: the case `§7.2 the cross-client leak guard still exists` reads
-   `testing/test_amqp_transport.js` and fails if `testResponseRoutingRewritesIdAndAvoidsCollision`
-   or any of its three named assertions is renamed or deleted, with a message naming this section.
-   A PR that edits the leak guard now turns a second suite red, and that suite says why.
+   `testing/test_amqp_transport.js` and fails, with a message naming this section, if
+   `testResponseRoutingRewritesIdAndAvoidsCollision` is deleted, is no longer called from that
+   file's `main()`, falls below the nine assertions it carries today, has any assertion replaced by
+   one whose subject is a constant rather than a value the transport produced, or stops delivering
+   two concurrent requests under two different correlation ids.
+
+   It reads the guard's **structure, not its prose**, and that distinction is load-bearing. The
+   first version of this pin was a substring search for the guard's name and three of its assertion
+   MESSAGES, which pointed the check the wrong way in both directions: it stayed green when the
+   guard was dropped from `main()` and when its checks were replaced by
+   `assert.ok(true, '<the same message>')` — the message literals survive both edits — and it went
+   red on a pure reword, which is a change this project genuinely makes (commit `8e2e2b9`, on the
+   branch that landed these pins, fixed the grammar of two assertion messages). Message text is now
+   deliberately free to change; what may not change without amending this section is whether the
+   guard exists, runs, and still asserts about the transport. A PR that weakens the leak guard
+   turns a second suite red, and that suite says why.
+
 3. **Additive pins land with the ratification** — **DONE 2026-08-23**, as
    `testing/test_amqp_extension_contract.js`, wired into the contract group
    (`testing/suites/contract.txt`, run by `npm run test:policy:contract`). It dials no broker: the

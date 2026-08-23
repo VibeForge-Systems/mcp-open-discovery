@@ -595,26 +595,197 @@ async function testDeclaredDeliveryBounds() {
 
 // --- §7.2 the leak guard, and §6 the document ---------------------------------------------------
 
+// Strip line and block comments, quote-aware, so a brace or an identifier inside a comment cannot
+// be mistaken for code. Line structure is preserved.
+function stripComments(source) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < source.length; i += 1) {
+    const character = source[i];
+    if (quote) {
+      out += character;
+      if (character === '\\') {
+        out += source[i + 1] ?? '';
+        i += 1;
+      } else if (character === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (character === "'" || character === '"' || character === '`') {
+      quote = character;
+      out += character;
+      continue;
+    }
+    if (character === '/' && source[i + 1] === '/') {
+      const end = source.indexOf('\n', i);
+      i = end === -1 ? source.length : end - 1;
+      continue;
+    }
+    if (character === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2);
+      i = end === -1 ? source.length : end + 1;
+      continue;
+    }
+    out += character;
+  }
+  return out;
+}
+
+// The body of the function declared at `declarationIndex`, by brace matching from its first '{'.
+// Quote-aware, so a brace inside a string literal cannot close the body early.
+function readFunctionBody(source, declarationIndex) {
+  if (declarationIndex === -1) {
+    return null;
+  }
+  const open = source.indexOf('{', declarationIndex);
+  if (open === -1) {
+    return null;
+  }
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < source.length; i += 1) {
+    const character = source[i];
+    if (quote) {
+      if (character === '\\') {
+        i += 1;
+      } else if (character === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (character === "'" || character === '"' || character === '`') {
+      quote = character;
+      continue;
+    }
+    if (character === '{') {
+      depth += 1;
+    } else if (character === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(open + 1, i);
+      }
+    }
+  }
+  return null;
+}
+
+// The FIRST argument of every assert.* call in a body, as collapsed text — the SUBJECT of the
+// assertion, not its message. Reading the subject is the only thing that tells a real check apart
+// from `assert.ok(true, '<the same message as before>')`.
+function assertionSubjects(body) {
+  const subjects = [];
+  const call = /\bassert\.(\w+)\s*\(/g;
+  let match;
+  while ((match = call.exec(body)) !== null) {
+    let depth = 0;
+    let quote = null;
+    let text = '';
+    for (let i = call.lastIndex; i < body.length; i += 1) {
+      const character = body[i];
+      if (quote) {
+        text += character;
+        if (character === '\\') {
+          text += body[i + 1] ?? '';
+          i += 1;
+        } else if (character === quote) {
+          quote = null;
+        }
+        continue;
+      }
+      if (character === "'" || character === '"' || character === '`') {
+        quote = character;
+        text += character;
+        continue;
+      }
+      if (depth === 0 && (character === ',' || character === ')')) {
+        break;
+      }
+      if (character === '(' || character === '[' || character === '{') {
+        depth += 1;
+      } else if (character === ')' || character === ']' || character === '}') {
+        depth -= 1;
+      }
+      text += character;
+    }
+    subjects.push(text.replace(/\s+/g, ' ').trim());
+  }
+  return subjects;
+}
+
+// A subject that is a bare literal asserts nothing about the code under test.
+const VACUOUS_SUBJECT = /^(?:true|false|null|undefined|-?\d+(?:\.\d+)?|'[^']*'|"[^"]*"|`[^`]*`)$/;
+
+// How much the guard asserted when this pin was written. Named so an amendment that genuinely
+// needs to change the guard has one number to move, in the same commit that amends §7.2.
+const LEAK_GUARD_ASSERTION_FLOOR = 9;
+
 // §7.2: "Any future PR that must edit testResponseRoutingRewritesIdAndAvoidsCollision is prima
 // facie the half-migration this document forbids and needs this file amended first." That sentence
-// is unenforceable as prose, so it is enforced here by name. This is not a second copy of the
-// behaviour — the guard proves it — it is a floor under the guard's existence, in the manner of
-// testing/test_suite_coverage.js's MUST_EXIST list.
+// is unenforceable as prose, so it is enforced here. This is not a second copy of the behaviour —
+// the guard proves it, and §6.2 above pins it independently — it is a floor under the guard's
+// EXISTENCE, in the manner of testing/test_suite_coverage.js's MUST_EXIST list.
+//
+// What that floor has to be made of: this pin used to be `guard.includes(needle)` over four
+// literal strings, three of which were assertion MESSAGES. That is wrong in both directions. It
+// stayed green when the guard was dropped from main() and when its checks were replaced with
+// `assert.ok(true, '<the same message>')` — the message literals survive both edits — and it went
+// red on a pure reword, which is a real edit this project makes (commit 8e2e2b9 on this very
+// branch fixed the grammar of two assertion messages). So read the guard's STRUCTURE instead: it
+// must still be declared, must still be run, must still assert as much as it did about values the
+// transport produced, and must still be the concurrent-clients scenario. Message text is free.
 async function testCrossClientLeakGuardStillExists() {
-  const guard = fs.readFileSync(LEAK_GUARD_SUITE, 'utf8');
-  const required = [
-    'testResponseRoutingRewritesIdAndAvoidsCollision',
-    "'internal ids must be unique across concurrent clients'",
-    "'outbound id rewritten to original'",
-    "'second outbound id rewritten to original'",
-  ];
-  for (const needle of required) {
-    assert.ok(
-      guard.includes(needle),
-      `testing/test_amqp_transport.js must still carry ${needle} — editing the cross-client leak guard is the ` +
-        `half-migration docs/AMQP_SESSION_MODEL.md §7.2 forbids, and needs that document amended first`,
-    );
-  }
+  const GUARD = 'testResponseRoutingRewritesIdAndAvoidsCollision';
+  const suite = stripComments(fs.readFileSync(LEAK_GUARD_SUITE, 'utf8'));
+  const forbids =
+    `editing the cross-client leak guard is the half-migration docs/AMQP_SESSION_MODEL.md §7.2 forbids, and ` +
+    `needs that document amended first`;
+
+  // 1. It still exists.
+  const declaration = suite.indexOf(`async function ${GUARD}(`);
+  assert.notEqual(declaration, -1, `testing/test_amqp_transport.js must still declare ${GUARD}() — ${forbids}`);
+  const body = readFunctionBody(suite, declaration);
+  assert.notEqual(body, null, `${GUARD}()'s body must be readable in testing/test_amqp_transport.js`);
+
+  // 2. It is still RUN. A guard main() no longer calls is deleted in every sense that matters, and
+  //    the suite around it still reports PASS, so nothing else notices.
+  const mainBody = readFunctionBody(suite, suite.indexOf('async function main('));
+  assert.notEqual(mainBody, null, 'testing/test_amqp_transport.js must still have a main() that runs its cases');
+  assert.match(
+    mainBody,
+    new RegExp(`(?:^|[^\\w.$])${GUARD}\\s*\\(`),
+    `testing/test_amqp_transport.js's main() must still call ${GUARD}() — a guard that never runs guards ` +
+      `nothing, and ${forbids}`,
+  );
+
+  // 3. It still ASSERTS, about values the transport produced rather than about constants.
+  const subjects = assertionSubjects(body);
+  assert.ok(
+    subjects.length >= LEAK_GUARD_ASSERTION_FLOOR,
+    `${GUARD}() must still carry at least ${LEAK_GUARD_ASSERTION_FLOOR} assertions, and carries ` +
+      `${subjects.length} — ${forbids}`,
+  );
+  assert.deepEqual(
+    subjects.filter((subject) => VACUOUS_SUBJECT.test(subject)),
+    [],
+    `every assertion in ${GUARD}() must test a value the transport produced, not a constant: replacing a check ` +
+      `with assert.ok(true, '<the same message>') neuters the guard while leaving its message text untouched, ` +
+      `and ${forbids}`,
+  );
+
+  // 4. It is still the CONCURRENT-CLIENTS scenario — two deliveries under two different correlation
+  //    contexts. That, not any particular literal, is the collision the guard exists to catch.
+  const deliveries = body.match(/channel\.deliver\(/g) ?? [];
+  assert.ok(
+    deliveries.length >= 2,
+    `${GUARD}() must still deliver at least two concurrent requests, and delivers ${deliveries.length} — ${forbids}`,
+  );
+  const correlationIds = new Set(body.match(/correlationId:\s*(?:'[^']*'|"[^"]*"|`[^`]*`)/g) ?? []);
+  assert.ok(
+    correlationIds.size >= 2,
+    `${GUARD}() must still deliver those requests under at least two DIFFERENT correlation ids, and uses ` +
+      `${correlationIds.size} — ${forbids}`,
+  );
 }
 
 // The clause numbers cited all over this file are load-bearing: a reader who hits a failure is
