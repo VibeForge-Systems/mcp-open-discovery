@@ -162,6 +162,17 @@ const MUST_EXIST = [
   'test_sandbox_routing_end_to_end.js',
   'test_sandbox_list_changed_isolation.js',
   'test_sandbox_shutdown_ordering.js',
+  // test_sandbox_routing_repairs.js is clause (a) AND (b): every one of its six checks was written
+  // because deleting the mechanism it covers left the whole sandbox group green — the host's only
+  // verification of a routed bundle, both directions of the DB-to-supervisor gate seed, the session
+  // priming that keeps a mid-activation session from being silently degraded, the single line that
+  // wires the restart reconciler into production, and the latch that stops a shutdown being
+  // resurrected. Two of those are security gates: a capability the operator disabled running in the
+  // child, and an unverified bundle being loaded there. test_sandbox_tier_resolution.js is clause
+  // (b) as well — it is the only measurement of the refusals SECURITY.md and ENVIRONMENT_VARIABLES
+  // .md advertise, and mutating all three of them at once used to leave 13/13 passing.
+  'test_sandbox_routing_repairs.js',
+  'test_sandbox_tier_resolution.js',
   'test_permission_denial_classification.js',
   'test_tool_error_logging.js',
   'test_host_helper_parity.js',

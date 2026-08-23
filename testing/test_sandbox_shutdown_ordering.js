@@ -47,6 +47,14 @@ const { liveSandboxChildPids } = require('./helpers/routed_builtin_fixture.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 
+const { expectCompletion } = require('./helpers/suite-completion.js');
+
+// Every suite that spawns a sandbox child inherits the hazard that ate
+// test_sandbox_supervisor.js: the child's handles are unreffed, so an await with nothing
+// ref-counted behind it ends the process at exit 0 mid-suite. This turns that into a failure
+// that names itself. See testing/helpers/suite-completion.js.
+const suiteDone = expectCompletion('test_sandbox_shutdown_ordering');
+
 let failures = 0;
 async function check(label, fn) {
   try {
@@ -161,7 +169,25 @@ async function main() {
       const status = runtime.sandboxStatus();
       assert.equal(status.running, true, 'a server booted with the shipped default is not running a sandbox');
       assert.equal(typeof status.pid, 'number');
-      assert.ok(status.activePlugins > 0, 'the sandbox is running but holds no plugins');
+
+      // WHICH BUILTINS, BY NAME, AND HOW MANY. This used to assert only `activePlugins > 0`, which
+      // is true of any deployment that routes anything at all: de-routing openapi-bridge left this
+      // suite — and the whole sandbox group — green, while SECURITY.md went on saying "two of the
+      // five are in the shared-sandbox tier in fact" and PLUGIN_SANDBOXING.md went on naming both.
+      // A posture the documentation states and nothing measures is a posture that drifts.
+      //
+      // The names are LITERALS on purpose. Deriving them from `defaultRoutedPluginNames()` — which
+      // is what the other suite does — compares the constant to itself; these two are what the
+      // shipped documents claim, written out, so changing the shipped set has to change this line
+      // and therefore has to be noticed.
+      assert.deepEqual(
+        [...runtime.sandboxRoutedPluginIds()].sort(),
+        ['openapi-bridge@0.1.0', 'prompts@1.0.0'],
+        'the shipped default no longer routes exactly the two plugins SECURITY.md and ' +
+          'PLUGIN_SANDBOXING.md name; update those documents in the same commit or restore the set',
+      );
+      assert.equal(status.activePlugins, 2, 'activePlugins must count the routed set, and the routed set is two');
+
       childPid = status.pid;
 
       // This suite runs against the REAL deployment root, which a second concurrent run shares, so
@@ -177,11 +203,10 @@ async function main() {
       const response = await fetch(`http://127.0.0.1:${boundPort(managed)}/health`);
       assert.equal(response.status, 200);
       const body = await response.json();
-      assert.deepEqual(body.sandbox, {
-        running: true,
-        pid: childPid,
-        activePlugins: runtime.sandboxStatus().activePlugins,
-      });
+      // The expected value is a LITERAL 2, not `runtime.sandboxStatus().activePlugins`. Passing the
+      // getter that produced the response as the expectation makes the assertion equal by
+      // construction: it cannot fail, whatever the number is.
+      assert.deepEqual(body.sandbox, { running: true, pid: childPid, activePlugins: 2 });
     });
 
     // -------------------------------------------------------------------------------------------
@@ -285,13 +310,16 @@ async function main() {
 
   if (failures > 0) {
     console.error(`\nFAIL test_sandbox_shutdown_ordering (${failures} check(s) failed)`);
+    suiteDone();
     process.exit(1);
   }
   console.log('\nPASS test_sandbox_shutdown_ordering (the child was already gone when the transports were told)');
+  suiteDone();
 }
 
 main().catch((error) => {
   console.error('FAIL test_sandbox_shutdown_ordering');
   console.error(error);
+  suiteDone();
   process.exit(1);
 });

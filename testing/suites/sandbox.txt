@@ -20,3 +20,5 @@ test_sandbox_escape_containment.js
 test_sandbox_routing_end_to_end.js
 test_sandbox_list_changed_isolation.js
 test_sandbox_shutdown_ordering.js
+test_sandbox_tier_resolution.js
+test_sandbox_routing_repairs.js
