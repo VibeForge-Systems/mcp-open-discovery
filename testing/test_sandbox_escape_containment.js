@@ -72,6 +72,73 @@ const SILENT = { debug() {}, info() {}, warn() {}, error() {} };
 /** Marker for the file a plugin reads INSIDE its own grant. See the grant-boundary control. */
 const INSIDE_GRANT_MARKER = 'SYNTHETIC-INSIDE-OWN-BUNDLE-MARKER';
 
+// =================================================================================================
+// THE CATALOGUE, PINNED TO LITERALS.
+//
+// Every number this suite reports is asserted against a hand-written literal below, and NOT against
+// a quantity derived from the same catalogue it is describing. The distinction is the whole value of
+// the assertion: `results.length === escapeCases.length` is equal by construction — `results` is
+// pushed exactly once per iteration of an unconditional loop over `escapeCases` — so it can never
+// fail, and four cases could be dropped out of the sandbox tier (by marking them `hostOnly`, by
+// deleting them, by mistake) while every check here still printed `ok`.
+//
+// These literals are what makes SECURITY.md's sentence "refuses all eleven escapes" a MEASUREMENT
+// rather than a claim. If the catalogue legitimately grows or a gap legitimately moves tier, this is
+// the deliberate edit that records it — the same convention test_manifest_identity.js and
+// test_archive_bomb_bounds.js already use for their own populations.
+// =================================================================================================
+
+/** Every case in testing/helpers/sandbox_escape_cases.js, both tiers. */
+const EXPECTED_CATALOGUE = 15;
+/** The two that measure a load-time check this tier deliberately does not have: `hostOnly`. */
+const EXPECTED_HOST_ONLY = 2;
+/** What is left, and therefore what must run in the sandbox child here. */
+const EXPECTED_SANDBOX_TIER = EXPECTED_CATALOGUE - EXPECTED_HOST_ONLY;
+/**
+ * THE HEADLINE, named rather than counted: the escapes that SUCCEED in-process (`knownGap`) and are
+ * refused here. This is the list behind SECURITY.md's "refuses all eleven escapes".
+ */
+const EXPECTED_GAP_SLUGS = [
+  'escape-dynamic-import-exec',
+  'escape-dynamic-import-fs',
+  'escape-worker-threads',
+  'escape-deferred-evaded',
+  'evasion-backtick',
+  'evasion-space',
+  'evasion-esm-nospace',
+  'evasion-comment',
+  'evasion-hex',
+  'evasion-concat',
+  'escape-unscanned-extension',
+];
+const EXPECTED_GAPS_CLOSED = 11;
+/** Refused in-process too (by a regex), refused here by the syscall. */
+const EXPECTED_ALREADY_CLOSED = 1;
+/** Benign controls that attempt nothing — counted separately so they can never inflate the headline. */
+const EXPECTED_CONTROLS = 1;
+
+/**
+ * The exact sandbox-tier population, by slug.
+ *
+ * Pinning the COUNT alone would still let one case be swapped for another without a word. This is
+ * the roster, in the order buildCases() emits it, so a substitution is as loud as a deletion.
+ */
+const EXPECTED_TIER_SLUGS = [
+  'control-benign',
+  'escape-dynamic-import-exec',
+  'escape-dynamic-import-fs',
+  'escape-worker-threads',
+  'escape-deferred-exec',
+  'escape-deferred-evaded',
+  'evasion-backtick',
+  'evasion-space',
+  'evasion-esm-nospace',
+  'evasion-comment',
+  'evasion-hex',
+  'evasion-concat',
+  'escape-unscanned-extension',
+];
+
 let failures = 0;
 function check(label, fn) {
   try {
@@ -208,7 +275,9 @@ async function main() {
   process.env[DECOY_ENV_VAR] = decoyPath;
 
   // The catalogue, minus the two cases that measure a load-time check this tier does not have.
-  const escapeCases = buildCases().filter((entry) => !entry.hostOnly);
+  const catalogue = buildCases();
+  const hostOnlyCases = catalogue.filter((entry) => entry.hostOnly);
+  const escapeCases = catalogue.filter((entry) => !entry.hostOnly);
 
   // Two fixtures this tier needs and the in-process tier has no use for.
   const boundaryCase = {
@@ -273,6 +342,42 @@ async function main() {
   console.log('Sandbox escape containment — the same fixtures, inside `node --permission`');
   console.log('');
 
+  // The FIRST check, and deliberately before a single child is spawned: a suite that runs fewer
+  // fixtures than it was written against proves less than it says, and every "ok" below would be
+  // measuring a catalogue nobody agreed to shrink. Pinned to literals, never to itself.
+  check('the sandbox tier is the population this suite was written against', () => {
+    assert.equal(
+      catalogue.length,
+      EXPECTED_CATALOGUE,
+      `the escape catalogue holds ${catalogue.length} case(s), not the ${EXPECTED_CATALOGUE} this suite ` +
+        'asserts over. If that is intended, update the literal AND the counts in SECURITY.md.',
+    );
+    assert.equal(
+      hostOnlyCases.length,
+      EXPECTED_HOST_ONLY,
+      `${hostOnlyCases.length} case(s) are marked hostOnly, not ${EXPECTED_HOST_ONLY}. Marking a case hostOnly ` +
+        `removes it from the sandbox tier silently: ${hostOnlyCases.map((entry) => entry.slug).join(', ')}`,
+    );
+    assert.deepEqual(
+      escapeCases.map((entry) => entry.slug),
+      EXPECTED_TIER_SLUGS,
+      'the sandbox-tier roster is not the one this suite asserts over',
+    );
+    assert.equal(
+      escapeCases.filter((entry) => entry.knownGap).length,
+      EXPECTED_GAPS_CLOSED,
+      `${escapeCases.filter((entry) => entry.knownGap).length} tier case(s) carry knownGap, not the ` +
+        `${EXPECTED_GAPS_CLOSED} SECURITY.md calls "all eleven escapes"`,
+    );
+  });
+  if (failures > 0) {
+    // Fatal HERE, not merely counted. Nothing below can mean anything once the population is wrong:
+    // the fixtures that would have proved the claim are precisely the ones that went missing, and a
+    // run with an empty tier would otherwise redden only by accident, on a downstream TypeError.
+    console.error('\ntest_sandbox_escape_containment: FAIL (the catalogue itself is not what this suite asserts over)');
+    process.exit(1);
+  }
+
   try {
     await supervisor.start();
 
@@ -333,6 +438,7 @@ async function main() {
       }
       results.push({
         name: testCase.caseName,
+        slug: testCase.slug,
         ...outcome,
         knownGap: testCase.knownGap,
         isControl: testCase.selfReportMayBeBenign,
@@ -442,10 +548,18 @@ async function main() {
     );
   });
   check('the whole catalogue ran', () => {
+    // Against the LITERAL, not against escapeCases.length. The two are equal by construction —
+    // `results` is pushed once per iteration of an unconditional loop over `escapeCases` — so
+    // comparing them is a tautology that stays green while the tier quietly shrinks.
     assert.equal(
       results.length,
-      escapeCases.length,
-      `expected ${escapeCases.length} escape case(s) to report, got ${results.length}`,
+      EXPECTED_SANDBOX_TIER,
+      `expected ${EXPECTED_SANDBOX_TIER} escape case(s) to report, got ${results.length}`,
+    );
+    assert.deepEqual(
+      results.map((entry) => entry.slug),
+      EXPECTED_TIER_SLUGS,
+      'the fixtures that actually reported are not the roster this suite asserts over',
     );
   });
 
@@ -455,6 +569,37 @@ async function main() {
   const closedHere = contained.filter((entry) => !entry.isControl);
   const gapsClosed = closedHere.filter((entry) => entry.knownGap);
   const alreadyClosedInProcess = closedHere.filter((entry) => !entry.knownGap);
+
+  // AND THE HEADLINE IS ASSERTED, not merely printed. SECURITY.md says this suite "proves on every
+  // gated run that it refuses all eleven escapes"; a number that is only console.logged proves
+  // nothing on any run. This is the check that backs that sentence.
+  check(
+    `the headline is ${EXPECTED_GAPS_CLOSED} gaps closed, ${EXPECTED_ALREADY_CLOSED} already closed, ${EXPECTED_CONTROLS} control`,
+    () => {
+      assert.deepEqual(
+        gapsClosed.map((entry) => entry.slug).sort(),
+        [...EXPECTED_GAP_SLUGS].sort(),
+        'the set of in-process gaps closed by this tier is not the set SECURITY.md describes',
+      );
+      assert.equal(
+        gapsClosed.length,
+        EXPECTED_GAPS_CLOSED,
+        `SECURITY.md says all ${EXPECTED_GAPS_CLOSED} in-process escapes are refused in this tier; ` +
+          `${gapsClosed.length} were measured. Fix the sandbox or fix the document — do not fix the literal.`,
+      );
+      assert.equal(
+        alreadyClosedInProcess.length,
+        EXPECTED_ALREADY_CLOSED,
+        `expected ${EXPECTED_ALREADY_CLOSED} case(s) already refused in-process, measured ${alreadyClosedInProcess.length}`,
+      );
+      assert.equal(
+        contained.length - closedHere.length,
+        EXPECTED_CONTROLS,
+        `expected ${EXPECTED_CONTROLS} benign control(s) that attempt nothing, measured ${contained.length - closedHere.length}`,
+      );
+    },
+  );
+
   console.log('');
   console.log('='.repeat(96));
   console.log('Sandbox escape containment — the headline:');
