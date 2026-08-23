@@ -26,6 +26,23 @@ export interface AmqpStatus {
   recovery?: AmqpRecoveryStatus | undefined;
 }
 
+/**
+ * The plugin sandbox, as three synchronous facts.
+ *
+ * SYNC GETTERS ONLY, and that is a constraint rather than a description. This is built for the
+ * unauthenticated /health probe, so the obvious richer answer — ask the child what it is holding —
+ * is refused: `listChildTools()` is an async IPC round trip with a 60s default timeout, and wiring
+ * it here would let anyone who can reach /health make a request of the contained process, and hold
+ * a health handler open for a minute while doing it.
+ */
+export interface SandboxHealth {
+  /** Whether a sandbox child is currently alive. False when this deployment routes nothing. */
+  running: boolean;
+  pid: number | null;
+  /** How many plugins the host is currently proxying into it. */
+  activePlugins: number;
+}
+
 export interface HealthResponse {
   status: 'healthy' | 'degraded' | 'unhealthy';
   version: string;
@@ -38,4 +55,5 @@ export interface HealthResponse {
     protectedEndpoints: string[];
   };
   amqp?: AmqpStatus | undefined;
+  sandbox: SandboxHealth;
 }

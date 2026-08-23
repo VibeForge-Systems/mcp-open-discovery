@@ -17,6 +17,7 @@ import type {
 import type { AppConfig } from '../../config';
 import { createLogger } from '../../utils';
 import { getStats } from '../../plugins/plugin-registry';
+import { sandboxStatus } from '../../plugins/plugin-tier-runtime';
 import { getAmqpTransportStatus, startAmqpTransport, type AmqpTransportRuntime } from '../amqp/amqp-transport';
 import { NativeAmqpRuntimeAdapter } from '../amqp/amqp-server-transport';
 import {
@@ -101,6 +102,9 @@ function buildHealthResponse(config: AppConfig, amqpStatus?: AmqpStatus): Health
       protectedEndpoints: config.oauth.protectedEndpoints,
     },
     amqp: amqpStatus,
+    // Three sync getters, never listChildTools(). See SandboxHealth for why an unauthenticated
+    // probe must not be able to turn itself into a request against the contained process.
+    sandbox: sandboxStatus(),
   };
 }
 
