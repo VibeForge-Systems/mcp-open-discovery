@@ -255,6 +255,13 @@ export class SandboxSupervisor {
   private readonly childListChangedDropped: SandboxChildListChangedCounts = { tools: 0, resources: 0, prompts: 0 };
   private alive = false;
   /**
+   * Whether the child's handles were successfully unreffed. See detachChildFromEventLoop.
+   *
+   * Recorded rather than assumed because the mechanism reaches through the SDK transport for
+   * handles it does not expose. If the SDK's shape moves, this reads false and the warning says so.
+   */
+  private detached = false;
+  /**
    * Bumped on every spawn.
    *
    * A call that started before a restart and lands after it must not be mistaken for a call on the
@@ -281,6 +288,11 @@ export class SandboxSupervisor {
 
   get pid(): number | null {
     return this.transport?.pid ?? null;
+  }
+
+  /** Whether this child's handles are unreffed, i.e. cannot hold the host's event loop open. */
+  get detachedFromEventLoop(): boolean {
+    return this.detached;
   }
 
   /** The grant set this child was spawned with — not a fresh computation. */
@@ -349,6 +361,7 @@ export class SandboxSupervisor {
     this.grantSet = grants;
     this.alive = true;
 
+    this.detachChildFromEventLoop(transport);
     this.forwardChildStderr(transport);
     this.logger.info('Sandbox started', {
       sandbox: this.name,
@@ -404,6 +417,62 @@ export class SandboxSupervisor {
    */
   get childListChangedCounts(): SandboxChildListChangedCounts {
     return { ...this.childListChangedDropped };
+  }
+
+  /**
+   * THE CONTAINED CHILD MUST NOT BE ABLE TO HOLD ITS HOST ALIVE.
+   *
+   * MEASURED, and this is the whole reason the method exists. A spawned child contributes four
+   * ref'd libuv handles to the host — the ChildProcess plus its three stdio sockets — and a ref'd
+   * handle keeps the event loop running. So a host that has finished all of its own work does not
+   * exit: `node -e "spawn the sandbox and return"` sits forever, and so does any embedder that
+   * forgot to call the shutdown path. That turns a clean `exit 0` into a hang, and `main.ts`'s
+   * `process.exitCode = 1` into a hang as well. Unreffing all four drops the host's active handle
+   * count to zero and it exits normally.
+   *
+   * THIS IS A CONTAINMENT PROPERTY, not a convenience. Everything else in this file is about the
+   * host not trusting the child: no retry, no automatic respawn, no child-side gate. "The child
+   * cannot decide how long the host lives" belongs on that list. Reaping is still the shutdown
+   * path's job — this only removes the child's veto over an exit the host has already decided on.
+   *
+   * IT DOES NOT MAKE A CALL IN FLIGHT UNSAFE, and that was the hazard worth measuring. An MCP
+   * request holds a ref'd `setTimeout` of its own for the request timeout, so the loop stays alive
+   * for exactly as long as the host is waiting on the child. Measured with all four handles
+   * unreffed and NOTHING else on the loop: `sandbox/activate`, `tools/list` and a real proxied tool
+   * call all completed, and the host exited 0 afterwards. What the host no longer waits for is an
+   * UNSOLICITED message — which is consistent with §3.6, where every notification the child sends
+   * is counted and dropped.
+   *
+   * AND IT LEAVES NO ORPHAN. The host exiting closes the pipe; the child's own transport sees EOF
+   * and `child-host.ts` exits 0 on `transport.onclose`. Measured: killing a host with a live child
+   * left no `child-host` process behind.
+   *
+   * REACHING THROUGH THE TRANSPORT. `StdioClientTransport` exposes `pid` and `stderr` but not the
+   * ChildProcess, and `pid` alone cannot unref anything. So this reads the SDK's private field —
+   * narrowly, defensively, and ONCE. If the SDK's shape moves, `detached` stays false and the
+   * warning below names what to fix, rather than the hang coming back with no explanation.
+   */
+  private detachChildFromEventLoop(transport: StdioClientTransport): void {
+    const child = (transport as unknown as { _process?: { unref?: () => void; stdin?: unknown; stdout?: unknown; stderr?: unknown } })
+      ._process;
+    if (!child || typeof child.unref !== 'function') {
+      this.logger.warn(
+        'Could not unref the sandbox child; a host with no other work will not exit while it lives',
+        { sandbox: this.name, reason: 'StdioClientTransport no longer exposes the child process as _process' },
+      );
+      this.detached = false;
+      return;
+    }
+    child.unref();
+    // The three stdio sockets are separately ref'd handles; unreffing the process alone is not
+    // enough, and stopping at it is how this silently half-works.
+    for (const stream of [child.stdin, child.stdout, child.stderr]) {
+      const candidate = stream as { unref?: () => void } | null | undefined;
+      if (candidate && typeof candidate.unref === 'function') {
+        candidate.unref();
+      }
+    }
+    this.detached = true;
   }
 
   /**
