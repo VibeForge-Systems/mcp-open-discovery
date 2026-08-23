@@ -79,7 +79,6 @@ function pidFromToolResult(result) {
 async function main() {
   console.log('test_sandbox_routing_end_to_end: a routed plugin is served from another process');
 
-  const childrenBefore = liveSandboxChildPids();
   const deployment = createRoutedDeployment({ label: 'routing' });
   const { manager, runtime, tier } = deployment;
 
@@ -396,13 +395,19 @@ async function main() {
   }
 
   // ---------------------------------------------------------------------------------------------
-  // 8. NOTHING LEFT RUNNING. Compared against the set that existed BEFORE this suite started, so a
-  //    parallel run of another sandbox suite cannot make this fail.
+  // 8. NOTHING LEFT RUNNING. Scoped to THIS run's temp deployment, which appears in every child's
+  //    argv, so a second concurrent run of the suite cannot be mistaken for a leak.
+  //
+  //    WHAT THIS DOES AND DOES NOT COVER, stated so it is not read as more than it is. Section 7
+  //    SIGKILLed the child, so a broken reap does NOT redden this — that is
+  //    test_sandbox_shutdown_ordering.js's job, and a no-op stopPluginSandbox reddens four of its
+  //    checks. What this catches is a respawn: anything that quietly brought a new child up after
+  //    the crash, or during teardown, is a process this deployment's argv names and nothing killed.
   // ---------------------------------------------------------------------------------------------
   await check('no sandbox child process outlived this suite', async () => {
     // The reap is bounded and asynchronous at the OS level; give the kernel a moment to reap.
     await new Promise((resolve) => setTimeout(resolve, 250));
-    const leaked = liveSandboxChildPids().filter((pid) => !childrenBefore.includes(pid));
+    const leaked = liveSandboxChildPids(deployment.tempRoot);
     assert.deepEqual(leaked, [], `sandbox child processes survived the suite: ${leaked.join(', ')}`);
   });
 

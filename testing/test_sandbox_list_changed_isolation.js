@@ -65,7 +65,6 @@ async function settle() {
 async function main() {
   console.log('test_sandbox_list_changed_isolation: the child announces, the host decides, the client hears the host');
 
-  const childrenBefore = liveSandboxChildPids();
   const deployment = createRoutedDeployment({ label: 'listchanged' });
   const { manager, runtime } = deployment;
 
@@ -293,9 +292,10 @@ async function main() {
     await deployment.cleanup();
   }
 
+  // Scoped to THIS run's temp deployment, so a concurrent run's healthy child is not a leak.
   await check('no sandbox child process outlived this suite', async () => {
     await new Promise((resolve) => setTimeout(resolve, 250));
-    const leaked = liveSandboxChildPids().filter((pid) => !childrenBefore.includes(pid));
+    const leaked = liveSandboxChildPids(deployment.tempRoot);
     assert.deepEqual(leaked, [], `sandbox child processes survived the suite: ${leaked.join(', ')}`);
   });
 

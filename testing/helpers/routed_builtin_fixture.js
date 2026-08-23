@@ -345,12 +345,22 @@ function createRoutedDeployment(options = {}) {
 }
 
 /**
- * The pid of every live `child-host.js` process, so a suite can assert it left none behind.
+ * The pid of every live `child-host.js` process, optionally narrowed to THIS run's deployment.
  *
- * Matches on the ARGV ENTRY, not on a substring of the whole command line: a shell or a grep whose
- * own command line names the file would otherwise count as a sandbox child.
+ * Two things this gets right that the obvious `pgrep -f child-host` does not:
+ *
+ *   It matches on the ARGV ENTRY, not on a substring of the whole command line, so a shell or a
+ *   grep whose own command line names the file does not count as a sandbox child. That false
+ *   positive is documented in this branch's notes as having cost someone an hour.
+ *
+ *   It takes `withinRoot`, and a leak assertion should always pass it. `testing/` is explicitly
+ *   built to be runnable twice at once (see test_tests_bind_ephemeral_ports.js), so a leak check
+ *   that compared a global before/after snapshot would call ANOTHER run's healthy child a leak.
+ *   Every child's argv names its own deployment root — in the grant flags and in the entry path —
+ *   so filtering on a temp root that only this process knows makes the check precise instead of
+ *   merely usually right.
  */
-function liveSandboxChildPids() {
+function liveSandboxChildPids(withinRoot) {
   const suffix = path.join('sandbox', 'child-host.js');
   const pids = [];
   for (const entry of fs.readdirSync('/proc')) {
@@ -362,9 +372,9 @@ function liveSandboxChildPids() {
       continue;
     }
     const argv = cmdline.split('\u0000').filter(Boolean);
-    if (argv.some((arg) => arg.endsWith(suffix))) {
-      pids.push(Number(entry));
-    }
+    if (!argv.some((arg) => arg.endsWith(suffix))) continue;
+    if (withinRoot && !argv.some((arg) => arg.includes(withinRoot))) continue;
+    pids.push(Number(entry));
   }
   return pids;
 }
