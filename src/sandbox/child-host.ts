@@ -7,11 +7,17 @@
  * advertises onto each session's `McpServer` (§5).
  *
  * WHAT IT IS, IN ONE LINE: the in-process plugin path with a process boundary drawn through the
- * middle of it. `createPlugin(server)` is driven against a capture proxy exactly as
- * `runCreatePluginWithRuntimeGuards` does, the captured set is applied to THIS process's McpServer
- * by the host loader's own `applyCapturedRegistrations`, and what crosses back is the plain-data
- * half of what was captured. The half that cannot cross — the live handler function — stays here
- * and is reached by `tools/call`.
+ * middle of it. `createPlugin(server)` is driven against the host loader's OWN `createCaptureProxy`
+ * exactly as `runCreatePluginWithRuntimeGuards` does, the captured set is applied to THIS process's
+ * McpServer by the host loader's own `applyCapturedRegistrations`, and what crosses back is the
+ * plain-data half of what was captured. The half that cannot cross — the live handler function —
+ * stays here and is reached by `tools/call`.
+ *
+ * BOTH HALVES COME FROM THE SAME MODULE ON PURPOSE. A registration method the host intercepts and
+ * this file did not would be a capability the sandbox silently drops: it would register on the
+ * server below, work inside this process, and never be advertised. That used to be a mirrored copy
+ * of createCaptureProxy kept in step by a source-scanning assertion; sharing the definition removes
+ * the possibility rather than detecting it.
  *
  * FOUR THINGS THIS FILE IS DELIBERATELY NOT:
  *
@@ -47,6 +53,7 @@ import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-sc
 import {
   applyCapturedRegistrations,
   createAppliedRegistrations,
+  createCaptureProxy,
   type AppliedRegistrations,
   type CapturedRegistrations,
   type TrackedRegistration,
@@ -161,72 +168,6 @@ export function primeCapabilityHandlers(server: McpServer): void {
   server.registerTool(PRIMING_NAME, { description: PRIMING_NAME }, () => ({ content: [] })).remove();
   server.registerResource(PRIMING_NAME, `sandbox://${PRIMING_NAME}`, {}, () => ({ contents: [] })).remove();
   server.registerPrompt(PRIMING_NAME, { description: PRIMING_NAME }, () => ({ messages: [] })).remove();
-}
-
-function normalizePromptConfig(descriptionOrConfig: unknown, schemaOrHandler: unknown): unknown {
-  if (typeof descriptionOrConfig === 'string') {
-    return { description: descriptionOrConfig, argsSchema: schemaOrHandler };
-  }
-  return descriptionOrConfig;
-}
-
-/**
- * The capture server the plugin is handed instead of a real one.
- *
- * A MIRROR OF `createCaptureProxy` in src/plugins/plugin-loader.ts, and it has to stay one: a
- * registration method intercepted there but not here is a capability the sandbox silently drops —
- * it would register on the real server, work locally, and never be advertised to the host, so the
- * plugin would look loaded and serve nothing. testing/test_sandbox_child_ipc.js pins the two method
- * sets against each other for that reason.
- *
- * It is duplicated rather than imported because the host's is not exported. Exporting it means
- * editing plugin-loader.ts, which is another stage's file tonight; the drift guard is the interim.
- */
-function createCaptureProxy(server: McpServer, captured: CapturedRegistrations): McpServer {
-  return new Proxy(server, {
-    get(target, property, receiver) {
-      if (property === 'registerTool' || property === 'tool') {
-        return (name: string, config: unknown, handler: unknown) => {
-          captured.tools.push({ name, config, handler });
-          return true;
-        };
-      }
-
-      if (property === 'registerResource') {
-        return (name: string, uriOrTemplate: unknown, metadata: unknown, reader: unknown) => {
-          captured.resources.push({ name, uriOrTemplate, metadata, reader });
-          return true;
-        };
-      }
-
-      if (property === 'resource') {
-        return (name: string, uriOrTemplate: unknown, reader: unknown) => {
-          captured.resources.push({ name, uriOrTemplate, metadata: { uri: uriOrTemplate }, reader });
-          return true;
-        };
-      }
-
-      if (property === 'registerPrompt') {
-        return (name: string, config: unknown, handler: unknown) => {
-          captured.prompts.push({ name, config, handler });
-          return true;
-        };
-      }
-
-      if (property === 'prompt') {
-        return (name: string, descriptionOrConfig: unknown, schemaOrHandler: unknown, handler?: unknown) => {
-          const promptHandler = handler ?? schemaOrHandler;
-          const promptConfig = handler
-            ? normalizePromptConfig(descriptionOrConfig, schemaOrHandler)
-            : descriptionOrConfig;
-          captured.prompts.push({ name, config: promptConfig, handler: promptHandler });
-          return true;
-        };
-      }
-
-      return Reflect.get(target, property, receiver);
-    },
-  }) as McpServer;
 }
 
 interface BundleManifest {

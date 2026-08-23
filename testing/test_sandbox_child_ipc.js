@@ -465,32 +465,25 @@ async function main() {
   });
 
   // --- anti-drift ------------------------------------------------------------------------------
-  await check("the child's capture proxy intercepts the same methods the host's does", () => {
-    // The child mirrors createCaptureProxy because the host's is not exported. A registration method
-    // intercepted host-side but not here is a capability the sandbox silently drops: it would land
-    // on the real server, work inside the child, and never be advertised — so the plugin would look
-    // loaded and serve nothing through the host.
-    const hostSource = fs.readFileSync(LOADER_SOURCE, 'utf8');
-    const hostProxy = hostSource.slice(hostSource.indexOf('function createCaptureProxy'));
+  await check("the child captures registrations with the HOST loader's proxy, not a copy of it", () => {
+    // This used to be a source-scanning comparison of two mirrored implementations, because the
+    // host's createCaptureProxy was not exported. It now is, and the child imports it — so the
+    // property that assertion was approximating (both sides intercept the same registration
+    // methods, or the sandbox silently drops a capability) is true by construction. What is left to
+    // guard is that nobody reintroduces the copy.
     const childSource = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sandbox', 'child-host.ts'), 'utf8');
-    const childProxy = childSource.slice(childSource.indexOf('function createCaptureProxy'));
-
-    const intercepted = (source) => {
-      const found = new Set();
-      for (const match of source.matchAll(/property === '([A-Za-z]+)'/g)) {
-        found.add(match[1]);
-      }
-      return [...found].sort();
-    };
-
-    const host = intercepted(hostProxy);
-    assert.ok(host.length >= 6, `expected the host proxy to intercept at least six methods, saw ${host}`);
-    assert.deepEqual(
-      intercepted(childProxy),
-      host,
-      'src/plugins/plugin-loader.ts changed which registration methods it captures — ' +
-        'src/sandbox/child-host.ts must capture exactly the same set',
+    assert.ok(
+      /import \{[^}]*\bcreateCaptureProxy\b[^}]*\} from '\.\.\/plugins\/plugin-loader'/s.test(childSource),
+      'the child must import createCaptureProxy from the host loader',
     );
+    assert.doesNotMatch(
+      childSource,
+      /function createCaptureProxy/,
+      'a second capture proxy is back in the child; a method the host intercepts and this one does ' +
+        'not is a capability the sandbox drops without saying so',
+    );
+    const hostSource = fs.readFileSync(LOADER_SOURCE, 'utf8');
+    assert.match(hostSource, /export function createCaptureProxy/, 'the host loader must keep exporting it');
   });
 
   if (failures > 0) {

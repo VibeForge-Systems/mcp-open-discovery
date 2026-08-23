@@ -480,7 +480,18 @@ function normalizePromptConfig(descriptionOrConfig: unknown, schemaOrHandler: un
   return descriptionOrConfig;
 }
 
-function createCaptureProxy(server: McpServer, captured: CapturedRegistrations): McpServer {
+/**
+ * The server a plugin is handed instead of a real one, so its registrations can be captured.
+ *
+ * EXPORTED FOR THE SANDBOX CHILD, and that is the whole reason it is not private. The child hosting
+ * process (src/sandbox/child-host.ts) drives `createPlugin` exactly as this file does, and it must
+ * intercept the SAME set of registration methods: a method captured here but not there is a
+ * capability the sandbox silently drops — it would register on the child's own server, work inside
+ * the child, and never be advertised to the host, so the plugin would look loaded and serve nothing.
+ * That guarantee used to be a copy of this function kept in step by a source-scanning assertion;
+ * one definition removes the possibility of drift instead of detecting it.
+ */
+export function createCaptureProxy(server: McpServer, captured: CapturedRegistrations): McpServer {
   return new Proxy(server, {
     get(target, property, receiver) {
       if (property === 'registerTool') {
