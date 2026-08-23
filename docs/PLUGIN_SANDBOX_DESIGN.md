@@ -1,8 +1,15 @@
 # Shared Sandbox Runtime — Design
 
-**Status: DESIGN. None of this is built.** No code in this repository implements a child-process
-plugin host today; plugins are `require()`d into the server process. This document exists to be
-disagreed with before that changes.
+**Status: PARTLY BUILT.** The mechanism below now exists and is exercised: `src/sandbox/protocol.ts`
+(the IPC contract), `src/sandbox/child-host.ts` (the process the permission model contains),
+`src/sandbox/grants.ts` (the union grant, computed before spawn), `src/sandbox/schema-bridge.ts` and
+`src/sandbox/supervisor.ts` (the host side). What is NOT built is the wiring: `plugin-manager.ts`
+still loads every plugin in-process, so nothing in production goes through a sandbox yet. Sections
+that have been built say so and record what changed when they met the runtime; sections that have
+not are still design.
+
+Where this document and the code disagree, the code is the measurement and this document is the
+thing that was wrong.
 
 Companion to [PLUGIN_SANDBOXING.md](./PLUGIN_SANDBOXING.md), which states what the permission model
 does and does not enforce, and carries the measurements. This document does not repeat them. It
@@ -132,6 +139,24 @@ Every proxied `tools/call` is a pending promise in the host. When the pipe close
   execute it twice, and the host cannot know whether it had. Reporting an uncertain outcome
   truthfully is better than silently doubling one.
 
+**BUILT. The machine-readable code is `ERR_SANDBOX_OUTCOME_UNKNOWN`**, defined once in
+`src/sandbox/protocol.ts` as `SANDBOX_OUTCOME_UNKNOWN_CODE`. It is deliberately **not** a refusal
+code: `describePermissionDenial` does not recognise it, and a suite asserts that it never will.
+Three outcomes have to stay tellable apart by a machine — `denied` (the runtime refused; the call
+did not happen), an ordinary error (the tool ran and failed), and this (nobody knows) — and reusing
+a denial code here would have an operator granting a permission to fix a process that died.
+
+It surfaces in two shapes, because MCP gives tools a channel that resources and prompts do not have:
+
+| Path                            | Shape                                                                                                                                                          |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tools/call`                    | a normal MCP result: `isError: true` with `structuredContent.sandbox = {code, sandbox, tool, outcome:'unknown'}`, built by `buildSandboxOutcomeUnknownResult`. |
+| `resources/read`, `prompts/get` | a thrown `SandboxOutcomeUnknownError` carrying the same `code`. Their only way to fail is to throw.                                                            |
+
+**"Not retried" is also "not respawned".** The supervisor has no automatic restart: a crash leaves
+the sandbox visibly down until something asks for a restart. Both halves are the same decision — a
+call must never be quietly re-run underneath a caller who was told the outcome was unknown.
+
 ### 3.6 Progress and notifications
 
 Child→host notifications are forwarded to the sessions that should see them. `notifications/tools/
@@ -165,6 +190,42 @@ _Consequence:_ changing `OPENAPI_BRIDGE_CONFIG` to point at a new `file:` spec r
 **restart**, not just a plugin reactivation. That is an acceptable cost and must be documented; the
 alternative — granting a directory wide enough to cover any future spec — is exactly the
 over-granting `deriveRequiredFsReads` exists to prevent.
+
+**BUILT, and it works as written.** `SandboxSupervisor.ensureGrantsCurrent()` recomputes the grant
+set, compares a fingerprint over the sorted paths, and on a change replaces the child and re-issues
+`sandbox/activate` for everything that was loaded. The **old** grant is dropped rather than
+accumulated — a restart that only ever adds is a widening by instalments.
+
+### 4.2a The grant this section did not count
+
+**CORRECTION, measured.** The paragraph above says the grant set is `--permission` plus one
+`--allow-fs-read` per plugin bundle directory. That child does not boot. The sandbox host is a real
+file in the host's own build and it requires the MCP SDK out of the host's `node_modules`, so
+`node --permission dist-ts/src/sandbox/child-host.js` dies on `ERR_ACCESS_DENIED` reading
+`@modelcontextprotocol/sdk/package.json` before a single plugin is named. Node grants the entry
+point implicitly; it grants nothing the entry point requires.
+
+So the real union grant has three components, and `src/sandbox/grants.ts` keeps them separately
+named rather than merged into one anonymous list:
+
+| Component      | What it is                                                                         |
+| -------------- | ---------------------------------------------------------------------------------- |
+| `pluginPaths`  | one bundle **root** per shared-tier plugin (the manifest is read before the entry) |
+| `derivedPaths` | exact spec **files** from `deriveRequiredFsReads`, never their directory           |
+| `runtimePaths` | the host build and `node_modules` — what the child needs to load ITSELF            |
+
+`runtimePaths` is the largest of the three, and §9 already accepts that co-tenants are not isolated
+from each other, so **every plugin in the tier can read the host build and its dependencies.** That
+is a real weakening relative to what this section originally described. It is not what
+`test_bundle_self_containment.js` measures — that suite loads a bundle with `node -e`, so its
+harness needs no grant of its own — and it is the price of hosting plugins in a Node process that
+itself has dependencies. Narrowing it (a vendored child with its own minimal `node_modules`) is a
+real option and is not taken here.
+
+_One more thing the runtime found:_ symlinks. The permission model checks the path the syscall
+opens, while the CommonJS resolver reads `package.json` through the unresolved path, so a symlinked
+`node_modules` — a git worktree, a container bind mount — needs **both** forms granted or the child
+dies on one or the other.
 
 _A grant nobody's manifest declares:_ if a `--permission` rollout ever covers `snmp` (out of scope
 for this tier, but grant sets get copied), its load-time container detection reads `/.dockerenv`
@@ -219,6 +280,39 @@ zod objects. The host must reconstitute something the SDK accepts. `zod-to-json-
 dependency in one direction; the reverse (`json-schema-to-zod`) is present as a **dev** dependency.
 Whether the SDK accepts raw JSON Schema at registration, or the host must convert, is unresolved
 here and should be settled before implementation.
+
+### 5.1 Verdict on the load-bearing claim: it holds
+
+**BUILT, and `applyCapturedRegistrations` did not change.** `SandboxSupervisor.activate()` returns a
+`CapturedRegistrations` of exactly the existing shape, and `testing/test_sandbox_supervisor.js`
+feeds it to the host's own `applyCapturedRegistrations` — not a copy, not a sandbox-aware variant —
+then talks to the resulting session server as an ordinary MCP client. A second session replays the
+same captured set with no further IPC.
+
+Two facts about what a "handler" is had to be discovered rather than assumed, and both would have
+been silent defects:
+
+1. **Arity is decided by the schema.** The SDK calls `handler(args, extra)` only when an input
+   schema was registered and `handler(extra)` otherwise. A proxy closure that always read its first
+   argument as the arguments would forward the request _context_ to the child as the tool's
+   arguments.
+2. **A proxy closure must not close over the connection.** It reads the client from the supervisor
+   at call time. Capturing it would leave every already-replayed session pointed at a dead pipe
+   after a restart, and force the host to re-register the whole tier on every restart.
+
+**The schema question is settled, and not the way it was ratified.** `json-schema-to-zod` is a CODE
+GENERATOR — `jsonSchemaToZod(schema)` returns the _string_ `z.object({…})` — so promoting it would
+mean the host running `new Function` over text derived from data the sandboxed child sent: the
+container evaluating output of the thing it contains. It stays a dev dependency.
+`src/sandbox/schema-bridge.ts` converts directly instead, over a subset measured from the five
+shared-tier plugins, and correctness is defined as the SDK's own renderer: render, convert back,
+render again, same bytes. Where it does not understand a keyword it degrades **permissively** and
+says so — the child re-validates against the plugin's real zod schema, so a host copy that was
+_stricter_ would refuse valid calls before they ever reached the enforcement.
+
+_Also measured:_ the SDK does **not** accept raw JSON Schema at registration, and the failure is
+quiet rather than loud — `normalizeObjectSchema` returns undefined and `validateToolInput` then
+`safeParse`s a non-schema, so every call to such a tool dies inside the SDK.
 
 ---
 
@@ -315,9 +409,29 @@ This paragraph belongs in `SECURITY.md` too, not only here.
 
 1. **§5**, schema reconstitution: does the SDK accept JSON Schema at registration, or must the host
    convert back to zod? Affects whether `json-schema-to-zod` becomes a runtime dependency.
+   **ANSWERED (§5.1): it does not accept it, the host converts, and `json-schema-to-zod` stays a dev
+   dependency because it is a code generator and using it would mean evaluating child-derived text.**
 2. **§7**, the `getHostServices` decision: is the shared tier worth five plugins, or is option C
-   worth doing up front to keep seven?
+   worth doing up front to keep seven? **ANSWERED: A, five.** `SHARED_TIER_PLUGINS` is derived from
+   the recorded self-containment measurement minus `marketplace` and `registry-tools`, and a suite
+   fails if the two stop agreeing.
 3. **§4.2**: is a sandbox restart on `OPENAPI_BRIDGE_CONFIG` change acceptable, or should
-   openapi-bridge be excluded from the shared tier to avoid it?
+   openapi-bridge be excluded from the shared tier to avoid it? **ANSWERED: restart, and it is
+   built.** The cost turned out to be small because a restart does not force re-registration —
+   sessions replayed before it keep working (§5.1, point 2).
 4. **§3.5**: rejecting in-flight calls as _unknown_ rather than _failed_ is deliberate. If any
-   caller treats an error as "safe to retry", that assumption breaks here.
+   caller treats an error as "safe to retry", that assumption breaks here. **ANSWERED: the code is
+   `ERR_SANDBOX_OUTCOME_UNKNOWN` (§3.5), and it is not a refusal code.**
+
+### Still open after stage 2
+
+- **Nothing is wired.** `plugin-manager.ts` does not route any plugin through a sandbox, so the
+  containment is real but unused. That is the next stage, and it is where per-capability disable
+  (§6) and the list-changed reconciliation (§3.6) have to be made to work against a proxied set.
+- **§4.3's backoff and restart policy** is not implemented. Restart is explicit; there is no
+  automatic respawn, deliberately (§3.5), and no crash-loop protection is needed until there is.
+- **Resource templates cross as a string only.** The host rebuilds a `ResourceTemplate` around its
+  proxy reader with `list: undefined`, so a sandboxed template can be matched and read but not
+  enumerated or completed. Whether `list`/`complete` should become IPC calls is undecided.
+- **`runtimePaths`** (§4.2a) is a wider grant than this document originally claimed, and narrowing
+  it is an unclaimed piece of work.
