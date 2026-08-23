@@ -163,7 +163,7 @@ and `amqp`. Unrecognised entries are silently dropped; if no valid entry survive
 
 ## Health Model
 
-`GET /health` is assembled by `buildHealthResponse()` (`transport-manager.ts:88-104`) and includes:
+`GET /health` is assembled by `buildHealthResponse()` (`transport-manager.ts:88-105`) and includes:
 
 - service status (`status: 'healthy'` — a liveness signal, not a computed health assessment)
 - runtime version string
@@ -176,7 +176,8 @@ The OAuth field is a deliberately narrowed subset, not the config object. `confi
 `clientId`, `clientSecret`, and `introspectionEndpoint`, which `res.json()` would serialise onto this
 **unauthenticated** endpoint — the code carries an explicit warning against widening it
 (`transport-manager.ts:95-97`). The health route is registered before the OAuth middleware and outside its
-`mcpPath` mount, so it is never token-protected.
+`mcpPath` mount, so it is never token-protected; `/health` is additionally in the middleware's own
+hard-coded skip set as defence-in-depth (`runtime/oauth.ts:299-305`).
 
 ## OAuth Integration
 
@@ -195,8 +196,10 @@ When enabled, the runtime wires:
   (`streamable-http-transport.ts:238-248`).
 
 Note that `OAUTH_PROTECTED_ENDPOINTS` (default `/mcp`, `server.ts:109`) is reported on `/health` and in
-metadata, but the middleware mount point is `config.mcpPath`, not that list. Setting
-`OAUTH_PROTECTED_ENDPOINTS` alone does not protect a different path.
+metadata, but nothing enforces it: `createOauthMiddlewareFactory()` (`runtime/oauth.ts:288-305`) never
+reads `config.protectedEndpoints`, and what is actually protected is the mount point `config.mcpPath`
+plus the middleware's own skip set. Setting `OAUTH_PROTECTED_ENDPOINTS` alone does not protect a
+different path — it only changes what `/health` and the metadata documents advertise.
 
 ## Current Boundaries
 
