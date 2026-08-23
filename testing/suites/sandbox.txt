@@ -13,3 +13,4 @@ test_host_services_injection.js
 test_openapi_bridge_grants.js
 test_sandbox_child_ipc.js
 test_sandbox_grants.js
+test_sandbox_schema_bridge.js

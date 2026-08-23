@@ -32,8 +32,8 @@
  * is: string, number, boolean, enum, array, object, union, literal, any, intersection, with
  * `.describe()`, `.optional()`, `.default()`, `.min()`, `.max()`, `.int()`, `.regex()`,
  * `.nullable()` and `.passthrough()`. Everything in that list round-trips below; the round trip
- * itself is asserted in testing/test_sandbox_supervisor.js against the SDK's OWN renderer, which is
- * the only definition of "correct" that matters here.
+ * itself is asserted in testing/test_sandbox_schema_bridge.js against the SDK's OWN renderer, which
+ * is the only definition of "correct" that matters here.
  */
 
 import { z } from 'zod';
@@ -63,7 +63,9 @@ function decorate(schema: z.ZodTypeAny, node: Record<string, unknown>): z.ZodTyp
   let result = schema;
   if ('default' in node) {
     // A defaulted property is already absent from `required`, so this is the whole of its
-    // optionality — applying `.optional()` on top would render as an anyOf and break the round trip.
+    // optionality. Stacking `.optional()` on top is INVISIBLE in the rendered schema and changes
+    // what the host sends: the SDK forwards the parsed arguments, and the optional form parses a
+    // missing key back to missing instead of filling in the plugin's declared default.
     result = result.default(node.default as never);
   }
   if (typeof node.description === 'string') {
@@ -265,8 +267,8 @@ function shapeFromObjectNode(
   const shape: ZodRawShape = {};
   for (const [key, property] of Object.entries(node.properties)) {
     const converted = convertNode(property, `${pointer}/${key}`, report);
-    // `.default()` already carries the optionality; stacking `.optional()` on it renders an anyOf
-    // and the round trip stops matching what the plugin declared.
+    // `.default()` already carries the optionality; stacking `.optional()` on it costs the default
+    // itself, so the child would be called with the key absent. See `decorate`.
     const hasDefault = isRecord(property) && 'default' in property;
     shape[key] = required.has(key) || hasDefault ? converted : converted.optional();
   }
