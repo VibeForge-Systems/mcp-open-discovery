@@ -1,9 +1,11 @@
 # AMQP session model under MCP 2026-07-28
 
-- **Status:** Proposed — the decision belongs to the maintainer (Recall task
-  `01KZ4YTT047P99SNM79HW2GHXD`, spec-upgrade project). This document is the evidence and the
-  recommendation; nothing in it changes code.
-- **Date:** 2026-08-16
+- **Status:** Ratified 2026-08-19 — AMQP is a formal **extension transport** with its own session
+  semantics (Option 3, §5). §6 is the normative contract and is now enforced by named assertions in
+  `testing/test_amqp_extension_contract.js` (§7). No behaviour changed with the ratification: §6
+  describes the code as it already is. Recall decision `01M0EDDDM9EN6S10WB8XC098Q2`, task
+  `01KZ4YTT047P99SNM79HW2GHXD` (closed), spec-upgrade project.
+- **Date:** 2026-08-16 (evidence); ratified 2026-08-19; pins landed 2026-08-23
 - **Deciders:** maintainer
 - **Related:** `3734ed6` (per-connection servers, SDK advisory), `7ba522f`
   (`amqp-routing-store-id-collision` fix, see
@@ -293,28 +295,74 @@ Normative statements of what the AMQP transport promises, all true of the curren
    broker. On endpoint recovery, in-flight requests are never answered; clients own timeout
    and retry.
 
-## 7. What must be true before implementing
+## 7. What must be true — status, and where each clause is now pinned
 
-1. **Maintainer ratifies this document**, specifically §6 (Recall task
-   `01KZ4YTT047P99SNM79HW2GHXD`).
-2. **No existing test changes.** Under the recommendation, every assertion in
-   `test_amqp_transport.js`, `test_amqp_health_recovery.js`, `test_amqp_consumer_cancel.js`,
-   and `test_amqp_broker_smoke.js` continues unmodified. Any future PR that must edit
-   `testResponseRoutingRewritesIdAndAvoidsCollision` is prima facie the half-migration this
-   document forbids and needs this file amended first.
-3. **Additive pins land with the ratification** (new cases in the mock-broker style of
-   `test_amqp_transport.js`, no broker needed):
-   - a request with no prior `initialize` is served (contract §6.3 — currently true and
-     untested);
-   - server notifications publish to the broadcast namespace and are never addressed to a
-     `replyTo` (contract §6.4 — half-pinned today by
-     `testNotificationRoutingUsesServerNamespace`).
-4. **`test_amqp_broker_smoke.js` becomes the contract's integration test** via the
-   compose-gated broker job that is already an open item in
+1. **Maintainer ratifies this document**, specifically §6 — **DONE 2026-08-19.** Recall decision
+   `01M0EDDDM9EN6S10WB8XC098Q2`; task `01KZ4YTT047P99SNM79HW2GHXD` closed. §6 is normative from
+   that date, and AMQP is a formal extension transport (Option 3).
+2. **No existing test changes** — **HOLDS.** Every assertion in `test_amqp_transport.js`,
+   `test_amqp_health_recovery.js`, `test_amqp_consumer_cancel.js` and `test_amqp_broker_smoke.js`
+   still runs unmodified; the pins added below are a new file. This item is also **now enforced
+   rather than merely stated**: the case `§7.2 the cross-client leak guard still exists` reads
+   `testing/test_amqp_transport.js` and fails if `testResponseRoutingRewritesIdAndAvoidsCollision`
+   or any of its three named assertions is renamed or deleted, with a message naming this section.
+   A PR that edits the leak guard now turns a second suite red, and that suite says why.
+3. **Additive pins land with the ratification** — **DONE 2026-08-23**, as
+   `testing/test_amqp_extension_contract.js`, wired into the contract group
+   (`testing/suites/contract.txt`, run by `npm run test:policy:contract`). It dials no broker: the
+   transport is driven through a mock channel in the style of `test_amqp_transport.js`, plus static
+   assertions against the compiled declarations in `dist-ts/` in the style of
+   `test_ordering_contract.js`. Both pins this item asked for are in it — the no-prior-`initialize`
+   case (§6.3) and the broadcast-notification case (§6.4) — alongside the rest of §6:
+
+   | §6 clause                    | Case                                                             | Example named assertion                                                                              |
+   | ---------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+   | 6.1 endpoint, not session    | `§6.1 endpoint is one exclusive queue with exactly two bindings` | `the endpoint binds exactly the request and client-notification namespaces, and nothing else (§6.1)` |
+   | 6.2 per-request correlation  | `§6.2 sessionId never reaches the wire`                          | `sessionId must never appear on the wire (§6.2), but it is in <outbound surface>`                    |
+   | 6.2                          | `§6.2 a response carries only per-request correlation`           | `no identifier beyond per-request correlation may ride on a response (§6.2)`                         |
+   | 6.2                          | `§6.2 an uncorrelated request is never answered`                 | `a request without both replyTo and correlationId must not be answerable (§6.2)`                     |
+   | 6.2                          | `§6.2 a routing entry is consumed exactly once`                  | `a routing entry must be consumed by exactly one response (§6.2)`                                    |
+   | 6.3 no protocol session      | `§6.3 a request with no prior initialize is served`              | `a request with no prior initialize must be served (§6.3)`                                           |
+   | 6.4 notifications broadcast  | `§6.4 notifications are broadcast, never addressed`              | `a progress notification must not be addressed to a replyTo (§6.4)`                                  |
+   | 6.5 no server-initiated reqs | `§6.5 no server-initiated request path exists`                   | `the AMQP adapter must accept only notifications, never server-initiated requests (§6.5)`            |
+   | 6.6 delivery bounds          | `§6.6 undeliverable messages are dropped, not requeued`          | `an undeliverable message must be dropped, never requeued (§6.6)`                                    |
+   | 6.6                          | `§6.6 declared delivery bounds`                                  | `the endpoint queue must declare no dead-letter exchange (§6.6)`                                     |
+   | this document                | `§6 the contract document still declares the clauses`            | `§6.4 must still be "Notifications are broadcast." — the assertions in this file cite it by number`  |
+
+   Every row was verified by mutation on a scratch tree — the protected behaviour broken, the named
+   assertion watched to fail, the tree restored. The mutations were chosen to be the plausible
+   half-migration edits rather than arbitrary damage: publishing the internal id instead of
+   rewriting it back to the client's (puts the endpoint-instance id on the wire), announcing the
+   session id at endpoint start, attaching an `mcp-session-id` header to the reply, gating requests
+   on a prior `initialize`, addressing a progress notification to the requester's `replyTo` (which
+   also consumes the correlation its response needs), giving server-initiated requests their own
+   `mcp.server-request.*` namespace, requeuing an oversize message, dead-lettering the drops, and
+   binding the endpoint to its own notification namespace.
+
+   **Deliberately not pinned, because a mock cannot honestly prove it:**
+   - §6.1 _"Exactly one AMQP-enabled server may serve a given exchange."_ The double-answer is only
+     observable with two processes and a real topic exchange — item 4 below.
+   - §6.6 broker-side expiry. The queue arguments (`x-message-ttl`, `x-expires`) are pinned as
+     _declared_; whether the broker honours them is the broker's behaviour — item 4 below.
+   - §6.6 _"on endpoint recovery, in-flight requests are never answered."_ Adapter-level
+     orchestration. `test_amqp_transport.js` pins the per-attach transport/server replacement the
+     property follows from (`recovery should request a distinct server per attach`), but nothing
+     asserts the unanswered in-flight request directly.
+   - §6.3 last-writer-wins on a second `initialize`. That state lives in the SDK `Server`, not in
+     the transport; pinning it would be a test of the SDK.
+
+4. **`test_amqp_broker_smoke.js` becomes the contract's integration test** — **STILL OPEN**, via
+   the compose-gated broker job tracked in
    [LAUNCH_READINESS_AUDIT_2026-07.md](./LAUNCH_READINESS_AUDIT_2026-07.md)
-   (`smoke-tests-excluded-from-npm-test`, narrowed but open for exactly this file).
-5. **[TRANSPORT_ARCHITECTURE.md](./TRANSPORT_ARCHITECTURE.md) is updated** to link here for
-   AMQP semantics. (Noted in passing: its "one server instance" design summary predates
-   `3734ed6` and is stale independently of this decision.)
+   (`smoke-tests-excluded-from-npm-test`, narrowed but open for exactly this file). It is where the
+   three unpinned clauses above become testable.
+5. **[TRANSPORT_ARCHITECTURE.md](./TRANSPORT_ARCHITECTURE.md) is updated** to link here for AMQP
+   semantics — **STILL OPEN.** The change that landed the pins touched only `testing/` and this
+   file, so the cross-link is unwritten and that document's "one server instance" design summary is
+   still stale (it predates `3734ed6`, independently of this decision). Until it is written, a
+   reader who starts from the transport overview does not learn that AMQP is an extension transport
+   with a normative contract; the pins do not fix that, they only keep the contract true.
 6. **The HTTP rework does not touch `src/transports/amqp/`** or `sendViaAmqp`/`broadcast` in
-   `runtime/notifications.ts` beyond the `http.sessions` iteration it removes.
+   `runtime/notifications.ts` beyond the `http.sessions` iteration it removes — **STILL OPEN**, and
+   now partly self-defending: an HTTP-shaped edit that reaches the AMQP publish path fails the
+   §6.2/§6.4 cases above by name.
