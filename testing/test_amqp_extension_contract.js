@@ -46,12 +46,46 @@ const path = require('node:path');
 
 const REPO = path.resolve(__dirname, '..');
 const DIST_AMQP = path.join(REPO, 'dist-ts', 'src', 'transports', 'amqp');
+const SRC_AMQP = path.join(REPO, 'src', 'transports', 'amqp');
 const TRANSPORT_DTS = path.join(DIST_AMQP, 'amqp-server-transport.d.ts');
+const TRANSPORT_SRC = path.join(SRC_AMQP, 'amqp-server-transport.ts');
 const CONTRACT_DOC = path.join(REPO, 'docs', 'AMQP_SESSION_MODEL.md');
 const LEAK_GUARD_SUITE = path.join(REPO, 'testing', 'test_amqp_transport.js');
 
 if (!fs.existsSync(TRANSPORT_DTS)) {
   console.error(`FAIL test_amqp_extension_contract: ${TRANSPORT_DTS} is missing. Run \`npm run build:ts\` first.`);
+  process.exit(1);
+}
+
+// PRESENCE IS NOT FRESHNESS, and the difference is not cosmetic. tsc never cleans its outDir —
+// tsconfig.json sets no `incremental`, and neither package.json nor .vibeforge/gates.yaml has a
+// clean step — so renaming the transport module leaves the OLD dist-ts output behind forever.
+// Every pin in this file, and testing/test_amqp_transport.js beside it, would then keep reading a
+// build artefact that no source emits: all twelve cases go green over a live §6 violation, even
+// after a full `npm run build:ts`, which is exactly what the bar's ci-suite runs. So refuse to
+// test dead code. First the module this file is about, by name...
+if (!fs.existsSync(TRANSPORT_SRC)) {
+  console.error(
+    `FAIL test_amqp_extension_contract: ${TRANSPORT_DTS} exists but ${TRANSPORT_SRC} does not. The compiled ` +
+      `declarations this file pins are a stale orphan of a renamed or deleted module, so every assertion below ` +
+      `would be testing dead code. Run \`rm -rf dist-ts && npm run build:ts\`, and repoint this suite at the ` +
+      `module's new name.`,
+  );
+  process.exit(1);
+}
+
+// ...then the same rule for the rest of the AMQP output, so a sibling module cannot rot silently
+// either.
+const orphans = fs
+  .readdirSync(DIST_AMQP)
+  .filter((entry) => entry.endsWith('.js'))
+  .filter((entry) => !fs.existsSync(path.join(SRC_AMQP, `${entry.slice(0, -'.js'.length)}.ts`)));
+if (orphans.length > 0) {
+  console.error(
+    `FAIL test_amqp_extension_contract: ${DIST_AMQP} still holds ${orphans.join(', ')}, which nothing in ` +
+      `${SRC_AMQP} emits. tsc does not clean its outDir, so these are stale artefacts of a renamed or deleted ` +
+      `module. Run \`rm -rf dist-ts && npm run build:ts\`.`,
+  );
   process.exit(1);
 }
 
