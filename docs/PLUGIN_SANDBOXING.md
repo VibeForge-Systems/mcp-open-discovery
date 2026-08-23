@@ -4,13 +4,18 @@ This document is the detail behind `SECURITY.md`'s position — per plugin, what
 enforce, what it can never enforce for four of them, and what the shared-tier design gives up in
 exchange for being affordable.
 
-**The one-line state of play.** A containment layer for the shared tier is **built and measured**;
-it is **not routed**. `src/plugins/plugin-manager.ts` contains no reference to the supervisor, so
-every one of the eleven built-in plugins is still `require()`d into the server process, and the only
-checks on that path are a static scan of the shipped bundle plus a `require()` guard installed while
-the plugin registers and removed afterwards. **Both of those are advisory author-time lint, not
-security controls** — this document does not describe them as boundaries anywhere, and neither
-should anything else.
+**The one-line state of play.** A containment layer for the shared tier is **built, measured and
+routed for two of the eleven built-in plugins**. On a server that configures nothing, `prompts` and
+`openapi-bridge` are activated inside a `node --permission` child and served to clients through a
+host-side proxy; the other nine are still `require()`d into the server process, and the only checks
+on that path are a static scan of the shipped bundle plus a `require()` guard installed while the
+plugin registers and removed afterwards. **Both of those are advisory author-time lint, not security
+controls** — this document does not describe them as boundaries anywhere, and neither should
+anything else.
+
+Of the three shared-tier plugins that are not routed, `credentials` and `proxmox` are refused by
+code (they need a write grant the model does not issue) and `zabbix` is opt-in with unmeasured TLS
+behaviour under the child. `MCPOD_SANDBOX_TIER=off` puts all eleven back in-process.
 
 Read `SECURITY.md` first: it states what a running server is doing. This document states what each
 tier's boundary is, and — in the "Enforced today?" column of `SECURITY.md`'s table — which of them
@@ -37,6 +42,12 @@ Neither is an argument; both are suites that run.
 
 So the eleven gaps are no longer a standing disclosure with no owner. They are open on the
 in-process path, closed on the sandbox path, and the closure is gated.
+
+**And the sandbox path now has tenants.** `testing/test_sandbox_routing_end_to_end.js` is the third
+measurement this document rests on: it activates a plugin through the real plugin manager and reads
+back the pid of the process that ran the handler, so "routed" is a number the host cannot fake, and
+it watches Node refuse that same handler a file the host reads successfully in the same run. It is
+also part of `npm run test:policy` and fails the build.
 
 ## What Node's permission model can constrain
 
@@ -340,5 +351,8 @@ changes what a plugin reaches _after_ it is running; it does not make an unrevie
 install, and it does not bound egress in any tier. `SECURITY.md` remains the statement of record on
 that.
 
-And the containment described here protects nothing until a plugin is routed into it. The suites
-prove the wall holds; they cannot prove anyone is standing behind it.
+And the containment described here protects only what is routed into it. Two of eleven built-in
+plugins are, by default; nine are not, and a plugin you install yourself is not (an installed bundle
+resolves outside the shared-tier grant, so the tier demotes it to the host rather than routing it
+into a grant set that does not cover it). The suites prove the wall holds AND that two tenants stand
+behind it. They prove nothing about the other nine, which is the point of saying so here.

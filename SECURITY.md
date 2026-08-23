@@ -99,7 +99,7 @@ None of this is exploitable by an MCP client, and it does not affect a deploymen
 only the built-in plugins shipped in this repository — their source is here and reviewable.
 It matters the moment you install a plugin you did not write and do not trust.
 
-### The sandbox: built and measured, not yet on any plugin's path
+### The sandbox: built, measured, and now on two plugins' path
 
 A containment layer now exists in `src/sandbox/`: a child process spawned under Node's
 `--permission` model with one `--allow-fs-read` per plugin bundle directory, hosting plugins
@@ -113,12 +113,20 @@ creation. That suite is part of `npm run test:policy` and it **fails the build**
 fixture stops being refused. The eleven are no longer a standing disclosure; they are a
 gated assertion.
 
-**What it is not.** No plugin is routed through it yet. `src/plugins/plugin-manager.ts`
-contains no reference to the supervisor, so on a running server today **all eleven built-in
-plugins load in-process exactly as described above**, and the eleven escapes above are open
-against any plugin you install. The containment is real, proven and unused; treat the tier
-table below as what each tier _will_ get when activation is routed, not as what is running
-in front of you.
+**What it now covers, and what it does not.** Activation is routed. On a server that
+configures nothing, **`prompts` and `openapi-bridge` run inside that child** and the eleven
+escapes are closed against them. The other nine built-ins — including the other three
+shared-tier plugins — still load in-process exactly as described above, and the eleven
+escapes are open against them and against any plugin you install.
+
+Two of those three are refused by code rather than merely defaulted off: `credentials` and
+`proxmox` read and write `$DATA_DIR` on the call path and the shared-tier grant issues no
+write grant, so naming them would be a measured outage of credential storage rather than a
+risk to weigh. `zabbix` is opt-in (`MCPOD_SANDBOX_TIER=zabbix`) and its TLS behaviour under
+the child is **unmeasured**: the child does not inherit the host's `--use-system-ca`, so an
+internal CA the host trusts may be refused, and that surfaces at first tool call.
+
+`MCPOD_SANDBOX_TIER=off` restores the previous all-in-process behaviour.
 
 Three things stay open even for a plugin that is routed through the sandbox, and they are
 asserted to still be open by that same suite, so this text cannot quietly drift away from
@@ -150,19 +158,22 @@ design are in [docs/PLUGIN_SANDBOXING.md](docs/PLUGIN_SANDBOXING.md).
 **Read the "Enforced today?" column before the others.** It is the difference between a
 boundary that exists in this repository and a boundary that is holding your deployment.
 
-| Tier                   | Plugins                                                         | The enforcement boundary                                                                                                                                                                                                                                                                                           | Enforced today?                                         |
-| ---------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------- |
-| Shared sandbox (5)     | `credentials`, `openapi-bridge`, `prompts`, `proxmox`, `zabbix` | One child under `--permission` with an `--allow-fs-read` per bundle root. Holds all eleven escape fixtures, at the syscall. Co-tenants are **not** isolated from each other.                                                                                                                                       | **No — built and proven, not routed.** Runs in-process. |
-| Host, by necessity (2) | `marketplace`, `registry-tools`                                 | **None, by design.** They take the plugin manager and plugin database _by reference_, which cannot cross a process boundary, and proxying install/activate into a sandbox would let a contained plugin escape by installing an uncontained one. First-party and reviewable; that is the whole of their protection. | No, and no plan to. Never sandbox-able as written.      |
-| Native addon (1)       | `memory-cmdb`                                                   | Needs `--allow-addons`; native code is machine code in the process, outside the permission model. The process/OS is the boundary.                                                                                                                                                                                  | No. Not a sandbox candidate.                            |
-| External binaries (3)  | `net-utils`, `nmap`, `snmp`                                     | **No Node flag, ever.** `--allow-child-process` invalidates the model, so the OS unit the server runs in is the boundary — container or systemd, per deployment.                                                                                                                                                   | Yes — by the container or the unit, not by Node.        |
+| Tier                   | Plugins                                                         | The enforcement boundary                                                                                                                                                                                                                                                                                           | Enforced today?                                                                                                                     |
+| ---------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Shared sandbox (5)     | `credentials`, `openapi-bridge`, `prompts`, `proxmox`, `zabbix` | One child under `--permission` with an `--allow-fs-read` per bundle root. Holds all eleven escape fixtures, at the syscall. Co-tenants are **not** isolated from each other.                                                                                                                                       | **Two of five: `prompts` and `openapi-bridge`, by default.** `zabbix` opt-in; `credentials` and `proxmox` refused (no write grant). |
+| Host, by necessity (2) | `marketplace`, `registry-tools`                                 | **None, by design.** They take the plugin manager and plugin database _by reference_, which cannot cross a process boundary, and proxying install/activate into a sandbox would let a contained plugin escape by installing an uncontained one. First-party and reviewable; that is the whole of their protection. | No, and no plan to. Never sandbox-able as written.                                                                                  |
+| Native addon (1)       | `memory-cmdb`                                                   | Needs `--allow-addons`; native code is machine code in the process, outside the permission model. The process/OS is the boundary.                                                                                                                                                                                  | No. Not a sandbox candidate.                                                                                                        |
+| External binaries (3)  | `net-utils`, `nmap`, `snmp`                                     | **No Node flag, ever.** `--allow-child-process` invalidates the model, so the OS unit the server runs in is the boundary — container or systemd, per deployment.                                                                                                                                                   | Yes — by the container or the unit, not by Node.                                                                                    |
 
-The first row is the one to be careful about. The mechanism is built, and
-`testing/test_sandbox_escape_containment.js` proves on every gated run that it refuses all
-eleven escapes. **What is missing is the routing**: `plugin-manager.ts` still activates every
-plugin in-process, so those five are in the shared-sandbox tier on paper and in the
-in-process tier in fact. Until that changes, the honest summary of a running server is the
-one at the top of this section: eleven plugins, one process, advisory checks.
+The first row is the one to be careful about, and it is now the row that is half true rather
+than the row that is aspirational. `testing/test_sandbox_escape_containment.js` proves on
+every gated run that the child refuses all eleven escapes;
+`testing/test_sandbox_routing_end_to_end.js` proves on every gated run that a routed plugin
+actually executes in that child — it reads back the pid of the process that ran the handler
+and watches Node refuse that handler a file the host can read. **Two of the five are in the
+shared-sandbox tier in fact. Three are in it on paper only.** The honest summary of a
+running server is therefore: nine plugins in one process with advisory checks, and two
+plugins behind a boundary Node enforces.
 
 **`net-utils`, `nmap` and `snmp` cannot be constrained by Node at all.** Running external
 binaries is their entire purpose, so they need `--allow-child-process`, and a spawned child
