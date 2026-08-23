@@ -159,11 +159,7 @@ let reconcileChain: Promise<void> = Promise.resolve();
  * nothing to reconcile onto, and saying so beats leaving the caller to infer it from a restart that
  * appeared to do nothing.
  */
-async function runRestartReconciliation(
-  result: SandboxRestartResult,
-  trigger: string,
-  epoch: number,
-): Promise<void> {
+async function runRestartReconciliation(result: SandboxRestartResult, trigger: string, epoch: number): Promise<void> {
   if (!result.restarted) {
     return;
   }
@@ -251,12 +247,40 @@ export function lastSandboxStopOutcome(): SandboxStopOutcome | null {
  * this counter before its await and checks it after; a change means "a stop happened underneath me",
  * and the child that just came up is reaped instead of handed out.
  *
- * A COUNTER RATHER THAN A STICKY FLAG, deliberately. A sticky "the sandbox is stopped" flag would
- * have to be cleared by something, and whatever cleared it would be a way to defeat the fence. A
- * counter needs no clearing: a later, legitimate activation constructs a child under a new epoch and
- * is not fenced by a shutdown that has already finished.
+ * A COUNTER RATHER THAN A STICKY FLAG for the IN-FLIGHT case: a sticky flag would have to be
+ * cleared by something, and whatever cleared it would be a way to defeat the fence.
+ *
+ * BUT THE COUNTER ALONE IS NOT ENOUGH, AND BELIEVING IT WAS COST A LEAK — see `sandboxShutdown`
+ * below. It fences a spawn that is ALREADY IN FLIGHT when the stop lands, because such a spawn
+ * captured the pre-stop value. It cannot fence a caller that reaches `ensureSupervisor` AFTER the
+ * reap has finished, because that caller reads the post-stop value and compares it against itself.
  */
 let stopEpoch = 0;
+
+/**
+ * A SHUTDOWN IS TERMINAL FOR THIS PROCESS. Once the sandbox has been stopped, it stays stopped.
+ *
+ * THE LEAK THIS CLOSES, REPRODUCED. `stopPluginSandbox()` reaped pid A and logged "Plugin sandbox
+ * stopped"; a `manager.activate()` that had been queued behind the lifecycle claim then entered
+ * `ensureSupervisor`, captured the ALREADY-INCREMENTED epoch, spawned pid B, saw its own epoch
+ * unchanged, and installed it. Measured afterwards: `sandboxStatus()` = {running:true, pid:B,
+ * activePlugins:1}, pid B alive, the activation reporting success to its caller — all after the
+ * host had declared the sandbox down. Both §4.4 of the design doc and this file's own comments
+ * claimed the epoch fence made that impossible. It did not, and this is what does.
+ *
+ * NOTHING CLEARS IT, which is the property that makes it a fence rather than a flag. Nothing in
+ * this repository stops the sandbox and then legitimately wants it back: `refreshSandboxGrants` and
+ * the crashed branch both use `restart()`, and `stopPluginSandbox` is reached only from
+ * `stopServer` (both its normal and its failed-boot path) and from a suite's teardown. An
+ * activation that arrives after a shutdown is a queued operation racing a dying process, and the
+ * right answer for it is a refusal that says so — not a child nobody will ever reap.
+ *
+ * In the shipped binary the old behaviour was BOUNDED but not harmless: the resurrected child dies
+ * with a host that actually calls `process.exit`, so the exposure was the remaining shutdown (HTTP
+ * drain up to 5s, AMQP unbounded) during which /health reported `running:true` and a fresh pid. In
+ * any in-process embedder or suite that stops the server and keeps running, it was permanent.
+ */
+let sandboxShutdown = false;
 
 /**
  * Close the pipe, wait briefly, SIGKILL — and never throw.
@@ -329,7 +353,11 @@ async function reapSupervisor(sup: SandboxSupervisor, budgetMs = SANDBOX_STOP_TI
  * Returns true when it reaped one, in which case the caller must NOT hand that supervisor out.
  */
 async function reapIfStoppedDuring(sup: SandboxSupervisor, epoch: number, context: string): Promise<boolean> {
-  if (stopEpoch === epoch) {
+  // Both conditions, not one. The epoch catches a stop that landed DURING this spawn; the latch
+  // catches a spawn that began after a stop had already finished and therefore compares its own
+  // epoch against itself. Belt and braces on purpose: `ensureSupervisor` refuses such a caller up
+  // front, and this is the line that reaps the child if one ever gets past it anyway.
+  if (stopEpoch === epoch && !sandboxShutdown) {
     return false;
   }
   logger.warn('The plugin sandbox was stopped while a child was starting; reaping the one that came up', {
@@ -340,7 +368,32 @@ async function reapIfStoppedDuring(sup: SandboxSupervisor, epoch: number, contex
   return true;
 }
 
+/**
+ * Raised by every path that would otherwise bring a child up after the host has stopped the sandbox.
+ *
+ * A distinct type rather than a bare Error so a caller — or a suite — can tell "the sandbox is shut
+ * down" from "the sandbox failed to start", which are the same sentence from the outside and
+ * opposite facts.
+ */
+export class SandboxShutdownError extends Error {
+  readonly code = 'ERR_SANDBOX_SHUT_DOWN';
+
+  constructor(operation: string) {
+    super(
+      `The plugin sandbox was stopped for this process; ${operation} will not bring it back. ` +
+        'A shutdown is terminal: nothing here restarts a sandbox that has been reaped.',
+    );
+    this.name = 'SandboxShutdownError';
+  }
+}
+
 async function ensureSupervisor(): Promise<SandboxSupervisor> {
+  // THE FIRST LINE, AND ABOVE THE `supervisorStartup` join. A caller that arrives after the reap
+  // must not be handed a spawn, must not join one, and must not start one — see `sandboxShutdown`.
+  if (sandboxShutdown) {
+    throw new SandboxShutdownError('this activation');
+  }
+
   if (supervisorStartup) {
     // Two plugins activating concurrently must not spawn two children. The claim in
     // `plugin-manager` is keyed on plugin NAME, so it does not serialise different plugins.
@@ -646,16 +699,20 @@ export function sandboxStatus(): { running: boolean; pid: number | null; activeP
  *
  * THE ORDER INSIDE THE FUNCTION IS ALSO LOAD-BEARING:
  *
- *   1. `stopEpoch` first, so a restart already in flight can no longer install a child.
+ *   1. `stopEpoch` AND `sandboxShutdown` first, so neither a restart already in flight nor a caller
+ *      that has not reached `ensureSupervisor` yet can install a child.
  *   2. the module handle and `routedIds` next, so nothing can lazily re-construct underneath us and
  *      so `sandboxStatus()` immediately stops claiming plugins are being proxied.
  *   3. `sup.pid` BEFORE `stop()`, because `stop()` nulls the transport the pid getter reads through.
  *
  * IT DOES NOT AWAIT `reconcileChain`, deliberately. A reconciliation re-activates plugins over IPC
  * into the very child being reaped, so fencing against one would make the host's shutdown depend on
- * the contained process finishing work — the thing §4.4 refuses. The epoch fence makes an in-flight
- * reconciliation harmless instead of merely unlikely: it can no longer resurrect a child, and its
- * host-side half degrades to the sweep it already performs when a re-activation fails.
+ * the contained process finishing work — the thing §4.4 refuses. IT IS THE LATCH, NOT THE EPOCH,
+ * THAT MAKES THAT SAFE. This comment used to credit the epoch counter, and that was measured false:
+ * a reconciliation (or an operator activate) that reached `ensureSupervisor` after the reap had
+ * finished read the already-incremented epoch, compared it against itself, and spawned a child the
+ * host would never reap. `sandboxShutdown` refuses such a caller outright; its host-side half then
+ * degrades to the sweep it already performs when a re-activation fails.
  *
  * IDEMPOTENT AND TOTAL. Calling it twice is a no-op with `hadSupervisor: false`; calling it with
  * routing off never had a supervisor to stop and costs one comparison. It never throws — see
@@ -665,6 +722,9 @@ export async function stopPluginSandbox(): Promise<SandboxStopOutcome> {
   const startedAt = Date.now();
   const deadline = startedAt + SANDBOX_STOP_TIMEOUT_MS;
   stopEpoch += 1;
+  // Latched here, alongside the epoch and before anything else, for the same reason the epoch is:
+  // from this instant no path may bring a child up. See `sandboxShutdown`.
+  sandboxShutdown = true;
 
   const sup = supervisor;
   supervisor = null;
@@ -690,7 +750,13 @@ export async function stopPluginSandbox(): Promise<SandboxStopOutcome> {
       joinTimer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
     });
     try {
-      await Promise.race([pendingSpawn.then(() => undefined, () => undefined), joinBound]);
+      await Promise.race([
+        pendingSpawn.then(
+          () => undefined,
+          () => undefined,
+        ),
+        joinBound,
+      ]);
     } finally {
       if (joinTimer) {
         clearTimeout(joinTimer);

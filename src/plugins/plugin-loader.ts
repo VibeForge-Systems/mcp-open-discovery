@@ -634,7 +634,12 @@ function resolvePluginEntry(rootDir: string, manifest: PluginManifestV2): string
 export function verifyPluginBundle(
   rootDir: string,
   manifest: PluginManifestV2,
-  options: { isBuiltin?: boolean } = {},
+  // `boolean | undefined` rather than a bare optional, because `loadAndRegisterPlugin` forwards its
+  // OWN optional straight through and `exactOptionalPropertyTypes` (tsconfig.strict.json, and a
+  // blocking push-stage check) refuses an explicit `undefined` against `?: boolean`. Writing the
+  // union is the honest signature: "absent" and "present and undefined" mean the same thing here,
+  // and both mean not-a-builtin.
+  options: { isBuiltin?: boolean | undefined } = {},
 ): string {
   validatePluginRoot(rootDir, manifest, !options.isBuiltin);
   return resolvePluginEntry(rootDir, manifest);
