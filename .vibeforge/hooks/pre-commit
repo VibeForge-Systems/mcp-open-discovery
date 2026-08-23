@@ -49,22 +49,67 @@ if [ "$(git config --get core.bare 2>/dev/null || true)" = "true" ]; then
   [ -n "$vf_root" ] || vf_root="$PWD"
   vf_log="${VF_CORE_BARE_LOG:-$vf_root/.vibeforge/core-bare-sentinel.log}"
   mkdir -p "$(dirname "$vf_log")" 2>/dev/null || true
+  # 0600, created that way rather than chmod-ed after the fact. This file quotes
+  # argv verbatim, and argv is where secrets ride; the default umask would leave
+  # it group-readable. The chmod is for a log an older hook already created 0664.
+  (umask 077 && : >>"$vf_log") 2>/dev/null || true
+  chmod 600 "$vf_log" 2>/dev/null || true
 
   # Walk up the process tree. The parent is git itself; ITS parent is whatever
-  # invoked git, and that is the suspect. Command lines are scrubbed of URL
-  # userinfo and `key=value` secrets on the way in — this log is forensics, not
-  # somewhere to write down a token.
+  # invoked git, and that is the suspect.
   vf_chain=''
   vf_pid="$PPID"
   vf_depth=0
   while [ "$vf_depth" -lt 6 ] && [ -n "$vf_pid" ] && [ "$vf_pid" != "0" ]; do
     # NUL separates argv entries, but an entry may itself contain newlines (any `bash -c` script
     # does). One incident is ONE line or the log cannot be read, so every whitespace byte becomes
-    # a space here. The line is then scrubbed of URL userinfo and `key=value` secrets — this is
-    # forensics, not somewhere to write down a token — and capped, because argv can be megabytes.
+    # a space here. The line is then scrubbed, and capped, because argv can be megabytes.
     vf_cmd="$(tr '\0\n\r\t' ' ' <"/proc/$vf_pid/cmdline" 2>/dev/null || true)"
     [ -n "$vf_cmd" ] || vf_cmd="$(tr '\0\n\r\t' ' ' <"/proc/$vf_pid/comm" 2>/dev/null || echo '(unreadable)')"
-    vf_cmd="$(printf '%s' "$vf_cmd" | sed -E -e 's#(://)[^/@[:space:]]*@#\1<redacted>@#g' -e 's#([Tt]oken|[Pp]assword|[Ss]ecret|[Pp]asswd)=[^[:space:]]*#\1=<redacted>#g' | cut -c 1-500 || true)"
+    # SCRUB. This log exists to be pasted into an issue, so it must not be somewhere a token can
+    # be written down. Redaction is per whitespace-separated word, and covers the shapes argv
+    # actually carries — the first cut only caught `[Tt]oken=value`, which meant the dominant
+    # real-world shape, ALL-CAPS `VAR=value` env assignments, and every space-separated flag
+    # landed verbatim:
+    #   url userinfo         https://user:pw@host      -> https://<redacted>@host
+    #   any-case assignment  GITHUB_TOKEN=v  api_key=v -> GITHUB_TOKEN=<redacted>
+    #   flag with a value    --token v  --password=v   -> --token <redacted>
+    #   auth header          Authorization: Bearer v   -> Authorization: Bearer <redacted>
+    #   known key shapes     ghp_… xox…- AKIA… eyJ….…  -> <redacted>, wherever they sit
+    # Over-redaction is the intended bias: a lost argument value costs one clue, a leaked
+    # credential costs a credential. What survives is what identifies the suspect — the pids and
+    # the program names, which are never themselves redacted.
+    vf_cmd="$(printf '%s' "$vf_cmd" | awk '
+      function vf_hot(s) {
+        s = tolower(s)
+        return s ~ /token|passwd|password|secret|credential|bearer|session|cookie|auth|apikey|api-key|api_key|accesskey|access-key|access_key|privatekey|private-key|private_key/
+      }
+      {
+        for (i = 1; i <= NF; i++) {
+          gsub(/:\/\/[^\/@]*@/, "://<redacted>@", $i)
+          gsub(/gh[pousr]_[A-Za-z0-9]+/, "<redacted>", $i)
+          gsub(/github_pat_[A-Za-z0-9_]+/, "<redacted>", $i)
+          gsub(/xox[abopsr]-[A-Za-z0-9-]+/, "<redacted>", $i)
+          gsub(/AKIA[0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z][0-9A-Z]+/, "<redacted>", $i)
+          gsub(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+/, "<redacted>", $i)
+          vf_eq = index($i, "=")
+          if (vf_eq > 1 && vf_hot(substr($i, 1, vf_eq - 1))) {
+            $i = substr($i, 1, vf_eq) "<redacted>"
+            continue
+          }
+          if (vf_hot($i) && ($i ~ /^-/ || $i ~ /:$/ || tolower($i) ~ /^(bearer|basic|token|password|passwd|secret)$/)) {
+            # An auth SCHEME is not the credential, it is the word in front of it. Stepping over
+            # it costs nothing and keeps `Authorization: Bearer <redacted>` readable; redacting it
+            # would burn the redaction on the scheme and let the value through, which is what the
+            # first attempt at this did.
+            if (i < NF && $(i + 1) !~ /^-/ && tolower($(i + 1)) !~ /^(bearer|basic|digest|negotiate|token)$/) {
+              $(i + 1) = "<redacted>"
+              i++
+            }
+          }
+        }
+        print
+      }' | cut -c 1-500 || true)"
     vf_chain="$vf_chain${vf_chain:+ <- }$vf_pid:$vf_cmd"
     vf_pid="$(awk '/^PPid:/{print $2}' "/proc/$vf_pid/status" 2>/dev/null || true)"
     vf_depth=$((vf_depth + 1))
