@@ -148,6 +148,13 @@ const MUST_EXIST = [
   // CONTAINED to ESCAPED), so they are defended by something. The containment suite is
   // defended by nothing but this line.
   'test_sandbox_escape_containment.js',
+  // The routed tier's only TENANT — clause (b), and the gap the design document named itself:
+  // "a containment layer with no tenants passes every containment test there is". Delete
+  // test_sandbox_routing_end_to_end.js and every sandbox suite above stays green while nothing
+  // measures that a shipped plugin is in the child at all; it is the only file that reads the pid
+  // of the process that ran a handler and the only one that watches Node refuse that handler a
+  // file the host can read.
+  'test_sandbox_routing_end_to_end.js',
   'test_permission_denial_classification.js',
   'test_tool_error_logging.js',
   'test_host_helper_parity.js',
