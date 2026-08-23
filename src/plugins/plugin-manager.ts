@@ -1053,8 +1053,21 @@ async function activatePluginCapabilities(
   // arithmetic, the applyCapabilityGates bookkeeping just below, and the double-activation guard
   // above. Skipping it is cheaper and leaves both of those suites GREEN on synthetic fixtures while
   // the integers they encode silently stop describing the shared tier — the dangerous kind of green.
+  //
+  // A FAILURE HERE HAS TO UNDO THE PRODUCTION TOO, which is why this is not simply the next
+  // statement. On the host path the production and the template application were one call, so the
+  // catch above covered both. Split apart, a template apply that throws — a name already taken on
+  // the template — would otherwise leave the child holding an activated plugin and `routedIds`
+  // claiming it, with the template's guard refusing every retry: activation fails permanently and
+  // the only cure is a restart.
   if (!produced.registeredOnTemplate) {
-    await applyCapturedRegistrations(template, produced.captured, applied);
+    try {
+      await applyCapturedRegistrations(template, produced.captured, applied);
+    } catch (error) {
+      removeTracked(template, pluginIdValue);
+      await runtime.withdraw(pluginIdValue);
+      throw error;
+    }
   }
 
   // The template receives its registrations outside applyTracked, so the gate has to be re-applied
