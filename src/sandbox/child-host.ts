@@ -37,6 +37,7 @@
 
 import fs from 'fs';
 import path from 'path';
+import { Writable } from 'stream';
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -93,22 +94,51 @@ interface LoadedPlugin {
 const loadedPlugins = new Map<string, LoadedPlugin>();
 
 /**
- * Send everything a plugin prints to STDERR, before any plugin is loaded.
+ * Take the framing channel away from everything except the transport, and hand it back as a stream.
  *
- * NOT A LOGGING PREFERENCE — a protocol requirement, and the single most likely way this child
- * breaks in production. stdout IS the JSON-RPC framing channel here. One `console.log` anywhere in
- * a plugin's load path or handler writes unframed text into the middle of a message and the host's
- * parser desynchronises: not a failed call, a dead connection, with a diagnostic that points at the
- * transport instead of at the plugin that printed.
+ * NOT A LOGGING PREFERENCE — a protocol requirement, and the most likely way this child breaks in
+ * production. stdout IS the JSON-RPC framing channel here, and the framing is newline-delimited, so
+ * a plugin writing to it does one of two things:
  *
- * In-process, plugins get away with this because stdout is the server's log. Here they cannot, and
- * they have no way of knowing which process they are in — so the containment has to be at this end.
- * `console.error` and `console.warn` already go to stderr and are left alone.
+ *   a WHOLE line   the reader fails to parse it and SKIPS it. Survivable, and therefore the more
+ *                  dangerous of the two to reason about: it looks harmless from the protocol side.
+ *   a PARTIAL one  the next real message is written onto the end of it, so what the host reads is
+ *                  one unparseable line and NO message. The response is silently lost and the
+ *                  request never settles — a hang, not an error. `console.log` is line-terminated
+ *                  and lands in the first case; `process.stdout.write('...')`, which any bundled
+ *                  dependency may do, lands in the second.
+ *
+ * So containing `console.log` alone is not enough, and swapping `process.stdout.write` for a stderr
+ * write is not enough either — the transport would then write the protocol to stderr as well. The
+ * original write is captured FIRST and handed to the transport as its own private channel; after
+ * that `process.stdout` belongs to the plugins and goes to stderr, `console.log` with it (Console
+ * resolves `stream.write` per call, so the swap covers it).
+ *
+ * In-process, plugins get away with printing because stdout is the server's log. Here they cannot,
+ * and they have no way of knowing which process they are in — so the containment has to be at this
+ * end. Their output is not discarded: stderr is where the host can still capture it.
  */
-export function redirectPluginLogsToStderr(): void {
-  console.log = console.error;
-  console.info = console.error;
-  console.debug = console.error;
+export function isolateProtocolChannel(): Writable {
+  const writeToRealStdout = process.stdout.write.bind(process.stdout);
+
+  // decodeStrings:false so a serialized message reaches the real stdout as the string it already
+  // is — with decodeStrings on, `encoding` arrives as 'buffer', which is not an encoding
+  // process.stdout.write accepts back.
+  const protocolChannel = new Writable({
+    decodeStrings: false,
+    write(chunk: string, encoding: BufferEncoding, callback: (error?: Error | null) => void): void {
+      writeToRealStdout(chunk, encoding, callback);
+    },
+  });
+
+  process.stdout.write = ((chunk: unknown, encoding?: unknown, callback?: unknown) =>
+    (process.stderr.write as (...args: unknown[]) => boolean)(
+      chunk,
+      encoding,
+      callback,
+    )) as typeof process.stdout.write;
+
+  return protocolChannel;
 }
 
 /**
@@ -468,10 +498,12 @@ export function createSandboxServer(): McpServer {
 }
 
 export async function main(): Promise<void> {
-  redirectPluginLogsToStderr();
+  // FIRST, before the server exists and long before any plugin is loaded: nothing may reach the
+  // framing channel except this transport.
+  const protocolChannel = isolateProtocolChannel();
 
   const server = createSandboxServer();
-  const transport = new StdioServerTransport();
+  const transport = new StdioServerTransport(process.stdin, protocolChannel);
 
   // The pipe closing is the signal in BOTH directions (§4.3). The host reads it as a crash; this
   // process reads it as "the host is gone" and leaves rather than lingering with plugins loaded and

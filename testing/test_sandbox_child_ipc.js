@@ -69,14 +69,20 @@ async function check(label, fn) {
   }
 }
 
-// The synthetic plugin. Four tools, one per property under test, plus the load-time console.log
-// that would corrupt the framing channel if the child did not redirect it.
+// What the fixture writes straight to stdout, from inside a handler. UNTERMINATED ON PURPOSE: a
+// whole line is merely skipped by the newline-delimited ReadBuffer, so a fixture that only
+// console.log'd would prove nothing. A partial write is the fatal case — the next message is
+// appended to it, the reader sees one unparseable line and no message, and the request never
+// settles.
+const FIXTURE_STDOUT_NOISE = 'fixture: a bundled dependency wrote this to stdout with no newline';
+
+// The synthetic plugin. Four capabilities, one per property under test.
 const FIXTURE_ENTRY = (zodPath) => `'use strict';
 const { z } = require(${JSON.stringify(zodPath)});
 
 // STDOUT IS THE FRAMING CHANNEL in the child. A plugin has no way of knowing which process it is
 // in, so it prints exactly as it would in-process; the child is what has to contain that.
-console.log('fixture: loaded, and this line would corrupt the pipe');
+console.log('fixture: loaded');
 
 function denied() {
   const error = new Error('permission denied');
@@ -110,10 +116,19 @@ async function createPlugin(server, services) {
   server.registerTool(
     'fixture_reports_services',
     { description: 'Reports what the second createPlugin argument was.' },
-    async () => ({
-      content: [{ type: 'text', text: 'ok' }],
-      structuredContent: { servicesType: typeof services, argCount: createPlugin.length },
-    }),
+    async () => {
+      // THE FATAL STDOUT CASE, placed where nothing can accidentally rescue it. An unterminated
+      // write from INSIDE a handler is followed by exactly one thing on that channel — this call's
+      // own response — so an unisolated child appends the response to unparseable prose and the
+      // caller's promise never settles. At load time the SDK's own list_changed notifications happen
+      // to close the line first, which is precisely the kind of accident that makes a stdout test
+      // pass while the hazard is wide open.
+      process.stdout.write(${JSON.stringify(FIXTURE_STDOUT_NOISE)});
+      return {
+        content: [{ type: 'text', text: 'ok' }],
+        structuredContent: { servicesType: typeof services, argCount: createPlugin.length },
+      };
+    },
   );
 
   server.registerPrompt(
@@ -151,6 +166,11 @@ function writeFixture() {
   return root;
 }
 
+// Bounded so the suite reports a failure instead of hanging. An unprotected framing channel loses
+// the response rather than corrupting it visibly, and a lost response is a promise that never
+// settles — the one failure mode a test runner cannot attribute to anything.
+const REQUEST_TIMEOUT_MS = 15000;
+
 async function connectChild() {
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -159,7 +179,13 @@ async function connectChild() {
   });
   const client = new Client({ name: 'sandbox-ipc-suite', version: '0.0.0' }, { capabilities: {} });
   await client.connect(transport);
-  return { client, transport };
+
+  // The child's stderr is where plugin output is supposed to end up, so it is evidence, not noise.
+  let stderr = '';
+  transport.stderr?.on('data', (chunk) => {
+    stderr += chunk.toString();
+  });
+  return { client, transport, readStderr: () => stderr };
 }
 
 async function main() {
@@ -169,16 +195,21 @@ async function main() {
   }
 
   const fixtureRoot = writeFixture();
-  const { client, transport } = await connectChild();
+  const { client, transport, readStderr } = await connectChild();
 
   try {
     // ACTIVATION HAPPENS AFTER CONNECT, which is the only order a sandbox can work in: the message
-    // arrives over the connection. That is also this line's second job — the SDK throws
-    // "Cannot register capabilities after connecting to transport" on the first registerTool of a
-    // connected server, so an unprimed child fails here and every assertion below it.
+    // arrives over the connection. That makes this one line the proof of two separate properties,
+    // both of which fail here and take every assertion below with them:
+    //
+    //   - the SDK throws "Cannot register capabilities after connecting to transport" on the first
+    //     registerTool of a connected server, so an unprimed child cannot load its first plugin;
+    //   - the fixture writes an unterminated chunk to stdout while it loads, so a child that has
+    //     not taken the framing channel away from plugins loses THIS response into it.
     const activated = await client.request(
       { method: SANDBOX_ACTIVATE_METHOD, params: { pluginId: 'fixture-1', rootDir: fixtureRoot } },
       SandboxActivateResultSchema,
+      { timeout: REQUEST_TIMEOUT_MS },
     );
 
     await check('activation advertises every captured tool by name', () => {
@@ -218,10 +249,11 @@ async function main() {
     });
 
     // --- 2. THE CLASSIFICATION SURVIVES SERIALISATION ------------------------------------------
-    const refused = await client.callTool({
-      name: 'fixture_reads_a_file',
-      arguments: { target: '/synthetic/fixture/denied.txt' },
-    });
+    const refused = await client.callTool(
+      { name: 'fixture_reads_a_file', arguments: { target: '/synthetic/fixture/denied.txt' } },
+      undefined,
+      { timeout: REQUEST_TIMEOUT_MS },
+    );
 
     await check('a thrown ERR_ACCESS_DENIED arrives with code, permission and resource INTACT', () => {
       assert.equal(refused.isError, true);
@@ -242,7 +274,9 @@ async function main() {
     });
 
     // --- 3. AN ORDINARY FAILURE IS STILL TELLABLE APART -----------------------------------------
-    const plain = await client.callTool({ name: 'fixture_plain_failure', arguments: { target: 'x' } });
+    const plain = await client.callTool({ name: 'fixture_plain_failure', arguments: { target: 'x' } }, undefined, {
+      timeout: REQUEST_TIMEOUT_MS,
+    });
 
     await check('an ordinary error arrives WITHOUT a denial', () => {
       assert.equal(plain.isError, true);
@@ -256,44 +290,48 @@ async function main() {
       // Ratified question 1: the host converts JSON Schema back to zod so the SDK will accept the
       // registration, but the CHILD's copy is the enforcement. `target` is a string here; a number
       // must be refused on this side of the pipe, by the schema the plugin actually declared.
-      return client.callTool({ name: 'fixture_reads_a_file', arguments: { target: 42 } }).then((result) => {
-        assert.equal(result.isError, true);
-        assert.match(result.content[0].text, /validation/i);
-        assert.equal(
-          result.structuredContent && result.structuredContent.denied,
-          undefined,
-          'a validation failure is not a permission refusal',
-        );
-      });
+      return client
+        .callTool({ name: 'fixture_reads_a_file', arguments: { target: 42 } }, undefined, {
+          timeout: REQUEST_TIMEOUT_MS,
+        })
+        .then((result) => {
+          assert.equal(result.isError, true);
+          assert.match(result.content[0].text, /validation/i);
+          assert.equal(
+            result.structuredContent && result.structuredContent.denied,
+            undefined,
+            'a validation failure is not a permission refusal',
+          );
+        });
     });
 
     // --- the child hands plugins NO host services (§7 decision A) -------------------------------
     await check('the child passes no host services to createPlugin', () => {
-      return client.callTool({ name: 'fixture_reports_services', arguments: {} }).then((result) => {
-        assert.equal(result.isError, undefined);
-        // The plugin DOES declare a second parameter, so this is not "the fixture never asked".
-        assert.equal(result.structuredContent.argCount, 2);
-        assert.equal(
-          result.structuredContent.servicesType,
-          'undefined',
-          'proxying pluginManager into a sandbox would let a contained plugin install an uncontained one',
-        );
-      });
+      return client
+        .callTool({ name: 'fixture_reports_services', arguments: {} }, undefined, { timeout: REQUEST_TIMEOUT_MS })
+        .then((result) => {
+          assert.equal(result.isError, undefined);
+          // The plugin DOES declare a second parameter, so this is not "the fixture never asked".
+          assert.equal(result.structuredContent.argCount, 2);
+          assert.equal(
+            result.structuredContent.servicesType,
+            'undefined',
+            'proxying pluginManager into a sandbox would let a contained plugin install an uncontained one',
+          );
+        });
     });
 
     // --- stdout hygiene -------------------------------------------------------------------------
-    await check('plugin stdout never reaches the framing channel', () => {
-      // The fixture printed at load AND inside the refused handler. Both of those happened before
-      // the calls above returned, so every assertion that ran is itself the evidence: an unredirected
-      // console.log would have desynchronised the parser and hung or crashed this suite. Assert the
-      // connection is still healthy rather than trusting that impression.
-      return client.listTools().then((listed) => {
-        assert.deepEqual(
-          listed.tools.map((tool) => tool.name).sort(),
-          ['fixture_plain_failure', 'fixture_reads_a_file', 'fixture_reports_services'],
-          'the pipe is still framed correctly after the plugin printed to stdout',
-        );
-      });
+    await check('what a plugin writes to stdout arrives on the child’s STDERR instead', () => {
+      // The positive half. Every assertion above is the negative half — they all ran, so the
+      // unterminated chunk the fixture wrote while loading did not eat the activate response. This
+      // one says where it actually went, because "redirected" and "swallowed" look identical from
+      // the protocol side and only one of them is acceptable: an operator still needs the line.
+      assert.ok(
+        readStderr().includes(FIXTURE_STDOUT_NOISE),
+        `the plugin's stdout write is missing from the child's stderr. Saw: ${JSON.stringify(readStderr().slice(0, 400))}`,
+      );
+      assert.ok(readStderr().includes('fixture: loaded'), "the plugin's console.log is missing from stderr too");
     });
 
     // --- deactivate -----------------------------------------------------------------------------
