@@ -33,11 +33,33 @@
  * harness needs no grant of its own), and it is recorded here as its own named component rather
  * than folded quietly into the total.
  *
- * SYMLINKS ARE RESOLVED, AND BOTH FORMS ARE GRANTED. The permission model checks the path the
- * syscall actually opens, which is the resolved one; the CommonJS resolver, meanwhile, reads
- * `package.json` through the unresolved one. Granting only the literal path leaves the child dead
- * on a symlinked node_modules (a git worktree, a pnpm store, a container bind mount), and granting
- * only the resolved path leaves it dead one step earlier. Both go in.
+ * SYMLINKS: THE MATCH IS LEXICAL, AND IT RESOLVES NEITHER SIDE. Measured on node v22.22.1, four
+ * cases, with a granted directory G and an alias A -> G:
+ *
+ *   grant G, read G/f                      ALLOWED
+ *   grant G, read A/f                      DENIED     <- the grant does not follow an alias INWARD
+ *   grant A, read G/f                      DENIED     <- nor is the grant itself resolved
+ *   grant G, read G/link where link -> /   ALLOWED    <- but it DOES leak OUTWARD
+ *
+ * BOTH FORMS ARE GRANTED for that second and third row, not the first: whichever spelling the
+ * CommonJS resolver happens to use has to be the one in the grant, and on a symlinked node_modules
+ * (a git worktree, a pnpm store, a container bind mount) that is not knowable here. Granting one
+ * form leaves the child dead on the other.
+ *
+ * THE FOURTH ROW IS THE ONE THAT MATTERS, and it is not a mitigation, it is a limit. A symlink
+ * placed anywhere INSIDE a granted subtree is a read grant on its target, while the same file at
+ * its real path is refused. `link -> /` inside a bundle turns "its own directory" into the whole
+ * filesystem, and `/proc/<ppid>/environ` through it returns the host's entire environment, which on
+ * a deployment is every credential the server was started with. No grant computed here can prevent
+ * that, because the permission model never sees the link.
+ *
+ * WHAT ACTUALLY HOLDS THAT LINE TODAY is not in this file: copyDirectory (plugin-manager.ts)
+ * materialises only isFile/isDirectory entries, so an installed archive's symlinks are dropped and
+ * never reach a granted tree. That is a real invariant and it is now pinned by a named assertion
+ * (testing/test_sandbox_grant_reachability.js) rather than left as a property nobody was watching.
+ * Anything that grants a DIRECTORY to a tenant whose bytes are not first-party inherits this limit;
+ * a per-file grant derived from the integrity hash does not, because the hashed set skips symlinks
+ * by construction.
  */
 
 import crypto from 'crypto';
@@ -241,8 +263,12 @@ export function computeSharedTierGrants(options: ComputeGrantsOptions): SandboxG
   const resolveRoot = options.resolvePluginRoot ?? defaultPluginRootResolver(repoRoot);
 
   const runtime = new Set<string>();
-  // The compiled host tree, which is where child-host.js and everything it imports live.
-  addPath(runtime, path.join(repoRoot, 'dist-ts'), true);
+  // dist-ts/src, NOT dist-ts. child-host.js and everything it imports live under src/; the sibling
+  // dist-ts/plugins is a SECOND compiled copy of all eleven builtins that the child never reads.
+  // Granting the parent handed every tenant the compiled source of every builtin — credentials'
+  // crypto and store included — and the two plugins held back in the host for being too privileged
+  // to contain. Measured before and after; see the reachability probe in test_sandbox_grants.js.
+  addPath(runtime, path.join(repoRoot, 'dist-ts', 'src'), true);
   // And the dependencies it imports. See the header for why this is here at all.
   addPath(runtime, path.join(repoRoot, 'node_modules'), true);
 

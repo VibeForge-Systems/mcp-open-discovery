@@ -70,6 +70,34 @@ function withBridgeConfig(config, fn) {
   }
 }
 
+/**
+ * Spawn a child under EXACTLY the production argv and report what it can actually read.
+ *
+ * Returns { name: 'READ' | <errno code> } per target. Uses `-e` so the harness itself needs no
+ * grant of its own — the same trick test_bundle_self_containment.js uses.
+ */
+function probeReachability(readPaths, targets) {
+  const script = [
+    'const fs = require("fs");',
+    'const out = {};',
+    `for (const [k, p] of ${JSON.stringify(Object.entries(targets))}) {`,
+    '  try { fs.readFileSync(p); out[k] = "READ"; }',
+    '  catch (e) { out[k] = e.code || String(e.message); }',
+    '}',
+    'process.stdout.write(JSON.stringify(out));',
+  ].join('\n');
+  const result = spawnSync(process.execPath, [...buildNodeArgs(readPaths), '-e', script], {
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  if (!result.stdout) {
+    throw new Error(
+      `reachability probe produced no output (status ${result.status}): ${(result.stderr || '').slice(0, 400)}`,
+    );
+  }
+  return JSON.parse(result.stdout);
+}
+
 /** The self-contained set as the self-containment suite RECORDS it, read rather than restated. */
 function recordedSelfContained() {
   const source = fs.readFileSync(path.join(__dirname, 'test_bundle_self_containment.js'), 'utf8');
@@ -118,11 +146,58 @@ function main() {
     assert.ok(fs.existsSync(path.join(REPO_ROOT, 'plugins', 'src', 'proxmox', 'mcp-plugin.json')));
   });
 
-  check('the two host-held plugins are granted nothing at all', () => {
+  check('no host-held plugin directory is NAMED in the grant set', () => {
     const grants = withBridgeConfig(undefined, () => computeSharedTierGrants({ repoRoot: REPO_ROOT }));
     for (const name of ['marketplace', 'registry-tools']) {
       const leaked = grants.readPaths.filter((granted) => granted.includes(`${path.sep}${name}${path.sep}`));
       assert.deepEqual(leaked, [], `${name} stays in the host, so the sandbox must not be granted its directory`);
+    }
+  });
+
+  // THE CHECK ABOVE IS NOT THE CHECK BELOW, and for eight months only the one above existed.
+  //
+  // It filters the grant STRINGS for a plugin's name and passes when none contains it. That was
+  // true and it was worthless: the grant set named `dist-ts/*`, and dist-ts holds a second compiled
+  // copy of all eleven builtins, so both host-held plugins were readable through a grant that never
+  // spells their name. A grant is not what it says, it is what it REACHES, and the only way to
+  // measure reach is to spawn a child under the real argv and try.
+  //
+  // The control row is load-bearing. A probe with a wrong path denies everything and passes
+  // vacuously, which is the same defect shape as a count computed from its own collection.
+  check('and no host-held plugin is REACHABLE under the grant set', () => {
+    const grants = withBridgeConfig(undefined, () => computeSharedTierGrants({ repoRoot: REPO_ROOT }));
+    const targets = {
+      control_child_host: CHILD_ENTRY,
+      compiled_marketplace: path.join(REPO_ROOT, 'dist-ts', 'plugins', 'src', 'marketplace', 'src', 'index.js'),
+      compiled_registry_tools: path.join(REPO_ROOT, 'dist-ts', 'plugins', 'src', 'registry-tools', 'src', 'index.js'),
+      compiled_credentials_crypto: path.join(
+        REPO_ROOT,
+        'dist-ts',
+        'plugins',
+        'src',
+        'credentials',
+        'src',
+        'creds-crypto.js',
+      ),
+      source_marketplace: path.join(REPO_ROOT, 'plugins', 'src', 'marketplace', 'mcp-plugin.json'),
+    };
+    for (const [name, target] of Object.entries(targets)) {
+      assert.ok(fs.existsSync(target), `${name} fixture is missing at ${target}; the probe would pass vacuously`);
+    }
+    const reach = probeReachability(grants.readPaths, targets);
+
+    assert.equal(
+      reach.control_child_host,
+      'READ',
+      'the control failed: the child cannot read its own entry point, so every DENY below is meaningless',
+    );
+    for (const name of Object.keys(targets)) {
+      if (name === 'control_child_host') continue;
+      assert.equal(
+        reach[name],
+        'ERR_ACCESS_DENIED',
+        `${name} is reachable from inside the sandbox (got ${reach[name]}); the grant reaches further than it names`,
+      );
     }
   });
 
