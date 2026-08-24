@@ -1,4 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { AsyncLocalStorage } from 'async_hooks';
 import axios from 'axios';
 import crypto from 'crypto';
 import fsSync from 'fs';
@@ -41,7 +42,6 @@ import {
 import {
   applyCapturedRegistrations,
   createAppliedRegistrations,
-  loadAndRegisterPlugin,
   type AppliedRegistrations,
   type CapturedRegistrations,
   type TrackedRegistration,
@@ -53,7 +53,16 @@ import {
   releaseDirectoryClaim,
   withDirectoryClaim,
 } from './directory-claims';
+import { primeCapabilityHandlers } from './capability-priming';
 import { assertContainedIn, pluginId } from './manifest-identity';
+import type { SandboxRestartResult } from '../sandbox/supervisor';
+import { resolvePluginTier, routedPluginNames } from './plugin-tier';
+import {
+  isRoutedPluginId,
+  setSandboxRestartReconciler,
+  tierRuntimeFor,
+  tierRuntimeForActive,
+} from './plugin-tier-runtime';
 import { verifySignatures } from './integrity/signature-verifier';
 import { MarketplaceClient } from './marketplace/marketplace-client';
 import { importPluginFromFile } from './marketplace/local-import';
@@ -89,6 +98,24 @@ const PLUGINS_ROOT = process.env.PLUGINS_ROOT || path.join(process.cwd(), 'plugi
 const EXTRACT_ROOT = path.join(PLUGINS_ROOT, '.installed');
 const BUILTIN_SOURCE_ROOT = path.join(process.cwd(), 'plugins', 'src');
 
+/**
+ * The deployment root, DERIVED — not a second working-directory read.
+ *
+ * The sandbox's grant set and the child's entry point both resolve against this, and the whole
+ * point of `ComputeGrantsOptions.repoRoot` being required rather than defaulted is that two
+ * independent working-directory reads agree only by coincidence: the day they disagreed the child
+ * would be granted one tree and sent a path in another, surfacing as a permission refusal that
+ * reads like a sandbox bug.
+ *
+ * BUILTIN_SOURCE_ROOT above is already the one recorded anchor for this tree in
+ * testing/test_cwd_relative_reads_inventory.js's CWD_ANCHOR_ALLOWLIST. Deriving from it keeps the
+ * grant root and the builtin root the same tree BY CONSTRUCTION, and adds no allowlist entry — that
+ * suite passing with no edit is itself the assertion.
+ */
+export function getDeploymentRoot(): string {
+  return path.resolve(BUILTIN_SOURCE_ROOT, '..', '..');
+}
+
 interface InstalledArtifact {
   manifest: PluginManifestV2;
   bundle: Buffer;
@@ -112,6 +139,18 @@ interface InstalledArtifact {
 interface RegistrationRemovalOutcome {
   removed: number;
   failures: PluginRegistrationRemovalFailure[];
+}
+
+/**
+ * What `unregisterCaptured` took away, plus WHAT it took away.
+ *
+ * The captured set is carried out rather than looked up again because by the time the caller wants
+ * it — to decide which capability lists actually moved — it has already been deleted from
+ * `activeRegistrations`. Undefined when the plugin held no registrations at all, which is exactly
+ * the case where no list moved.
+ */
+interface CapturedRemovalOutcome extends RegistrationRemovalOutcome {
+  captured: CapturedRegistrations | undefined;
 }
 
 // A fresh object each time: the failures array is handed straight to the caller
@@ -385,8 +424,9 @@ async function applyTracked(server: McpServer, pluginIdValue: string, captured: 
 }
 
 // Replay a captured registration set onto every live session. The template has
-// already received it as a side effect of loadAndRegisterPlugin, so it is
-// skipped here to avoid registering the same tool twice on one server.
+// already received it by the tier runtime, on both paths — the host tier registers
+// as it captures, and the sandbox tier's set is applied to the template explicitly
+// — so it is skipped here to avoid registering the same tool twice on one server.
 async function fanOutCaptured(pluginIdValue: string, captured: CapturedRegistrations): Promise<void> {
   for (const server of sessionServers) {
     if (server === mcpServerRef) {
@@ -420,16 +460,37 @@ function registrationTargets(): McpServer[] {
   return targets;
 }
 
-async function publishCapabilityListChanged(manifest: PluginManifestV2): Promise<void> {
+/**
+ * Tell every connected client which of its capability lists just moved (§3.6).
+ *
+ * FROM WHAT RECONCILED, NOT FROM WHAT WAS DECLARED. `captured` is the set that actually registered
+ * — in this process on the host path, and over the pipe on the sandbox path — and it is the only
+ * honest answer to "did the tool list change?". The manifest is the fallback for the one case where
+ * there is no captured set to speak of: activation with no template server, where nothing
+ * registered anywhere and the declaration is all there is.
+ *
+ * NAMED BEHAVIOUR DELTA, ON BOTH PATHS. A manifest that declares a prompt the plugin never
+ * registers used to provoke a `prompts/list_changed` that no client could act on; now it does not.
+ * That is a correction on the host path as much as the sandbox one, and it is deliberate rather
+ * than incidental — see the two lists diverging for real on the sandbox path, where
+ * `SandboxSupervisor.sandboxCaptured` skips a resource advertising neither `uri` nor `uriTemplate`.
+ *
+ * WHAT IS PUBLISHED IS ALWAYS THE HOST'S OWN NOTIFICATION. Nothing here relays anything a child
+ * sent; the child's own announcements are counted and dropped in `installChildNotificationSinks`.
+ */
+async function publishCapabilityListChanged(
+  manifest: PluginManifestV2,
+  captured?: CapturedRegistrations | undefined,
+): Promise<void> {
   const tasks: Array<Promise<boolean>> = [];
 
-  if ((manifest.capabilities?.tools?.length ?? 0) > 0) {
+  if ((captured ? captured.tools.length : (manifest.capabilities?.tools?.length ?? 0)) > 0) {
     tasks.push(publishToolsListChanged());
   }
-  if ((manifest.capabilities?.resources?.length ?? 0) > 0) {
+  if ((captured ? captured.resources.length : (manifest.capabilities?.resources?.length ?? 0)) > 0) {
     tasks.push(publishResourcesListChanged());
   }
-  if ((manifest.capabilities?.prompts?.length ?? 0) > 0) {
+  if ((captured ? captured.prompts.length : (manifest.capabilities?.prompts?.length ?? 0)) > 0) {
     tasks.push(publishPromptsListChanged());
   }
 
@@ -529,10 +590,10 @@ function resolvePluginRoot(pluginIdValue: string, manifest: PluginManifestV2, is
 // Tools, resources AND prompts. All three come back from the SDK with the same
 // remove(), and a deactivate that withdrew tools while leaving prompts and
 // resources answering is the same defect with a smaller blast radius.
-function unregisterCaptured(pluginIdValue: string): RegistrationRemovalOutcome {
+function unregisterCaptured(pluginIdValue: string): CapturedRemovalOutcome {
   const captured = activeRegistrations.get(pluginIdValue);
   if (!captured) {
-    return noRemovals();
+    return { ...noRemovals(), captured: undefined };
   }
 
   // Delete FIRST. attachSessionServer replays whatever is in activeRegistrations,
@@ -552,7 +613,9 @@ function unregisterCaptured(pluginIdValue: string): RegistrationRemovalOutcome {
     failures.push(...outcome.failures);
   }
 
-  return { removed, failures };
+  // The swept set travels out with the counts so the caller can publish list_changed for the kinds
+  // that actually moved. Read at the top, before the delete — nothing here re-reads the map.
+  return { removed, failures, captured };
 }
 
 function verifyPayloadChecksum(bundle: Buffer, checksum: string, algorithm?: string): boolean {
@@ -723,6 +786,59 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
   };
 }
 
+/**
+ * ONE LIFECYCLE OPERATION PER PLUGIN NAME AT A TIME.
+ *
+ * THE WINDOW THIS CLOSES, which exists today and is widened by routing. There is no lock spanning
+ * `activatePluginCapabilities`'s beginTracking claim and its `activeRegistrations.set`, so a
+ * deactivate landing in the middle of an activate sweeps a set the activation then re-installs
+ * behind it: the plugin is serving, the lifecycle row says inactive, and the audit log records a
+ * deactivation that did not stick. In-process that window is a module import wide. Routed, it is an
+ * IPC round trip. "It was already broken" is not an answer for a change that widens it.
+ *
+ * KEYED ON THE PLUGIN NAME, NOT THE ID, so update()'s outgoing and incoming versions — two
+ * different ids — share one claim. That is the correct key because the thing that actually collides
+ * is the TOOL NAME, and tool names are a property of the plugin name, not of the version.
+ *
+ * A FAILED PREDECESSOR MUST NOT POISON THE QUEUE: `previous.then(run, run)` runs the next operation
+ * on either settlement, and the promise parked in the map has its rejection swallowed so an
+ * unhandled rejection cannot be manufactured by nobody awaiting a queued failure.
+ *
+ * RE-ENTRANCY IS EXPLICIT, via AsyncLocalStorage rather than a module-scoped flag. update() holds
+ * the claim for a name and then calls install(), which auto-activates the new version under that
+ * SAME name; a queue with no re-entrancy check deadlocks there — the inner activate waits on the
+ * outer update's own promise. A plain boolean would be wrong for the opposite reason: it cannot
+ * distinguish "this call is nested inside the holder" from "this call arrived from elsewhere while
+ * the holder was awaiting", and would let the second one straight through. The async context is the
+ * only thing that actually knows which of the two it is.
+ */
+const pluginOperations = new Map<string, Promise<unknown>>();
+const lifecycleClaims = new AsyncLocalStorage<ReadonlySet<string>>();
+
+function withPluginLifecycleClaim<T>(pluginName: string, op: () => Promise<T>): Promise<T> {
+  const held = lifecycleClaims.getStore();
+  if (held?.has(pluginName)) {
+    return op();
+  }
+
+  const nextHeld = new Set(held ?? []);
+  nextHeld.add(pluginName);
+  const run = () => lifecycleClaims.run(nextHeld, op);
+
+  const previous = pluginOperations.get(pluginName) ?? Promise.resolve();
+  const next = previous.then(run, run);
+  pluginOperations.set(
+    pluginName,
+    next.catch(() => {}),
+  );
+  return next;
+}
+
+/** The plugin NAME a lifecycle call is about, for the claim. Falls back to the id when unknown. */
+function lifecycleClaimKey(pluginIdValue: string): string {
+  return getPlugin(pluginIdValue)?.name ?? pluginIdValue;
+}
+
 export function setMcpServer(server: McpServer): void {
   mcpServerRef = server;
 }
@@ -743,6 +859,32 @@ export async function attachSessionServer(server: McpServer): Promise<void> {
 
   if (server === mcpServerRef) {
     return;
+  }
+
+  // PRIME ALL THREE KINDS WHILE THIS SERVER IS STILL DISCONNECTED, whatever the replay below is
+  // about to register. The fix already existed inside this branch, applied to the wrong side of the
+  // boundary: `child-host.ts` primes for exactly this SDK constraint, and the host's session
+  // servers were assumed exempt because they replay before connecting.
+  //
+  // THEY ARE NOT EXEMPT, AND ROUTING WIDENED THE WINDOW ~40x. A session that connects DURING an
+  // activation replays an `activeRegistrations` map the activating plugin is not in yet — so it
+  // connects having registered nothing of that plugin's kinds — and `fanOutCaptured` then reaches
+  // it moments later, where the SDK throws `Cannot register capabilities after connecting to
+  // transport`. `fanOutCaptured` logs and continues, so the session is SILENTLY degraded for its
+  // whole life. Measured: sessions attached at 22/38/41/44/123/302/703/1103/1502 ms into a routed
+  // activation permanently lacked the plugin (`-32601 Method not found`), against a host-tier
+  // activation of 32 ms where every equivalent attach succeeded. Bounded honestly: only kinds
+  // where the activating plugin is the SOLE provider are lost — but in the shipped set `prompts`
+  // is the only prompt provider and it routes by default.
+  //
+  // See capability-priming.ts for why registering and immediately removing is safe here, and why a
+  // kind that cannot be primed is reported rather than thrown or swallowed.
+  const unprimed = primeCapabilityHandlers(server);
+  if (unprimed.length > 0) {
+    logger.debug('Could not prime capability handlers on a new session server', {
+      target: describeTarget(server),
+      kinds: unprimed,
+    });
   }
 
   for (const [pluginIdValue, captured] of activeRegistrations) {
@@ -905,37 +1047,98 @@ async function performInstall(
   };
 }
 
-// Load a plugin onto the template server, then replay it onto every live
-// session. The handle table is claimed before the load so an apply that throws
-// part way through — a duplicate tool name, say — does not strand the
-// registrations it already made on a server nothing can now reverse.
-async function registerOnTemplate(
+// Bring a plugin's capabilities into existence — IN THIS PROCESS OR IN THE CHILD — then put them
+// on the template and replay them onto every live session. The handle table is claimed before the
+// producer runs so a production that throws part way through — a duplicate tool name, say — does
+// not strand the registrations it already made on a server nothing can now reverse.
+//
+// NAMED FOR WHAT IT DOES, not for one of the two things it does. It was `registerOnTemplate` while
+// the template was the only place capabilities could come from; keeping that name once a routed
+// plugin's capabilities are produced over a pipe is how the next reader builds the wrong model of
+// where a tool actually lives.
+//
+// BOTH activate() BRANCHES FUNNEL HERE — the warm one, which plugin-registry.initialize takes for
+// every already-active row on every restart, and the cold one. Routing inserted only into the cold
+// branch would route a fresh database and route NOTHING on a restart of a live deployment.
+async function activatePluginCapabilities(
   template: McpServer,
   pluginIdValue: string,
   manifest: PluginManifestV2,
   isBuiltin: boolean,
 ): Promise<CapturedRegistrations> {
   const rootDir = resolvePluginRoot(pluginIdValue, manifest, isBuiltin);
+
+  // The decision, then the producer. findBuiltinPluginRoot is passed by reference rather than
+  // wrapped: it is the same function the sandbox's grant set is computed with, which is what makes
+  // "the root we send" and "the root the child was granted" the same answer rather than two.
+  const decision = resolvePluginTier({
+    manifest,
+    isBuiltin,
+    rootDir,
+    builtinRootFor: findBuiltinPluginRoot,
+  });
+  logger.info('Plugin tier resolved', {
+    pluginId: pluginIdValue,
+    tier: decision.tier,
+    reason: decision.reason,
+  });
+  const runtime = tierRuntimeFor(decision, {
+    repoRoot: getDeploymentRoot(),
+    builtinRootFor: findBuiltinPluginRoot,
+  });
+
   const applied = beginTracking(template, pluginIdValue);
   if (!applied) {
-    // The template already holds this plugin's handles, so loading it again
+    // The template already holds this plugin's handles, so producing it again
     // would register duplicate names and — worse — the failure cleanup below
-    // would remove the handles of the load that is already live. Refuse instead
+    // would remove the handles of the production that is already live. Refuse instead
     // of silently proceeding: unlike a session, there is exactly one template
-    // and a second load onto it is never something the caller wanted.
+    // and a second application onto it is never something the caller wanted.
     throw new Error(`Plugin ${pluginIdValue} is already registered on the template server`);
   }
 
-  let loadResult;
+  let produced;
   try {
-    loadResult = await loadAndRegisterPlugin(template, rootDir, manifest, { isBuiltin, applied });
+    produced = await runtime.produce({
+      template,
+      pluginId: pluginIdValue,
+      manifest,
+      rootDir,
+      isBuiltin,
+      applied,
+    });
   } catch (error) {
     removeTracked(template, pluginIdValue);
     throw error;
   }
 
-  // The template registers through loadAndRegisterPlugin rather than applyTracked, so the gate has
-  // to be re-applied here too or activation would leave its handles disagreeing with the database.
+  // THE TEMPLATE KEEPS A COPY, even for a routed plugin whose real handlers live in the child.
+  //
+  // It costs one in-memory application of N proxy closures against a server that is never bound to
+  // a transport, and it keeps four things true by construction rather than by argument: the
+  // registrationsRemoved arithmetic (template + every live session), the registrationsGated
+  // arithmetic, the applyCapabilityGates bookkeeping just below, and the double-activation guard
+  // above. Skipping it is cheaper and leaves both of those suites GREEN on synthetic fixtures while
+  // the integers they encode silently stop describing the shared tier — the dangerous kind of green.
+  //
+  // A FAILURE HERE HAS TO UNDO THE PRODUCTION TOO, which is why this is not simply the next
+  // statement. On the host path the production and the template application were one call, so the
+  // catch above covered both. Split apart, a template apply that throws — a name already taken on
+  // the template — would otherwise leave the child holding an activated plugin and `routedIds`
+  // claiming it, with the template's guard refusing every retry: activation fails permanently and
+  // the only cure is a restart.
+  if (!produced.registeredOnTemplate) {
+    try {
+      await applyCapturedRegistrations(template, produced.captured, applied);
+    } catch (error) {
+      removeTracked(template, pluginIdValue);
+      await runtime.withdraw(pluginIdValue);
+      throw error;
+    }
+  }
+
+  // The template receives its registrations outside applyTracked, so the gate has to be re-applied
+  // here too or activation would leave its handles disagreeing with the database.
   //
   // Consistency of the canonical state, NOT the mechanism that gates clients — no client is served
   // from the template. It is never connected to a transport, and every transport (stdio, HTTP,
@@ -945,16 +1148,81 @@ async function registerOnTemplate(
   // registrationTargets() reports as 'template' from being the one target out of step.
   applyCapabilityGates(template, pluginIdValue);
 
-  activeRegistrations.set(pluginIdValue, loadResult.captured);
-  await fanOutCaptured(pluginIdValue, loadResult.captured);
+  // SEED THE SUPERVISOR'S GATE FROM THE DATABASE (§6.1), with no await between the production and
+  // this loop.
+  //
+  // The supervisor's `disabled` set is a fresh in-memory Set per host process that activate() never
+  // writes to. Without this, the FIRST activation after every host restart has a gated SDK handle
+  // and an OPEN supervisor gate — and for a resource TEMPLATE the supervisor gate is the only gate
+  // there is: measured on SDK 1.30.0, disable() on a RegisteredResourceTemplate sets enabled=false
+  // and reports success, while resources/templates/list does not filter on it and the template
+  // branch of resources/read does not check it.
+  //
+  // The position is the point: after the template apply, before activeRegistrations.set — the last
+  // instant before a session can obtain a proxy closure — and with nothing that yields in between.
+  //
+  // BOTH DIRECTIONS, NOT JUST `false`. This seed used to iterate `getDisabledCapabilities` alone
+  // and could only ever gate OFF, which made the supervisor's gate a RATCHET: it never opened
+  // again. §6.1 says "the database stays the authority once the manager is wired: it re-asserts
+  // every gate at activation" — and a seed that can only close is not re-asserting, it is
+  // accumulating.
+  //
+  // THE STUCK-CLOSED SEQUENCE, REPRODUCED. Disable a routed capability, deactivate the plugin,
+  // re-enable it (`mcp_od_registry_enable_capability` permits that while the plugin is inactive,
+  // and the row duly flips back), then re-activate. `SandboxSupervisor.disabled` is deliberately
+  // never cleared by deactivate, and `tierRuntimeForActive()` returns the INERT host runtime once
+  // the id has left `routedIds`, so the re-enable's `gate(..., true)` went nowhere at all.
+  // Measured after re-activation: the database said nothing was disabled, every session — old and
+  // new — listed the tool, and every call to it came back
+  // `structuredContent.sandbox = {code:'ERR_SANDBOX_CAPABILITY_WITHHELD', reason:'disabled'}`. The
+  // only recovery was an off/on toggle while the plugin was active. Host-tier plugins were never
+  // affected, because the host's `gate` is a no-op and the SDK handles are rebuilt by the replay.
+  //
+  // So seed from the CAPTURED set — what actually registered, which for a routed plugin is the
+  // child's own advertisement — and assert each name to whatever the database currently says.
+  const disabled = getDisabledCapabilities(pluginIdValue);
+  const seedGate = (kind: PluginCapabilityKind, names: readonly string[], disabledNames: readonly string[]): void => {
+    const off = new Set(disabledNames);
+    for (const name of names) {
+      runtime.gate(pluginIdValue, kind, name, !off.has(name));
+    }
+    // A row the database disables but the plugin no longer advertises still has to be closed. The
+    // capture cannot name it, and an unnamed capability that later comes back must not come back
+    // open.
+    for (const name of off) {
+      if (!names.includes(name)) {
+        runtime.gate(pluginIdValue, kind, name, false);
+      }
+    }
+  };
+  seedGate(
+    'tool',
+    produced.captured.tools.map((tool) => tool.name),
+    disabled.tools,
+  );
+  seedGate(
+    'resource',
+    produced.captured.resources.map((resource) => resource.name),
+    disabled.resources,
+  );
+  seedGate(
+    'prompt',
+    produced.captured.prompts.map((prompt) => prompt.name),
+    disabled.prompts,
+  );
+
+  activeRegistrations.set(pluginIdValue, produced.captured);
+  await fanOutCaptured(pluginIdValue, produced.captured);
 
   // Bring the database in line with what actually registered. Doing it here, rather than at
   // install time from the manifest, is the whole point: this is the only moment the real set is
-  // known, and it is reached on every activation including an upgrade of an existing builtin.
+  // known, and it is reached on every activation including an upgrade of an existing builtin. For
+  // a routed plugin the real set is the CHILD's own advertisement, which is better evidence than
+  // the manifest ever was.
   const changed = reconcilePluginCapabilities(pluginIdValue, {
-    tools: loadResult.captured.tools.map((tool) => tool.name),
-    resources: loadResult.captured.resources.map((resource) => resource.name),
-    prompts: loadResult.captured.prompts.map((prompt) => prompt.name),
+    tools: produced.captured.tools.map((tool) => tool.name),
+    resources: produced.captured.resources.map((resource) => resource.name),
+    prompts: produced.captured.prompts.map((prompt) => prompt.name),
   });
   if (changed.toolsAdded.length || changed.toolsRemoved.length) {
     logger.info('Reconciled plugin capability rows against what actually registered', {
@@ -964,7 +1232,7 @@ async function registerOnTemplate(
     });
   }
 
-  return loadResult.captured;
+  return produced.captured;
 }
 
 // What registered, falling back to what was declared only when there is no server to register
@@ -985,6 +1253,224 @@ export async function activate(
   pluginIdValue: string,
   options: PluginActivateOptions = {},
 ): Promise<PluginActivateResult> {
+  return withPluginLifecycleClaim(lifecycleClaimKey(pluginIdValue), () => activateInner(pluginIdValue, options));
+}
+
+/**
+ * Bring the host's advertised capability set back in line with a sandbox that has just been
+ * replaced, then emit the host's OWN list-changed notifications (§3.6, §4.3).
+ *
+ * THE BOUNDARY THIS DEFENDS. The child re-announces its lists on every restart — one notification
+ * per registration — and forwarding any of them would let the CONTAINED process tell every
+ * connected client what the server now serves, including a capability the operator's gate has
+ * switched off. `SandboxSupervisor.installChildNotificationSinks` counts those and drops them all.
+ * This function is the other half: the host works out for itself what the set now is, re-applies
+ * its own gate along the way, and publishes its own notification for the kinds that actually moved.
+ * Nothing here is ever a relay.
+ *
+ * THREE OUTCOMES, AND THEY ARE NOT THE SAME OUTCOME.
+ *
+ *   `capabilitiesChanged` — the plugin came back advertising a DIFFERENT set of names. The host's
+ *     replayed closures now describe capabilities the child may no longer have. Only a full
+ *     deactivate/activate cycle can fix it: `restart()` throws every fresh `CapturedRegistrations`
+ *     away as it re-activates, and no supervisor API hands them back — deliberately, because adding
+ *     one would put a second, subtly different capture path beside the one every other activation
+ *     uses. So the plugin is swept host-side, withdrawn from the child, and re-activated through
+ *     `activatePluginCapabilities`, which re-verifies the bundle, re-seeds the gate from the
+ *     database, re-applies to the template, re-fans-out to every live session and re-reconciles the
+ *     capability rows. §4.3's "capabilities changed" notification falls out of that path rather
+ *     than being a second mechanism beside it.
+ *
+ *   `failed` — the plugin did not come back at all. It is WITHDRAWN: swept host-side and marked
+ *     inactive. Leaving it registered would leave `withholdReason` answering 'deactivated' forever
+ *     for a tool that is still in every client's list, which sends an operator to re-enable
+ *     something that was never disabled.
+ *
+ *   `reactivated` with no change — NOTHING HAPPENS, and that is the design working rather than a
+ *     case left unhandled. A proxy closure reads the connection off the supervisor at CALL time
+ *     instead of closing over it, so a child that came back serving the same names is already being
+ *     served correctly by the registrations the sessions already hold.
+ *
+ * DOWN IS NOT FAILED. A plugin whose sandbox is merely down stays registered and stays listed, and
+ * every call to it returns ERR_SANDBOX_OUTCOME_UNKNOWN; nothing in this function withdraws it. The
+ * distinction is what is KNOWN. "The process died" is transient, and making `tools/list` a function
+ * of process state would have client capability lists flapping with the child — the exact asymmetry
+ * §6 refuses for the disable case. "This plugin threw when asked to come back" is a fact about the
+ * plugin, and withdrawing on it is what a failed activation at boot already does.
+ *
+ * NO LIFECYCLE CLAIM IS TAKEN, and that is a considered omission with a cost. This runs from inside
+ * `ensureSupervisor`, which is itself reached from inside some other plugin's activation and
+ * therefore from inside that plugin's claim; queueing behind a second name from there is a
+ * deadlock the AsyncLocalStorage re-entrancy check cannot see, because the operation being waited
+ * on belongs to a different name. Concurrency between this and an operator-driven
+ * activate/deactivate of the SAME plugin is instead bounded by serialising reconciliations against
+ * each other (`runRestartReconciliation`) and by the fact that both restart entry points are
+ * themselves serialised by the supervisor's startup claim.
+ */
+export interface SandboxReconcileOutcome {
+  /** Plugins re-registered from the fresh child because their advertised names had changed. */
+  reconciled: string[];
+  /** Plugins withdrawn: they did not come back, or they threw on the way back. */
+  withdrawn: string[];
+  /** Plugins that came back unchanged and were deliberately left alone. */
+  unchanged: string[];
+  /** The kinds the host published a list-changed for. Its own notification, never a relay. */
+  published: { tools: boolean; resources: boolean; prompts: boolean };
+}
+
+/** Which of the three lists two capture sets disagree about. Absent counts as empty. */
+function capturedKindsThatDiffer(
+  before: CapturedRegistrations | undefined,
+  after: CapturedRegistrations | undefined,
+): { tools: boolean; resources: boolean; prompts: boolean } {
+  const names = (entries: ReadonlyArray<{ name: string }> | undefined): string =>
+    JSON.stringify([...(entries ?? [])].map((entry) => entry.name).sort());
+  return {
+    tools: names(before?.tools) !== names(after?.tools),
+    resources: names(before?.resources) !== names(after?.resources),
+    prompts: names(before?.prompts) !== names(after?.prompts),
+  };
+}
+
+export async function reconcileAfterSandboxRestart(result: SandboxRestartResult): Promise<SandboxReconcileOutcome> {
+  const outcome: SandboxReconcileOutcome = {
+    reconciled: [],
+    withdrawn: [],
+    unchanged: [],
+    published: { tools: false, resources: false, prompts: false },
+  };
+  if (!result.restarted) {
+    return outcome;
+  }
+
+  const changed = new Set(result.capabilitiesChanged);
+  outcome.unchanged = result.reactivated.filter((pluginIdValue) => !changed.has(pluginIdValue));
+
+  const moved = { tools: false, resources: false, prompts: false };
+  const markMoved = (kinds: { tools: boolean; resources: boolean; prompts: boolean }): void => {
+    moved.tools ||= kinds.tools;
+    moved.resources ||= kinds.resources;
+    moved.prompts ||= kinds.prompts;
+  };
+
+  // Swept host-side, withdrawn from the child, then produced again. Same order as deactivate: the
+  // withdrawal is STARTED before the synchronous sweep so the supervisor's gate is armed before the
+  // first handle goes, and awaited after so unregisterCaptured stays a region that never yields.
+  const withdrawHost = (pluginIdValue: string): { withdrawal: Promise<void>; removal: CapturedRemovalOutcome } => {
+    const withdrawal = tierRuntimeForActive(pluginIdValue).withdraw(pluginIdValue);
+    const removal = unregisterCaptured(pluginIdValue);
+    return { withdrawal, removal };
+  };
+
+  for (const pluginIdValue of result.capabilitiesChanged) {
+    const plugin = getPlugin(pluginIdValue);
+    const { withdrawal, removal } = withdrawHost(pluginIdValue);
+    await withdrawal;
+
+    if (!plugin || !mcpServerRef) {
+      // No row to re-read the manifest from, or no template to register onto. Either way the
+      // sweep above has already made this plugin unserved; recording it as withdrawn is the
+      // truthful report, not a silent skip.
+      markMoved(capturedKindsThatDiffer(removal.captured, undefined));
+      if (plugin) {
+        setPluginLifecycleState(pluginIdValue, 'inactive');
+      }
+      outcome.withdrawn.push(pluginIdValue);
+      logger.warn('A plugin whose sandbox capabilities changed could not be re-registered', {
+        pluginId: pluginIdValue,
+        reason: plugin ? 'no template server' : 'no plugin row',
+      });
+      continue;
+    }
+
+    const manifest = plugin.is_builtin
+      ? (loadBuiltinManifest(plugin.name) ?? (JSON.parse(plugin.manifest_json) as PluginManifestV2))
+      : (JSON.parse(plugin.manifest_json) as PluginManifestV2);
+
+    try {
+      const fresh = await activatePluginCapabilities(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
+      markMoved(capturedKindsThatDiffer(removal.captured, fresh));
+      outcome.reconciled.push(pluginIdValue);
+      auditLog(plugin.id, plugin.name, plugin.version, 'activated', 'system', {
+        reason: 'sandbox restart: the child came back advertising a different capability set',
+        tools: fresh.tools.length,
+        resources: fresh.resources.length,
+        prompts: fresh.prompts.length,
+      });
+    } catch (error) {
+      // It came back inside the child but would not come back on the host. Same treatment as a
+      // plugin that never came back: withdrawn, not left half-registered.
+      await tierRuntimeForActive(pluginIdValue).withdraw(pluginIdValue);
+      unregisterCaptured(pluginIdValue);
+      setPluginLifecycleState(pluginIdValue, 'inactive');
+      markMoved(capturedKindsThatDiffer(removal.captured, undefined));
+      outcome.withdrawn.push(pluginIdValue);
+      const reason = error instanceof Error ? error.message : String(error);
+      auditLog(plugin.id, plugin.name, plugin.version, 'activation_failed', 'system', {
+        reason: `sandbox restart reconciliation failed: ${reason}`,
+      });
+      logger.error('Re-registering a plugin after a sandbox restart failed; it has been withdrawn', {
+        pluginId: pluginIdValue,
+        error: reason,
+      });
+    }
+  }
+
+  for (const failure of result.failed) {
+    const pluginIdValue = failure.pluginId;
+    const plugin = getPlugin(pluginIdValue);
+    const { withdrawal, removal } = withdrawHost(pluginIdValue);
+    if (plugin) {
+      setPluginLifecycleState(pluginIdValue, 'inactive');
+      auditLog(plugin.id, plugin.name, plugin.version, 'activation_failed', 'system', {
+        reason: `did not come back after a sandbox restart: ${failure.reason}`,
+        registrationsRemoved: removal.removed,
+      });
+    }
+    await withdrawal;
+    markMoved(capturedKindsThatDiffer(removal.captured, undefined));
+    outcome.withdrawn.push(pluginIdValue);
+  }
+
+  // ONE HOST-BUILT NOTIFICATION PER KIND THAT ACTUALLY MOVED. Not one per plugin, and never the
+  // child's own: what a client is told is a statement about the host's advertised set, made by the
+  // host, after it has finished deciding what that set is.
+  const tasks: Array<Promise<unknown>> = [];
+  if (moved.tools) {
+    outcome.published.tools = true;
+    tasks.push(publishListChangedFor('tool'));
+  }
+  if (moved.resources) {
+    outcome.published.resources = true;
+    tasks.push(publishListChangedFor('resource'));
+  }
+  if (moved.prompts) {
+    outcome.published.prompts = true;
+    tasks.push(publishListChangedFor('prompt'));
+  }
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
+
+  logger.info('Reconciled the host after a sandbox restart', {
+    reconciled: outcome.reconciled,
+    withdrawn: outcome.withdrawn,
+    unchanged: outcome.unchanged.length,
+    published: outcome.published,
+  });
+  return outcome;
+}
+
+// Registered at module load, and this is the whole of the coupling between the two modules:
+// plugin-tier-runtime owns the supervisor and knows WHEN a restart happened; this file owns the
+// registration state and knows what to do about it. A callback rather than an import back, so the
+// pair does not become circular.
+setSandboxRestartReconciler(reconcileAfterSandboxRestart);
+
+async function activateInner(
+  pluginIdValue: string,
+  options: PluginActivateOptions = {},
+): Promise<PluginActivateResult> {
   const plugin = getPlugin(pluginIdValue);
   if (!plugin) {
     throw new Error(`Plugin not found: ${pluginIdValue}`);
@@ -996,7 +1482,7 @@ export async function activate(
   if (plugin.lifecycle_state === 'active') {
     let captured = activeRegistrations.get(pluginIdValue);
     if (mcpServerRef && !captured) {
-      captured = await registerOnTemplate(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
+      captured = await activatePluginCapabilities(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
     }
 
     setPluginCapabilityActiveState(pluginIdValue, true);
@@ -1011,11 +1497,13 @@ export async function activate(
 
   let captured: CapturedRegistrations | undefined;
   if (mcpServerRef) {
-    captured = await registerOnTemplate(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
+    captured = await activatePluginCapabilities(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
   }
   setPluginLifecycleState(pluginIdValue, 'active');
   auditLog(plugin.id, plugin.name, plugin.version, 'activated', options.actor ?? 'system');
-  await publishCapabilityListChanged(manifest);
+  // What actually registered. `captured` is undefined only when there was no template server to
+  // register onto, and then the manifest is genuinely all there is to go on.
+  await publishCapabilityListChanged(manifest, captured);
   return {
     activated: true,
     pluginId: pluginIdValue,
@@ -1059,6 +1547,29 @@ export async function setCapabilityEnabled(
         'Capability rows are reconciled against what the plugin actually registers, so a name with no row is not served.',
     );
   }
+
+  // THE MOST FRAGILE LINE IN THE ROUTING, and it is one call.
+  //
+  // SUPERVISOR FIRST IN BOTH DIRECTIONS, one rule. Disabling: the proxy path closes before the SDK
+  // delists, so there is no instant where a client can still see the tool and the host will still
+  // forward it. Enabling: the supervisor opens while the SDK still hides it, so a client acting on
+  // the list_changed below cannot get ERR_SANDBOX_CAPABILITY_WITHHELD for a tool just advertised.
+  // Row → gate → handles is one uninterrupted synchronous region; an await inserted anywhere in it
+  // reopens exactly the window this ordering closes.
+  //
+  // TRIGGERED BY PLUGIN MEMBERSHIP, NEVER BY gateFailures BEING EMPTY. It is tempting to read the
+  // supervisor as a backstop for handles that could not be gated, and reach for it only when
+  // gateOnServer reported a failure. Measured on SDK 1.30.0 that is wrong: disable() on a
+  // RegisteredResourceTemplate sets enabled=false, reports NO failure and is counted as gated
+  // below, while resources/templates/list does not filter on the flag and the template branch of
+  // resources/read does not check it. For a routed plugin the supervisor gate is the ONLY thing
+  // stopping a disabled template being read into the child — and the supervisor rebuilds sandboxed
+  // templates as real ResourceTemplates, so the child would serve it. Every kind, every time.
+  //
+  // It does NOT grow registrationsGated or gateFailures: those count registrationTargets(), the
+  // supervisor is not one, and both integers are pinned literals in the suites. The write is a Set
+  // mutation and cannot fail.
+  tierRuntimeForActive(pluginIdValue).gate(pluginIdValue, kind, name, isEnabled);
 
   const failures: PluginCapabilityGateFailure[] = [];
   let registrationsGated = 0;
@@ -1108,10 +1619,29 @@ export async function deactivate(
   pluginIdValue: string,
   options: PluginActivateOptions = {},
 ): Promise<PluginDeactivateResult> {
+  return withPluginLifecycleClaim(lifecycleClaimKey(pluginIdValue), () => deactivateInner(pluginIdValue, options));
+}
+
+async function deactivateInner(
+  pluginIdValue: string,
+  options: PluginActivateOptions = {},
+): Promise<PluginDeactivateResult> {
   const plugin = getPlugin(pluginIdValue);
   if (!plugin) {
     throw new Error(`Plugin not found: ${pluginIdValue}`);
   }
+
+  // START THE WITHDRAWAL, DO NOT AWAIT IT YET — and note that everything that makes it true has
+  // already happened by the time this line returns. `supervisor.deactivate` drops the plugin from
+  // its own `active` map as its FIRST statement, synchronously, and from that instant every proxy
+  // closure refuses; what remains behind the promise is housekeeping the child is told about.
+  //
+  // Starting before the sweep means the supervisor's gate is armed before the first handle is
+  // removed, which covers the handleless-registration case gateOnServer already reports as a
+  // FAILURE and cannot itself fix. Awaiting after means unregisterCaptured stays a fully
+  // synchronous region — an await between its delete and its target loop would reopen the
+  // attach-during-deactivate window its delete-first ordering exists to close.
+  const withdrawal = tierRuntimeForActive(pluginIdValue).withdraw(pluginIdValue);
 
   const removal = unregisterCaptured(pluginIdValue);
   setPluginLifecycleState(pluginIdValue, 'inactive');
@@ -1119,7 +1649,12 @@ export async function deactivate(
     registrationsRemoved: removal.removed,
     removalFailures: removal.failures.length,
   });
-  await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2);
+  // Tolerant by construction: withdraw() catches the child's refusal and never rejects, so this
+  // cannot turn a deactivation that fully succeeded into a thrown one.
+  await withdrawal;
+  // The set that was swept, not the set that was declared: a manifest over-declaring a prompt must
+  // not provoke a prompts/list_changed on a deactivation that removed no prompt.
+  await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2, removal.captured);
   return {
     deactivated: true,
     pluginId: pluginIdValue,
@@ -1133,6 +1668,14 @@ export async function update(
   newSource: string,
   options: PluginActivateOptions = {},
 ): Promise<PluginHotSwapResult> {
+  return withPluginLifecycleClaim(pluginName, () => updateInner(pluginName, newSource, options));
+}
+
+async function updateInner(
+  pluginName: string,
+  newSource: string,
+  options: PluginActivateOptions = {},
+): Promise<PluginHotSwapResult> {
   const previous = getPluginByName(pluginName);
   if (!previous) {
     throw new Error(`Plugin not found: ${pluginName}`);
@@ -1141,13 +1684,36 @@ export async function update(
   setPluginLifecycleState(previous.id, 'updating');
   auditLog(previous.id, previous.name, previous.version, 'hot_swap_started', options.actor ?? 'system');
 
+  // COLD SWAP FOR A ROUTED PLUGIN, hot swap for every other one — and the ordering below is not a
+  // preference, it is the only order that works.
+  //
+  // install(autoActivate) activates the NEW version before the old one is deactivated. Both are the
+  // same manifest.name with the same tool names, and the child has ONE McpServer for the entire
+  // tier, so the second sandbox/activate throws 'Tool X is already registered' — and worse, the
+  // child has already claimed the new plugin id by then, so the failure strands that claim and
+  // every later attempt is refused with 'already active in this sandbox'.
+  //
+  // Host-tier ordering is byte-identical to before: this branch is not taken. The cost for a routed
+  // plugin is that its tools are absent for the duration of the install rather than hot-swapped,
+  // which is the honest price of one shared server per tier.
+  const coldSwap = isRoutedPluginId(previous.id) || routedPluginNames().includes(pluginName);
+  if (coldSwap) {
+    await deactivateInner(previous.id, options);
+  }
+
   const installed = await install(newSource, { actor: options.actor, autoActivate: true });
   const current = getPlugin(installed.pluginId);
   if (!current) {
     throw new Error(`Installed plugin not found after update: ${installed.pluginId}`);
   }
 
-  await deactivate(previous.id, options);
+  // Skipped only when the cold swap above already did it — running it twice would work (the sweep
+  // finds nothing left and withdraw early-returns) but would write a second 'deactivated' audit row
+  // and publish a second list_changed for a withdrawal that happened once. The host path is
+  // byte-identical: `coldSwap` is false for every plugin this deployment does not route.
+  if (!coldSwap) {
+    await deactivateInner(previous.id, options);
+  }
 
   // GIVE THE SUPERSEDED VERSION'S BYTES BACK. Every update used to leak exactly one extraction
   // directory: update() installs the new version under its own id (`name@version`, so a new
@@ -1311,6 +1877,13 @@ export async function uninstall(
   pluginIdValue: string,
   options: PluginActivateOptions = {},
 ): Promise<PluginUninstallResult> {
+  return withPluginLifecycleClaim(lifecycleClaimKey(pluginIdValue), () => uninstallInner(pluginIdValue, options));
+}
+
+async function uninstallInner(
+  pluginIdValue: string,
+  options: PluginActivateOptions = {},
+): Promise<PluginUninstallResult> {
   const plugin = getPlugin(pluginIdValue);
   if (!plugin) {
     throw new Error(`Plugin not found: ${pluginIdValue}`);
@@ -1320,11 +1893,18 @@ export async function uninstall(
   // deletePlugin takes it with it (explicitly, and again via ON DELETE CASCADE).
   const extractionPath = getCurrentExtraction(pluginIdValue)?.extraction_path;
 
+  // Same shape as deactivate: start before the synchronous sweep, await after. See there.
+  const withdrawal = tierRuntimeForActive(pluginIdValue).withdraw(pluginIdValue);
+
   const removal = unregisterCaptured(pluginIdValue);
   setPluginLifecycleState(pluginIdValue, 'uninstalling');
   // deletePlugin FIRST, and specifically before anything touches disk: it is what refuses to
   // uninstall a builtin, and a builtin's recorded extraction path is in-repo plugin SOURCE.
   deletePlugin(pluginIdValue);
+  // BEFORE the bytes go away. The child holds the loaded module and a rootDir; a withdrawal still
+  // in flight when the directory is reclaimed leaves the sandbox holding a plugin whose bundle no
+  // longer exists, and the next restart re-issues sandbox/activate against a path that is gone.
+  await withdrawal;
   const extractionReclaimed = await reclaimExtractionDirectory(pluginIdValue, extractionPath, 'an uninstall');
   auditLog(plugin.id, plugin.name, plugin.version, 'uninstalled', options.actor ?? 'system', {
     registrationsRemoved: removal.removed,
@@ -1334,7 +1914,8 @@ export async function uninstall(
     // filesystem path is exactly the disclosure `error-message-leakage` is about.
     extractionReclaimed,
   });
-  await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2);
+  // Same as deactivate: publish from what was swept.
+  await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2, removal.captured);
   return {
     uninstalled: true,
     pluginId: pluginIdValue,

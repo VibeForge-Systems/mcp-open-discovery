@@ -41,7 +41,12 @@ import type { Stream } from 'stream';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
+import {
+  ErrorCode,
+  PromptListChangedNotificationSchema,
+  ResourceListChangedNotificationSchema,
+  ToolListChangedNotificationSchema,
+} from '@modelcontextprotocol/sdk/types.js';
 
 import type { CapturedRegistrations } from '../plugins/plugin-loader';
 import { createLogger, type Logger } from '../utils/logger';
@@ -115,6 +120,69 @@ export class SandboxCapabilityWithheldError extends Error {
   }
 }
 
+/** How many trailing stderr lines a failed spawn quotes back. */
+const STARTUP_STDERR_LINES = 40;
+
+/** How long a failed spawn waits for the child's stderr to drain before composing its message. */
+const STARTUP_STDERR_SETTLE_MS = 200;
+
+/**
+ * How long `stop()` will hold the host's event loop open while it waits for the child to go.
+ *
+ * The SDK's own close ladder is up to four seconds (stdin.end → race 2 s → SIGTERM → race 2 s →
+ * SIGKILL), so this is that plus a margin. See the comment in `stop()` for why it exists at all.
+ */
+const SANDBOX_CLOSE_KEEPALIVE_MS = 5000;
+
+/**
+ * THE CHILD COULD NOT START, AND THIS SAYS WHY IN THE HOST'S OWN WORDS.
+ *
+ * WHAT USED TO HAPPEN, MEASURED. `forwardChildStderr` was attached AFTER `client.connect()`
+ * resolved, so a child that died during the handshake had its stderr — the only diagnostic that
+ * exists for it — piped into a stream nobody was reading. What reached the operator was the SDK's
+ * own `McpError: MCP error -32000: Connection closed` and an SDK-internal stack, naming neither the
+ * sandbox, nor `MCPOD_SANDBOX_TIER`, nor the file that was missing. Two ordinary triggers were
+ * reproduced against the real binary: a partial build with `dist-ts/src/sandbox/child-host.js`
+ * absent, and a `node_modules` reached through a symlink chain. In both the child had already
+ * printed the real cause — `Cannot find module …/child-host.js`, or `Error: Access to this API has
+ * been restricted. Use --allow-fs-read to manage permissions.` — and in both it was discarded.
+ *
+ * Now that the shipped default ROUTES, an unstartable child is not a degraded server: it is a
+ * server that exits 1. So this carries the child's own last words, names the sandbox and the entry
+ * it tried, and tells the operator the one environment variable that turns routing off. That escape
+ * hatch is named DELIBERATELY, even though it disables a security boundary: an operator who cannot
+ * boot will find a way to boot, and the supported way is better than the ways they would otherwise
+ * find.
+ */
+export class SandboxStartupError extends Error {
+  readonly code = 'ERR_SANDBOX_STARTUP_FAILED';
+
+  constructor(
+    readonly sandbox: string,
+    readonly childEntry: string,
+    readonly childStderr: readonly string[],
+    readonly cause: unknown,
+  ) {
+    const underlying = cause instanceof Error ? cause.message : String(cause);
+    const tail =
+      childStderr.length > 0
+        ? childStderr.map((line) => `    ${line}`).join('\n')
+        : '    (the child wrote nothing to stderr before it went away)';
+    super(
+      [
+        `The '${sandbox}' plugin sandbox child could not start, so the server cannot come up.`,
+        `  child entry: ${childEntry}`,
+        `  underlying:  ${underlying}`,
+        '  the child said:',
+        tail,
+        '  Set MCPOD_SANDBOX_TIER=off to run every plugin in the host process as before; that',
+        '  disables the sandbox boundary, so treat it as a way to get booted, not a fix.',
+      ].join('\n'),
+    );
+    this.name = 'SandboxStartupError';
+  }
+}
+
 export interface SandboxSupervisorOptions {
   /** Which sandbox this is, for an operator staring at more than one. */
   name?: string;
@@ -172,6 +240,21 @@ export interface SandboxRestartResult {
   capabilitiesChanged: string[];
 }
 
+/**
+ * How many raw `list_changed` notifications the child has sent, per kind, since this host started.
+ *
+ * A COUNTER OF THINGS DELIBERATELY NOT FORWARDED. It exists so "the host never relays the child's
+ * capability announcements" is a property a test can watch move rather than an absence it can only
+ * fail to observe. Monotonic across restarts: the sinks are reinstalled on every spawn but the
+ * tally belongs to the supervisor, so a restart that re-activated everything shows up as a jump
+ * rather than as a reset to zero.
+ */
+export interface SandboxChildListChangedCounts {
+  tools: number;
+  resources: number;
+  prompts: number;
+}
+
 function namesOf(capabilities: SandboxCapabilityAdvertisement): string {
   return JSON.stringify({
     tools: capabilities.tools.map((tool) => tool.name).sort(),
@@ -212,6 +295,19 @@ export class SandboxSupervisor {
 
   private client: Client | null = null;
   private transport: StdioClientTransport | null = null;
+  /**
+   * The transport of a spawn that has not finished connecting yet.
+   *
+   * Exists so the child is not invisible during the one window where it is most likely to die:
+   * `transport` is assigned only after `connect()` resolves, and a start that fails never assigns
+   * it at all — which is why `get stderr()` used to return null for exactly the failure it was
+   * there to diagnose.
+   */
+  private startingTransport: StdioClientTransport | null = null;
+  /** The last few lines the child wrote, so a failed start can quote them. See forwardChildStderr. */
+  private readonly startupStderr: string[] = [];
+  /** Whether the child's stderr has already ended. See settleStartupStderr for why this exists. */
+  private stderrEnded = false;
   private grantSet: SandboxGrantSet | null = null;
   private active = new Map<string, ActivePlugin>();
   /**
@@ -228,7 +324,19 @@ export class SandboxSupervisor {
    * the call path, where reading the database per call is not an option.
    */
   private readonly disabled = new Set<string>();
+  /**
+   * The child's own `list_changed` notifications, counted and dropped. See §3.6 and
+   * `installChildNotificationSinks`.
+   */
+  private readonly childListChangedDropped: SandboxChildListChangedCounts = { tools: 0, resources: 0, prompts: 0 };
   private alive = false;
+  /**
+   * Whether the child's handles were successfully unreffed. See detachChildFromEventLoop.
+   *
+   * Recorded rather than assumed because the mechanism reaches through the SDK transport for
+   * handles it does not expose. If the SDK's shape moves, this reads false and the warning says so.
+   */
+  private detached = false;
   /**
    * Bumped on every spawn.
    *
@@ -258,6 +366,11 @@ export class SandboxSupervisor {
     return this.transport?.pid ?? null;
   }
 
+  /** Whether this child's handles are unreffed, i.e. cannot hold the host's event loop open. */
+  get detachedFromEventLoop(): boolean {
+    return this.detached;
+  }
+
   /** The grant set this child was spawned with — not a fresh computation. */
   get grants(): SandboxGrantSet | null {
     return this.grantSet;
@@ -265,7 +378,12 @@ export class SandboxSupervisor {
 
   /** The child's stderr, which is where plugin output goes (see child-host's isolateProtocolChannel). */
   get stderr(): Stream | null {
-    return this.transport?.stderr ?? null;
+    return this.transport?.stderr ?? this.startingTransport?.stderr ?? null;
+  }
+
+  /** The last lines the child wrote to stderr, newest last. Survives a start that failed. */
+  get recentStderr(): readonly string[] {
+    return [...this.startupStderr];
   }
 
   get activePluginIds(): string[] {
@@ -315,13 +433,44 @@ export class SandboxSupervisor {
       }
     };
 
-    await client.connect(transport);
+    // STDERR IS ATTACHED BEFORE `connect`, AND THE ORDERING IS THE WHOLE POINT — see
+    // SandboxStartupError for what the old ordering cost. This is safe because
+    // `StdioClientTransport` (SDK 1.30) constructs its PassThrough in its CONSTRUCTOR when
+    // `stderr: 'pipe'` is asked for, and its own doc says so: "a PassThrough stream is returned
+    // _immediately_, allowing callers to attach listeners before the start method is invoked. This
+    // prevents loss of any early error output emitted by the child process." If a future SDK
+    // withdraws that, `transport.stderr` is null here, nothing is attached, and the
+    // post-connect attach below is still there to pick it up — the diagnosis degrades, the boot
+    // does not.
+    this.startingTransport = transport;
+    this.startupStderr.length = 0;
+    this.stderrEnded = false;
+    const attachedEarly = this.forwardChildStderr(transport);
+
+    try {
+      await client.connect(transport);
+    } catch (error) {
+      // The child's stderr and the SDK's rejection race: the rejection comes from the process
+      // 'close' event, and Node emits 'close' after the stdio streams have closed, so the lines are
+      // normally already here. Normally is not always, and a bounded wait costs nothing on a path
+      // that is about to abort the boot anyway.
+      await this.settleStartupStderr();
+      this.startingTransport = null;
+      throw new SandboxStartupError(this.name, this.childEntry, [...this.startupStderr], error);
+    }
+    this.startingTransport = null;
+    // Before `alive`, and therefore before anything can ask the child to load a plugin — which is
+    // the only thing that makes it emit these. See installChildNotificationSinks.
+    this.installChildNotificationSinks(client);
     this.client = client;
     this.transport = transport;
     this.grantSet = grants;
     this.alive = true;
 
-    this.forwardChildStderr(transport);
+    this.detachChildFromEventLoop(transport);
+    if (!attachedEarly) {
+      this.forwardChildStderr(transport);
+    }
     this.logger.info('Sandbox started', {
       sandbox: this.name,
       pid: transport.pid,
@@ -331,22 +480,181 @@ export class SandboxSupervisor {
   }
 
   /**
+   * COUNT THE CHILD'S `list_changed` NOTIFICATIONS, AND FORWARD NONE OF THEM (§3.6).
+   *
+   * WHY THIS IS A SECURITY BOUNDARY AND NOT PLUMBING. What a host advertises is the host's own
+   * business. The child re-announces its capability lists as a matter of course — `child-host.ts`
+   * registers each capability on its own `McpServer`, and the SDK emits one notification per
+   * `registerTool`/`registerResource`/`registerPrompt`, so a twenty-tool plugin sends twenty during
+   * a single `sandbox/activate`. Relaying any of them would hand the CONTAINED process a channel
+   * for telling every connected client that a capability list has changed — including a list the
+   * operator's gate has deliberately narrowed. The host reconciles instead: it decides what the set
+   * now is, applies its own gate, and emits its OWN notification. See
+   * `plugin-manager.reconcileAfterSandboxRestart`.
+   *
+   * WHY EXPLICIT HANDLERS RATHER THAN LETTING THEM FALL ON THE FLOOR. Without a handler the SDK
+   * drops an unknown notification silently, which looks identical to this — until somebody wires
+   * progress. `Protocol` routes to `fallbackNotificationHandler` FIRST for any method with no
+   * specific handler, so a single line added elsewhere for `notifications/progress` would silently
+   * opt this connection into receiving list-changed as well, and whoever wrote it would have no
+   * reason to think they had touched §3.6 at all. Three explicit handlers make the drop a decision
+   * that is written down, and make the count something a suite can watch move while no session
+   * sees anything.
+   *
+   * NEVER SET `fallbackNotificationHandler` ON THIS CLIENT. Progress plumbing (§3.6's second half)
+   * is a NAMED NON-GOAL, and when it is built the only admissible mechanism is a
+   * `notifications/progress`-specific `setNotificationHandler`. Reaching for the fallback is exactly
+   * how the paragraph above comes true.
+   */
+  private installChildNotificationSinks(client: Client): void {
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      this.childListChangedDropped.tools += 1;
+    });
+    client.setNotificationHandler(ResourceListChangedNotificationSchema, () => {
+      this.childListChangedDropped.resources += 1;
+    });
+    client.setNotificationHandler(PromptListChangedNotificationSchema, () => {
+      this.childListChangedDropped.prompts += 1;
+    });
+  }
+
+  /**
+   * How many child `list_changed` notifications have been counted and dropped, per kind.
+   *
+   * A snapshot, so a caller cannot hold a live reference to the supervisor's own tally.
+   */
+  get childListChangedCounts(): SandboxChildListChangedCounts {
+    return { ...this.childListChangedDropped };
+  }
+
+  /**
+   * THE CONTAINED CHILD MUST NOT BE ABLE TO HOLD ITS HOST ALIVE.
+   *
+   * MEASURED, and this is the whole reason the method exists. A spawned child contributes four
+   * ref'd libuv handles to the host — the ChildProcess plus its three stdio sockets — and a ref'd
+   * handle keeps the event loop running. So a host that has finished all of its own work does not
+   * exit: `node -e "spawn the sandbox and return"` sits forever, and so does any embedder that
+   * forgot to call the shutdown path. That turns a clean `exit 0` into a hang, and `main.ts`'s
+   * `process.exitCode = 1` into a hang as well. Unreffing all four drops the host's active handle
+   * count to zero and it exits normally.
+   *
+   * THIS IS A CONTAINMENT PROPERTY, not a convenience. Everything else in this file is about the
+   * host not trusting the child: no retry, no automatic respawn, no child-side gate. "The child
+   * cannot decide how long the host lives" belongs on that list. Reaping is still the shutdown
+   * path's job — this only removes the child's veto over an exit the host has already decided on.
+   *
+   * IT DOES NOT MAKE A CALL IN FLIGHT UNSAFE, and that was the hazard worth measuring. An MCP
+   * request holds a ref'd `setTimeout` of its own for the request timeout, so the loop stays alive
+   * for exactly as long as the host is waiting on the child. Measured with all four handles
+   * unreffed and NOTHING else on the loop: `sandbox/activate`, `tools/list` and a real proxied tool
+   * call all completed, and the host exited 0 afterwards. What the host no longer waits for is an
+   * UNSOLICITED message — which is consistent with §3.6, where every notification the child sends
+   * is counted and dropped.
+   *
+   * AND IT LEAVES NO ORPHAN. The host exiting closes the pipe; the child's own transport sees EOF
+   * and `child-host.ts` exits 0 on `transport.onclose`. Measured: killing a host with a live child
+   * left no `child-host` process behind.
+   *
+   * REACHING THROUGH THE TRANSPORT. `StdioClientTransport` exposes `pid` and `stderr` but not the
+   * ChildProcess, and `pid` alone cannot unref anything. So this reads the SDK's private field —
+   * narrowly, defensively, and ONCE. If the SDK's shape moves, `detached` stays false and the
+   * warning below names what to fix, rather than the hang coming back with no explanation.
+   */
+  private detachChildFromEventLoop(transport: StdioClientTransport): void {
+    const child = (
+      transport as unknown as { _process?: { unref?: () => void; stdin?: unknown; stdout?: unknown; stderr?: unknown } }
+    )._process;
+    if (!child || typeof child.unref !== 'function') {
+      this.logger.warn('Could not unref the sandbox child; a host with no other work will not exit while it lives', {
+        sandbox: this.name,
+        reason: 'StdioClientTransport no longer exposes the child process as _process',
+      });
+      this.detached = false;
+      return;
+    }
+    child.unref();
+    // The three stdio sockets are separately ref'd handles; unreffing the process alone is not
+    // enough, and stopping at it is how this silently half-works.
+    for (const stream of [child.stdin, child.stdout, child.stderr]) {
+      const candidate = stream as { unref?: () => void } | null | undefined;
+      if (candidate && typeof candidate.unref === 'function') {
+        candidate.unref();
+      }
+    }
+    this.detached = true;
+  }
+
+  /**
    * Plugin output, relabelled onto the host's log.
    *
    * §3.4's other half: the child cannot write to the host's log, and a plugin that printed a
    * diagnostic in-process would otherwise print it into a pipe nobody reads.
    */
-  private forwardChildStderr(transport: StdioClientTransport): void {
+  private forwardChildStderr(transport: StdioClientTransport): boolean {
+    const stream = transport.stderr;
+    if (!stream) {
+      return false;
+    }
     let buffered = '';
-    transport.stderr?.on('data', (chunk: Buffer) => {
+    const emit = (line: string): void => {
+      if (line.trim() === '') {
+        return;
+      }
+      // Kept as well as logged. A spawn that fails has no other diagnostic at all, and by the time
+      // the failure is known the lines have already gone past. Bounded, because a chatty child must
+      // not be able to grow the host's heap through the one channel it is allowed to write to.
+      this.startupStderr.push(line);
+      if (this.startupStderr.length > STARTUP_STDERR_LINES) {
+        this.startupStderr.shift();
+      }
+      this.logger.warn(`[${this.name}] ${line}`);
+    };
+    stream.on('data', (chunk: Buffer) => {
       buffered += chunk.toString();
       const lines = buffered.split('\n');
       buffered = lines.pop() ?? '';
       for (const line of lines) {
-        if (line.trim() !== '') {
-          this.logger.warn(`[${this.name}] ${line}`);
-        }
+        emit(line);
       }
+    });
+    // A child that dies mid-line — which is exactly what a fatal error with no trailing newline
+    // looks like — would otherwise leave its last and most useful line in `buffered` forever.
+    const flush = (): void => {
+      const remainder = buffered;
+      buffered = '';
+      this.stderrEnded = true;
+      emit(remainder);
+    };
+    stream.on('end', flush);
+    stream.on('close', flush);
+    return true;
+  }
+
+  /**
+   * Give the child's stderr a bounded moment to arrive before a failed start quotes it.
+   *
+   * THE FLAG IS NOT OPTIONAL, and getting it wrong once is why it is spelled out. In the common
+   * case the child has ALREADY gone by the time `connect()` rejects — the rejection comes from the
+   * process 'close' event, which Node emits after the stdio streams have closed — so 'end' and
+   * 'close' have both fired and a listener registered here would wait for an event that can never
+   * come again. A timer alone does not save it either: an unref'd one lets a host with nothing else
+   * on its loop exit silently instead of reporting, which is exactly the symptom this whole change
+   * exists to remove. So: return immediately when the stream is known to have ended, and otherwise
+   * hold the loop open for the (short, bounded) wait.
+   */
+  private async settleStartupStderr(budgetMs = STARTUP_STDERR_SETTLE_MS): Promise<void> {
+    const stream = this.startingTransport?.stderr;
+    if (!stream || this.stderrEnded) {
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, Math.max(0, budgetMs));
+      const done = (): void => {
+        clearTimeout(timer);
+        resolve();
+      };
+      stream.once('end', done);
+      stream.once('close', done);
     });
   }
 
@@ -575,13 +883,38 @@ export class SandboxSupervisor {
     this.client = null;
     this.transport = null;
     this.grantSet = null;
-    if (client) {
-      await client.close().catch(() => {});
-    }
-    if (transport) {
-      // Closing the transport is what actually reaps the process; StdioClientTransport escalates to
-      // a kill on its own if the child does not leave.
-      await transport.close().catch(() => {});
+    // A REF'D TIMER FOR THE DURATION OF THE CLOSE, AND IT IS NOT BELT AND BRACES.
+    //
+    // `detachChildFromEventLoop` unreffed the child and all three of its stdio sockets, so nothing
+    // about the child can hold this process open. That is correct for a REQUEST — the SDK's own
+    // per-request timeout is a ref'd timer, which is why `sandbox/activate` and a proxied tool call
+    // complete on an otherwise idle loop — but a CLOSE has no such timer: `StdioClientTransport`
+    // unrefs every timer in its own ladder. So an in-process host awaiting `stop()` with nothing
+    // else on its loop simply EXITS, mid-await, exit code 0, having printed nothing.
+    //
+    // MEASURED, AND IT HAD ALREADY EATEN A SUITE. `testing/test_sandbox_supervisor.js` stopped
+    // dead after its tenth check the moment this branch unreffed the child: the config-change
+    // restart, the replay-after-restart, and BOTH halves of the §3.5 crash contract never ran
+    // again, and `run-suites.js` went on reporting the file as a pass because the process exited 0.
+    // A suite that stops running is worse than a suite that fails, because the report is identical
+    // to success.
+    //
+    // BOUNDED BY THE SDK'S OWN LADDER, so this cannot become a hang. `close()` ends stdin, races
+    // 2 s, SIGTERMs, races 2 s, SIGKILLs; five seconds is that ladder plus a margin. If a close
+    // somehow outlives the timer the loop is released again and the old behaviour is exactly what
+    // is left, which is the right way for a keepalive to fail.
+    const keepAlive = setTimeout(() => {}, SANDBOX_CLOSE_KEEPALIVE_MS);
+    try {
+      if (client) {
+        await client.close().catch(() => {});
+      }
+      if (transport) {
+        // Closing the transport is what actually reaps the process; StdioClientTransport escalates
+        // to a kill on its own if the child does not leave.
+        await transport.close().catch(() => {});
+      }
+    } finally {
+      clearTimeout(keepAlive);
     }
   }
 

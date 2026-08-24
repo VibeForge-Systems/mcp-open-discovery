@@ -608,6 +608,43 @@ function resolvePluginEntry(rootDir: string, manifest: PluginManifestV2): string
   return entryPath;
 }
 
+/**
+ * Verify a bundle on disk and return the entry path, WITHOUT loading it.
+ *
+ * THE SANDBOX PATH'S ONLY CHANCE TO SEE THE BUNDLE. `src/sandbox/child-host.ts` states as a fact
+ * that "the host verifies the bundle before it names the path" — the child is handed a rootDir and
+ * reads the manifest itself, so if the host does not run these checks nobody does. Before this
+ * export existed the checks were reachable only from inside `loadAndRegisterPlugin`, which the
+ * routed path never calls.
+ *
+ * What this restores for a sandboxed plugin: the manifest-version check, the dist-hash check for a
+ * non-builtin, the dependency policy, the entry-path containment guard, and the static scan.
+ *
+ * Two checks in `loadAndRegisterPlugin` are deliberately NOT restored here and must be recorded
+ * rather than left silent:
+ *   - `reconcileCapabilities` — compensated. `plugin-manager` still reconciles the capability rows
+ *     against the child's own advertisement after activation, which is better evidence than the
+ *     manifest was.
+ *   - the `Module._load` runtime lint — an in-process lint of what the plugin requires. In the
+ *     child, `--permission` supersedes it: the lint reports what a module asked for, the permission
+ *     model refuses it.
+ *
+ * `loadAndRegisterPlugin` calls this too, so the host path and the sandbox path cannot drift.
+ */
+export function verifyPluginBundle(
+  rootDir: string,
+  manifest: PluginManifestV2,
+  // `boolean | undefined` rather than a bare optional, because `loadAndRegisterPlugin` forwards its
+  // OWN optional straight through and `exactOptionalPropertyTypes` (tsconfig.strict.json, and a
+  // blocking push-stage check) refuses an explicit `undefined` against `?: boolean`. Writing the
+  // union is the honest signature: "absent" and "present and undefined" mean the same thing here,
+  // and both mean not-a-builtin.
+  options: { isBuiltin?: boolean | undefined } = {},
+): string {
+  validatePluginRoot(rootDir, manifest, !options.isBuiltin);
+  return resolvePluginEntry(rootDir, manifest);
+}
+
 function validatePluginRoot(rootDir: string, manifest: PluginManifestV2, verifyHash = true): void {
   if (manifest.manifestVersion !== '2') {
     throw new Error(`Unsupported manifest version for ${manifest.name}: ${manifest.manifestVersion}`);
@@ -907,8 +944,9 @@ export async function loadAndRegisterPlugin(
   // registered, so registrations made before a mid-apply throw are still
   // reversible by the caller that has to clean them up.
   const applied = options.applied ?? createAppliedRegistrations();
-  validatePluginRoot(rootDir, manifest, !options.isBuiltin);
-  const entryPath = resolvePluginEntry(rootDir, manifest);
+  // Through verifyPluginBundle, not the two calls inline, so the host path and the sandbox path
+  // run byte-identical verification and cannot drift apart.
+  const entryPath = verifyPluginBundle(rootDir, manifest, { isBuiltin: options.isBuiltin });
   const moduleExports = await importPluginModule(entryPath);
   const createPlugin = extractCreatePlugin(moduleExports);
   const captured = await runCreatePluginWithRuntimeGuards(server, rootDir, manifest, createPlugin);

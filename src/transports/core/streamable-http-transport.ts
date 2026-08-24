@@ -11,6 +11,7 @@ import type {
   PluginRegistryStats,
   TransportStartResult,
 } from '../../types';
+import { sandboxStatus } from '../../plugins/plugin-tier-runtime';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
 import { createLogger } from '../../utils/logger';
 
@@ -55,6 +56,11 @@ function defaultHealthResponse(): HealthResponse {
       realm: APP_PACKAGE_NAME,
       protectedEndpoints: ['/mcp'],
     },
+    // The REAL sandbox status even in the fallback response. The registry above is empty because a
+    // transport started without a health provider has no registry to report; the sandbox is a
+    // process-wide fact, and reporting it as stopped while a child is running would be a lie that
+    // only surfaces when someone is debugging that child.
+    sandbox: sandboxStatus(),
   };
 }
 

@@ -130,13 +130,78 @@ function subtree(directory: string): string {
 }
 
 /**
- * Add a path and, when it differs, the path it actually resolves to.
+ * A symlink chain cannot be longer than this before we stop following it.
  *
- * Both forms, for the reason in the header: the resolver reads through the link, the loader reads
- * the target, and the permission model is checking real paths.
+ * Bounds ELOOP. Linux's own limit is 40, so a layout the kernel would resolve is a layout this
+ * expands, and a layout the kernel refuses is one this stops on too.
+ */
+const MAX_SYMLINK_HOPS = 40;
+
+/**
+ * Take ONE symlink hop on the leftmost linked component, returning the WHOLE path with that hop
+ * taken — or null when no component is a link, or one cannot be inspected.
+ *
+ * Whole-path forms rather than per-component ones, because that is the granularity
+ * `--allow-fs-read` speaks: the grant names a path, and the resolver stats a path.
+ */
+function resolveOneLink(absolutePath: string): string | null {
+  const root = path.parse(absolutePath).root;
+  const parts = absolutePath.slice(root.length).split(path.sep).filter(Boolean);
+  let prefix = root;
+  for (let index = 0; index < parts.length; index += 1) {
+    const step = path.join(prefix, parts[index] as string);
+    let stats: fs.Stats;
+    try {
+      stats = fs.lstatSync(step);
+    } catch {
+      // Nothing here yet. addPath's own comment covers why the literal form is still emitted.
+      return null;
+    }
+    if (stats.isSymbolicLink()) {
+      let target: string;
+      try {
+        target = fs.readlinkSync(step);
+      } catch {
+        return null;
+      }
+      return path.join(path.resolve(prefix, target), ...parts.slice(index + 1));
+    }
+    prefix = step;
+  }
+  return null;
+}
+
+/**
+ * Add a path and EVERY form it takes on the way to its realpath — not just the two ends.
+ *
+ * THE TWO-ENDS VERSION WAS WRONG, AND MEASURED WRONG. It granted the literal path and
+ * `realpathSync` of it, which the design doc described as "both forms" and which reads as
+ * sufficient. It is sufficient for exactly ONE link. Give a deployment two —
+ * `node_modules -> nm_a -> nm_b -> <real>`, ordinary enough in an image built from layered mounts
+ * or a store-backed install — and the MIDDLE form is granted by neither end. That middle form is
+ * precisely what the CJS resolver's `realpathSync` stats on its way through
+ * `toRealPath`/`Module._resolveFilename`, so the child dies inside `node:fs` with ERR_ACCESS_DENIED
+ * before it can speak a single MCP message. Reproduced both ways: with only the two ends granted a
+ * `require()` through a three-link chain fails with "Access to this API has been restricted"; with
+ * the intermediate forms granted the identical require loads. And because the default now ROUTES,
+ * that failure is not two lost plugins — it is a server that will not boot.
+ *
+ * NOT A WIDENING. Every form named here is an alias for a directory the operator already pointed
+ * at; what changes is that the permission model can recognise the alias the resolver actually
+ * presents to it.
  */
 function addPath(into: Set<string>, candidate: string, asSubtree: boolean): void {
   const forms = new Set<string>([candidate]);
+  let current = path.resolve(candidate);
+  forms.add(current);
+  for (let hop = 0; hop < MAX_SYMLINK_HOPS; hop += 1) {
+    const next = resolveOneLink(current);
+    if (next === null) {
+      break;
+    }
+    current = next;
+    forms.add(current);
+  }
   try {
     forms.add(fs.realpathSync(candidate));
   } catch {

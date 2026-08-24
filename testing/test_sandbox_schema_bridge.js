@@ -191,6 +191,66 @@ function main() {
     assert.match(generated, /^z\.object\(/, 'the returned text is zod source, which only runs through eval');
   });
 
+  check('a MAP argument (z.record) survives the round trip, in both the schema and the DATA', () => {
+    // THE DEFECT THIS PINS, AND IT WAS SILENT IN BOTH DIRECTIONS. `additionalProperties` has three
+    // readings — `true`, `false`/absent, and a SCHEMA — and the converter tested only for `true`.
+    // A schema-valued `additionalProperties`, which is exactly how `z.record(v)` renders, matched
+    // neither arm and fell through to `z.object({})`. Measured consequences, both of them wrong in
+    // the STRICTER direction this module's header forbids: tools/list advertised
+    // `{"type":"object","properties":{},"additionalProperties":false}` where the in-process source
+    // advertised `{"type":"object","additionalProperties":{"type":"string"}}`, and every key of the
+    // argument was DELETED by strip semantics before the call reached the plugin — a client sending
+    // `{bag:{k:'v'}}` had the routed handler receive `{bag:{}}`. No report() fired either, so
+    // nothing anywhere said so.
+    //
+    // Both halves are asserted because either alone would have passed at some point: a converter
+    // that made the schema right but parsed to `{}` would still lose the caller's data.
+    const surface = {
+      bag: z.record(z.string()),
+      deep: z.record(z.object({ n: z.number() })),
+      mixed: z.object({ a: z.string() }).catchall(z.number()),
+    };
+    const advertised = render(surface);
+    const notes = [];
+    const rebuilt = jsonSchemaToZodShape(advertised, (note) => notes.push(note));
+    assert.deepEqual(notes, [], `a map argument must not degrade, but: ${notes.join('; ')}`);
+    assert.deepEqual(
+      render(rebuilt),
+      advertised,
+      'the routed tool advertises a different input schema than the identical source does in-process',
+    );
+
+    const sent = { bag: { k: 'v', k2: 'v2' }, deep: { inner: { n: 1 } }, mixed: { a: 'x', b: 2 } };
+    const throughHost = z.object(surface).parse(sent);
+    const throughBridge = z.object(rebuilt).parse(sent);
+    assert.deepEqual(
+      throughBridge,
+      throughHost,
+      'the reconstituted schema silently dropped argument keys the plugin would have received',
+    );
+    assert.deepEqual(throughBridge, sent, 'a map argument must arrive at the plugin whole');
+  });
+
+  check('a strict object still strips, so the record fix did not make the converter permissive', () => {
+    // The negative control for the check above. `additionalProperties:false` and an absent
+    // `additionalProperties` must both keep their strip semantics; widening them would be the
+    // opposite mistake and would let a routed tool accept arguments the in-process one refuses.
+    const strict = jsonSchemaToZodShape({
+      type: 'object',
+      properties: { q: { type: 'string' } },
+      required: ['q'],
+      additionalProperties: false,
+    });
+    assert.deepEqual(z.object(strict).parse({ q: 'a', extra: 1 }), { q: 'a' });
+
+    const open = jsonSchemaToZodShape({
+      type: 'object',
+      properties: { q: { type: 'object', additionalProperties: true } },
+      required: ['q'],
+    });
+    assert.deepEqual(z.object(open).parse({ q: { anything: 1 } }), { q: { anything: 1 } });
+  });
+
   check('the converter does not evaluate anything the child sent', () => {
     const source = fs.readFileSync(path.join(REPO_ROOT, 'src', 'sandbox', 'schema-bridge.ts'), 'utf8');
     const code = source

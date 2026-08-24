@@ -57,6 +57,11 @@ const { InMemoryTransport } = require(
 );
 
 const { SandboxSupervisor } = require(path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'supervisor.js'));
+const { expectCompletion } = require('./helpers/suite-completion.js');
+
+// This suite is the reason the guard exists — it silently stopped after its tenth check when the
+// child was unreffed, and the group reported it as a pass. See testing/helpers/suite-completion.js.
+const suiteDone = expectCompletion('test_sandbox_supervisor');
 const { computeSharedTierGrants } = require(path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'grants.js'));
 const { SANDBOX_OUTCOME_UNKNOWN_CODE } = require(path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'protocol.js'));
 const { applyCapturedRegistrations } = require(path.join(REPO_ROOT, 'dist-ts', 'src', 'plugins', 'plugin-loader.js'));
@@ -207,6 +212,7 @@ async function main() {
   const childEntry = path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'child-host.js');
   if (!fs.existsSync(childEntry)) {
     console.error(`FAIL: ${childEntry} is missing. Run npm run build:ts.`);
+    suiteDone();
     process.exit(1);
   }
   fs.rmSync(UNGRANTED_FILE, { force: true });
@@ -488,6 +494,56 @@ async function main() {
       assert.equal(afterwards.structuredContent.sandbox.code, SANDBOX_OUTCOME_UNKNOWN_CODE);
       assert.equal(supervisor.pid, null, 'a proxied call must not spawn a sandbox on its own');
     });
+
+    // ---------------------------------------------------------------------------------------------
+    // 7. A CHILD THAT CANNOT START SAYS WHY. Now that the shipped default routes, this is the
+    //    difference between a diagnosable server and an unbootable one.
+    // ---------------------------------------------------------------------------------------------
+    await check('a child that dies during the handshake reports its OWN stderr, not the SDK stack', async () => {
+      // THE DEFECT THIS PINS, REPRODUCED TWICE AGAINST THE REAL BINARY BEFORE IT WAS FIXED:
+      // `forwardChildStderr` was attached only AFTER `client.connect()` resolved, so a child that
+      // died during the handshake had its only diagnostic piped into a stream nobody read. What an
+      // operator got was `McpError: MCP error -32000: Connection closed` and an SDK-internal stack,
+      // naming neither the sandbox, nor MCPOD_SANDBOX_TIER, nor the file that was missing. The two
+      // triggers measured were a partial build (dist-ts/src/sandbox/child-host.js absent) and a
+      // node_modules reached through a symlink chain; a missing entry is the one a suite can stage
+      // honestly, and it is the realistic one.
+      const missing = new SandboxSupervisor({
+        name: 'suite-failed-spawn',
+        repoRoot: REPO_ROOT,
+        computeGrants,
+        requestTimeoutMs: REQUEST_TIMEOUT_MS,
+        childEntry: path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'no-such-child-host.js'),
+        logger: { debug() {}, info() {}, warn() {}, error() {} },
+      });
+      let thrown = null;
+      try {
+        await missing.start();
+      } catch (error) {
+        thrown = error;
+      } finally {
+        await missing.stop().catch(() => {});
+      }
+      assert.ok(thrown, 'a supervisor whose child cannot start resolved as though it had');
+      assert.equal(thrown.name, 'SandboxStartupError', `threw ${thrown.name}: ${thrown.message}`);
+      assert.equal(thrown.code, 'ERR_SANDBOX_STARTUP_FAILED');
+
+      // The child's own words. Without them the operator is left with the SDK's.
+      assert.match(
+        thrown.message,
+        /Cannot find module/,
+        `the child's stderr was discarded again; the message was: ${thrown.message}`,
+      );
+      assert.ok(
+        thrown.childStderr.length > 0,
+        'the error carries no captured stderr, so nothing survived the failed spawn',
+      );
+      // And the three things an operator needs in order to act: which sandbox, which file, and the
+      // one variable that gets them booted again.
+      assert.match(thrown.message, /sandbox child could not start/i);
+      assert.match(thrown.message, /no-such-child-host\.js/);
+      assert.match(thrown.message, /MCPOD_SANDBOX_TIER=off/);
+    });
   } finally {
     await supervisor.stop().catch(() => {});
     for (const open of [session, secondSession]) {
@@ -508,12 +564,15 @@ async function main() {
 
   if (failures > 0) {
     console.error(`\nFAIL test_sandbox_supervisor (${failures} check(s) failed)`);
+    suiteDone();
     process.exit(1);
   }
   console.log('\nPASS test_sandbox_supervisor (proxied capture/replay, a real refusal, a restart, and a crash)');
+  suiteDone();
 }
 
 main().catch((error) => {
   console.error(error);
+  suiteDone();
   process.exit(1);
 });

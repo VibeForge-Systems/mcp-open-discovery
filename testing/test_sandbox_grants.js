@@ -227,6 +227,81 @@ function main() {
     assert.doesNotMatch(String(full.stderr ?? ''), /ERR_ACCESS_DENIED/);
   });
 
+  // -----------------------------------------------------------------------------------------------
+  // 5. A SYMLINK CHAIN LONGER THAN ONE LINK. The grant must name every form, not just the two ends.
+  //
+  // THE DEFECT THIS PINS. addPath used to emit the literal path and `realpathSync` of it, which the
+  // design doc described as "both forms". That is sufficient for exactly ONE link. Give a
+  // deployment `node_modules -> nm_a -> nm_b -> <real>` and the MIDDLE form is granted by neither
+  // end — and the middle form is what the CJS resolver's realpathSync stats inside
+  // toRealPath/Module._resolveFilename, so the child dies with ERR_ACCESS_DENIED before it can
+  // speak. Since the shipped default routes, that is a server that will not boot at all.
+  //
+  // ASSERTED BY SPAWNING, for the same reason check 4 is: a claim about the permission model that
+  // is not made against the permission model is a claim about a comment. The negative control in
+  // the same check is what makes it non-vacuous — the two-ends grant the old code produced is
+  // built by hand here and REFUSED, so this cannot pass by the chain not mattering.
+  check('a node_modules reached through three symlinks is granted at every hop, and loads', () => {
+    const chainRoot = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'mcpod-chain-'));
+    try {
+      // Named `node_modules` because that is the path computeSharedTierGrants actually emits, and
+      // the deployment shape that provoked this is a symlinked node_modules.
+      const real = path.join(chainRoot, 'nm_real');
+      fs.mkdirSync(real, { recursive: true });
+      // Synthetic module. Nothing here names a host, address or credential.
+      fs.writeFileSync(path.join(real, 'probe.js'), "module.exports = 'chain-ok';\n", 'utf8');
+      fs.symlinkSync(real, path.join(chainRoot, 'nm_b'));
+      fs.symlinkSync(path.join(chainRoot, 'nm_b'), path.join(chainRoot, 'nm_a'));
+      fs.symlinkSync(path.join(chainRoot, 'nm_a'), path.join(chainRoot, 'node_modules'));
+      const entry = path.join(chainRoot, 'node_modules', 'probe.js');
+      const script = `process.stdout.write(require(${JSON.stringify(entry)}));`;
+
+      // What the OLD code granted: the literal path and its realpath, and nothing between.
+      const twoEnds = spawnSync(
+        process.execPath,
+        [
+          '--permission',
+          `--allow-fs-read=${path.join(chainRoot, 'node_modules', '*')}`,
+          `--allow-fs-read=${path.join(real, '*')}`,
+          '-e',
+          script,
+        ],
+        { encoding: 'utf8', timeout: 30000 },
+      );
+      assert.match(
+        `${twoEnds.stdout ?? ''}${twoEnds.stderr ?? ''}`,
+        /ERR_ACCESS_DENIED|Access to this API has been restricted/,
+        'the two-ends grant is supposed to be refused on a three-link chain; if this stops being ' +
+          'true the check below proves nothing',
+      );
+
+      // What computeSharedTierGrants must now produce for the same path.
+      const grants = withBridgeConfig(undefined, () =>
+        computeSharedTierGrants({ repoRoot: chainRoot, plugins: [], resolvePluginRoot: () => null }),
+      );
+      const forChain = grants.readPaths.filter((entry) => entry.startsWith(chainRoot));
+      for (const hop of ['node_modules', 'nm_a', 'nm_b', 'nm_real']) {
+        assert.ok(
+          forChain.includes(path.join(chainRoot, hop, '*')),
+          `the grant set names no form for the '${hop}' hop; it has ${JSON.stringify(forChain)}`,
+        );
+      }
+
+      const everyHop = spawnSync(
+        process.execPath,
+        ['--permission', ...forChain.map((entry) => `--allow-fs-read=${entry}`), '-e', script],
+        { encoding: 'utf8', timeout: 30000 },
+      );
+      assert.equal(
+        everyHop.stdout,
+        'chain-ok',
+        `the every-hop grant must load through the chain. stderr: ${String(everyHop.stderr ?? '').slice(0, 400)}`,
+      );
+    } finally {
+      fs.rmSync(chainRoot, { recursive: true, force: true });
+    }
+  });
+
   if (failures > 0) {
     console.error(`FAIL test_sandbox_grants (${failures} check(s) failed)`);
     process.exit(1);

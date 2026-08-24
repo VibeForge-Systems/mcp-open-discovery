@@ -169,7 +169,35 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
   - This is an operator assertion, not a measurement. Setting it creates no sandbox and changes
     no enforcement; it only lets a plugin declaring `dependenciesPolicy: sandbox-required` load.
     No built-in plugin uses that policy. See the plugin sandboxing guide under docs/ for what is
-    actually enforced.
+    actually enforced. **Not related to `MCPOD_SANDBOX_TIER` below**, which is the one that really
+    spawns a contained process — the similar names are a trap and the two share no code.
+
+- `MCPOD_SANDBOX_TIER`
+  - Default: `prompts,openapi-bridge` — i.e. **routing is on for those two when this is unset.**
+  - Which built-in plugins are activated inside the shared sandbox child (`node --permission`)
+    instead of in the server process. Read at `src/plugins/plugin-tier.ts`.
+  - Accepted values: a comma-separated list of shared-tier plugin names, or one of the words
+    `default` (same as unset), `off` (nothing is routed; the previous all-in-process behaviour),
+    or `all` (every shared-tier plugin that can be served, which today means everything except
+    `credentials` and `proxmox` — and a warning naming what was withheld).
+  - The shared tier is `credentials`, `openapi-bridge`, `prompts`, `proxmox`, `zabbix`. Naming
+    anything else **throws at activation** rather than silently falling back to in-process: a
+    plugin an operator asked to contain, that cannot be contained, must be visibly refused.
+  - `credentials` and `proxmox` are refused by name for a measured reason: both read and write
+    `$DATA_DIR` on the call path and the shared-tier grant issues no write grant, so routing either
+    is an outage of credential storage that surfaces at first tool call.
+  - `zabbix` is accepted but **unmeasured**: the child does not inherit the host's
+    `--use-system-ca`, so an internal CA the host trusts may be refused inside the child, and that
+    also lands at first tool call rather than at activation.
+  - Changing this changes the child's grant set, which is fixed at spawn, so it takes effect at
+    the next start (or an explicit grant refresh) — never on a running child.
+  - **If the child cannot start, the server does not start.** That is deliberate: a routed plugin
+    silently falling back into the host process would turn a boundary failure into a silent
+    downgrade. The host aborts with a `SandboxStartupError`, which quotes the child's own
+    stderr — the actual cause, e.g. `Cannot find module .../child-host.js` for a partial build, or
+    `Access to this API has been restricted` for a grant that does not cover the deployment's
+    layout — and names `MCPOD_SANDBOX_TIER=off`. Setting `off` is the supported way to get booted
+    while the cause is fixed; it is not a fix, because it disables the boundary.
 
 - `PLUGIN_ALLOW_NATIVE`
   - Default: `false`
@@ -217,6 +245,7 @@ Additional Proxmox, SNMP, or other integration-specific values should be treated
 
 These control authentication, credential storage, and plugin-trust behavior. Review them before any non-local deployment.
 
+- `MCPOD_SANDBOX_TIER` — Documented in full under "Plugin Policy And Packaging" above. It is listed here because it decides which plugins run behind a boundary Node enforces and which run in the server process: `off` puts all eleven built-ins back in-process, which is a reduction in enforcement, not a tuning knob.
 - `OAUTH_ALLOW_DEV_TOKENS` — Off by default. When `true`, any bearer token prefixed `mcp_` is accepted as a full-scope development token. NEVER enable this in an exposed or production environment (read at `src/runtime/oauth.ts`).
 - `MCP_CREDS_KEY` — Base64-encoded 32-byte master key used to encrypt the credentials and Proxmox credential stores (AES-256-GCM). If unset, a key file is generated under the data directory. Read at `plugins/src/credentials/src/store.ts`.
 - `REQUIRE_SIGNATURES` / `PLUGIN_REQUIRE_SIGNED` — Enforce that installed plugins are signed and verified against the trusted-key store. Built-in first-party plugins are exempt; third-party installs are rejected when enforcement is on and no valid trusted-key signature is present.

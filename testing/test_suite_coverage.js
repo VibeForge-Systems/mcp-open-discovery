@@ -148,6 +148,31 @@ const MUST_EXIST = [
   // CONTAINED to ESCAPED), so they are defended by something. The containment suite is
   // defended by nothing but this line.
   'test_sandbox_escape_containment.js',
+  // The routed tier's only TENANTS — clause (b), and the gap the design document named itself:
+  // "a containment layer with no tenants passes every containment test there is". Delete
+  // test_sandbox_routing_end_to_end.js and every sandbox suite above stays green while nothing
+  // measures that a shipped plugin is in the child at all; it is the only file that reads the pid
+  // of the process that ran a handler and the only one that watches Node refuse that handler a
+  // file the host can read. test_sandbox_list_changed_isolation.js pins an ABSENCE — the child's
+  // capability announcements reaching nobody — which is one line (a fallback notification handler)
+  // from being destroyed with no local symptom, and which is what stops a compromised child
+  // announcing capabilities the operator disabled. test_sandbox_shutdown_ordering.js is clause (c):
+  // a failed boot that leaks a contained process still prints its boot error, so the orphan holding
+  // a grant set and a pipe is invisible to everything except this suite.
+  'test_sandbox_routing_end_to_end.js',
+  'test_sandbox_list_changed_isolation.js',
+  'test_sandbox_shutdown_ordering.js',
+  // test_sandbox_routing_repairs.js is clause (a) AND (b): every one of its six checks was written
+  // because deleting the mechanism it covers left the whole sandbox group green — the host's only
+  // verification of a routed bundle, both directions of the DB-to-supervisor gate seed, the session
+  // priming that keeps a mid-activation session from being silently degraded, the single line that
+  // wires the restart reconciler into production, and the latch that stops a shutdown being
+  // resurrected. Two of those are security gates: a capability the operator disabled running in the
+  // child, and an unverified bundle being loaded there. test_sandbox_tier_resolution.js is clause
+  // (b) as well — it is the only measurement of the refusals SECURITY.md and ENVIRONMENT_VARIABLES
+  // .md advertise, and mutating all three of them at once used to leave 13/13 passing.
+  'test_sandbox_routing_repairs.js',
+  'test_sandbox_tier_resolution.js',
   'test_permission_denial_classification.js',
   'test_tool_error_logging.js',
   'test_host_helper_parity.js',
