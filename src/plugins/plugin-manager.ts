@@ -503,11 +503,80 @@ async function ensureDirectory(directoryPath: string): Promise<void> {
   await fs.mkdir(directoryPath, { recursive: true });
 }
 
+/**
+ * The refusal a symlink in a staged bundle gets. Greppable, and named in the suite that pins it.
+ */
+const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
+
+/**
+ * Materialise a staged bundle into the install root — and REFUSE, loudly, to materialise a
+ * symbolic link.
+ *
+ * WHY THE SYMLINK BRANCH IS HERE AT ALL, since it is the one thing in this function that is not
+ * about copying. The installed tree is what the shared sandbox tier grants the child read access
+ * to, and `--allow-fs-read` matches the REQUESTED path lexically: Node resolves neither the
+ * pattern nor the path, so a symlink INSIDE a granted subtree is a read grant on its target. That
+ * is measured, not inferred — testing/test_sandbox_grant_reachability.js reads a file through a
+ * link out of a granted directory that is refused at its real path. No grant computation can
+ * prevent it; the permission model never sees the link. So "no symlink ever reaches the installed
+ * tree" IS the filesystem boundary of the shared tier, and this loop is where it is decided.
+ *
+ * IT USED TO BE DECIDED BY ACCIDENT. The loop handled isDirectory() and isFile() and nothing else,
+ * and a symlink is neither — so it was silently skipped, and the security property fell out of a
+ * type filter that was written to copy files. src/plugins/manifest-identity.ts already cites that
+ * accident as a stated precondition of its containment guard. An invariant an unrelated guard
+ * depends on must be one this function knows it provides, or the next person to "improve" the copy
+ * by preserving links removes it without ever seeing what it was holding up. Note how quiet that
+ * removal would be: fs.copyFile FOLLOWS a symlink, so a bare `else await fs.copyFile(...)` here
+ * does not merely preserve the link — it materialises the TARGET'S BYTES inside the granted tree.
+ *
+ * REFUSE RATHER THAN SKIP-AND-LOG, which is the choice this branch makes and the one worth
+ * justifying:
+ *   - It matches the precedent set for the routed tier, where credentials and proxmox are refused
+ *     by code rather than defaulted off. Silently demoting containment is the worst failure
+ *     available; a refusal is the second worst and is visible.
+ *   - A bundle carrying a symlink is ALREADY broken today — the entry vanished and the plugin
+ *     loaded without it, failing at the first tool call that needed it. Surfacing that at install
+ *     is strictly better than at first use.
+ *   - It breaks nothing that installs today, and that was measured before it was written: none of
+ *     the eleven committed builtin archives declares a symlink entry (0 of 7,092 entries), and an
+ *     archive cannot deliver one anyway — an entry whose external attributes say S_IFLNK is
+ *     extracted as a REGULAR FILE holding the target text (pinned by
+ *     testSymlinkEntryIsNotMaterialised in testing/test_plugin_security.js). A DIRECTORY install
+ *     never reaches this function at all: it has no bundle bytes, so performInstall records the
+ *     operator's own directory instead of copying it, and the symlinks in it (a node_modules/.bin,
+ *     say) are the operator's own and stay out of scope here exactly as they are today.
+ *
+ * SO WHAT IS ACTUALLY LEFT TO REFUSE? A link planted into the staging tree between extraction and
+ * this copy — the same cross-process window directory-claims.ts documents, in which install() has
+ * no concurrency control of any kind and other processes write into these roots — and any future
+ * change to the extractor that starts honouring an archive's symlink attributes. Both are caught
+ * here, at the sink, which is why the refusal is NOT hoisted to a pre-scan before insertPlugin: a
+ * scan that ran earlier would not close the only window that is actually reachable, and would cost
+ * a second walk of every staged bundle to close none.
+ *
+ * WHAT THE REFUSAL COSTS, stated rather than hidden: it throws AFTER insertPlugin has written the
+ * plugins row, so a refused install leaves that row and a partial directory behind, exactly as
+ * every other mid-copy failure does today (see the ENOENT race in testing/test_install_root_sweep.js).
+ * The operator uninstalls it. Nothing here changes that shape, and nothing here should be read as
+ * claiming a refused install is transactional.
+ *
+ * Entries that are neither file, directory nor symlink — sockets, FIFOs, devices — are still
+ * skipped in silence. That is unchanged and deliberate: none of them widens a grant, none can occur
+ * in a tree this process extracted, and inventing a refusal for them here would be a boundary
+ * asserted on a case nobody has measured.
+ */
 async function copyDirectory(sourceDir: string, destinationDir: string): Promise<void> {
   await ensureDirectory(destinationDir);
   for (const entry of await fs.readdir(sourceDir, { withFileTypes: true })) {
     const sourcePath = path.join(sourceDir, entry.name);
     const destinationPath = path.join(destinationDir, entry.name);
+    if (entry.isSymbolicLink()) {
+      throw new Error(
+        `${SYMLINK_IN_BUNDLE} at ${sourcePath}. A plugin's installed tree is granted to the sandbox ` +
+          'as a subtree, and a link inside it is a read grant on whatever it points at.',
+      );
+    }
     if (entry.isDirectory()) {
       await copyDirectory(sourcePath, destinationPath);
       continue;

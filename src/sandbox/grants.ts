@@ -54,9 +54,11 @@
  * that, because the permission model never sees the link.
  *
  * WHAT ACTUALLY HOLDS THAT LINE TODAY is not in this file: copyDirectory (plugin-manager.ts)
- * materialises only isFile/isDirectory entries, so an installed archive's symlinks are dropped and
- * never reach a granted tree. That is a real invariant and it is now pinned by a named assertion
- * (testing/test_sandbox_grant_reachability.js) rather than left as a property nobody was watching.
+ * REFUSES the install outright when a staged bundle contains a symbolic link, so no link ever
+ * reaches a granted tree. That was a silent drop falling out of the copy's isFile/isDirectory type
+ * filter until it was made an explicit branch citing this limit as its reason; it is pinned end to
+ * end by testing/test_plugin_install_symlink_refusal.js, which drives a real install over a tree
+ * with a link in it, and the limit itself is measured in testing/test_sandbox_grant_reachability.js.
  * Anything that grants a DIRECTORY to a tenant whose bytes are not first-party inherits this limit;
  * a per-file grant derived from the integrity hash does not, because the hashed set skips symlinks
  * by construction.

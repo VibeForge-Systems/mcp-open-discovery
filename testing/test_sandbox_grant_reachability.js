@@ -23,9 +23,11 @@
 //      asserts the escape STILL WORKS, in the same spirit as the co-tenant read in
 //      test_sandbox_escape_containment.js — an honest boundary states its own edge.
 //   3. WHAT ACTUALLY HOLDS THE LINE, which is not in the sandbox at all: copyDirectory in
-//      plugin-manager materialises only isFile/isDirectory entries, so an installed archive's
-//      symlinks are dropped and never reach a granted tree. That invariant was uncited, untested,
-//      and load-bearing. It is now named.
+//      plugin-manager REFUSES an install whose staged bundle contains a symbolic link, so no link
+//      ever reaches a granted tree. That invariant was uncited, untested and load-bearing, then
+//      merely incidental — a silent drop falling out of the copy's type filter. It is now an
+//      explicit branch, proved end to end by testing/test_plugin_install_symlink_refusal.js, and
+//      echoed here because the reader of property 2 needs to see what keeps it out of reach.
 //   4. AND THE TRIPWIRE: there is no symlink anywhere in the trees the sandbox grants today. If one
 //      ever appears, property 2 stops being theoretical and this goes red.
 //
@@ -141,26 +143,32 @@ check('KNOWN LIMIT: a symlink inside a granted subtree still reaches its target'
 
 // -------------------------------------------- 3. what actually holds the line
 
-check('an installed archive cannot plant one: copyDirectory materialises only files and directories', () => {
-  // STRUCTURAL, and deliberately so. copyDirectory is not exported and driving it end to end means
-  // driving the whole install path — signing, verification, DB writes — for one property. What is
-  // asserted is the shape the property depends on: the copy loop handles isDirectory() and isFile()
-  // and has no third branch. A symlink entry is neither, so it is dropped.
+check('an installed archive cannot plant one: copyDirectory refuses a bundle containing a symlink', () => {
+  // STRUCTURAL, AND NOW ONLY AN ECHO. The behavioural proof lives in
+  // testing/test_plugin_install_symlink_refusal.js, which drives the REAL install() over a staging
+  // tree with a link planted in it and asserts three things this file cannot: that the install is
+  // refused, that no link is under the install root, and — the edit that matters most — that the
+  // link TARGET'S bytes are not there either, because fs.copyFile follows a symlink. What is kept
+  // here is the statement of the dependency, beside the limit it holds up: a reader who has just
+  // read property 2 needs to see, in this file, what stops anything installable from reaching it.
   //
-  // If this fails because someone gave copyDirectory a symlink branch, that is not a test to fix.
-  // It is the sandbox's filesystem boundary being opened, and the escape in property 2 becoming
-  // reachable by anything installable. See src/plugins/manifest-identity.ts, whose containment
-  // guard states this same invariant as its precondition.
+  // If this fails, the sandbox's filesystem boundary is being opened and property 2 is becoming
+  // reachable by an installed bundle. Read the behavioural suite and the copy loop's own comment
+  // before treating it as a test to fix.
   const source = fs.readFileSync(path.join(REPO_ROOT, 'src', 'plugins', 'plugin-manager.ts'), 'utf8');
   const start = source.indexOf('async function copyDirectory(');
   assert.ok(start > 0, 'copyDirectory is gone from plugin-manager.ts; this invariant needs re-establishing');
   const body = source.slice(start, source.indexOf('\n}', start));
   assert.ok(body.includes('entry.isDirectory()'), 'copyDirectory no longer branches on isDirectory()');
   assert.ok(body.includes('entry.isFile()'), 'copyDirectory no longer branches on isFile()');
-  assert.ok(
-    !/isSymbolicLink\(\)/.test(body),
-    'copyDirectory now has a symlink branch: an installed bundle can plant a link inside its own ' +
-      'granted tree, which by the KNOWN LIMIT above is a read grant on the link target',
+  const refusal = body.indexOf('if (entry.isSymbolicLink()) {');
+  assert.ok(refusal > 0, 'copyDirectory no longer has its explicit symlink branch');
+  assert.match(
+    body.slice(refusal),
+    /^if \(entry\.isSymbolicLink\(\)\) \{\s*throw new Error\(/,
+    'copyDirectory sees a symlink and does something other than throw: an installed bundle can now ' +
+      'carry a link into its own granted tree, which by the KNOWN LIMIT above is a read grant on ' +
+      'the link target',
   );
 });
 

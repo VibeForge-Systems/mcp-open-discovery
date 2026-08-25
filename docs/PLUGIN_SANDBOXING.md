@@ -109,12 +109,23 @@ server was started with. The same files are refused at their real paths in the s
 
 No grant computation prevents this, because the permission model never sees the link.
 
-**What keeps it out of reach today is not the sandbox.** Installing a plugin drops the archive's
-symlinks — `copyDirectory` in `src/plugins/plugin-manager.ts` materialises only `isFile()` and
-`isDirectory()` entries — and there is no symlink in any tree the grant names.
-`testing/test_sandbox_grant_reachability.js` asserts both, and asserts the leak itself still works
-rather than describing it as closed. `src/plugins/manifest-identity.ts` already depended on this
-invariant; it is now named and tested instead of incidental.
+**What keeps it out of reach today is not the sandbox.** An install refuses to materialise a symbolic
+link into a plugin's installed tree: `copyDirectory` in `src/plugins/plugin-manager.ts` throws
+`Refusing to install plugin bundle: symbolic link at …` rather than copying such an entry or, as it
+used to, silently dropping it. An archive cannot smuggle one past extraction either — an entry whose
+attributes say `S_IFLNK` is written out as a regular file holding the target text — and there is no
+symlink in any tree the grant names. `testing/test_plugin_install_symlink_refusal.js` drives a real
+install over a staged tree with a link in it and asserts the refusal;
+`testing/test_sandbox_grant_reachability.js` asserts the trees-are-clean half, and asserts the leak
+itself still works rather than describing it as closed. `src/plugins/manifest-identity.ts` already
+depended on this invariant; it is now a deliberate, named branch instead of a side effect of the
+copy's type filter.
+
+What that does **not** cover, said plainly: a plugin installed from a **directory** is never copied —
+its own directory is what gets recorded and granted — so a symlink an operator leaves in such a tree
+is inside the grant. That is local filesystem write access the operator already had, and it is the
+same class as `host` tier itself; the tripwire in the reachability suite is what watches for it in
+the trees this deployment actually grants.
 
 This is a limit of granting a **directory**. A grant derived per **file** does not have it: the
 integrity hash's file list (`computeDistHashDetailed`) skips anything that is not a regular file,

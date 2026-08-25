@@ -149,13 +149,21 @@ const MUST_EXIST = [
   // defended by nothing but this line.
   'test_sandbox_escape_containment.js',
   // test_sandbox_grant_reachability.js earns the same line for the same reason. Two of its
-  // properties are defended by nothing else in the tree: that copyDirectory still drops an
+  // properties are defended by nothing else in the tree: that copyDirectory still refuses an
   // installed archive's symlinks, and that no symlink has appeared inside a granted tree.
   // Neither reddens any other suite. Both are what keeps the measured outward symlink leak —
   // a link inside a granted subtree IS a read grant on its target — out of reach of anything
   // installable, which makes them the load-bearing half of the shared tier's filesystem
   // boundary rather than a detail of it.
   'test_sandbox_grant_reachability.js',
+  // test_plugin_install_symlink_refusal.js is the BEHAVIOURAL half of that same boundary, and it
+  // is on the floor because the structural echo above cannot stand in for it. That echo greps the
+  // copy loop for a symlink branch that throws; it stays green for the one edit that matters most
+  // — a branch that "preserves" links with fs.copyFile, which FOLLOWS them and so writes the link
+  // target's bytes into the granted tree under an innocuous name. Only this suite drives a real
+  // install() over a tree with a link in it, and only this suite reads the installed bytes back.
+  // Nothing else in the tree reddens for that edit.
+  'test_plugin_install_symlink_refusal.js',
   // The routed tier's only TENANTS — clause (b), and the gap the design document named itself:
   // "a containment layer with no tenants passes every containment test there is". Delete
   // test_sandbox_routing_end_to_end.js and every sandbox suite above stays green while nothing
