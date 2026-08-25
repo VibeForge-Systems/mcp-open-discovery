@@ -17,7 +17,9 @@
  *                 over the parsed OPENAPI_BRIDGE_CONFIG. Exact file paths, never a directory —
  *                 widening to the containing directory is precisely what that function exists to
  *                 prevent.
- *   runtimePaths  THE GRANT THE DESIGN DID NOT COUNT, and it is the largest one. See below.
+ *   runtimePaths  THE GRANT THE DESIGN DID NOT COUNT, and it is still the largest one — the host
+ *                 build under dist-ts/src, plus the NINE packages the child was measured to load.
+ *                 See below for both the measurement and what it gives up.
  *
  * THE GRANT THE DESIGN DID NOT COUNT. §4.2 says the child is spawned with "one --allow-fs-read per
  * plugin bundle directory" and stops there. Measured, that child does not boot: the sandbox host is
@@ -104,6 +106,14 @@
  *                                                            under it. The narrowing survives at the
  *                                                            REAL path and NOT through the alias.
  *
+ * THE SAME RULE APPLIES TO dist-ts AND IS **NOT** HANDLED THERE. `addRuntimePackages` emits the
+ * alias-hop subtree for node_modules; nothing does it for `dist-ts`. A deployment whose `dist-ts` is
+ * a symlink is refused at the link — measured, `resource: <root>/dist-ts` — and the child does not
+ * boot. That is NOT introduced here: it arrived when the grant went from `dist-ts/*` (which named
+ * the link) to `dist-ts/src/*` (which does not), and it reproduces identically on main. It is left
+ * alone rather than fixed in passing, and named here so this header is not read as saying the fifth
+ * row is handled everywhere. It is handled for node_modules only.
+ *
  * The third row is a limit, not a mitigation, and it is reported rather than buried:
  * `runtimeAliasSubtrees` names exactly the hops that had to stay wide, and is EMPTY on a deployment
  * whose node_modules is an ordinary directory. `--preserve-symlinks` makes the third row narrow too
@@ -177,6 +187,18 @@ export const SHARED_TIER_PLUGINS: readonly string[] = Object.freeze([
  * the path the measurement walked, and the first lazily-required file inside a package the child
  * already loads would be refused inside an error handler. A package boundary tracks what npm
  * installs and changes only when a dependency does.
+ *
+ * FOUR OF THESE ARE TRANSITIVE, AND A HOISTING CHANGE CANNOT MOVE THEM OUT OF THE GRANT. None of
+ * `ajv-formats`, `fast-deep-equal`, `fast-uri`, `json-schema-traverse` is a direct dependency of this
+ * package; they sit at the top of node_modules because npm hoisted them. Two dependents wanting
+ * different versions is all it takes to stop that, and then a copy lands at
+ * `node_modules/<dependent>/node_modules/<name>`. Measured on the installed tree, the dependents that
+ * put these four in the CHILD's graph are `ajv` (three of them) and `@modelcontextprotocol/sdk`
+ * (`ajv-formats`) — both in the nine, so a de-hoisted copy is nested inside a subtree already
+ * granted. `fast-deep-equal` has a fourth dependent, `eslint`, which is a devDependency the child
+ * never reaches; if npm ever hoists ESLINT's copy and nests ajv's, the nested one is still under
+ * `node_modules/ajv/*`. Either way the child reads the copy it resolves to. The top-level form is
+ * emitted regardless, and `addPath` makes a grant for a path that is not there harmless.
  */
 export const CHILD_RUNTIME_PACKAGES: readonly string[] = Object.freeze([
   '@modelcontextprotocol/sdk',
