@@ -185,6 +185,12 @@ const MUST_EXIST = [
   'test_tool_error_logging.js',
   'test_host_helper_parity.js',
   'test_host_services_injection.js',
+  // test_host_services_withholding.js is clause (b): it is the only place that measures WHO the
+  // plugin-manager module — install() included — is handed to. Delete it and the loader can go
+  // back to injecting unconditionally with every other suite green, because a plugin that receives
+  // services it does not use has no symptom; the injection suite next to it pins that the two
+  // consumers still get them, which a gate that trusts everybody also satisfies.
+  'test_host_services_withholding.js',
   'test_openapi_bridge_grants.js',
   'test_openapi_bridge_config_errors.js',
   // credentials and secrets handling — clause (b)

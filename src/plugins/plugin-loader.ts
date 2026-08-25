@@ -374,15 +374,91 @@ async function runCreatePluginWithRuntimeGuards(
     // better-sqlite3 and the whole host build into marketplace's and registry-tools' permission
     // budgets — an addon requirement they inherited rather than needed.
     //
-    // Resolved lazily and tolerantly: a plugin that does not take a second argument ignores it, so
-    // the authoring API is unchanged and the other nine builtins are untouched.
-    await createPlugin(proxy, getHostServices());
+    // FIRST-PARTY ONLY. This used to be unconditional, with a comment observing that a plugin
+    // "that does not take a second argument ignores it" — true of the nine builtins that do not
+    // declare the parameter, and no constraint at all on a plugin that does. Declaring a second
+    // parameter is one character of JavaScript.
+    //
+    // Resolved lazily and tolerantly still: a plugin that does not take a second argument ignores
+    // whatever arrives, so the one-argument authoring API is unchanged either way.
+    await createPlugin(proxy, hostServicesFor(rootDir, manifest));
   } finally {
     moduleWithPrivateLoad._load = originalLoad;
   }
 
   reconcileCapabilities(manifest, captured);
   return captured;
+}
+
+/**
+ * The host modules to hand THIS bundle: the real ones for a first-party builtin, undefined for
+ * anything else.
+ *
+ * WHAT IS BEING WITHHELD, precisely. `getHostServices()` returns the `plugin-manager` and
+ * `plugin-db` MODULES, by reference — not a narrowed surface, so every export both files have,
+ * `install()` among them. A plugin holding that reference can call
+ * `install(itsOwnDirectory, { isBuiltin: true })`: `resolvePluginRoot` looks for a builtin root
+ * under plugins/src, gets null because the name is not a real builtin, and falls through to the
+ * extraction record — the plugin's own directory. The row then claims builtin status while
+ * pointing at attacker-controlled bytes, and `isBuiltin` is the column the tier decision reads
+ * (plugin-tier.ts rule 4), so a plugin that got in once could opt itself out of containment.
+ *
+ * SCOPE IT HONESTLY: this is not currently exploitable and escalates nothing. It needs a
+ * third-party plugin already running in-process, which is already arbitrary code execution as the
+ * service account, and nothing on the live deployment installs anything but builtins. It matters
+ * because it removes a primitive a future tier would otherwise have to defend against.
+ *
+ * TRUST IS DERIVED FROM THE DIRECTORY, NEVER FROM `isBuiltin`. Gating on that flag would hand the
+ * modules to precisely the plugin that lied about it — the row is written by `install()`, and
+ * `install()` is the thing being protected — so `loadAndRegisterPlugin`'s own `options.isBuiltin`
+ * is deliberately not passed in here. What is consulted instead is how a builtin is actually
+ * identified on disk: `findBuiltinPluginRoot` is the single place that answers that, for the
+ * manager (`resolvePluginRoot`), for the sandbox grant set and for the tier decision, and its
+ * answer is `<deployment>/plugins/src/<name>` or null. The question asked here is therefore the
+ * same one plugin-tier.ts rule 5 asks — is the directory we are about to EXECUTE the builtin
+ * directory for this manifest's name? — and it is asked by calling that function rather than by
+ * restating the rule, so the two cannot drift.
+ *
+ * A bundle cannot write that answer. `install()` extracts under `<PLUGINS_ROOT>/.installed/<id>`,
+ * held there by `assertContainedIn`; no install path can place bytes under plugins/src. The
+ * comparison is lexical, like the resolvers it mirrors, and realpath would add nothing: planting a
+ * symlink at `plugins/src/<name>` needs write access to the host's own source tree, and code with
+ * that has already won by a shorter route.
+ *
+ * Withholding is not logged. The two consumers announce their own fallback loudly (see their
+ * host-adapter), which is the message an operator can act on; a line here would fire on every load
+ * of every plugin that never wanted the modules in the first place.
+ */
+export function hostServicesFor(
+  rootDir: string,
+  manifest: PluginManifestV2,
+): { pluginManager: unknown; pluginDb: unknown } | undefined {
+  const services = getHostServices();
+  if (!services) {
+    return undefined;
+  }
+
+  const builtinRootFor = (services.pluginManager as { findBuiltinPluginRoot?: (pluginName: string) => string | null })
+    .findBuiltinPluginRoot;
+  if (typeof builtinRootFor !== 'function') {
+    // Deny, and say so. This cannot happen today; it can only start happening if the manager's
+    // export is renamed, and a rename that silently downgraded every plugin to the fallback would
+    // look like a permission-budget regression with no cause anyone could see.
+    console.warn(
+      '[Plugin Loader] plugin-manager exposes no findBuiltinPluginRoot; ' +
+        'no plugin can be shown to be first-party, so host services are withheld from all of them.',
+    );
+    return undefined;
+  }
+
+  // `typeof !== 'string'` rather than `=== null`, so "not a builtin" in any shape — null, or an
+  // undefined a future resolver returns — denies rather than reaching path.resolve with it.
+  const builtinRoot = builtinRootFor(manifest.name);
+  if (typeof builtinRoot !== 'string' || path.resolve(rootDir) !== path.resolve(builtinRoot)) {
+    return undefined;
+  }
+
+  return services;
 }
 
 /**
