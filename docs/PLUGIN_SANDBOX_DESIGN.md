@@ -369,11 +369,25 @@ to a package must be named by a grant of its own — and only `<link>/*` names o
 `--allow-fs-read=<link>` is resolved away and covers nothing it did not already cover. All measured
 on node v22.22.1.
 
-_And a sixth row, which is where the per-package narrowing actually stops:_ `<link>/*` names the link
-itself — **until another granted path's last component extends it**. Measured with `L -> T` and a
-consumer reading `L/f.js`: `L/*` + `T/*` loads; adding an unrelated sibling grant still loads; adding
-a grant for `<L>Z/*` is **refused at `L`**. It is the shared string, not the extra grant — the
-permission model's radix tree splits at `L` and the split node names nothing. `ajv`/`ajv-formats` and
+_And a sixth row, which is where the per-package narrowing actually stops:_ `X/*` names `X` **itself**
+— **until another granted path's last component string-extends `X`'s**, and then it stops naming
+`X`, while everything **under** `X` stays named. Measured with `L -> T` and a consumer calling
+`require(L/f.js)`: `L/*` + `T/*` loads; adding an unrelated sibling grant still loads; adding a grant
+for `<L>Z/*` is **refused at `L`**. It is the shared string, not the extra grant — the permission
+model's radix tree splits at `L`, and the split node names nothing _of its own_, only its
+descendants.
+
+What that costs is **module resolution**, not reads, and the difference is worth stating precisely
+because the natural misreading — "the link became unreadable" — would send the next person looking
+for a leak that is not there. Holding the grants at `L/*`, `T/*`, `<L>Z/*` and varying only the API:
+`require(L/f.js)` and `realpathSync(L/f.js)` are both refused **at `L`** (the fifth row: resolution
+stats every prefix, and `L` is the prefix that just went unnamed), `readdirSync(L)` is refused
+because it names `L` itself — but `readFileSync(L/f.js)` and `statSync(L/f.js)` on that identical
+path **succeed**. Nor is the split about symlinks: an ordinary directory `D` with a granted `<D>Z/*`
+splits the same way — `readdirSync(D)` refused at `D` — while `require`, `readFileSync` _and_
+`realpathSync` through `D` all still work, because reaching a file under a real directory never needs
+permission on the directory node. A **link** is simply the one shape whose resolution must stat that
+node, which is what turns the lost permission into a dead child. `ajv`/`ajv-formats` and
 `zod`/`zod-to-json-schema` are both such pairs inside `CHILD_RUNTIME_PACKAGES`.
 
 **Four deployment shapes, and the list is not claimed to be closed — it is the four measured end to

@@ -541,10 +541,14 @@ function main() {
 
   // THE SIXTH SYMLINK ROW, PINNED, because the fallback below is built ON it and an argument that
   // stopped holding is worse than no argument. `<link>/*` names the link itself — until another
-  // granted path's LAST COMPONENT extends it, and then it stops naming it. `ajv`/`ajv-formats` and
+  // granted path's LAST COMPONENT extends it, and then it stops naming THE LINK NODE, while
+  // everything UNDER the link stays named. So what this measures is MODULE RESOLUTION: `require`
+  // goes through `toRealPath`, which stats the prefix L, and that is the permission that just went
+  // away. A plain `readFileSync` of the identical path is unaffected, and the last row here pins
+  // that — the deny above must not be read as "the link became unreadable". `ajv`/`ajv-formats` and
   // `zod`/`zod-to-json-schema` are both such pairs inside CHILD_RUNTIME_PACKAGES, so on any layout
   // where a package entry is a link, this is what kills the per-package grant.
-  check('a `<link>/*` grant stops covering the link when a granted sibling name extends it', () => {
+  check('a `<link>/*` grant stops covering the link NODE when a granted sibling name extends it', () => {
     const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'mcpod-sixth-'));
     try {
       const target = path.join(base, 'target');
@@ -587,6 +591,28 @@ function main() {
         'a granted sibling whose name EXTENDS the link no longer breaks the link hop. Node has ' +
           'changed: addRuntimePackages can stop falling back to the whole subtree on a store-linked ' +
           'node_modules, and the sixth symlink row in grants.ts is now wrong',
+      );
+      // AND WHAT THE DENY ABOVE DOES *NOT* MEAN. Identical path, identical grants, plain read
+      // instead of require: still ALLOWED, because `L/*` never stopped naming what is under L.
+      // Without this row the deny reads as a blanket refusal at the link, which is the wrong
+      // lesson for the next person reasoning about a grant, and grants.ts now says so in prose.
+      const readProbe = path.join(base, 'read.js');
+      fs.writeFileSync(
+        readProbe,
+        `process.stdout.write(require('fs').readFileSync(${JSON.stringify(path.join(link, 'f.js'))}, 'utf8').trim());\n`,
+        'utf8',
+      );
+      const plainRead = spawnSync(
+        process.execPath,
+        [...buildNodeArgs([sub(link), sub(target), sub(path.join(base, 'linkZ'))]), readProbe],
+        { encoding: 'utf8', timeout: 30_000 },
+      );
+      assert.equal(
+        plainRead.stdout,
+        "module.exports = 'sixth-ok';",
+        'a plain read of the path require just died on is ALSO refused now, so the split costs more ' +
+          'than module resolution and the sixth row in grants.ts understates it. ' +
+          `refused: ${(String(plainRead.stderr).match(/resource: '([^']*)'/) || [, '(none)'])[1]}`,
       );
     } finally {
       fs.rmSync(base, { recursive: true, force: true });

@@ -104,21 +104,41 @@
  * to a package must be named by a grant of its own. Real directory components need no grant; only
  * links do.
  *
- * A SIXTH ROW, AND IT IS THE ONE THAT DECIDED THE FALLBACK. `<link>/*` covers the link itself —
- * until some OTHER granted path's name extends it, and then it stops. Measured, same node, L -> T
- * with a consumer reading `L/f.js`:
+ * A SIXTH ROW, AND IT IS THE ONE THAT DECIDED THE FALLBACK. When some OTHER granted path's LAST
+ * COMPONENT string-extends X's, `X/*` stops naming **X ITSELF** — while everything UNDER X stays
+ * named. So on a link it is not reading through the link that breaks, it is RESOLVING through it:
+ * the fifth row's `toRealPath` stats every prefix, and the link node is the prefix that just went
+ * unnamed. It bites the require path and leaves a plain read alone. Measured, same node, L -> T,
+ * consumer `require(L/f.js)`:
  *
  *   grant L/* and T/*                          ALLOWED
  *   grant L/* and T/* and <L>Z/*               DENIED    <- resource: L. A SIBLING whose name
  *                                                           extends L's ("link" / "linkZ") splits
  *                                                           the permission model's radix tree at L,
- *                                                           and the split node covers nothing
+ *                                                           and the split node covers nothing OF
+ *                                                           ITS OWN — only its descendants
  *   grant L/* and T/* and unrelated sibling/*  ALLOWED   <- so it is the shared string, not the count
  *   grant L/* and T/* and L/sub/*              ALLOWED   <- and not a descendant either
  *   grant L (bare) and T/*                     ALLOWED   <- a bare grant of a link is not USELESS,
  *                                                           it is just resolved to T; it names L for
  *                                                           nothing that is not already granted
  *   grant L/* only, T ungranted                DENIED    <- resource: T/f.js. The TARGET needs one too
+ *
+ * WHICH IS NOT THE SAME AS "THE LINK BECOMES UNREADABLE", and that is the reading to head off: the
+ * refusals are exactly the calls that touch the SPLIT NODE, not the ones that touch paths under it.
+ * Same node, same fixture, holding the grants at `L/*`, `T/*` and `<L>Z/*` and varying only the API:
+ *
+ *   require(L/f.js)        DENIED   resource: L   <- via realpathSync, below
+ *   realpathSync(L/f.js)   DENIED   resource: L   <- it stats the prefix L
+ *   readdirSync(L)         DENIED   resource: L   <- L itself
+ *   readFileSync(L/f.js)   ALLOWED                <- the identical path require just died on
+ *   statSync(L/f.js)       ALLOWED
+ *
+ * Nor is the split about symlinks at all. An ORDINARY directory D with a granted `<D>Z/*` splits
+ * identically — `readdirSync(D)` refused at D — while require, readFileSync AND realpathSync
+ * through D all still succeed, because reaching a file under a real directory never needs
+ * permission on the directory node. A LINK is only what makes the lost permission on the node
+ * MATTER, because it is the one shape whose resolution has to stat that node.
  *
  * That last-component rule is not academic here: `ajv`/`ajv-formats` and `zod`/`zod-to-json-schema`
  * are both pairs inside CHILD_RUNTIME_PACKAGES. On any layout where `node_modules/zod` is a LINK,
