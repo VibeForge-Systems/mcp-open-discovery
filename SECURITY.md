@@ -128,9 +128,9 @@ internal CA the host trusts may be refused, and that surfaces at first tool call
 
 `MCPOD_SANDBOX_TIER=off` restores the previous all-in-process behaviour.
 
-Three things stay open even for a plugin that is routed through the sandbox, and they are
-asserted to still be open by that same suite, so this text cannot quietly drift away from
-the code:
+Four things stay open even for a plugin that is routed through the sandbox. Each is asserted
+to still be open by a suite on the merge bar, so this text cannot quietly drift away from the
+code:
 
 - **Co-tenants in the shared sandbox are not isolated from each other.** They share one JS
   heap and one union grant, so one plugin can monkey-patch another's functions and read the
@@ -139,6 +139,18 @@ the code:
 - **`--allow-child-process` invalidates the model.** A child holding that flag spawns
   processes the model does not constrain, which is why the exec three cannot be in this tier.
 - **Network is enforced by no flag in any tier.** Node 22 has no network permission.
+- **A symlink inside a granted directory reads through it.** Node matches the path a syscall
+  asks for against the grant _lexically_, and resolves neither side. A link placed inside a
+  granted bundle is therefore a read grant on whatever it points at — `/etc/passwd`, the
+  plugin database, or `/proc/<ppid>/environ` and with it every credential the server was
+  started with — while those same files are refused at their real paths. Measured on
+  v22.22.1. No grant computation can prevent it, because the permission model never sees the
+  link. What keeps it out of reach of an installed plugin today is narrower than it sounds:
+  installing drops an archive's symlinks (`copyDirectory` materialises only files and
+  directories), and no symlink exists in any granted tree. Both are asserted by
+  `testing/test_sandbox_grant_reachability.js`, which also asserts the leak itself still
+  works rather than pretending it is closed. This is a limit of granting a _directory_; it is
+  the main reason a grant derived per _file_ is the direction for anything not first-party.
 
 ### What to do about it
 
@@ -160,7 +172,7 @@ boundary that exists in this repository and a boundary that is holding your depl
 
 | Tier                   | Plugins                                                         | The enforcement boundary                                                                                                                                                                                                                                                                                           | Enforced today?                                                                                                                     |
 | ---------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Shared sandbox (5)     | `credentials`, `openapi-bridge`, `prompts`, `proxmox`, `zabbix` | One child under `--permission` with an `--allow-fs-read` per bundle root. Holds all eleven escape fixtures, at the syscall. Co-tenants are **not** isolated from each other.                                                                                                                                       | **Two of five: `prompts` and `openapi-bridge`, by default.** `zabbix` opt-in; `credentials` and `proxmox` refused (no write grant). |
+| Shared sandbox (5)     | `credentials`, `openapi-bridge`, `prompts`, `proxmox`, `zabbix` | One child under `--permission` with an `--allow-fs-read` per bundle root. Holds all eleven escape fixtures, at the syscall. Co-tenants are **not** isolated from each other, and a symlink inside a granted directory reads through to its target.                                                                 | **Two of five: `prompts` and `openapi-bridge`, by default.** `zabbix` opt-in; `credentials` and `proxmox` refused (no write grant). |
 | Host, by necessity (2) | `marketplace`, `registry-tools`                                 | **None, by design.** They take the plugin manager and plugin database _by reference_, which cannot cross a process boundary, and proxying install/activate into a sandbox would let a contained plugin escape by installing an uncontained one. First-party and reviewable; that is the whole of their protection. | No, and no plan to. Never sandbox-able as written.                                                                                  |
 | Native addon (1)       | `memory-cmdb`                                                   | Needs `--allow-addons`; native code is machine code in the process, outside the permission model. The process/OS is the boundary.                                                                                                                                                                                  | No. Not a sandbox candidate.                                                                                                        |
 | External binaries (3)  | `net-utils`, `nmap`, `snmp`                                     | **No Node flag, ever.** `--allow-child-process` invalidates the model, so the OS unit the server runs in is the boundary — container or systemd, per deployment.                                                                                                                                                   | Yes — by the container or the unit, not by Node.                                                                                    |

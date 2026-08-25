@@ -88,6 +88,39 @@ those modules still reaches the network through any bundled dependency that has 
 **Egress is constrained by the container's network (or, on a bare-host install, by the host's
 network position) and by your network. Nothing else constrains it.**
 
+### A symlink inside a granted directory reads through it
+
+`--allow-fs-read` matches the path a syscall asks for against the granted patterns **lexically**,
+and resolves neither side. Measured on Node 22.22.1 with a granted directory `G` and an alias
+`A -> G`:
+
+| grant | read         | result                                        |
+| ----- | ------------ | --------------------------------------------- |
+| `G`   | `G/f`        | allowed                                       |
+| `G`   | `A/f`        | **denied** — a grant is not followed inward   |
+| `A`   | `G/f`        | **denied** — the grant itself is not resolved |
+| `G`   | `G/link`→`/` | **allowed** — but it does leak outward        |
+
+The last row is the one that matters. A symlink placed anywhere inside a granted subtree is a read
+grant on its target. Under a grant of nothing but one bundle directory, a link named `hostfs -> /`
+inside that bundle yields `/etc/passwd`, the plugin database, and `/proc/<ppid>/environ` — which
+returns the host process's entire environment, and on a deployment that is every credential the
+server was started with. The same files are refused at their real paths in the same child.
+
+No grant computation prevents this, because the permission model never sees the link.
+
+**What keeps it out of reach today is not the sandbox.** Installing a plugin drops the archive's
+symlinks — `copyDirectory` in `src/plugins/plugin-manager.ts` materialises only `isFile()` and
+`isDirectory()` entries — and there is no symlink in any tree the grant names.
+`testing/test_sandbox_grant_reachability.js` asserts both, and asserts the leak itself still works
+rather than describing it as closed. `src/plugins/manifest-identity.ts` already depended on this
+invariant; it is now named and tested instead of incidental.
+
+This is a limit of granting a **directory**. A grant derived per **file** does not have it: the
+integrity hash's file list (`computeDistHashDetailed`) skips anything that is not a regular file,
+so a grant built from it is symlink-free by construction. That is the direction for any tier whose
+tenant is not first-party.
+
 ### `--allow-child-process` invalidates the rest of the model
 
 Node says so itself. Running with the flag prints:
