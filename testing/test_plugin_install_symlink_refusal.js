@@ -234,7 +234,8 @@ function assertRefusedAndClean(result, fixture, where) {
 
   const installed = walkTree(fixture.installRoot);
   // The two halves of "nothing of the link survived", and they catch DIFFERENT edits: a copy that
-  // recreates the link is caught by the first, a copy that follows it is caught only by the second.
+  // FOLLOWS the link is caught by the first, because what lands is a regular file holding the
+  // target's bytes; a copy that RECREATES the link is caught only by the second.
   for (const entry of installed) {
     if (entry.kind !== 'file') continue;
     const body = fs.readFileSync(path.join(fixture.installRoot, entry.rel), 'utf8');
