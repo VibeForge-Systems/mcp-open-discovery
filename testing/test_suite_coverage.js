@@ -186,10 +186,13 @@ const MUST_EXIST = [
   'test_host_helper_parity.js',
   'test_host_services_injection.js',
   // test_host_services_withholding.js is clause (b): it is the only place that measures WHO the
-  // plugin-manager module — install() included — is handed to. Delete it and the loader can go
-  // back to injecting unconditionally with every other suite green, because a plugin that receives
-  // services it does not use has no symptom; the injection suite next to it pins that the two
-  // consumers still get them, which a gate that trusts everybody also satisfies.
+  // plugin-manager module — install() included — is handed to. Delete it and a gate that TRUSTS
+  // EVERYBODY — hostServicesFor returning the modules whatever it was asked about — leaves every
+  // other suite green, because the call shape does not change and a plugin that receives services
+  // it does not use has no symptom; the injection suite next to it pins only that the two consumers
+  // still get them, which trusting everybody also satisfies. Reverting the CALL SITE is a different
+  // mutation and IS caught elsewhere — that suite's regex names hostServicesFor(rootDir, manifest) —
+  // so the uncovered shape is the gate's answer, not the gate's presence.
   'test_host_services_withholding.js',
   'test_openapi_bridge_grants.js',
   'test_openapi_bridge_config_errors.js',

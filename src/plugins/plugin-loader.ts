@@ -408,13 +408,27 @@ async function runCreatePluginWithRuntimeGuards(
  * service account, and nothing on the live deployment installs anything but builtins. It matters
  * because it removes a primitive a future tier would otherwise have to defend against.
  *
+ * AND IT IS NOT A BARRIER TO IN-PROCESS CODE, which nothing running in this process could be. The
+ * modules stay reachable: a bundle can `require` the manager out of the build tree itself, and this
+ * very function is exported and will answer for whatever `rootDir` and `manifest` a caller invents,
+ * so an in-process caller that names a builtin directory gets the same objects back. The predicate
+ * is read off the plugin-manager module object too, whose properties in-process code can overwrite
+ * ahead of a later load. What this removes is the LOADER'S OWN HANDOUT — the reference arriving
+ * unasked, through the authoring API, at every plugin the host loads. Turning that into a boundary
+ * needs the bundle to run somewhere this process cannot reach, which is what tier 3 is for.
+ *
  * TRUST IS DERIVED FROM THE DIRECTORY, NEVER FROM `isBuiltin`. Gating on that flag would hand the
  * modules to precisely the plugin that lied about it — the row is written by `install()`, and
  * `install()` is the thing being protected — so `loadAndRegisterPlugin`'s own `options.isBuiltin`
  * is deliberately not passed in here. What is consulted instead is how a builtin is actually
- * identified on disk: `findBuiltinPluginRoot` is the single place that answers that, for the
- * manager (`resolvePluginRoot`), for the sandbox grant set and for the tier decision, and its
- * answer is `<deployment>/plugins/src/<name>` or null. The question asked here is therefore the
+ * identified on disk: `findBuiltinPluginRoot` is the function the manager resolves roots with
+ * (`resolvePluginRoot`) and the one it hands to the tier decision and to the grant computation
+ * (`plugin-tier-runtime.ts` passes it as `resolvePluginRoot: deps.builtinRootFor`), and its answer
+ * is `<deployment>/plugins/src/<name>` or null. It is not the only statement of the rule in the
+ * tree: `grants.ts`'s `defaultPluginRootResolver` restates it — its own comment admits as much —
+ * and that default is what a `SandboxSupervisor` built without an injected resolver computes grants
+ * through. Calling the manager's function here is what keeps this decision from becoming a THIRD
+ * copy, not a claim that the second one does not exist. The question asked here is therefore the
  * same one plugin-tier.ts rule 5 asks — is the directory we are about to EXECUTE the builtin
  * directory for this manifest's name? — and it is asked by calling that function rather than by
  * restating the rule, so the two cannot drift.

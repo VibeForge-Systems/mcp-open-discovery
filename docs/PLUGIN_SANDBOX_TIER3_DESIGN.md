@@ -746,6 +746,17 @@ needs a richer trust verdict than first-party-or-not, `plugin-trust.ts` is still
 this function is its first case. Measured by `testing/test_host_services_withholding.js`, which
 drives the loader end to end in a synthetic deployment rather than asserting on the gate alone.
 
+**The second deviation, recorded rather than reworded: first-party means all eleven, not the two
+consumers.** This section's merge bar said the other nine would receive `undefined`. They do not.
+The question the gate asks is first-party-or-not, and all eleven builtins run out of
+`plugins/src/<name>`, so **all eleven are handed the live `plugin-manager` and `plugin-db`
+references** — the withholding suite's own control row asserts exactly that, by name, and passes.
+Nine of them do not declare the parameter, so the reference goes unused; unused is not unreachable,
+and `arguments[1]` inside any of the nine would show it. Handing the modules only to the two
+consumers would mean an allowlist of two names in the loader, which is the shape this section set
+out not to build: it drifts the moment a third builtin wants the services. Narrowing further belongs in a
+per-plugin declaration the manifest carries, not in a list the loader keeps.
+
 ### 4.9 Cell teardown
 
 `withdrawByPluginId` removes the plugin from `cell.members`; when a `plugin:` cell's members become
@@ -902,8 +913,11 @@ builtins — including `credentials`' crypto — and 221 unnecessary packages. ~
 **Stage 2 — withhold host services. LANDED.** The loader withholds `getHostServices()` from anything
 not first-party, through `hostServicesFor`; `plugin-trust.ts` and `trustOf` were NOT needed and did
 not land (§4.8 records why). _Merge bar, as met: `marketplace` and `registry-tools` still receive
-services; the other nine still take one argument and see nothing; a non-first-party plugin that
-declares the parameter receives `undefined`._
+services; a non-first-party plugin that declares the parameter receives `undefined`; the
+one-argument authoring API is unchanged._ The bar as first written also said _"the other nine
+receive `undefined`"_, and the gate that shipped does not do that — first-party means all eleven
+builtins, not the two consumers, so all eleven are handed the modules and the nine merely never
+declare the parameter. §4.8 records the deviation rather than rewording the bar around it.
 
 **Stage 3 — the cell registry, with exactly one cell.** The ten module `let`s become `CellHandle`;
 `routedIds` → `cellOfPlugin`; `SandboxRestartResult` gains `sandbox`; `name: 'shared'` is passed;

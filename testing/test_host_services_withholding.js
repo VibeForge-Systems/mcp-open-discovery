@@ -99,10 +99,20 @@ function phaseA() {
   // CONTROL. Every builtin, loaded out of its own directory, must still receive both modules.
   // Without this row the four denials below would be satisfied by a gate that denies everyone —
   // which would also silently take marketplace and registry-tools back to requiring the host build.
-  check('CONTROL: every builtin at its own directory receives both host modules', () => {
+  //
+  // Driven with the name the SHIPPED manifest carries, read off disk, rather than the directory
+  // name spelled twice. The gate resolves `findBuiltinPluginRoot(manifest.name)` and compares the
+  // answer to the directory about to be executed, so the whole production grant rests on each
+  // builtin's `manifest.name` naming its own directory. A builtin that broke that would be denied
+  // services in production and fall silently back to require()ing the host build — the wider
+  // permission budget PR #57 removed — so the invariant is asserted here, not assumed.
+  check('CONTROL: every builtin, under its own manifest name, receives both host modules', () => {
     const received = {};
+    const declaredNames = {};
     for (const name of ALL_BUILTINS) {
-      received[name] = describesServices(hostServicesFor(path.join(BUILTIN_SRC, name), { name }));
+      const shipped = JSON.parse(fs.readFileSync(path.join(BUILTIN_SRC, name, 'mcp-plugin.json'), 'utf8'));
+      declaredNames[name] = shipped.name;
+      received[name] = describesServices(hostServicesFor(path.join(BUILTIN_SRC, name), shipped));
     }
     assert.deepEqual(
       Object.keys(received).sort(),
@@ -110,6 +120,11 @@ function phaseA() {
       'the population under test is the eleven builtins, named — not however many happen to be found',
     );
     for (const name of ALL_BUILTINS) {
+      assert.equal(
+        declaredNames[name],
+        name,
+        `${name}/mcp-plugin.json must name its own directory, or the gate resolves it to no builtin root`,
+      );
       assert.equal(
         received[name],
         'pluginDb+pluginManager',
@@ -154,8 +169,12 @@ function phaseA() {
     }
   });
 
-  // The merge bar's other half: the one-argument authoring API is unchanged, so what the loader
-  // passes is unobservable to the nine that never asked for it.
+  // The merge bar's other half: the one-argument authoring API is unchanged. Note exactly what
+  // that does NOT say. All eleven builtins are HANDED both modules — the CONTROL row above asserts
+  // it by name — because the gate's question is first-party-or-not and all eleven run out of their
+  // own builtin directory. The nine simply never declare the parameter, so the reference they are
+  // given goes unused. Unused is not unreachable: `arguments[1]` inside any of the nine would show
+  // it. What this row pins is the authoring API, not a second withholding.
   check('exactly two builtins declare the services parameter; the other nine take one argument', () => {
     const arity = {};
     for (const name of ALL_BUILTINS) {
@@ -176,7 +195,7 @@ function phaseA() {
         .filter((name) => arity[name] < 2)
         .sort(),
       [...NON_CONSUMERS].sort(),
-      'the other nine still take one argument, so nothing the loader passes reaches them',
+      'the other nine still declare one parameter, so the modules they are handed go unused',
     );
   });
 }
