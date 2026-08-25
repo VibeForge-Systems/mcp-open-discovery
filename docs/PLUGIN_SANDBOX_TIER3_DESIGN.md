@@ -659,8 +659,9 @@ before any session can call.
 ### 4.6 IPC — the one place the contract genuinely changes
 
 All three input designs wrote "IPC: unchanged." **That is not safe once the producer is untrusted,
-and I reproduced why.** `src/sandbox/schema-bridge.ts:114-120` compiles a regex out of the child's
-`inputSchema` and justifies it verbatim:
+and I reproduced why.** `src/sandbox/schema-bridge.ts:114-120` compiled a regex out of the child's
+`inputSchema` and justified it verbatim (the comment quoted below has since been replaced in
+`buildString`, which now carries the measurement and the expiring precondition):
 
 > _"The regex is compiled from data the child sent, and it runs host-side during argument validation.
 > That is not a NEW exposure: on the in-process path the plugin hands the host SDK its zod schema
@@ -672,18 +673,33 @@ seconds** and was killed. Node's loop is single-threaded, so that is every sessi
 `/health` and the shutdown handler. The plugin needs no filesystem, no environment, no network and no
 write to do it.
 
-**Two changes, both confined to `schema-bridge.ts`, both gated on `schemaProfile: 'untrusted'`:**
+**Two changes, both confined to `schema-bridge.ts`, both gated on `schemaProfile: 'untrusted'`.**
+**Both have LANDED** — `SchemaProfile`, `SCHEMA_PROFILES` and `UNTRUSTED_MAX_DEPTH` in
+`src/sandbox/schema-bridge.ts`, pinned by `testing/test_sandbox_schema_profiles.js`. Nothing selects
+`untrusted` yet, so this is a mechanism with no caller; see stage 4 in §7.
 
-1. **Drop `pattern`.** The host copy is explicitly a hint: `schema-bridge.ts:42` says _"The child
-   re-validates every call against the real zod schema"_ and `:56` calls that second layer
+1. **Drop `pattern`.** ✅ The host copy is explicitly a hint: `schema-bridge.ts` says _"The child
+   re-validates every call against the real zod schema"_ and calls that second layer
    _"not optional"_. Dropping a constraint from the host copy is the same permissive degradation the
    file already chose for unsupported keywords. `tools/list` describes the tool slightly less
-   precisely; nothing becomes callable that was not.
-2. **Bound `convertNode` depth and node count.** There is no guard today (grep for `depth`/`MAX_` in
-   `schema-bridge.ts` returns nothing) and `protocol.ts:56` types `JsonSchema` as a bare
-   `Record<string, unknown>`. Deep nesting raises `RangeError` out of `produce()`, which
-   `activatePluginCapabilities`' catch turns into a failed activation — bounded, but it should be a
-   named refusal rather than a stack overflow.
+   precisely; nothing becomes callable that was not. **Measured cost, today: none.** Converting all
+   82 rendered input/output/prompt schemas of the eleven builtins under `untrusted` produces zero
+   notes — not one of them declares a `pattern`.
+2. **Bound `convertNode` depth.** ✅ at 32, which is sixteen times the deepest schema this repository
+   ships (2, `memory-cmdb/mcp_od_memory_set`; the deepest JSON _nesting_ is 4, but two of those
+   levels are `properties` containers `convertNode` does not recurse through). Against the built
+   converter on Node 22.22.1 the unbounded recursion survives 1592 levels and raises `RangeError` at
+   1593 — a threshold that moves with the stack above the call, which is itself the argument against
+   a bound chosen near it. This paragraph used to say _"there is no guard today (grep for
+   `depth`/`MAX_` in `schema-bridge.ts` returns nothing)"_; that measurement is now stale.
+   **NODE COUNT did NOT land**, deliberately: a wide-but-shallow schema costs work LINEAR in a
+   message the host has already parsed and holds in memory, which is a different and much smaller
+   problem than a superlinear regex or a stack overflow, and the IPC message size already bounds it.
+   It is a real remaining gap, not a solved one.
+   The bound **degrades rather than refuses** — `z.unknown()` plus a `report()` naming the pointer,
+   not the "named refusal" this section originally asked for. A throw would be the strictest possible
+   answer, and a host copy stricter than the plugin's own schema is the one direction
+   `schema-bridge.ts` forbids itself.
 
 **Tool names still cross unqualified** (`supervisor.ts:973`), and this design does not add
 namespacing. See §5.13 and §10.
@@ -899,9 +915,14 @@ passes unmodified except two pinned literals** — `test_sandbox_shutdown_orderi
 reviewable against "the behaviour did not move", which is the only way a rewrite of that size gets
 merged here.
 
-**Stage 4 — the schema hardening.** `schemaProfile`, dropping `pattern` and bounding `convertNode`
-depth for the untrusted profile. Independent of everything else and lands with the ReDoS regression
-test.
+**Stage 4 — the schema hardening. LANDED.** `SchemaProfile`, dropping `pattern` and bounding
+`convertNode` depth for the untrusted profile, with the ReDoS regression test
+(`testing/test_sandbox_schema_profiles.js`) and a control row asserting the `trusted` profile is
+byte-for-byte what it was. It was independent of everything else, which is why it went first. **It
+hardens nothing today**: `CellPlan` does not exist yet, so no caller passes `untrusted` and every
+routed plugin still gets `trusted`. What it buys is that stage 5 is a routing change against a
+mechanism already measured, rather than a mechanism and a routing change measured together. Node
+count is still unbounded — see §4.6.
 
 **Stage 5 — the tier and the refusal, defaulting to `host`.** `PluginTierName` gains `plugin-cell`;
 `CellPlan`; `installedBundleRootFor`; `establishCellBundle`; the exact-file grant;
@@ -996,6 +1017,11 @@ repo today.
 16. **`untrusted_schema_pattern_is_dropped`** — a cell plugin registers a tool with
     `pattern: '^(a+)+$'`. Assert host-side `safeParse` of a 41-character argument completes under
     50 ms, and that the child still rejects an invalid argument (the second layer still holds).
+    _Half of this exists: `testing/test_sandbox_schema_profiles.js` asserts the host-side half
+    directly against the bridge — in a CHILD PROCESS with a hard deadline, because in-process a
+    regression here HANGS rather than failing — and there is no cell to run the other half in yet.
+    The second-layer half is already pinned tier-agnostically by `test_sandbox_child_ipc.js` and
+    `test_sandbox_supervisor.js`._
 17. **`install_cannot_mint_a_builtin`** — `install(dir, {isBuiltin:true})` with `dir` outside
     `plugins/src`. Assert it throws and no `is_builtin=1` row was written.
 18. **`extract_root_and_builtin_root_are_disjoint`** — `PLUGINS_ROOT=<cwd>/plugins/src`; assert the
