@@ -314,15 +314,19 @@ async function main() {
     );
   });
 
-  await check('a deployment whose node_modules is an ordinary directory needs no alias subtree', () => {
-    // runtimeAliasSubtrees is the honest report of where the narrowing is partial: a node_modules
-    // reached through a symlink forces `<link>/*`, which reaches every package under that spelling.
-    // Here it must be empty, and if it is not, this tree is not the shape the numbers above describe.
+  await check('a node_modules of ORDINARY DIRECTORIES needs no subtree fallback', () => {
+    // runtimeAliasSubtrees is the honest report of where the narrowing is partial, and two shapes
+    // put something in it: a node_modules reached through a symlink (which forces `<link>/*`, and
+    // that spelling reaches every package under it), and one whose ENTRIES are links into a store
+    // (pnpm, `npm link` — where no name-derived grant reaches what the resolver opens, so the whole
+    // subtree is granted). Here it must be empty, and if it is not, this tree is not the shape the
+    // numbers above describe and every count in this suite is about a different deployment.
     assert.deepEqual(
       grants.runtimeAliasSubtrees,
       [],
-      'node_modules is reached through a symlink in this tree, so the package narrowing is partial ' +
-        'and every count in this suite is measuring a different deployment shape',
+      'this tree is reached through a symlink, or its packages are linked into a store, so the ' +
+        'package narrowing is partial and every count in this suite is measuring a different ' +
+        'deployment shape',
     );
   });
 

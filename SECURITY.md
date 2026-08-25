@@ -112,6 +112,13 @@ whole of `node_modules`, which was 263 installed packages readable by every tena
 both ways. Every tenant of the shared tier can still read those nine and each other's bundle
 directories; that is what "co-tenants are not isolated from each other" means below.
 
+That narrowing is a property of how `node_modules` was **installed**, and it holds on the shape
+this ships on — `npm ci`, and the Dockerfile. Where the packages are linked into a store
+(**pnpm**, `npm link`) it does **not** hold: no grant derived from package names reaches what
+the resolver opens there, so the grant falls back to the whole of `node_modules` and says so in
+`SandboxGrantSet.runtimeAliasSubtrees`. An operator reading that field empty has a narrowed
+child; reading it non-empty has the old wide grant, named.
+
 **What it holds, measured rather than predicted.**
 `testing/test_sandbox_escape_containment.js` runs the _same eleven hostile fixtures_ inside
 that child and every one of them is refused **by Node, at the syscall** — `ERR_ACCESS_DENIED`

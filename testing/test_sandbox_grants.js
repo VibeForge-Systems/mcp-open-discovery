@@ -539,6 +539,228 @@ function main() {
     }
   });
 
+  // THE SIXTH SYMLINK ROW, PINNED, because the fallback below is built ON it and an argument that
+  // stopped holding is worse than no argument. `<link>/*` names the link itself — until another
+  // granted path's LAST COMPONENT extends it, and then it stops naming it. `ajv`/`ajv-formats` and
+  // `zod`/`zod-to-json-schema` are both such pairs inside CHILD_RUNTIME_PACKAGES, so on any layout
+  // where a package entry is a link, this is what kills the per-package grant.
+  check('a `<link>/*` grant stops covering the link when a granted sibling name extends it', () => {
+    const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'mcpod-sixth-'));
+    try {
+      const target = path.join(base, 'target');
+      fs.mkdirSync(target);
+      fs.writeFileSync(path.join(target, 'f.js'), "module.exports = 'sixth-ok';\n", 'utf8');
+      const link = path.join(base, 'link');
+      fs.symlinkSync(target, link);
+      // The sibling only has to EXIST as a granted name; it is never read.
+      fs.mkdirSync(path.join(base, 'linkZ'));
+      fs.mkdirSync(path.join(base, 'other'));
+      const probe = path.join(base, 'probe.js');
+      fs.writeFileSync(probe, `process.stdout.write(require(${JSON.stringify(path.join(link, 'f.js'))}));\n`, 'utf8');
+
+      const sub = (dir) => path.join(dir, '*');
+      const spawnWith = (grants) =>
+        spawnSync(process.execPath, [...buildNodeArgs(grants), probe], { encoding: 'utf8', timeout: 30_000 });
+
+      // THE CONTROL ROW. Without the extending sibling the very same grant set loads, so the DENY
+      // below is about the sibling and not about the fixture being broken.
+      const control = spawnWith([sub(link), sub(target)]);
+      assert.equal(
+        control.stdout,
+        'sixth-ok',
+        'the control failed: `<link>/*` + `<target>/*` no longer loads through a link at all, so the ' +
+          'row below measures nothing. ' +
+          `refused: ${(String(control.stderr).match(/resource: '([^']*)'/) || [, '(none)'])[1]}`,
+      );
+      // An UNRELATED sibling changes nothing — it is the shared string, not the extra grant.
+      const unrelated = spawnWith([sub(link), sub(target), sub(path.join(base, 'other'))]);
+      assert.equal(
+        unrelated.stdout,
+        'sixth-ok',
+        'an unrelated sibling grant broke the link hop; the rule in grants.ts is stated too narrowly',
+      );
+      // And the one that bites.
+      const extending = spawnWith([sub(link), sub(target), sub(path.join(base, 'linkZ'))]);
+      assert.match(
+        `${extending.stdout ?? ''}${extending.stderr ?? ''}`,
+        /ERR_ACCESS_DENIED|Access to this API has been restricted/,
+        'a granted sibling whose name EXTENDS the link no longer breaks the link hop. Node has ' +
+          'changed: addRuntimePackages can stop falling back to the whole subtree on a store-linked ' +
+          'node_modules, and the sixth symlink row in grants.ts is now wrong',
+      );
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  // THE SHAPE THE NARROWING DOES NOT NARROW, AND IT HAS TO BOOT ANYWAY.
+  //
+  // pnpm links each top-level entry into a store and gives a TRANSITIVE package no top-level entry
+  // at all — its dependency edges are links INSIDE the store. Both halves defeat a grant derived
+  // from package NAMES: the entry is a link the sixth row stops naming, and the store-internal edge
+  // has no name to derive from. The per-package grant died at boot on a tree pnpm actually
+  // installed, while `runtimeAliasSubtrees` reported nothing wrong. That is the failure this
+  // fixture exists to keep out.
+  check('a store-linked node_modules (pnpm) boots, and is REPORTED as not narrowed', () => {
+    const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'mcpod-pnpm-'));
+    try {
+      const nm = path.join(root, 'node_modules');
+      const store = path.join(nm, '.pnpm');
+      // `zod` depends on `fast-uri`, and `fast-uri` gets NO top-level entry — pnpm's defining
+      // property, and the reason a name-derived grant cannot reach it.
+      const zodStore = path.join(store, 'zod@1.0.0', 'node_modules');
+      fs.mkdirSync(path.join(zodStore, 'zod'), { recursive: true });
+      fs.writeFileSync(
+        path.join(zodStore, 'zod', 'package.json'),
+        JSON.stringify({ name: 'zod', main: 'index.js' }),
+        'utf8',
+      );
+      fs.writeFileSync(path.join(zodStore, 'zod', 'index.js'), "module.exports = require('fast-uri');\n", 'utf8');
+      const uriStore = path.join(store, 'fast-uri@1.0.0', 'node_modules');
+      fs.mkdirSync(path.join(uriStore, 'fast-uri'), { recursive: true });
+      fs.writeFileSync(
+        path.join(uriStore, 'fast-uri', 'package.json'),
+        JSON.stringify({ name: 'fast-uri', main: 'index.js' }),
+        'utf8',
+      );
+      fs.writeFileSync(path.join(uriStore, 'fast-uri', 'index.js'), "module.exports = 'pnpm-ok';\n", 'utf8');
+      fs.symlinkSync(path.join(uriStore, 'fast-uri'), path.join(zodStore, 'fast-uri'));
+      fs.symlinkSync(path.join(zodStore, 'zod'), path.join(nm, 'zod'));
+      // A tenth package, linked the same way, that the child does not need.
+      const sqliteStore = path.join(store, 'better-sqlite3@1.0.0', 'node_modules');
+      fs.mkdirSync(path.join(sqliteStore, 'better-sqlite3'), { recursive: true });
+      fs.writeFileSync(path.join(sqliteStore, 'better-sqlite3', 'package.json'), '{"name":"better-sqlite3"}', 'utf8');
+      fs.symlinkSync(path.join(sqliteStore, 'better-sqlite3'), path.join(nm, 'better-sqlite3'));
+
+      const consumer = path.join(root, 'bundle');
+      fs.mkdirSync(consumer);
+      fs.writeFileSync(path.join(consumer, 'index.js'), "process.stdout.write(require('zod'));\n", 'utf8');
+      const entry = path.join(consumer, 'index.js');
+
+      const grants = withBridgeConfig(undefined, () =>
+        computeSharedTierGrants({ repoRoot: root, plugins: [], resolvePluginRoot: () => null }),
+      );
+      const forRoot = grants.readPaths.filter((granted) => granted.startsWith(root));
+
+      // (a) THE FIXTURE HAS TEETH. Strip the reported fallback and the SAME grant set is refused —
+      // so the boot below is the fallback working, not the fixture being too easy.
+      const withoutFallback = forRoot.filter((granted) => !grants.runtimeAliasSubtrees.includes(granted));
+      const stripped = spawnSync(process.execPath, [...buildNodeArgs(withoutFallback), entry], {
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      assert.match(
+        `${stripped.stdout ?? ''}${stripped.stderr ?? ''}`,
+        /ERR_ACCESS_DENIED|Access to this API has been restricted/,
+        'a per-package grant with no subtree fallback now LOADS on a store layout, so this check ' +
+          'proves nothing — re-measure before trusting the narrowing on pnpm',
+      );
+
+      // (b) The shipped computation boots it. This is the whole point: the branch that shipped the
+      // narrowing without this fallback did not.
+      const booted = spawnSync(process.execPath, [...buildNodeArgs(forRoot), entry], {
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      assert.equal(
+        booted.stdout,
+        'pnpm-ok',
+        'the computed grant does not boot a store-linked node_modules. ' +
+          `refused: ${(String(booted.stderr).match(/resource: '([^']*)'/) || [, '(none — not a permission failure)'])[1]}. ` +
+          `stderr: ${String(booted.stderr ?? '').slice(0, 300)}`,
+      );
+
+      // (c) AND IT SAYS SO. A field that reads "fully narrowed" on a shape it does not narrow is
+      // the exact defect this fixture was added for; empty here would be a lie whether or not the
+      // child boots.
+      assert.deepEqual(
+        grants.runtimeAliasSubtrees,
+        [path.join(nm, '*')],
+        'a store-linked node_modules is granted whole and runtimeAliasSubtrees must name it; empty ' +
+          'here means the honest report of a partial narrowing has gone quiet',
+      );
+
+      // (d) THE LIMIT, STATED. The fallback is the grant it replaced, so an unneeded package is
+      // readable on this shape. Asserted rather than left for a reader to assume it closed.
+      const reach = probeReachability(forRoot, {
+        control_zod: path.join(zodStore, 'zod', 'package.json'),
+        unneeded: path.join(nm, 'better-sqlite3', 'package.json'),
+      });
+      assert.equal(reach.control_zod, 'READ', 'the control failed; the row below would be meaningless');
+      assert.equal(
+        reach.unneeded,
+        'READ',
+        'the narrowing now holds on a store layout — grants.ts and docs/PLUGIN_SANDBOX_DESIGN.md ' +
+          'both state this shape as NOT narrowed, and both need correcting',
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // THE FOURTH DEPLOYMENT SHAPE, WHICH IS NOT FIXED HERE AND IS PINNED SO THE TAXONOMY IS MEASURED
+  // RATHER THAN ASSERTED. node_modules an ordinary directory, but the REPO ROOT reached through a
+  // symlink — a container bind mount of the app directory. Refused at the alias, on this branch and
+  // on main alike, because only a grant of the root's PARENT names it and this module is never
+  // handed one. The check asserts the KNOWN state, so the day someone fixes it, it reddens here and
+  // the four-shape table gets corrected with it.
+  check('an aliased repo root does not boot, on the narrowed grant and on the wide one alike', () => {
+    const base = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'mcpod-aroot-'));
+    try {
+      const real = path.join(base, 'realroot');
+      const nm = path.join(real, 'node_modules');
+      fs.mkdirSync(path.join(nm, 'zod'), { recursive: true });
+      fs.writeFileSync(path.join(nm, 'zod', 'package.json'), JSON.stringify({ name: 'zod', main: 'index.js' }), 'utf8');
+      fs.writeFileSync(path.join(nm, 'zod', 'index.js'), "module.exports = 'root-ok';\n", 'utf8');
+      const consumer = path.join(real, 'bundle');
+      fs.mkdirSync(consumer);
+      fs.writeFileSync(path.join(consumer, 'index.js'), "process.stdout.write(require('zod'));\n", 'utf8');
+      const app = path.join(base, 'app');
+      fs.symlinkSync(real, app);
+      const entry = path.join(app, 'bundle', 'index.js');
+
+      const refused = /ERR_ACCESS_DENIED|Access to this API has been restricted/;
+      const spawnWith = (grants) =>
+        spawnSync(process.execPath, [...buildNodeArgs(grants), entry], { encoding: 'utf8', timeout: 30_000 });
+
+      // THE CONTROL ROW: reached at its REAL path, the identical tree loads. So what the two rows
+      // below measure is the alias, not a broken fixture.
+      const viaReal = spawnSync(
+        process.execPath,
+        [...buildNodeArgs([path.join(nm, 'zod', '*')]), path.join(real, 'bundle', 'index.js')],
+        { encoding: 'utf8', timeout: 30_000 },
+      );
+      assert.equal(
+        viaReal.stdout,
+        'root-ok',
+        'the control failed: the same tree does not load at its real path either, so the aliased-root ' +
+          `rows below say nothing. refused: ${(String(viaReal.stderr).match(/resource: '([^']*)'/) || [, '(none)'])[1]}`,
+      );
+
+      const narrowed = withBridgeConfig(undefined, () =>
+        computeSharedTierGrants({ repoRoot: app, plugins: [], resolvePluginRoot: () => null }),
+      );
+      const narrowedRun = spawnWith(narrowed.readPaths.filter((granted) => granted.startsWith(base)));
+      assert.match(
+        `${narrowedRun.stdout ?? ''}${narrowedRun.stderr ?? ''}`,
+        refused,
+        'an aliased repo root now BOOTS on the narrowed grant. That is good news and it makes the ' +
+          'fourth row of the deployment-shape table in grants.ts wrong — correct it there and in ' +
+          'docs/PLUGIN_SANDBOX_DESIGN.md §4.2a',
+      );
+      // And the same on the grant this replaced, which is why it is not charged to the narrowing.
+      const wideRun = spawnWith([path.join(app, 'node_modules', '*'), path.join(nm, '*')]);
+      assert.match(
+        `${wideRun.stdout ?? ''}${wideRun.stderr ?? ''}`,
+        refused,
+        'the WIDE node_modules grant boots an aliased repo root while the narrowed one does not, so ' +
+          'this shape IS a regression from the narrowing after all and grants.ts says otherwise',
+      );
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   if (failures > 0) {
     console.error(`FAIL test_sandbox_grants (${failures} check(s) failed)`);
     process.exit(1);

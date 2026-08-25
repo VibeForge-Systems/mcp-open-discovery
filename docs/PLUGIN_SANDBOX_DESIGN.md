@@ -366,16 +366,31 @@ _And a fifth row the package narrowing added, which is where that narrowing stop
 symlink does not let the resolver THROUGH it. `Module._resolveFilename → tryPackage → tryFile →
 toRealPath → realpathSync` stats **every prefix** of the path it is resolving, so a link on the way
 to a package must be named by a grant of its own — and only `<link>/*` names one. A bare
-`--allow-fs-read=<link>` is resolved away and covers nothing, not even an `lstat` of the link. All
-measured on node v22.22.1. That gives three deployment shapes: with `node_modules` an ordinary
-directory (npm, the shipped image) the per-package narrowing holds completely; with the packages
-linked into a store (pnpm) it also holds, because the link **is** the package directory and its own
-`<pkg>/*` grant names it; but with `node_modules` **itself** a symlink, the alias hop has to keep a
-whole-subtree grant and every package is reachable through **that spelling** while the real path
-stays narrowed. `SandboxGrantSet.runtimeAliasSubtrees` reports exactly which hops that applied to,
-and is empty on the first two shapes. `--preserve-symlinks` closes the third — measured, it works —
-and is deliberately not taken: it changes module identity for every plugin in the tier, which is a
-far larger blast radius than a read grant on public package source.
+`--allow-fs-read=<link>` is resolved away and covers nothing it did not already cover. All measured
+on node v22.22.1.
+
+_And a sixth row, which is where the per-package narrowing actually stops:_ `<link>/*` names the link
+itself — **until another granted path's last component extends it**. Measured with `L -> T` and a
+consumer reading `L/f.js`: `L/*` + `T/*` loads; adding an unrelated sibling grant still loads; adding
+a grant for `<L>Z/*` is **refused at `L`**. It is the shared string, not the extra grant — the
+permission model's radix tree splits at `L` and the split node names nothing. `ajv`/`ajv-formats` and
+`zod`/`zod-to-json-schema` are both such pairs inside `CHILD_RUNTIME_PACKAGES`.
+
+**Four deployment shapes, and the list is not claimed to be closed — it is the four measured end to
+end:**
+
+| shape                                                                                                                               | what happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `node_modules` an ordinary directory of ordinary directories (npm, `npm ci`, the shipped image)                                     | the per-package narrowing **holds completely**                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| entries linked into a store (**pnpm**, `npm link`)                                                                                  | the narrowing **does not hold**. The entry is a link the sixth row stops naming, and pnpm's transitive packages have no `node_modules/<name>` entry at all — their dependency edges are links _inside_ the store, which nothing derived from the nine names can reach. Measured: the per-package grant dies at boot on a tree pnpm installed. `addRuntimePackages` detects the linked entry and falls back to `node_modules/*` — the grant this narrowing replaced — and reports it |
+| `node_modules` **itself** a symlink (bind mount, worktree)                                                                          | the alias hop keeps a whole-subtree grant and every package is reachable through **that spelling**; the real path stays narrowed                                                                                                                                                                                                                                                                                                                                                    |
+| a symlink **above** `node_modules` — an **aliased repo root**, which is what a container bind mount of the app directory looks like | refused at the alias; the child does not boot. **Not addressed here and not a regression** — measured identical on `main`, whose wide `node_modules/*` grant is refused at the same `resource: <root>`. Only a grant of the root's _parent_ names it, and `computeSharedTierGrants` is never handed one                                                                                                                                                                             |
+
+`SandboxGrantSet.runtimeAliasSubtrees` reports exactly which subtrees had to stay wide, and is empty
+**only on the first shape**. Empty means the narrowing held; non-empty means it did not, and names
+where. `--preserve-symlinks` closes shapes two and three — measured, it works — and is deliberately
+not taken: it changes module identity for every plugin in the tier, which is a far larger blast
+radius than a read grant on public package source.
 
 _A grant nobody's manifest declares:_ if a `--permission` rollout ever covers `snmp` (out of scope
 for this tier, but grant sets get copied), its load-time container detection reads `/.dockerenv`
@@ -917,10 +932,12 @@ And one found while repairing the others, which nothing had reported:
 - ~~**`runtimePaths`** (§4.2a) is a wider grant than this document originally claimed, and narrowing
   it is an unclaimed piece of work.~~ — **NARROWED.** `dist-ts/*` became `dist-ts/src/*`, and
   `node_modules/*` became the nine packages the child was measured to load. What is left of it is
-  named in §4.2a and is not a rounding error: the nine packages are still readable by every tenant,
-  a symlinked `node_modules` still forces its alias hop wide, and four installed packages
-  (`amqplib`, `axios`, `better-sqlite3`, `express`) are named by `dist-ts/src` files the child does
-  not load today — if it ever does, it is refused them.
+  named in §4.2a and is not a rounding error: the nine packages are still readable by every tenant;
+  a symlinked `node_modules` still forces its alias hop wide; **a store-linked `node_modules` (pnpm,
+  `npm link`) is not narrowed at all** — it falls back to the grant this replaced, which is reported
+  in `runtimeAliasSubtrees` rather than left to be discovered by a child that will not start; and
+  four installed packages (`amqplib`, `axios`, `better-sqlite3`, `express`) are named by
+  `dist-ts/src` files the child does not load today — if it ever does, it is refused them.
 - **The sandbox child's pid is on the unauthenticated `/health` endpoint.** It is visible to anyone
   already on the box, but it is a new fact exposed to an anonymous prober. Dropping `pid` and
   keeping `{running, activePlugins}` would cost nothing operationally; keeping it is a decision the
