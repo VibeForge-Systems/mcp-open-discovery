@@ -3,22 +3,33 @@
 // AN INSTALLED PLUGIN TREE MAY NOT CONTAIN A SYMBOLIC LINK, and this suite drives the real
 // install() to prove it rather than reading the copy loop's source.
 //
-// WHY THE PROPERTY MATTERS. The shared sandbox tier grants a routed plugin its own bundle
-// directory as a SUBTREE, and `--allow-fs-read` matches the requested path lexically — Node
-// resolves neither the pattern nor the path. So a symlink anywhere inside a granted subtree is a
-// read grant on whatever it points at, while the same file at its real path is refused. That is
-// measured, not argued: testing/test_sandbox_grant_reachability.js reads a file through a link out
-// of a granted directory and is denied the same bytes at their true location. `link -> /` inside a
-// bundle therefore yields /etc/passwd, the plugin database and /proc/<ppid>/environ. No grant
-// computation can prevent it, because the permission model never sees the link — which makes
-// "no link ever reaches the installed tree" the actual filesystem boundary of that tier, and
-// copyDirectory in src/plugins/plugin-manager.ts the place it is decided.
+// WHY THE PROPERTY MATTERS. `--allow-fs-read` matches the requested path lexically — Node resolves
+// neither the pattern nor the path. So a symlink anywhere inside a granted subtree is a read grant
+// on whatever it points at, while the same file at its real path is refused. That is measured, not
+// argued: testing/test_sandbox_grant_reachability.js reads a file through a link out of a granted
+// directory and is denied the same bytes at their true location. `link -> /` inside such a
+// directory therefore yields /etc/passwd, the plugin database and /proc/<ppid>/environ. No grant
+// computation can prevent it, because the permission model never sees the link. A tree assembled
+// from somebody else's bytes can therefore only be granted as a subtree if no link can get into it,
+// and copyDirectory in src/plugins/plugin-manager.ts is where that is decided.
+//
+// AT WHAT ALTITUDE, because the tree in question has no sandbox tenant today and saying otherwise
+// would be worse than saying nothing. copyDirectory writes plugins/.installed/<id>; resolvePluginTier
+// refuses to route a non-builtin at all, and the shared tier's computed grants name dist-ts/src,
+// node_modules and plugins/src/<name>. So this refusal (a) is the precondition
+// src/plugins/manifest-identity.ts states out loud for its containment guard, today, and (b) is what
+// makes granting an installed tree as a subtree a change somebody could later make —
+// docs/PLUGIN_SANDBOX_TIER3_DESIGN.md §9 rejects that alternative on exactly this ground. It is not
+// the filesystem boundary of a tier that does not grant this tree.
 //
 // WHAT THIS REPLACES. That invariant was pinned STRUCTURALLY — a regex over the copy loop's source
 // asserting it had no symlink branch — because copyDirectory is not exported and driving it end to
-// end was out of scope where the assertion lived. A source-shaped assertion cannot tell a dropped
-// symlink from a copied one; this suite can, and it is now the end-to-end owner of the property.
-// The reachability suite keeps a one-line structural echo pointing here.
+// end was out of scope where the assertion lived. The echo that remains in the reachability suite
+// reads plugin-manager.TS, so it cannot see two things this suite can: whether the throw survives
+// its CALL SITE (a `try { await copyDirectory(...) } catch {}` in performInstall leaves the echo
+// green and refuses nothing — measured), and whether the source is what actually RAN, since dist-ts
+// is. It also cannot tell a dropped symlink from a copied one, and copying is the dangerous case,
+// because fs.copyFile follows the link. This suite owns the property end to end.
 //
 // WHY THE LINK IS PLANTED WHERE IT IS, which is the only unobvious thing in this file. An ARCHIVE
 // cannot deliver a symlink today: an entry whose external attributes say S_IFLNK is extracted as a
@@ -69,19 +80,30 @@ function cleanupTempDirs() {
   }
 }
 
-/** Every entry under root, as `<relative path>` plus what kind of thing it is. Symlinks are NOT followed. */
+/**
+ * Every entry under root, as `<relative path>` plus what kind of thing it is. Symlinks are NOT
+ * followed.
+ *
+ * The kind comes from lstat, never from the readdir dirent, for the same reason copyDirectory reads
+ * lstat: a Dirent carries the directory entry's `d_type`, and a filesystem that emulates symlinks
+ * inside a regular file (CIFS/SMB with `mfsymlinks`, which is what this repository is developed on)
+ * answers DT_REG for a real link. This walk asked the dirent once, and on such a mount it classified
+ * a planted link as a plain file — the symlink assertion below went blind and only the canary read
+ * caught the failure. An assertion that cannot see the thing it names is not an assertion.
+ */
 function walkTree(root) {
   const found = [];
   if (!fs.existsSync(root)) return found;
   (function walk(dir) {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
+    for (const entry of fs.readdirSync(dir)) {
+      const full = path.join(dir, entry);
       const rel = path.relative(root, full);
-      if (entry.isSymbolicLink()) {
+      const kind = fs.lstatSync(full);
+      if (kind.isSymbolicLink()) {
         found.push({ rel, kind: 'symlink', target: fs.readlinkSync(full) });
         continue;
       }
-      if (entry.isDirectory()) {
+      if (kind.isDirectory()) {
         found.push({ rel, kind: 'directory' });
         walk(full);
         continue;

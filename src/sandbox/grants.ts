@@ -53,15 +53,23 @@
  * a deployment is every credential the server was started with. No grant computed here can prevent
  * that, because the permission model never sees the link.
  *
- * WHAT ACTUALLY HOLDS THAT LINE TODAY is not in this file: copyDirectory (plugin-manager.ts)
- * REFUSES the install outright when a staged bundle contains a symbolic link, so no link ever
- * reaches a granted tree. That was a silent drop falling out of the copy's isFile/isDirectory type
- * filter until it was made an explicit branch citing this limit as its reason; it is pinned end to
- * end by testing/test_plugin_install_symlink_refusal.js, which drives a real install over a tree
- * with a link in it, and the limit itself is measured in testing/test_sandbox_grant_reachability.js.
- * Anything that grants a DIRECTORY to a tenant whose bytes are not first-party inherits this limit;
- * a per-file grant derived from the integrity hash does not, because the hashed set skips symlinks
- * by construction.
+ * WHAT ACTUALLY HOLDS THAT LINE TODAY is not in this file, and it is not one mechanism. Every tree
+ * granted above is FIRST-PARTY — dist-ts/src, node_modules and plugins/src/<name> — so nothing
+ * installable writes into any of them: resolvePluginTier (plugin-tier.ts) refuses to route a
+ * non-builtin at all, and an installed bundle's tree (plugins/.installed/<id>) is never named here.
+ * What watches the first-party trees for a link that appears anyway is the tripwire in
+ * testing/test_sandbox_grant_reachability.js, and that tripwire's own scope is stated in the check:
+ * it walks dist-ts/src and the five bundle roots, not node_modules, which carries twelve npm bin
+ * shims by construction and is asserted separately not to point out of the granted set.
+ *
+ * SEPARATELY, copyDirectory (plugin-manager.ts) REFUSES an install whose staged bundle contains a
+ * symbolic link — an explicit branch citing this limit as its reason, where until recently it was a
+ * silent drop falling out of the copy's isFile/isDirectory type filter. That refusal does not hold
+ * any line drawn in this file, because nothing here grants the tree it writes. It is what would
+ * make granting an installed tree as a subtree a change somebody could safely make, and it is
+ * pinned end to end by testing/test_plugin_install_symlink_refusal.js. Anything that grants a
+ * DIRECTORY to a tenant whose bytes are not first-party inherits this limit; a per-file grant
+ * derived from the integrity hash does not, because the hashed set skips symlinks by construction.
  */
 
 import crypto from 'crypto';

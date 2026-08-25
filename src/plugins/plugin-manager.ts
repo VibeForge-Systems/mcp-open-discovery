@@ -513,13 +513,28 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  * symbolic link.
  *
  * WHY THE SYMLINK BRANCH IS HERE AT ALL, since it is the one thing in this function that is not
- * about copying. The installed tree is what the shared sandbox tier grants the child read access
- * to, and `--allow-fs-read` matches the REQUESTED path lexically: Node resolves neither the
+ * about copying. `--allow-fs-read` matches the REQUESTED path lexically: Node resolves neither the
  * pattern nor the path, so a symlink INSIDE a granted subtree is a read grant on its target. That
  * is measured, not inferred — testing/test_sandbox_grant_reachability.js reads a file through a
  * link out of a granted directory that is refused at its real path. No grant computation can
- * prevent it; the permission model never sees the link. So "no symlink ever reaches the installed
- * tree" IS the filesystem boundary of the shared tier, and this loop is where it is decided.
+ * prevent it; the permission model never sees the link. So any directory granted to a sandbox
+ * tenant may not contain a link, and the only way to hold that for a tree assembled from somebody
+ * else's bytes is to refuse the link where the tree is written. This loop is that place.
+ *
+ * AT WHAT ALTITUDE, stated exactly, because the tree this writes is NOT granted to anything today
+ * and a comment claiming otherwise would be the overstatement this project treats as a defect. The
+ * output here is `plugins/.installed/<id>`. resolvePluginTier (plugin-tier.ts) refuses to route a
+ * non-builtin at all — "installed bundles resolve outside the shared tier grant" — and the shared
+ * tier's computed grant set names dist-ts/src, node_modules and plugins/src/<name>, never
+ * .installed. So this refusal is doing two real jobs and not a third:
+ *   - it is the precondition src/plugins/manifest-identity.ts states out loud, TODAY: that guard
+ *     resolves lexically and a pre-existing link at its target still redirects a write, and its
+ *     stated reason for not caring is that a bundle cannot deliver one;
+ *   - it is what makes "grant an installed tree as a subtree" a change somebody CAN make later.
+ *     docs/PLUGIN_SANDBOX_TIER3_DESIGN.md §9 rejects exactly that alternative on exactly this
+ *     ground, and per-file grants are chosen instead precisely because a subtree grant inherits it.
+ * It is NOT the filesystem boundary of a tier that has no tenant in this tree. Do not promote it
+ * to one in a comment before some code promotes it in fact.
  *
  * IT USED TO BE DECIDED BY ACCIDENT. The loop handled isDirectory() and isFile() and nothing else,
  * and a symlink is neither — so it was silently skipped, and the security property fell out of a
@@ -528,7 +543,24 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  * depends on must be one this function knows it provides, or the next person to "improve" the copy
  * by preserving links removes it without ever seeing what it was holding up. Note how quiet that
  * removal would be: fs.copyFile FOLLOWS a symlink, so a bare `else await fs.copyFile(...)` here
- * does not merely preserve the link — it materialises the TARGET'S BYTES inside the granted tree.
+ * does not merely preserve the link — it materialises the TARGET'S BYTES inside the installed tree,
+ * under an innocuous name, with nothing left on disk that looks like a link at all.
+ *
+ * WHY THIS STATS THE PATH INSTEAD OF ASKING THE DIRENT, which is not a style choice. A Dirent's
+ * type comes from the directory entry (`d_type`); Node only falls back to lstat when the filesystem
+ * answers DT_UNKNOWN. Filesystems that emulate symlinks in a regular file — CIFS/SMB with
+ * `mfsymlinks`, which is what this project is developed on — answer DT_REG instead, so
+ * `entry.isSymbolicLink()` is FALSE for a real link and `entry.isFile()` is TRUE. A refusal decided
+ * from the dirent therefore fails OPEN on exactly such a mount, straight into the copyFile branch
+ * above: measured, with nothing mutated, by running testing/test_plugin_install_symlink_refusal.js
+ * with TMPDIR on that mount. Both roots involved are operator-pointed ($DATA_DIR/plugin-staging via
+ * marketplace/staging.ts, $PLUGINS_ROOT/.installed here), so neither is guaranteed to be a mount
+ * that reports the type. lstat is authoritative on every filesystem, and it is what all three
+ * branches below read — one syscall per entry, on an install, to buy a decision that does not
+ * depend on the filesystem. A link created in the window BETWEEN that lstat and the copyFile is
+ * still followed; fs.copyFile has no O_NOFOLLOW and that race is not closed here. It is the same
+ * cross-process window named below, narrowed from the whole extract-to-copy interval to two
+ * adjacent syscalls, and it is stated rather than papered over.
  *
  * REFUSE RATHER THAN SKIP-AND-LOG, which is the choice this branch makes and the one worth
  * justifying:
@@ -571,17 +603,22 @@ async function copyDirectory(sourceDir: string, destinationDir: string): Promise
   for (const entry of await fs.readdir(sourceDir, { withFileTypes: true })) {
     const sourcePath = path.join(sourceDir, entry.name);
     const destinationPath = path.join(destinationDir, entry.name);
-    if (entry.isSymbolicLink()) {
+    // The dirent names the entry; lstat says what it IS. See the header: the dirent lies about a
+    // symlink on any filesystem that emulates one in a regular file, and this decision may not
+    // depend on which filesystem the operator pointed the staging root at.
+    const kind = await fs.lstat(sourcePath);
+    if (kind.isSymbolicLink()) {
       throw new Error(
-        `${SYMLINK_IN_BUNDLE} at ${sourcePath}. A plugin's installed tree is granted to the sandbox ` +
-          'as a subtree, and a link inside it is a read grant on whatever it points at.',
+        `${SYMLINK_IN_BUNDLE} at ${sourcePath}. Repackage the bundle without it: an installed tree ` +
+          'is copied rather than followed, and a link inside a directory handed to a sandbox tier ' +
+          'as a subtree is a read grant on whatever it points at.',
       );
     }
-    if (entry.isDirectory()) {
+    if (kind.isDirectory()) {
       await copyDirectory(sourcePath, destinationPath);
       continue;
     }
-    if (entry.isFile()) {
+    if (kind.isFile()) {
       await fs.copyFile(sourcePath, destinationPath);
     }
   }

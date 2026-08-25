@@ -22,14 +22,20 @@
 //      No grant computation can prevent this; the permission model never sees the link. This suite
 //      asserts the escape STILL WORKS, in the same spirit as the co-tenant read in
 //      test_sandbox_escape_containment.js — an honest boundary states its own edge.
-//   3. WHAT ACTUALLY HOLDS THE LINE, which is not in the sandbox at all: copyDirectory in
-//      plugin-manager REFUSES an install whose staged bundle contains a symbolic link, so no link
-//      ever reaches a granted tree. That invariant was uncited, untested and load-bearing, then
-//      merely incidental — a silent drop falling out of the copy's type filter. It is now an
-//      explicit branch, proved end to end by testing/test_plugin_install_symlink_refusal.js, and
-//      echoed here because the reader of property 2 needs to see what keeps it out of reach.
-//   4. AND THE TRIPWIRE: there is no symlink anywhere in the trees the sandbox grants today. If one
-//      ever appears, property 2 stops being theoretical and this goes red.
+//   3. WHAT WOULD HOLD THE LINE FOR A TREE THAT IS NOT FIRST-PARTY, which is not in the sandbox at
+//      all: copyDirectory in plugin-manager REFUSES an install whose staged bundle contains a
+//      symbolic link. Say its altitude exactly — no tier grants an installed tree today
+//      (resolvePluginTier refuses to route a non-builtin, and the grant set names dist-ts/src,
+//      node_modules and plugins/src/<name>), so that refusal is not what keeps property 2 out of
+//      reach right now. It is what makes granting such a tree a change somebody could make. It is
+//      echoed here because a reader of property 2 asking "so could an installed bundle reach this?"
+//      needs the answer in this file; it is proved end to end by
+//      testing/test_plugin_install_symlink_refusal.js.
+//   4. AND THE TRIPWIRE: there is no symlink in the first-party trees the sandbox grants — dist-ts/src
+//      and the five bundle roots — and no symlink under the granted node_modules points out of the
+//      granted set. If either changes, property 2 stops being theoretical and this goes red. Both
+//      walks confirm with lstat rather than trusting the readdir dirent, which is load-bearing:
+//      see the comment on walkForLinks.
 //
 // BINDS NOTHING. Short-lived subprocesses under a temp directory. No port, no broker, no network.
 
@@ -144,37 +150,94 @@ check('KNOWN LIMIT: a symlink inside a granted subtree still reaches its target'
 // -------------------------------------------- 3. what actually holds the line
 
 check('an installed archive cannot plant one: copyDirectory refuses a bundle containing a symlink', () => {
-  // STRUCTURAL, AND NOW ONLY AN ECHO. The behavioural proof lives in
+  // STRUCTURAL, AND ONLY AN ECHO. The behavioural proof lives in
   // testing/test_plugin_install_symlink_refusal.js, which drives the REAL install() over a staging
   // tree with a link planted in it and asserts three things this file cannot: that the install is
   // refused, that no link is under the install root, and — the edit that matters most — that the
   // link TARGET'S bytes are not there either, because fs.copyFile follows a symlink. What is kept
   // here is the statement of the dependency, beside the limit it holds up: a reader who has just
-  // read property 2 needs to see, in this file, what stops anything installable from reaching it.
+  // read property 2 needs to see, in this file, what an installed bundle would and would not be
+  // able to carry if such a tree were ever granted.
   //
-  // If this fails, the sandbox's filesystem boundary is being opened and property 2 is becoming
-  // reachable by an installed bundle. Read the behavioural suite and the copy loop's own comment
-  // before treating it as a test to fix.
+  // WHAT THIS ECHO CANNOT SEE, so that nobody mistakes it for cover: it reads the .ts SOURCE. It
+  // cannot see whether the throw survives its call site (a `try { await copyDirectory(...) } catch
+  // {}` in performInstall leaves this green and refuses nothing), and it cannot see whether the
+  // source is what actually ran — dist-ts is. Only the behavioural suite catches either. That is
+  // measured, and it is why that suite is on the MUST_EXIST floor; see testing/test_suite_coverage.js.
+  //
+  // If this fails, read the behavioural suite and the copy loop's own comment before treating it as
+  // a test to fix.
   const source = fs.readFileSync(path.join(REPO_ROOT, 'src', 'plugins', 'plugin-manager.ts'), 'utf8');
   const start = source.indexOf('async function copyDirectory(');
   assert.ok(start > 0, 'copyDirectory is gone from plugin-manager.ts; this invariant needs re-establishing');
   const body = source.slice(start, source.indexOf('\n}', start));
-  assert.ok(body.includes('entry.isDirectory()'), 'copyDirectory no longer branches on isDirectory()');
-  assert.ok(body.includes('entry.isFile()'), 'copyDirectory no longer branches on isFile()');
-  const refusal = body.indexOf('if (entry.isSymbolicLink()) {');
+  // The kind is read with lstat, NOT from the readdir dirent, and that is a security decision
+  // rather than a style one: a dirent reports a regular file for a real symlink on any filesystem
+  // that emulates links in a file (CIFS with mfsymlinks), which fails the refusal OPEN into the
+  // copyFile branch. Reverting to `entry.isSymbolicLink()` must redden something.
+  assert.match(
+    body,
+    /const kind = await fs\.lstat\(sourcePath\);/,
+    'copyDirectory no longer lstats the entry: if it decides from the readdir dirent again, the ' +
+      'refusal is blind on any filesystem that reports a symlink as a regular file',
+  );
+  assert.ok(!/entry\.is(SymbolicLink|File|Directory)\(\)/.test(body), 'copyDirectory branches on the dirent again');
+  assert.ok(body.includes('kind.isDirectory()'), 'copyDirectory no longer branches on isDirectory()');
+  assert.ok(body.includes('kind.isFile()'), 'copyDirectory no longer branches on isFile()');
+  const refusal = body.indexOf('if (kind.isSymbolicLink()) {');
   assert.ok(refusal > 0, 'copyDirectory no longer has its explicit symlink branch');
   assert.match(
     body.slice(refusal),
-    /^if \(entry\.isSymbolicLink\(\)\) \{\s*throw new Error\(/,
-    'copyDirectory sees a symlink and does something other than throw: an installed bundle can now ' +
-      'carry a link into its own granted tree, which by the KNOWN LIMIT above is a read grant on ' +
-      'the link target',
+    /^if \(kind\.isSymbolicLink\(\)\) \{\s*throw new Error\(/,
+    'copyDirectory sees a symlink and does something other than throw: an installed bundle could ' +
+      'now carry a link into its own tree, and by the KNOWN LIMIT above any grant of that tree ' +
+      'would be a read grant on the link target',
   );
 });
 
 // ------------------------------------------------------------ 4. the tripwire
 
-check('no symlink exists anywhere in the trees the sandbox grants today', () => {
+/**
+ * Every symlink under `root`, as `{ rel, target, resolved }`. Links are NOT followed.
+ *
+ * lstat, NOT the dirent, and that is the whole point of the helper. `readdirSync(withFileTypes)`
+ * reports the type the DIRECTORY ENTRY carries (`d_type`); Node falls back to lstat only on
+ * DT_UNKNOWN. A filesystem that emulates symlinks inside a regular file — CIFS/SMB with
+ * `mfsymlinks`, which is what this repository is developed on — answers DT_REG, so
+ * `entry.isSymbolicLink()` is FALSE for a real link. This tripwire used to ask the dirent, and it
+ * was measured passing with `plugins/src/prompts/REVIEW_PROBE_LINK -> /etc/passwd` sitting inside a
+ * granted tree. A tripwire that is blind on the developer's own filesystem is not a tripwire.
+ */
+function walkForLinks(root) {
+  const found = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      let stat;
+      try {
+        stat = fs.lstatSync(full);
+      } catch {
+        continue; // Raced away between the readdir and the lstat; it is not in the tree either.
+      }
+      if (stat.isSymbolicLink()) {
+        const target = fs.readlinkSync(full);
+        found.push({ rel: path.relative(REPO_ROOT, full), target, resolved: path.resolve(dir, target) });
+        continue;
+      }
+      if (stat.isDirectory()) walk(full);
+    }
+  };
+  walk(root);
+  return found;
+}
+
+check('no symlink exists in the first-party trees the sandbox grants today', () => {
+  // SCOPE, SAID HERE RATHER THAN LEFT SILENT. These are the granted trees this project's own edits
+  // can dirty: the compiled runtime and the five bundle roots. node_modules is granted too and is
+  // NOT walked here — it is npm's output, not ours, and it carries symlinks by construction (twelve
+  // bin shims under .bin on a clean `npm ci`). The check below is what covers it, on the weaker but
+  // truthful property that none of them leaves the granted set. Do not describe this check as
+  // watching everything the deployment grants; it watches six of the seven roots.
   const trees = [path.join(REPO_ROOT, 'dist-ts', 'src')];
   for (const name of SHARED_TIER_PLUGINS) {
     const root = path.join(REPO_ROOT, 'plugins', 'src', name);
@@ -182,23 +245,45 @@ check('no symlink exists anywhere in the trees the sandbox grants today', () => 
   }
   assert.ok(trees.length > 1, 'no granted tree was found to walk; the tripwire would pass vacuously');
 
-  const found = [];
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isSymbolicLink()) {
-        found.push(`${path.relative(REPO_ROOT, full)} -> ${fs.readlinkSync(full)}`);
-        continue;
-      }
-      if (entry.isDirectory()) walk(full);
-    }
-  };
-  for (const tree of trees) walk(tree);
-
+  const found = trees.flatMap((tree) => walkForLinks(tree)).map((link) => `${link.rel} -> ${link.target}`);
   assert.deepEqual(
     found,
     [],
     `a symlink now lives inside a granted tree, which is a read grant on its target:\n  ${found.join('\n  ')}`,
+  );
+});
+
+// node_modules IS granted, recursively, and it is the one granted tree that legitimately contains
+// links. Asserting it holds none would be false on any clean install, so assert the property that
+// actually matters instead: no link in it reaches OUT of the granted set. A bin shim pointing at a
+// sibling package is inside node_modules and harmless; a store or workspace link pointing somewhere
+// else is a read grant on that somewhere, which is exactly the KNOWN LIMIT above, arriving through
+// a tree nobody inspects. The control is the count: if this walk stops finding the shims it is
+// looking through nothing.
+check('nor does any symlink under the granted node_modules point out of the granted set', () => {
+  const modules = path.join(REPO_ROOT, 'node_modules');
+  if (!fs.existsSync(modules)) {
+    assert.fail('node_modules is missing, so this check would pass vacuously; run npm ci');
+  }
+  const links = walkForLinks(modules);
+  assert.ok(
+    links.length >= 1,
+    'no symlink was found under node_modules at all — npm writes bin shims there, so this walk is ' +
+      'seeing nothing and would pass vacuously',
+  );
+
+  const roots = computeSharedTierGrants({ repoRoot: REPO_ROOT }).readPaths.map((granted) =>
+    granted.endsWith(`${path.sep}*`) ? granted.slice(0, -2) : granted,
+  );
+  const escaping = links
+    .filter((link) => !roots.some((root) => link.resolved === root || link.resolved.startsWith(root + path.sep)))
+    .map((link) => `${link.rel} -> ${link.target}`);
+  assert.deepEqual(
+    escaping,
+    [],
+    'a symlink under node_modules resolves outside every granted root, so the sandbox grant reaches ' +
+      `that target. This is the finding, not a broken fixture — a pnpm store or workspace layout ` +
+      `genuinely widens the grant this way:\n  ${escaping.join('\n  ')}`,
   );
 });
 
