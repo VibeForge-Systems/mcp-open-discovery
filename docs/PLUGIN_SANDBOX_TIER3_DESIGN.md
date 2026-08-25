@@ -673,33 +673,64 @@ seconds** and was killed. Node's loop is single-threaded, so that is every sessi
 `/health` and the shutdown handler. The plugin needs no filesystem, no environment, no network and no
 write to do it.
 
-**Two changes, both confined to `schema-bridge.ts`, both gated on `schemaProfile: 'untrusted'`.**
-**Both have LANDED** — `SchemaProfile`, `SCHEMA_PROFILES` and `UNTRUSTED_MAX_DEPTH` in
-`src/sandbox/schema-bridge.ts`, pinned by `testing/test_sandbox_schema_profiles.js`. Nothing selects
-`untrusted` yet, so this is a mechanism with no caller; see stage 4 in §7.
+**Three changes now, not two, and the third is the one this section originally got wrong.** All are
+confined to `schema-bridge.ts`; the first two are gated on `schemaProfile: 'untrusted'` and the third
+is not, because it is a correctness fix rather than a policy about who wrote the schema. All three
+have **LANDED** — `SchemaProfile`, `SCHEMA_PROFILES`, `UNTRUSTED_MAX_DEPTH` and
+`UNTRUSTED_MAX_NODES` in `src/sandbox/schema-bridge.ts`, pinned by
+`testing/test_sandbox_schema_profiles.js`. Nothing selects `untrusted` yet, so items 1 and 2 are a
+mechanism with no caller; see stage 4 in §7.
+
+**WHAT THIS SECTION CLAIMED AND WHAT WAS MEASURED.** It said node count did not need bounding
+because _"a wide-but-shallow schema costs work LINEAR in a message the host has already parsed and
+holds in memory … and the IPC message size already bounds it."_ **Both halves were false**, and the
+sentence was the justification for leaving the larger of the two holes open. The work is not linear
+in the message: `convertNode`'s type-array rewrite converts `{...node, type: entry}` once per entry
+in `type`, i.e. the whole node again, so every level multiplies the level below it. Measured against
+the built converter on Node 22.22.1, under `untrusted`, entirely inside a depth bound of 32 and
+therefore reporting nothing at all:
+
+| advertised schema            | bytes | host CPU                              | notes |
+| ---------------------------- | ----- | ------------------------------------- | ----- |
+| `type:['object'×3]`, 10 deep | 817   | 900 ms                                | 0     |
+| `type:['object'×3]`, 12 deep | 965   | 13 326 ms                             | 0     |
+| `type:['object'×4]`, 12 deep | 1073  | heap exhausted, process aborted (134) | 0     |
+
+And there is no IPC size cap to appeal to: `grep -rn 'maxBuffer\|MAX_MESSAGE\|byteLength\|MAX_FRAME\|highWaterMark' src/sandbox/`
+returns nothing. A kilobyte that aborts the process is **worse** than the ReDoS this section was
+written about, which only hangs it.
 
 1. **Drop `pattern`.** ✅ The host copy is explicitly a hint: `schema-bridge.ts` says _"The child
    re-validates every call against the real zod schema"_ and calls that second layer
    _"not optional"_. Dropping a constraint from the host copy is the same permissive degradation the
    file already chose for unsupported keywords. `tools/list` describes the tool slightly less
-   precisely; nothing becomes callable that was not. **Measured cost, today: none.** Converting all
-   82 rendered input/output/prompt schemas of the eleven builtins under `untrusted` produces zero
-   notes — not one of them declares a `pattern`.
+   precisely; nothing becomes callable that was not. **Measured cost, today: none.** Converting every
+   rendered input and prompt schema of the eleven builtins under `untrusted` produces zero notes and
+   output byte-identical to `trusted` — not one of them declares a `pattern`.
 2. **Bound `convertNode` depth.** ✅ at 32, which is sixteen times the deepest schema this repository
    ships (2, `memory-cmdb/mcp_od_memory_set`; the deepest JSON _nesting_ is 4, but two of those
-   levels are `properties` containers `convertNode` does not recurse through). Against the built
-   converter on Node 22.22.1 the unbounded recursion survives 1592 levels and raises `RangeError` at
-   1593 — a threshold that moves with the stack above the call, which is itself the argument against
-   a bound chosen near it. This paragraph used to say _"there is no guard today (grep for
-   `depth`/`MAX_` in `schema-bridge.ts` returns nothing)"_; that measurement is now stale.
-   **NODE COUNT did NOT land**, deliberately: a wide-but-shallow schema costs work LINEAR in a
-   message the host has already parsed and holds in memory, which is a different and much smaller
-   problem than a superlinear regex or a stack overflow, and the IPC message size already bounds it.
-   It is a real remaining gap, not a solved one.
+   levels are `properties` containers `convertNode` does not recurse through). This paragraph used to
+   say _"there is no guard today (grep for `depth`/`MAX_` in `schema-bridge.ts` returns nothing)"_;
+   that measurement is now stale. The depth at which the **unbounded** recursion raises `RangeError`
+   is not a number but a range — binary-searching it in one process on Node 22.22.1 gives 1718 for
+   the first, cold search and 5844 once V8 has optimised `convertNode` and its frames have shrunk.
+   Earlier drafts of this section and of the code comment recorded 1592 and 1749; both are points in
+   that range, and the spread is itself the argument against a bound chosen anywhere near the crash.
    The bound **degrades rather than refuses** — `z.unknown()` plus a `report()` naming the pointer,
    not the "named refusal" this section originally asked for. A throw would be the strictest possible
    answer, and a host copy stricter than the plugin's own schema is the one direction
    `schema-bridge.ts` forbids itself.
+3. **Bound the NUMBER OF NODES converted, and de-duplicate the type array.** ✅ `UNTRUSTED_MAX_NODES`
+   is 1000 — more than eighty times the largest schema this repository ships (12 `convertNode` nodes,
+   `credentials/mcp_od_credentials_add`) — spent across one whole conversion and reported once, at
+   the node where the host stopped. Separately and under **both** profiles, duplicate entries in a
+   `type` array are dropped before the rewrite: duplicates are invalid JSON Schema ("elements MUST be
+   unique"), no zod renderer emits them, and that rewrite is the only recursion route in the file
+   that converts a subtree the advertisement contains once more than once. The de-duplication removes
+   the amplifier that was found; the budget bounds the work whether or not the next person to add a
+   recursion route notices they have added another one. **Both matter** — that is what the previous
+   revision of this section got wrong, having bounded the hazards it had enumerated and then argued
+   from the enumeration.
 
 **Tool names still cross unqualified** (`supervisor.ts:973`), and this design does not add
 namespacing. See §5.13 and §10.
@@ -834,6 +865,17 @@ host path has the same latent collision.
     exact thing to avoid. **This is a prerequisite, not a follow-up** (§10).
 15. **This is not a container.** A cell shares the host's uid, network namespace, `/proc`, cgroup and
     resource limits. Tier 4 remains the answer to that.
+16. **The `untrusted` schema profile bounds three named things, and is not a proof about schemas in
+    general.** It stops a child-chosen `pattern` from being compiled, bounds nesting depth on all
+    five recursion routes and budgets the total number of nodes converted (§4.6). Those are the
+    assertions in `testing/test_sandbox_schema_profiles.js` and they are the whole of what may be
+    relied on. **The first version of this mechanism bounded the hazards its author had enumerated
+    and then argued from the enumeration, and a 965-byte advertisement went straight through it** —
+    thirteen seconds of host CPU, or a process abort one copy further on. There is still no cap on
+    the size of an advertised schema anywhere in `src/sandbox/`, so the host converts whatever
+    arrives; what the budget guarantees is that the converting stops after a bounded amount of work,
+    not that the message was small. Anyone adding a recursion route to `convertNode` is adding to a
+    surface that has already been wrong once.
 
 ---
 
@@ -915,14 +957,25 @@ passes unmodified except two pinned literals** — `test_sandbox_shutdown_orderi
 reviewable against "the behaviour did not move", which is the only way a rewrite of that size gets
 merged here.
 
-**Stage 4 — the schema hardening. LANDED.** `SchemaProfile`, dropping `pattern` and bounding
-`convertNode` depth for the untrusted profile, with the ReDoS regression test
-(`testing/test_sandbox_schema_profiles.js`) and a control row asserting the `trusted` profile is
-byte-for-byte what it was. It was independent of everything else, which is why it went first. **It
-hardens nothing today**: `CellPlan` does not exist yet, so no caller passes `untrusted` and every
-routed plugin still gets `trusted`. What it buys is that stage 5 is a routing change against a
-mechanism already measured, rather than a mechanism and a routing change measured together. Node
-count is still unbounded — see §4.6.
+**Stage 4 — the schema hardening. LANDED, IN TWO PASSES.** `SchemaProfile`, dropping `pattern`,
+bounding `convertNode` depth and bounding the number of nodes converted for the untrusted profile,
+plus de-duplicating the `type` array under both, with the regression tests
+(`testing/test_sandbox_schema_profiles.js`) and control rows asserting the `trusted` profile did not
+otherwise move. It was independent of everything else, which is why it went first. **It hardens
+nothing today**: `CellPlan` does not exist yet, so no caller passes `untrusted` and every routed
+plugin still gets `trusted`. What it buys is that stage 5 is a routing change against a mechanism
+already measured, rather than a mechanism and a routing change measured together.
+
+**The first pass of this stage shipped a false claim, and that is worth recording rather than
+tidying away.** It bounded depth, declared the schema surface handled, and argued that node count did
+not need bounding because the cost was linear in a message the host had already parsed. It is not
+linear, and a 965-byte advertisement cost the host thirteen seconds of synchronous CPU under the very
+profile that claim was about — while the suite printed a PASS line saying a schema the host did not
+write could not spend the host event loop. **What stage 5 may rely on is what
+`test_sandbox_schema_profiles.js` asserts, and nothing wider than that:** under `untrusted`, no
+child-chosen `pattern` is compiled, nesting is bounded on all five recursion routes, and total
+conversion work is budgeted. It is not a proof that the converter is safe against a schema nobody has
+thought of yet, and this section should not be read as one.
 
 **Stage 5 — the tier and the refusal, defaulting to `host`.** `PluginTierName` gains `plugin-cell`;
 `CellPlan`; `installedBundleRootFor`; `establishCellBundle`; the exact-file grant;
@@ -1021,7 +1074,10 @@ repo today.
     directly against the bridge — in a CHILD PROCESS with a hard deadline, because in-process a
     regression here HANGS rather than failing — and there is no cell to run the other half in yet.
     The second-layer half is already pinned tier-agnostically by `test_sandbox_child_ipc.js` and
-    `test_sandbox_supervisor.js`._
+    `test_sandbox_supervisor.js`. The same suite also covers what this list item did NOT think to
+    ask for — a schema that spends the host loop with no `pattern` in it at all — with a 965-byte
+    advertisement asserted under a wall-clock deadline in a child, and a node budget asserted
+    separately from it. See §4.6 item 3._
 17. **`install_cannot_mint_a_builtin`** — `install(dir, {isBuiltin:true})` with `dir` outside
     `plugins/src`. Assert it throws and no `is_builtin=1` row was written.
 18. **`extract_root_and_builtin_root_are_disjoint`** — `PLUGINS_ROOT=<cwd>/plugins/src`; assert the
