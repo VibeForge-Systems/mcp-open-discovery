@@ -367,6 +367,15 @@ path for both tiers with no sandbox branch (`plugin-loader.ts:848-928`). `child-
 **It narrows, and more cheaply than `docs/PLUGIN_SANDBOX_DESIGN.md:337-338` claims. No vendoring of
 the child is required.**
 
+> **STATUS: LANDED, AND REPRODUCED.** Both halves of this section shipped ahead of Tier 3 —
+> `dist-ts/src` in PR #99, and the nine `node_modules` packages in `fix/narrow-node-modules-grant`.
+> The nine reproduced **exactly**, by a method this section did not specify: the shipped child
+> spawned under the production argv with a `require.cache` probe, driven through activation of all
+> five tier bundles, every tool, every prompt and the refusal paths. Two corrections to what is
+> written below, both measured, are inline where they belong — the arithmetic, and a symlink case
+> this section did not account for. `CHILD_RUNTIME_PACKAGES` in `src/sandbox/grants.ts` and
+> `testing/test_sandbox_runtime_packages.js` are the landed form.
+
 Today `src/sandbox/grants.ts:243-247` grants two subtrees unconditionally, plus every intermediate
 symlink form up to 40 hops (`:193-215`, `MAX_SYMLINK_HOPS` at `:138`).
 
@@ -392,6 +401,14 @@ The nine packages: `@modelcontextprotocol/sdk`, `adm-zip`, `ajv`, `ajv-formats`,
 `fast-uri`, `json-schema-traverse`, `zod`, `zod-to-json-schema`. 72 MB / 230 packages / 7,295 files
 becomes 14 MB / 9 packages.
 
+> **Correction, re-measured on the same tree.** The nine names are right and the file count is right;
+> the rest of that sentence mixes its units. `ls node_modules` returns 230 entries because it counts
+> each `@scope/` directory as one, while the nine include `@modelcontextprotocol/sdk` from inside
+> one — so "230 packages" and "221 unnecessary" are not counting the same thing the nine are.
+> Counted as distinct installed packages: **263 installed, 9 needed, 254 unnecessary**. Summing file
+> sizes: **82 MB / 7,295 files becomes 9 MB / 1,977 files.** The 7,295 is exact; the 72 MB and 14 MB
+> look like `du` block totals rather than byte sums. Nothing in the argument moves.
+
 **Two profiles, and the promotion criterion is written beside them:**
 
 - `'full'` = `dist-ts/*` + `node_modules/*`. Deleted at Stage 1 — replaced everywhere by:
@@ -413,6 +430,22 @@ targets for `@cfworker/json-schema`, `content-type`, `cross-spawn`, `eventsource
 package in the _static_ graph fails at **boot** — loud, and `SandboxStartupError` already quotes 40
 lines of child stderr (`supervisor.ts:124, :157-184`). A lazily-required one fails at first call. The
 list is generated from `require.cache` and diffed in CI (test 3, §8), so drift reddens the build.
+
+> **Correction: a symlink case this section did not account for, and it is where the narrowing
+> stops.** A grant _beneath_ a symlink does not let the resolver _through_ it. `toRealPath →
+realpathSync` stats **every prefix** of the path being resolved, so a link on the way to a package
+> needs a grant of its own, and only `<link>/*` names one — a bare `--allow-fs-read=<link>` is
+> resolved away and covers nothing, not even an `lstat`. Measured on node v22.22.1. With
+> `node_modules` an ordinary directory (npm, the shipped image) `'child-host-v1'` is exactly as
+> described. With the packages linked into a store (pnpm) it also holds, because the link _is_ the
+> package directory. But with `node_modules` **itself** a symlink — a bind mount, a worktree — the
+> alias hop must keep a whole-subtree grant, and every package is reachable through **that
+> spelling** while the real path stays narrowed. The landed code emits those hops and names them in
+> `SandboxGrantSet.runtimeAliasSubtrees` rather than leaving an operator to infer it; the field is
+> empty on the first two shapes. `--preserve-symlinks` closes the third and is not taken — it changes
+> module identity for every plugin in the cell. **A Tier-3 cell inherits this**: `'child-host-v1'` is
+> one profile with two behaviours, and which one a deployment gets is a property of how its
+> `node_modules` was put there.
 
 **Two adjacent grants.ts defects to fix in the same change** — a second tier walks into both:
 
@@ -876,14 +909,17 @@ attributable via `--cell=`.
 Each stage is independently mergeable and leaves main green. **Stages 1 and 2 are worth landing
 whether or not any cell ever ships.**
 
-**Stage 1 — narrow what already exists. No routing change.**
+**Stage 1 — narrow what already exists. No routing change.** _(The two grant narrowings and the
+reachability probe have LANDED — see the status note at Q3. What is left of this stage is the
+supervisor and resolver work below.)_
 `dist-ts/*` → `dist-ts/src/*`; `node_modules/*` → the nine generated packages, for **both** tiers;
 `computeGrants` becomes required on `SandboxSupervisor` and the `:358` fallback is deleted; fix
 `defaultPluginRootResolver`'s empty-name hole (`grants.ts:224`); gate `loadBridgeConfig()` (`:263`);
 delete the stale header at `:36`; **replace `testing/test_sandbox_grants.js:121-127`'s string filter
 with a reachability probe.** _Merge bar: every existing sandbox suite passes unchanged, plus the new
 probe._ Effect on its own: today's two routed tenants stop reading the compiled source of all eleven
-builtins — including `credentials`' crypto — and 221 unnecessary packages. ~150 lines.
+builtins — including `credentials`' crypto — and 254 unnecessary packages (see the arithmetic
+correction at Q3). ~150 lines.
 
 **Stage 2 — withhold host services.** `plugin-trust.ts` lands with `trustOf`; `plugin-loader.ts:379`
 withholds `getHostServices()` from anything not first-party. _Merge bar: `marketplace` and

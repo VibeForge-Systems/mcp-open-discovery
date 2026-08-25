@@ -327,15 +327,27 @@ named rather than merged into one anonymous list:
 | -------------- | ---------------------------------------------------------------------------------- |
 | `pluginPaths`  | one bundle **root** per shared-tier plugin (the manifest is read before the entry) |
 | `derivedPaths` | exact spec **files** from `deriveRequiredFsReads`, never their directory           |
-| `runtimePaths` | the host build and `node_modules` — what the child needs to load ITSELF            |
+| `runtimePaths` | `dist-ts/src` and the child's **nine** packages — what it needs to load ITSELF     |
 
-`runtimePaths` is the largest of the three, and §9 already accepts that co-tenants are not isolated
-from each other, so **every plugin in the tier can read the host build and its dependencies.** That
-is a real weakening relative to what this section originally described. It is not what
-`test_bundle_self_containment.js` measures — that suite loads a bundle with `node -e`, so its
-harness needs no grant of its own — and it is the price of hosting plugins in a Node process that
-itself has dependencies. Narrowing it (a vendored child with its own minimal `node_modules`) is a
-real option and is not taken here.
+`runtimePaths` is still the largest of the three, and §9 already accepts that co-tenants are not
+isolated from each other, so **every plugin in the tier can read the host build under `dist-ts/src`
+and the nine packages the child loads.** That is a real weakening relative to what this section
+originally described. It is not what `test_bundle_self_containment.js` measures — that suite loads a
+bundle with `node -e`, so its harness needs no grant of its own — and it is the price of hosting
+plugins in a Node process that itself has dependencies.
+
+**It is no longer the whole of `node_modules`, and the narrowing is a measurement rather than a
+guess.** It used to be `node_modules/*`: 263 installed packages, 82 MB, 7,295 files. The child's real
+import graph is nine packages — `@modelcontextprotocol/sdk`, `adm-zip`, `ajv`, `ajv-formats`,
+`fast-deep-equal`, `fast-uri`, `json-schema-traverse`, `zod`, `zod-to-json-schema` — taken by
+spawning the shipped child under the production argv with a `require.cache` probe and driving it
+through activation of all five tier bundles, `tools/list`, every tool of every one of them, every
+prompt, and the refusal paths. 263 loaded modules; nine packages; the same nine whether the tier
+holds the two that route by default or all five. `test_sandbox_runtime_packages.js` re-takes that
+measurement and diffs it both ways, because the failure mode of a list that is too SHORT is a
+refusal on an error branch hours after a healthy boot — the same hazard that keeps `zabbix` out of
+the default tier. Vendoring the child with its own minimal `node_modules` is therefore **not needed**
+and is not done.
 
 _One more thing the runtime found:_ symlinks, and the first version of this paragraph was wrong in a
 way that reads as right. The permission model checks the path the syscall opens, while the CommonJS
@@ -349,6 +361,21 @@ default now routes, that is not two lost plugins but a server that exits 1. `add
 walks the WHOLE chain and grants **every** form along it, bounded at 40 hops to match the kernel's
 own ELOOP limit. `test_sandbox_grants.js` builds a three-link chain, shows the two-ends grant being
 refused, and shows the every-hop grant loading through it.
+
+_And a fifth row the package narrowing added, which is where that narrowing stops:_ a grant BENEATH a
+symlink does not let the resolver THROUGH it. `Module._resolveFilename → tryPackage → tryFile →
+toRealPath → realpathSync` stats **every prefix** of the path it is resolving, so a link on the way
+to a package must be named by a grant of its own — and only `<link>/*` names one. A bare
+`--allow-fs-read=<link>` is resolved away and covers nothing, not even an `lstat` of the link. All
+measured on node v22.22.1. That gives three deployment shapes: with `node_modules` an ordinary
+directory (npm, the shipped image) the per-package narrowing holds completely; with the packages
+linked into a store (pnpm) it also holds, because the link **is** the package directory and its own
+`<pkg>/*` grant names it; but with `node_modules` **itself** a symlink, the alias hop has to keep a
+whole-subtree grant and every package is reachable through **that spelling** while the real path
+stays narrowed. `SandboxGrantSet.runtimeAliasSubtrees` reports exactly which hops that applied to,
+and is empty on the first two shapes. `--preserve-symlinks` closes the third — measured, it works —
+and is deliberately not taken: it changes module identity for every plugin in the tier, which is a
+far larger blast radius than a read grant on public package source.
 
 _A grant nobody's manifest declares:_ if a `--permission` rollout ever covers `snmp` (out of scope
 for this tier, but grant sets get copied), its load-time container detection reads `/.dockerenv`
@@ -887,8 +914,13 @@ And one found while repairing the others, which nothing had reported:
   each other and both restart entry points are serialised by the startup claim. An operator
   `deactivate` racing a reconciliation of the SAME plugin is still theoretically interleavable. The
   safe fix, if one is wanted, is a held-set-aware wait — not naively wrapping the loop body.
-- **`runtimePaths`** (§4.2a) is a wider grant than this document originally claimed, and narrowing
-  it is an unclaimed piece of work.
+- ~~**`runtimePaths`** (§4.2a) is a wider grant than this document originally claimed, and narrowing
+  it is an unclaimed piece of work.~~ — **NARROWED.** `dist-ts/*` became `dist-ts/src/*`, and
+  `node_modules/*` became the nine packages the child was measured to load. What is left of it is
+  named in §4.2a and is not a rounding error: the nine packages are still readable by every tenant,
+  a symlinked `node_modules` still forces its alias hop wide, and four installed packages
+  (`amqplib`, `axios`, `better-sqlite3`, `express`) are named by `dist-ts/src` files the child does
+  not load today — if it ever does, it is refused them.
 - **The sandbox child's pid is on the unauthenticated `/health` endpoint.** It is visible to anyone
   already on the box, but it is a new fact exposed to an anonymous prober. Dropping `pid` and
   keeping `{running, activePlugins}` would cost nothing operationally; keeping it is a decision the

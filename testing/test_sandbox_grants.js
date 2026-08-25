@@ -36,7 +36,7 @@ const path = require('node:path');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const CHILD_ENTRY = path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'child-host.js');
 
-const { SHARED_TIER_PLUGINS, buildNodeArgs, computeSharedTierGrants, fingerprintOf } = require(
+const { CHILD_RUNTIME_PACKAGES, SHARED_TIER_PLUGINS, buildNodeArgs, computeSharedTierGrants, fingerprintOf } = require(
   path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'grants.js'),
 );
 
@@ -201,6 +201,82 @@ function main() {
     }
   });
 
+  // AND THE SAME QUESTION, ASKED OF node_modules. The grant used to be `node_modules/*`: 263
+  // installed packages, 82 MB, 7,295 files, all of it readable by every tenant of the shared tier.
+  // It is now nine named packages, because nine is what the child's import graph contains — measured
+  // by spawning the shipped child with a require.cache probe and driving activation of all five tier
+  // bundles, every tool, every prompt and the refusal paths (test_sandbox_runtime_packages.js keeps
+  // re-taking that measurement). What is asserted HERE is the consequence: the packages it does not
+  // need are refused to a child holding the real argv.
+  //
+  // TWO CONTROL ROWS, and they carry the check. A probe with a wrong path denies everything and
+  // passes vacuously; `control_zod` is a package the child DOES need and `control_child_host` is its
+  // own entry, so a grant set that had collapsed to nothing fails here before any DENY row can be
+  // mistaken for a boundary. The other half of the control — that the child still BOOTS and still
+  // activates prompts and openapi-bridge on this grant — is a live child in
+  // test_sandbox_runtime_packages.js, because a `-e` probe cannot show that.
+  check('a package the child does not need is refused, and one it does need is not', () => {
+    const grants = withBridgeConfig(undefined, () => computeSharedTierGrants({ repoRoot: REPO_ROOT }));
+    const nodeModules = path.join(REPO_ROOT, 'node_modules');
+    const targets = {
+      control_child_host: CHILD_ENTRY,
+      control_zod: path.join(nodeModules, 'zod', 'package.json'),
+      control_sdk: path.join(nodeModules, '@modelcontextprotocol', 'sdk', 'package.json'),
+      // The four the static reading found named in the granted `dist-ts/src` tree but never loaded
+      // by the child. They are installed, they are real, and the sandbox has no business reading
+      // them: better-sqlite3 is a NATIVE addon, axios and express are the host's outbound and
+      // inbound HTTP stacks, amqplib is the broker transport.
+      denied_better_sqlite3: path.join(nodeModules, 'better-sqlite3', 'package.json'),
+      denied_axios: path.join(nodeModules, 'axios', 'package.json'),
+      denied_express: path.join(nodeModules, 'express', 'package.json'),
+      denied_amqplib: path.join(nodeModules, 'amqplib', 'package.json'),
+      // And the repository's own package.json, which sits directly beside node_modules and named
+      // nothing in the old grant either — but is worth a row, because it is the file a tenant would
+      // read to learn what else is installed.
+      denied_host_package_json: path.join(REPO_ROOT, 'package.json'),
+    };
+    for (const [name, target] of Object.entries(targets)) {
+      assert.ok(fs.existsSync(target), `${name} fixture is missing at ${target}; the probe would pass vacuously`);
+    }
+    const reach = probeReachability(grants.readPaths, targets);
+
+    for (const name of ['control_child_host', 'control_zod', 'control_sdk']) {
+      assert.equal(
+        reach[name],
+        'READ',
+        `the control failed: ${name} is unreadable, so every DENY below is meaningless (got ${reach[name]})`,
+      );
+    }
+    for (const name of Object.keys(targets)) {
+      if (name.startsWith('control_')) continue;
+      assert.equal(
+        reach[name],
+        'ERR_ACCESS_DENIED',
+        `${name} is reachable from inside the sandbox (got ${reach[name]}); the node_modules grant is ` +
+          'wider than the nine packages the child was measured to load',
+      );
+    }
+  });
+
+  check('the runtime grant names the nine packages and no tenth', () => {
+    // The STRING half of the property above — cheap, and the one that says WHICH package leaked when
+    // the reachability row goes red. Asserted against the constant, whose own second statement lives
+    // in test_sandbox_runtime_packages.js so neither file can shrink alone.
+    const grants = withBridgeConfig(undefined, () => computeSharedTierGrants({ repoRoot: REPO_ROOT }));
+    const nodeModules = path.join(REPO_ROOT, 'node_modules');
+    const expected = CHILD_RUNTIME_PACKAGES.map((name) => path.join(nodeModules, ...name.split('/'), '*')).sort();
+    const actual = grants.runtimePaths.filter((granted) => granted.startsWith(nodeModules + path.sep)).sort();
+    assert.deepEqual(
+      actual,
+      expected,
+      'the node_modules component of the runtime grant is not exactly the nine measured packages',
+    );
+    assert.ok(
+      !grants.readPaths.includes(path.join(nodeModules, '*')),
+      'the whole-tree node_modules grant is back; 263 packages are readable by every tenant again',
+    );
+  });
+
   check('a url-only bridge config adds no filesystem grant', () => {
     const grants = withBridgeConfig({ specs: [{ apiId: 'a', url: 'https://example.invalid/openapi.json' }] }, () =>
       computeSharedTierGrants({ repoRoot: REPO_ROOT }),
@@ -257,12 +333,13 @@ function main() {
       'the child requires the MCP SDK out of node_modules',
     );
     // Symlinked node_modules (a git worktree, a container bind mount) resolves elsewhere, and the
-    // permission model checks the path the syscall opens. Both forms are granted or the child dies
-    // on one or the other.
+    // permission model checks the path the syscall opens. Every form is granted or the child dies on
+    // one or another of them — now per PACKAGE rather than over the whole tree, so the assertion is
+    // that the RESOLVED spelling of a package the child genuinely loads is named.
     const realNodeModules = fs.realpathSync(path.join(REPO_ROOT, 'node_modules'));
     assert.ok(
-      grants.runtimePaths.includes(path.join(realNodeModules, '*')),
-      'the RESOLVED node_modules path must be granted; the permission model checks real paths',
+      grants.runtimePaths.includes(path.join(realNodeModules, 'zod', '*')),
+      'the RESOLVED path of a runtime package must be granted; the permission model checks real paths',
     );
   });
 
@@ -313,41 +390,85 @@ function main() {
   // speak. Since the shipped default routes, that is a server that will not boot at all.
   //
   // ASSERTED BY SPAWNING, for the same reason check 4 is: a claim about the permission model that
-  // is not made against the permission model is a claim about a comment. The negative control in
-  // the same check is what makes it non-vacuous — the two-ends grant the old code produced is
-  // built by hand here and REFUSED, so this cannot pass by the chain not mattering.
+  // is not made against the permission model is a claim about a comment. TWO negative controls in
+  // the same check are what make it non-vacuous, and they pin two different defects:
+  //
+  //   (a) the two-ends grant the OLD addPath produced — the outer and inner hops, nothing between.
+  //   (b) the per-package grant with NO alias subtree, which is what the node_modules narrowing
+  //       would have produced if it had stopped at "one grant per package". Measured: refused, with
+  //       `resource: <chainRoot>/node_modules`, because `toRealPath` stats every prefix of the path
+  //       it is resolving and a grant BENEATH a link never names the link.
+  //
+  // THE FIXTURE IS A PACKAGE, resolved BY NAME, because that is what the child does. The grant is
+  // now per-package, so a bare `probe.js` sitting loose in the chain would exercise a shape nothing
+  // in production has.
   check('a node_modules reached through three symlinks is granted at every hop, and loads', () => {
     const chainRoot = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'mcpod-chain-'));
     try {
       // Named `node_modules` because that is the path computeSharedTierGrants actually emits, and
-      // the deployment shape that provoked this is a symlinked node_modules.
+      // the deployment shape that provoked this is a symlinked node_modules. `zod` because the grant
+      // names packages now, and zod is one the child genuinely loads.
       const real = path.join(chainRoot, 'nm_real');
-      fs.mkdirSync(real, { recursive: true });
-      // Synthetic module. Nothing here names a host, address or credential.
-      fs.writeFileSync(path.join(real, 'probe.js'), "module.exports = 'chain-ok';\n", 'utf8');
+      fs.mkdirSync(path.join(real, 'zod'), { recursive: true });
+      // Synthetic modules. Nothing here names a host, address or credential.
+      fs.writeFileSync(
+        path.join(real, 'zod', 'package.json'),
+        JSON.stringify({ name: 'zod', main: 'index.js' }),
+        'utf8',
+      );
+      fs.writeFileSync(path.join(real, 'zod', 'index.js'), "module.exports = 'chain-ok';\n", 'utf8');
+      // A package NOT in CHILD_RUNTIME_PACKAGES, so the narrowing has something to refuse.
+      fs.mkdirSync(path.join(real, 'better-sqlite3'), { recursive: true });
+      fs.writeFileSync(path.join(real, 'better-sqlite3', 'package.json'), '{"name":"better-sqlite3"}', 'utf8');
       fs.symlinkSync(real, path.join(chainRoot, 'nm_b'));
       fs.symlinkSync(path.join(chainRoot, 'nm_b'), path.join(chainRoot, 'nm_a'));
       fs.symlinkSync(path.join(chainRoot, 'nm_a'), path.join(chainRoot, 'node_modules'));
-      const entry = path.join(chainRoot, 'node_modules', 'probe.js');
-      const script = `process.stdout.write(require(${JSON.stringify(entry)}));`;
 
-      // What the OLD code granted: the literal path and its realpath, and nothing between.
+      // A consumer that resolves `zod` BY NAME by walking up to node_modules, exactly as a plugin
+      // bundle's dist/index.js does. Its own path is implicitly readable; nothing it requires is.
+      const consumer = path.join(chainRoot, 'bundle');
+      fs.mkdirSync(consumer);
+      fs.writeFileSync(path.join(consumer, 'index.js'), "process.stdout.write(require('zod'));\n", 'utf8');
+      const entry = path.join(consumer, 'index.js');
+
+      const refused = /ERR_ACCESS_DENIED|Access to this API has been restricted/;
+
+      // (a) What the OLD addPath granted: the literal path and its realpath, and nothing between.
       const twoEnds = spawnSync(
         process.execPath,
         [
           '--permission',
           `--allow-fs-read=${path.join(chainRoot, 'node_modules', '*')}`,
           `--allow-fs-read=${path.join(real, '*')}`,
-          '-e',
-          script,
+          entry,
         ],
         { encoding: 'utf8', timeout: 30000 },
       );
       assert.match(
         `${twoEnds.stdout ?? ''}${twoEnds.stderr ?? ''}`,
-        /ERR_ACCESS_DENIED|Access to this API has been restricted/,
+        refused,
         'the two-ends grant is supposed to be refused on a three-link chain; if this stops being ' +
           'true the check below proves nothing',
+      );
+
+      // (b) Per-package at every hop and NOT ONE alias subtree — the narrowing without its fallback.
+      const perPackageOnly = spawnSync(
+        process.execPath,
+        [
+          '--permission',
+          ...['node_modules', 'nm_a', 'nm_b', 'nm_real'].map(
+            (hop) => `--allow-fs-read=${path.join(chainRoot, hop, 'zod', '*')}`,
+          ),
+          entry,
+        ],
+        { encoding: 'utf8', timeout: 30000 },
+      );
+      assert.match(
+        `${perPackageOnly.stdout ?? ''}${perPackageOnly.stderr ?? ''}`,
+        refused,
+        'a per-package grant with no alias subtree is supposed to be refused at the link itself; if ' +
+          'Node has stopped stating every prefix, addRuntimePackages can drop its fallback and the ' +
+          'narrowing becomes total — read the fifth symlink row in grants.ts before weakening this',
       );
 
       // What computeSharedTierGrants must now produce for the same path.
@@ -357,20 +478,61 @@ function main() {
       const forChain = grants.readPaths.filter((entry) => entry.startsWith(chainRoot));
       for (const hop of ['node_modules', 'nm_a', 'nm_b', 'nm_real']) {
         assert.ok(
-          forChain.includes(path.join(chainRoot, hop, '*')),
-          `the grant set names no form for the '${hop}' hop; it has ${JSON.stringify(forChain)}`,
+          forChain.includes(path.join(chainRoot, hop, 'zod', '*')),
+          `the grant set names no package form for the '${hop}' hop; it has ${JSON.stringify(forChain)}`,
         );
       }
-
+      // THE SPAWN COMES BEFORE THE BOOKKEEPING, because "the child does not load" is the failure a
+      // reader needs named first. Assert the reported alias hops ahead of this and a dropped
+      // fallback surfaces as a mismatched array rather than as ERR_ACCESS_DENIED.
       const everyHop = spawnSync(
         process.execPath,
-        ['--permission', ...forChain.map((entry) => `--allow-fs-read=${entry}`), '-e', script],
+        ['--permission', ...forChain.map((entry) => `--allow-fs-read=${entry}`), entry],
         { encoding: 'utf8', timeout: 30000 },
       );
+      const everyHopStderr = String(everyHop.stderr ?? '');
       assert.equal(
         everyHop.stdout,
         'chain-ok',
-        `the every-hop grant must load through the chain. stderr: ${String(everyHop.stderr ?? '').slice(0, 400)}`,
+        'the every-hop grant must load through the chain. ' +
+          // The `resource:` line, not the first 400 characters — a permission refusal opens with a
+          // node:fs frame, and quoting that says nothing about which path was refused.
+          `refused: ${(everyHopStderr.match(/resource: '([^']*)'/) || [, '(none — this is not a permission failure)'])[1]}. ` +
+          `stderr: ${everyHopStderr.slice(0, 300)}`,
+      );
+
+      // The three LINK hops, and only those, keep a whole-subtree grant — reported rather than
+      // buried, because that spelling reaches every package under it.
+      assert.deepEqual(
+        grants.runtimeAliasSubtrees,
+        ['nm_a', 'nm_b', 'node_modules'].map((hop) => path.join(chainRoot, hop, '*')).sort(),
+        'the alias hops a symlinked node_modules forces wide are not the ones reported',
+      );
+      assert.ok(
+        !forChain.includes(path.join(real, '*')),
+        'the REAL node_modules is still granted whole; the narrowing bought nothing on this shape',
+      );
+
+      // AND THE LIMIT, STATED. On this shape the narrowing holds at the real path and NOT through
+      // the alias, because the alias hop had to be granted whole for the resolver to pass through
+      // it. An honest boundary asserts its own edge rather than letting a reader assume it closed.
+      const unwanted = path.join('better-sqlite3', 'package.json');
+      const reach = probeReachability(forChain, {
+        control_zod: path.join(real, 'zod', 'package.json'),
+        via_real_path: path.join(real, unwanted),
+        via_alias: path.join(chainRoot, 'node_modules', unwanted),
+      });
+      assert.equal(reach.control_zod, 'READ', 'the control failed; the DENY below would be meaningless');
+      assert.equal(
+        reach.via_real_path,
+        'ERR_ACCESS_DENIED',
+        'an ungranted package is readable at its REAL path, so the narrowing is doing nothing at all',
+      );
+      assert.equal(
+        reach.via_alias,
+        'READ',
+        'the alias spelling no longer reaches an ungranted package — Node has changed, and grants.ts ' +
+          'and docs/PLUGIN_SANDBOX_DESIGN.md both state this limit as open',
       );
     } finally {
       fs.rmSync(chainRoot, { recursive: true, force: true });

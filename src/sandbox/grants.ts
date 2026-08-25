@@ -26,12 +26,46 @@
  * `ERR_ACCESS_DENIED … @modelcontextprotocol/sdk/package.json` before a single plugin is named. The
  * entry point itself is implicitly readable; nothing it requires is.
  *
- * So the real union grant necessarily includes the host build and node_modules, and — because §9
- * accepts that co-tenants in the shared sandbox are not isolated from each other — every plugin in
- * the tier can read both. That is a genuine weakening against what §4.2 describes, it is NOT what
- * testing/test_bundle_self_containment.js measures (that suite loads a bundle with `-e`, so the
- * harness needs no grant of its own), and it is recorded here as its own named component rather
+ * So the real union grant necessarily includes the host build and the child's dependencies, and —
+ * because §9 accepts that co-tenants in the shared sandbox are not isolated from each other — every
+ * plugin in the tier can read both. That is a genuine weakening against what §4.2 describes, it is
+ * NOT what testing/test_bundle_self_containment.js measures (that suite loads a bundle with `-e`, so
+ * the harness needs no grant of its own), and it is recorded here as its own named component rather
  * than folded quietly into the total.
+ *
+ * BUT IT DOES NOT HAVE TO BE THE WHOLE OF node_modules, AND IT NO LONGER IS. That grant used to be
+ * `node_modules/*`: 263 installed packages, 82 MB, 7,295 files, every one of them readable by every
+ * tenant. The child's REAL import graph is nine packages — measured, not inferred, by spawning the
+ * shipped child under the production argv with a `require.cache` probe and driving it through
+ * activation of all five tier plugins, `tools/list`, every tool of every one of them, every prompt,
+ * and the refusal paths. 263 loaded modules; nine packages; the same nine whether the tier holds the
+ * two that route by default or all five. See CHILD_RUNTIME_PACKAGES.
+ *
+ * THE LAZY-REQUIRE HAZARD, WHICH IS THE REASON THIS IS NOT A ONE-LINER. A package required only on
+ * an error branch does not appear in a startup trace and fails hours after a healthy-looking boot.
+ * So the dynamic trace is not the only evidence: every bare specifier in every file the child loaded,
+ * PLUS every first-party file under the granted `dist-ts/src` and all five bundle `dist/` trees —
+ * 305 files — was resolved against the installed tree. Four packages beyond the nine are named
+ * anywhere in that set, and all four are named by `dist-ts/src` files the child never loads:
+ * `amqplib` (the AMQP transport), `axios` (marketplace-client, plugin-manager), `better-sqlite3`
+ * (plugin-db) and `express` (the HTTP transport). That is the standing risk of this narrowing and it
+ * is stated rather than hidden: if child-host ever grows a require path into one of those four, it
+ * dies — loudly at boot if the require is at module load, quietly at first call if it is not.
+ * testing/test_sandbox_runtime_packages.js regenerates the list from the child's own require.cache
+ * and fails in BOTH directions, so a tenth package and a stale ninth both redden the build.
+ *
+ * AND THE HAZARD DOES NOT REACH INSIDE THE LIST, which is the measurement that made this shippable.
+ * Each of the nine was dropped from the grant in turn and the shipped child spawned against the
+ * result: all nine die AT BOOT, exit 1, with `resource: <pkg>/package.json` in the refusal. Not one
+ * of them is reached first on a lazy path. So a list that is too SHORT is always a loud failure the
+ * moment the child starts — never a refusal on an error branch hours later — and SandboxStartupError
+ * quotes the stderr that names the package. That is asserted, not remembered; the same suite drops
+ * each package and spawns.
+ *
+ * A STATIC CLOSURE IS NOT AN ALTERNATIVE MEASUREMENT, and it was tried. Following every require in
+ * every FILE of every reached package pulls in the SDK's express/hono/eventsource transports and its
+ * whole examples/ tree, and closes over ~90 packages that the stdio child provably never touches. A
+ * bound that loose is not a bound.
  *
  * SYMLINKS: THE MATCH IS LEXICAL, AND IT RESOLVES NEITHER SIDE. Measured on node v22.22.1, four
  * cases, with a granted directory G and an alias A -> G:
@@ -45,6 +79,36 @@
  * CommonJS resolver happens to use has to be the one in the grant, and on a symlinked node_modules
  * (a git worktree, a pnpm store, a container bind mount) that is not knowable here. Granting one
  * form leaves the child dead on the other.
+ *
+ * A FIFTH ROW, WHICH IS WHAT DECIDES HOW FAR THE PACKAGE NARROWING REACHES. A grant BENEATH a
+ * symlink does not let the resolver THROUGH it, and only the subtree spelling of the link itself
+ * does. Measured, same node, with A -> G:
+ *
+ *   grant A/pkg/* and G/pkg/*, read A/pkg/f          ALLOWED   <- a plain read through the alias
+ *   grant A/pkg/* and G/pkg/*, realpathSync(A/pkg/f) DENIED    <- resource: A. This is the one.
+ *   grant A (bare, no /*)                            DENIED    <- a bare grant of a LINK names
+ *                                                                 nothing; it is resolved away
+ *   grant A/*                                        ALLOWED
+ *
+ * `Module._resolveFilename` -> `tryPackage` -> `tryFile` -> `toRealPath` -> `fs.realpathSync` walks
+ * the prefixes of the path it is resolving and stats each one, so every SYMLINK component on the way
+ * to a package must be named by a grant of its own. Real directory components need no grant; only
+ * links do. That gives three deployment shapes, all measured end to end:
+ *
+ *   node_modules a real directory (npm, the shipped image)   per-package narrowing HOLDS
+ *   node_modules real, entries linked into a store (pnpm)    per-package narrowing HOLDS — the link
+ *                                                            IS the package directory, so its own
+ *                                                            `<pkg>/*` grant is the one that names it
+ *   node_modules ITSELF a symlink (bind mount, worktree)     the alias hop must be granted `A/*`,
+ *                                                            and that spelling reaches every package
+ *                                                            under it. The narrowing survives at the
+ *                                                            REAL path and NOT through the alias.
+ *
+ * The third row is a limit, not a mitigation, and it is reported rather than buried:
+ * `runtimeAliasSubtrees` names exactly the hops that had to stay wide, and is EMPTY on a deployment
+ * whose node_modules is an ordinary directory. `--preserve-symlinks` makes the third row narrow too
+ * — measured, it works — and is deliberately not taken: it changes module identity for every plugin
+ * in the tier, which is a far larger blast radius than a read grant on public package source.
  *
  * THE FOURTH ROW IS THE ONE THAT MATTERS, and it is not a mitigation, it is a limit. A symlink
  * placed anywhere INSIDE a granted subtree is a read grant on its target, while the same file at
@@ -91,11 +155,57 @@ export const SHARED_TIER_PLUGINS: readonly string[] = Object.freeze([
   'zabbix',
 ]);
 
+/**
+ * THE CHILD'S DEPENDENCIES, BY NAME, AND THIS LIST IS A MEASUREMENT.
+ *
+ * Nine packages. Every one of them appeared in `require.cache` of the SHIPPED child, spawned under
+ * the production argv, after activating all five shared-tier bundles and driving every tool, every
+ * prompt and the refusal paths — see the header for the method and for the four packages that the
+ * static half of the same measurement says are the standing risk.
+ *
+ * A NAME MISSING FROM HERE IS A CHILD THAT DIES, and how loudly depends on where the require sits.
+ * At module load it is a boot failure, and SandboxStartupError quotes the child's stderr, so the
+ * ERR_ACCESS_DENIED names the package. Behind an error branch it is a refusal at first call, hours
+ * later. That asymmetry is why this list is regenerated from the child's own require.cache by
+ * testing/test_sandbox_runtime_packages.js rather than reviewed by eye, and why that suite fails in
+ * both directions: a tenth package the child now loads, and a ninth it has stopped loading.
+ *
+ * A NAME PRESENT AND UNINSTALLED IS HARMLESS — `addPath` emits the literal form for a path that is
+ * not on disk, which grants authority over nothing.
+ *
+ * WHY NAMES AND NOT A FILE LIST. The same argument `dist-ts/src` gets: a file-level grant covers only
+ * the path the measurement walked, and the first lazily-required file inside a package the child
+ * already loads would be refused inside an error handler. A package boundary tracks what npm
+ * installs and changes only when a dependency does.
+ */
+export const CHILD_RUNTIME_PACKAGES: readonly string[] = Object.freeze([
+  '@modelcontextprotocol/sdk',
+  'adm-zip',
+  'ajv',
+  'ajv-formats',
+  'fast-deep-equal',
+  'fast-uri',
+  'json-schema-traverse',
+  'zod',
+  'zod-to-json-schema',
+]);
+
 export interface SandboxGrantSet {
   /** Every granted path, deduplicated and sorted. The sum of the three components below. */
   readPaths: string[];
-  /** What the child needs to load itself: the host build and node_modules. See the header. */
+  /** What the child needs to load itself: the host build and its nine packages. See the header. */
   runtimePaths: string[];
+  /**
+   * The node_modules alias hops that had to be granted as WHOLE subtrees, and why the narrowing is
+   * partial when this is non-empty.
+   *
+   * EMPTY on any deployment whose node_modules is an ordinary directory, which is npm's shape and
+   * the shipped image's. Non-empty only when node_modules is reached through a symlink: the
+   * resolver's `realpathSync` stats every link on the way and only `<link>/*` names one, so that
+   * spelling — and every package reachable through it — is granted. The REAL path stays narrowed.
+   * See the header's fifth symlink row for the measurement.
+   */
+  runtimeAliasSubtrees: string[];
   /** One bundle root per shared-tier plugin that is actually present on disk. */
   pluginPaths: string[];
   /** Exact files derived from configuration at spawn time (§4.2). */
@@ -213,6 +323,19 @@ function resolveOneLink(absolutePath: string): string | null {
  * presents to it.
  */
 function addPath(into: Set<string>, candidate: string, asSubtree: boolean): void {
+  for (const form of pathForms(candidate)) {
+    into.add(asSubtree ? subtree(form) : form);
+  }
+}
+
+/**
+ * Every spelling of `candidate` along its symlink chain, literal form first.
+ *
+ * Split out of addPath because the node_modules narrowing needs the forms THEMSELVES and not just
+ * the grants made from them: a hop that is a link has to be recognised as one and granted its whole
+ * subtree, while a hop that is a real directory gets nothing of its own.
+ */
+function pathForms(candidate: string): string[] {
   const forms = new Set<string>([candidate]);
   let current = path.resolve(candidate);
   forms.add(current);
@@ -231,9 +354,52 @@ function addPath(into: Set<string>, candidate: string, asSubtree: boolean): void
     // directory that appears after spawn is a plugin the operator installed later, and refusing to
     // name it here would make that failure surface as a permission refusal instead.
   }
-  for (const form of forms) {
-    into.add(asSubtree ? subtree(form) : form);
+  return [...forms];
+}
+
+/**
+ * Grant the child's nine packages under `nodeModulesDir`, and only those — plus whatever alias hop
+ * the resolver cannot get through without a subtree grant.
+ *
+ * TWO PARTS, AND THE SECOND IS THE ONE THAT COST A DAY OF MEASUREMENT.
+ *
+ *   1. One `<node_modules>/<pkg>/*` per package, through addPath, so every alias spelling of the
+ *      package directory is named. On npm's shape and on pnpm's, that is the whole grant and the
+ *      narrowing holds completely.
+ *   2. Any form of node_modules ITSELF that is a symlink is granted `<link>/*` as well. Not a
+ *      choice: `toRealPath` stats each prefix of the path it is resolving, a grant beneath a link
+ *      does not cover the link, and a bare grant OF a link is resolved away and covers nothing —
+ *      all three measured, all three recorded in the header's fifth row. Without this the child
+ *      does not boot on a bind-mounted or worktree-linked node_modules, which is precisely the
+ *      deployment shape the two-forms grant existed for.
+ *
+ * Part 2 is a real hole in the narrowing and the caller is told about it rather than left to infer
+ * it from the path list: the returned array is what lands in `runtimeAliasSubtrees`.
+ */
+function addRuntimePackages(into: Set<string>, nodeModulesDir: string, packages: readonly string[]): string[] {
+  for (const packageName of packages) {
+    // split('/') and not path.join on the raw name: a scoped name is `@scope/pkg` on every platform,
+    // including the one where the separator is a backslash.
+    addPath(into, path.join(nodeModulesDir, ...packageName.split('/')), true);
   }
+
+  const aliasSubtrees: string[] = [];
+  for (const form of pathForms(nodeModulesDir)) {
+    let stats: fs.Stats;
+    try {
+      stats = fs.lstatSync(form);
+    } catch {
+      // Not on disk. Nothing resolves through it, so nothing needs to be let through it.
+      continue;
+    }
+    if (!stats.isSymbolicLink()) {
+      continue;
+    }
+    const granted = subtree(form);
+    into.add(granted);
+    aliasSubtrees.push(granted);
+  }
+  return aliasSubtrees.sort();
 }
 
 function defaultPluginRootResolver(repoRoot: string): (pluginName: string) => string | null {
@@ -269,8 +435,9 @@ export function computeSharedTierGrants(options: ComputeGrantsOptions): SandboxG
   // crypto and store included — and the two plugins held back in the host for being too privileged
   // to contain. Measured before and after; see the reachability probe in test_sandbox_grants.js.
   addPath(runtime, path.join(repoRoot, 'dist-ts', 'src'), true);
-  // And the dependencies it imports. See the header for why this is here at all.
-  addPath(runtime, path.join(repoRoot, 'node_modules'), true);
+  // And the dependencies it imports — the NINE it actually loads, not the 263 that are installed.
+  // See the header for how that list was measured and for what it gives up.
+  const runtimeAliasSubtrees = addRuntimePackages(runtime, path.join(repoRoot, 'node_modules'), CHILD_RUNTIME_PACKAGES);
 
   const pluginPaths = new Set<string>();
   const missingPlugins: string[] = [];
@@ -298,6 +465,7 @@ export function computeSharedTierGrants(options: ComputeGrantsOptions): SandboxG
   return {
     readPaths,
     runtimePaths: [...runtime].sort(),
+    runtimeAliasSubtrees,
     pluginPaths: [...pluginPaths].sort(),
     derivedPaths: [...derived].sort(),
     missingPlugins,

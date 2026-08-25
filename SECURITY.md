@@ -105,6 +105,13 @@ A containment layer now exists in `src/sandbox/`: a child process spawned under 
 `--permission` model with one `--allow-fs-read` per plugin bundle directory, hosting plugins
 over an MCP-shaped IPC channel.
 
+The child also has to be able to load _itself_, so it is granted the host build under
+`dist-ts/src` and the **nine** packages its import graph was measured to contain — not the
+whole of `node_modules`, which was 263 installed packages readable by every tenant until
+`testing/test_sandbox_runtime_packages.js` started re-taking that measurement and diffing it
+both ways. Every tenant of the shared tier can still read those nine and each other's bundle
+directories; that is what "co-tenants are not isolated from each other" means below.
+
 **What it holds, measured rather than predicted.**
 `testing/test_sandbox_escape_containment.js` runs the _same eleven hostile fixtures_ inside
 that child and every one of them is refused **by Node, at the syscall** — `ERR_ACCESS_DENIED`
