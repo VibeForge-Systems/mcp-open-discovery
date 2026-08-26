@@ -15,8 +15,9 @@ whether or not its answers are adopted.
 synthesis of three independently-authored designs, each attacked by a separate adversarial reviewer
 (two were ruled _wounded_, one _fatal_). The following were re-measured independently before this was
 committed, and hold: the lexical path matching of `--allow-fs-read` and its outward symlink leak; the
-`dist-ts` over-grant; that `getHostServices()` is handed to every in-process plugin unconditionally;
-that `install()` accepts `isBuiltin` and `resolvePluginRoot` falls through to the extraction record;
+`dist-ts` over-grant; that `getHostServices()` was handed to every in-process plugin unconditionally
+(**since fixed — Stage 2 landed; see §4.8**); that `install()` accepts `isBuiltin` and
+`resolvePluginRoot` falls through to the extraction record;
 that a child-supplied `pattern` blocks the host event loop; and the central bet — that
 `computeDistHashDetailed` returns a file list whose walk skips symlinks by construction, so a grant
 derived from it cannot contain one. Individual line-number references throughout, the 608-grant
@@ -66,10 +67,12 @@ Five further facts that constrain any fix:
 1. **`is_builtin` is a mutable column a plugin can write.** It is `Boolean(plugin.is_builtin)` read
    from SQLite (`src/plugins/plugin-manager.ts:1485`), written from a caller option
    (`:1015`), and `isBuiltin` is a public field of the exported `PluginInstallOptions`
-   (`src/types/lifecycle.types.ts:46-48`). Every host-tier plugin is handed the raw `plugin-manager`
-   module including `install()` — `getHostServices()` at `src/plugins/plugin-loader.ts:395-399`,
-   called unconditionally at `:379`. The predicate a tier-3 design would key trust on is settable at
-   runtime by the code it is meant to constrain.
+   (`src/types/lifecycle.types.ts:46-48`). Every host-tier plugin used to be handed the raw
+   `plugin-manager` module including `install()`, by a `getHostServices()` called unconditionally.
+   **Stage 2 has landed (§4.8):** `hostServicesFor` hands those modules only to a bundle whose
+   directory IS `findBuiltinPluginRoot(manifest.name)`, so an installed plugin can no longer reach
+   `install()` that way. The column itself is unchanged and is still settable by anything that does
+   hold a manager reference — the predicate a tier-3 design keys trust on must still not be it.
 2. **`extraction_path` is a plain TEXT column trusted with only `existsSync`.**
    `src/plugins/plugin-manager.ts:572-575` — no containment re-assertion, unlike the install-time
    guard at `:978`. And a **directory install** records the operator's own arbitrary absolute path
@@ -541,8 +544,10 @@ a second, named decision rather than a typo's side effect.
 
 **Design 1's and Design 2's third policy shape — a comma list of plugin ids — is dropped as
 unsound.** A mixed deployment puts a full-host-authority plugin beside a contained one, and the
-uncontained one holds `install()` and `pluginDb` via `getHostServices` (`plugin-loader.ts:379,
-395-399`) and can therefore rewrite the contained one's bundle directory. Under the exact-file grant
+uncontained one can rewrite the contained one's bundle directory. It no longer reaches `install()`
+and `pluginDb` to do it — Stage 2 withholds those from anything not first-party — but it does not
+need them: it runs in-process with the service account's own filesystem access, and the sandbox
+model has never claimed a write boundary of any kind. Under the exact-file grant
 that rewrite is at least _detected_ — it moves the hash and the next activation refuses — but a
 mixed mode advertises a boundary whose neighbour can edit it. Two values, no middle.
 
@@ -717,20 +722,40 @@ pid, activePlugins}>`. `running` becomes "any cell alive"; **the top-level `pid`
   `ps`. `testing/test_sandbox_shutdown_ordering.js:193-195` says outright the current scan _"cannot
   be used to count children"_.
 
-### 4.8 Withholding host services — small, independent, high value
+### 4.8 Withholding host services — small, independent, high value — **LANDED**
 
-`plugin-loader.ts:379` calls `getHostServices()` unconditionally for **every** host-tier plugin, and
-`:395-399` returns the raw `plugin-manager` module — `install`, `activate`, `uninstall`,
-`setCapabilityEnabled`, `getActiveRegistrations` (which returns the **live** Map by reference,
-`plugin-manager.ts:2108-2110`) — plus `pluginDb`. An installed third-party plugin that declares
-`createPlugin(server, services)` gets all of it today.
+The loader used to call `getHostServices()` unconditionally for **every** host-tier plugin, handing
+out the raw `plugin-manager` module — `install`, `activate`, `uninstall`, `setCapabilityEnabled`,
+`getActiveRegistrations` (which returns the **live** Map by reference) — plus `pluginDb`. An
+installed third-party plugin that declared `createPlugin(server, services)` got all of it.
 
 Exactly **two** of eleven builtins take a second parameter — `marketplace`
 (`plugins/src/marketplace/src/index.ts:509`) and `registry-tools`
 (`plugins/src/registry-tools/src/index.ts:371`) — and both declare it `services?: HostServices`,
-optional. Withholding it from anything not first-party is behaviour-preserving today, ~60 lines, and
-needs no cell, no refusal and no memory. It ships as Stage 2 and is the largest reduction in this
-document per line of code.
+optional. Withholding it from anything not first-party was behaviour-preserving, and needed no cell,
+no refusal and no memory.
+
+**As shipped**, the gate is `hostServicesFor(rootDir, manifest)` in `plugin-loader.ts`, and it
+differs from this section's plan in one way worth recording: there is no `plugin-trust.ts` and no
+`trustOf`. Trust is one question asked of the function that already answers it —
+`findBuiltinPluginRoot(manifest.name)`, compared against the root about to be executed, which is
+`plugin-tier.ts` rule 5's test applied to a second decision. A new module would have had to either
+re-state that rule or import the manager anyway, and `isBuiltin` is deliberately never consulted:
+gating on the column would hand the modules to precisely the plugin that lied about it. When tier 3
+needs a richer trust verdict than first-party-or-not, `plugin-trust.ts` is still the right home and
+this function is its first case. Measured by `testing/test_host_services_withholding.js`, which
+drives the loader end to end in a synthetic deployment rather than asserting on the gate alone.
+
+**The second deviation, recorded rather than reworded: first-party means all eleven, not the two
+consumers.** This section's merge bar said the other nine would receive `undefined`. They do not.
+The question the gate asks is first-party-or-not, and all eleven builtins run out of
+`plugins/src/<name>`, so **all eleven are handed the live `plugin-manager` and `plugin-db`
+references** — the withholding suite's own control row asserts exactly that, by name, and passes.
+Nine of them do not declare the parameter, so the reference goes unused; unused is not unreachable,
+and `arguments[1]` inside any of the nine would show it. Handing the modules only to the two
+consumers would mean an allowlist of two names in the loader, which is the shape this section set
+out not to build: it drifts the moment a third builtin wants the services. Narrowing further belongs in a
+per-plugin declaration the manifest carries, not in a list the loader keeps.
 
 ### 4.9 Cell teardown
 
@@ -885,9 +910,14 @@ with a reachability probe.** _Merge bar: every existing sandbox suite passes unc
 probe._ Effect on its own: today's two routed tenants stop reading the compiled source of all eleven
 builtins — including `credentials`' crypto — and 221 unnecessary packages. ~150 lines.
 
-**Stage 2 — withhold host services.** `plugin-trust.ts` lands with `trustOf`; `plugin-loader.ts:379`
-withholds `getHostServices()` from anything not first-party. _Merge bar: `marketplace` and
-`registry-tools` still receive services; the other nine still receive `undefined`._ ~60 lines.
+**Stage 2 — withhold host services. LANDED.** The loader withholds `getHostServices()` from anything
+not first-party, through `hostServicesFor`; `plugin-trust.ts` and `trustOf` were NOT needed and did
+not land (§4.8 records why). _Merge bar, as met: `marketplace` and `registry-tools` still receive
+services; a non-first-party plugin that declares the parameter receives `undefined`; the
+one-argument authoring API is unchanged._ The bar as first written also said _"the other nine
+receive `undefined`"_, and the gate that shipped does not do that — first-party means all eleven
+builtins, not the two consumers, so all eleven are handed the modules and the nine merely never
+declare the parameter. §4.8 records the deviation rather than rewording the bar around it.
 
 **Stage 3 — the cell registry, with exactly one cell.** The ten module `let`s become `CellHandle`;
 `routedIds` → `cellOfPlugin`; `SandboxRestartResult` gains `sandbox`; `name: 'shared'` is passed;
