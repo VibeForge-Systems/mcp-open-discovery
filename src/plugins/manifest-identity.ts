@@ -91,9 +91,11 @@ export function pluginId(manifest: PluginManifestV2): string {
  * `manifest.entry` — the manifest's other path-forming fields get the same treatment.
  *
  * Note this resolves lexically and does not follow symlinks; a pre-existing symlink at the
- * target still redirects the write. Creating one requires local filesystem write access
- * that a plugin archive cannot obtain (copyDirectory materialises only isFile/isDirectory
- * entries, so archive symlinks are dropped), so that is out of this guard's scope.
+ * target still redirects the write. Creating one requires local filesystem write access that a
+ * plugin archive cannot obtain — copyDirectory (plugin-manager.ts) REFUSES the install when a
+ * staged bundle contains a symbolic link, by an explicit branch that names this dependency, so a
+ * link cannot arrive through one. That refusal is the precondition this paragraph leans on; it is
+ * no longer a side effect of the copy's type filter, and it is not this guard's job.
  */
 export function assertContainedIn(baseDir: string, candidate: string, what: string): string {
   const base = path.resolve(baseDir);

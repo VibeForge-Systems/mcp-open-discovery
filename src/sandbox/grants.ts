@@ -199,13 +199,32 @@
  * a deployment is every credential the server was started with. No grant computed here can prevent
  * that, because the permission model never sees the link.
  *
- * WHAT ACTUALLY HOLDS THAT LINE TODAY is not in this file: copyDirectory (plugin-manager.ts)
- * materialises only isFile/isDirectory entries, so an installed archive's symlinks are dropped and
- * never reach a granted tree. That is a real invariant and it is now pinned by a named assertion
- * (testing/test_sandbox_grant_reachability.js) rather than left as a property nobody was watching.
- * Anything that grants a DIRECTORY to a tenant whose bytes are not first-party inherits this limit;
- * a per-file grant derived from the integrity hash does not, because the hashed set skips symlinks
- * by construction.
+ * WHAT ACTUALLY HOLDS THAT LINE TODAY is not in this file, and it is not one mechanism. Every tree
+ * granted above is either FIRST-PARTY or a package manager's own output — dist-ts/src and
+ * plugins/src/<name> on one side, whatever is granted under node_modules on the other — so nothing
+ * installable writes into any of them: resolvePluginTier (plugin-tier.ts) refuses to route a
+ * non-builtin at all, and an installed bundle's tree (plugins/.installed/<id>) is never named here.
+ * What watches them for a link that appears anyway is a PAIR of tripwires in
+ * testing/test_sandbox_grant_reachability.js, and the duplication between them is deliberate. The
+ * first names the first-party trees itself — from SHARED_TIER_PLUGINS and a literal dist-ts/src — so
+ * it keeps watching what this repository owns even if the computation here goes wrong and stops
+ * naming them. The second takes its walk roots from the set computed HERE, so it follows the grant
+ * onto whatever shape a deployment produces — though not blindly, and the difference is worth
+ * stating: it still names the bundle roots from SHARED_TIER_PLUGINS to confirm they are present,
+ * and REFUSES a shape whose bundle roots are missing rather than following the grant past them. Both assert that no
+ * granted subtree holds a symlink at all — save one that had to be granted WHOLE because the
+ * per-package narrowing could not hold on the layout, which is a package manager's entire output and
+ * carries bin shims by construction. That one keeps the weaker property: no link in it leaves the
+ * granted set, and it is exempted by CONTAINMENT of the resolved path, not by how a grant is spelled.
+ *
+ * SEPARATELY, copyDirectory (plugin-manager.ts) REFUSES an install whose staged bundle contains a
+ * symbolic link — an explicit branch citing this limit as its reason, where until recently it was a
+ * silent drop falling out of the copy's isFile/isDirectory type filter. That refusal does not hold
+ * any line drawn in this file, because nothing here grants the tree it writes. It is what would
+ * make granting an installed tree as a subtree a change somebody could safely make, and it is
+ * pinned end to end by testing/test_plugin_install_symlink_refusal.js. Anything that grants a
+ * DIRECTORY to a tenant whose bytes are not first-party inherits this limit; a per-file grant
+ * derived from the integrity hash does not, because the hashed set skips symlinks by construction.
  */
 
 import crypto from 'crypto';

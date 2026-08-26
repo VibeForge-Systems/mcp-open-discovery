@@ -148,14 +148,26 @@ const MUST_EXIST = [
   // CONTAINED to ESCAPED), so they are defended by something. The containment suite is
   // defended by nothing but this line.
   'test_sandbox_escape_containment.js',
-  // test_sandbox_grant_reachability.js earns the same line for the same reason. Two of its
-  // properties are defended by nothing else in the tree: that copyDirectory still drops an
-  // installed archive's symlinks, and that no symlink has appeared inside a granted tree.
-  // Neither reddens any other suite. Both are what keeps the measured outward symlink leak —
-  // a link inside a granted subtree IS a read grant on its target — out of reach of anything
-  // installable, which makes them the load-bearing half of the shared tier's filesystem
-  // boundary rather than a detail of it.
+  // test_sandbox_grant_reachability.js earns the same line for the same reason. Its TRIPWIRES are
+  // defended by nothing else in the tree: that no symlink has appeared in the first-party granted
+  // trees, and that no symlink under the granted node_modules points out of the granted set.
+  // Neither reddens any other suite, and a link in a granted subtree IS a read grant on its target
+  // — measured in this same file, in the check directly above them. Delete this suite and the only
+  // thing watching the trees the deployment actually hands the child is gone.
   'test_sandbox_grant_reachability.js',
+  // test_plugin_install_symlink_refusal.js is on the floor because the STRUCTURAL ECHO in that
+  // suite cannot stand in for it, and the reason is not the one first written here. That echo does
+  // redden for the source-level edits — both spellings of "preserve the link with fs.copyFile" were
+  // tried and both turned it red. What it cannot see is anything outside the function's own source:
+  //   - the CALL SITE. Wrapping `await copyDirectory(...)` in performInstall with `try { } catch {}`
+  //     leaves the echo green, because the throw is still there in the text, and refuses no install
+  //     at all. Measured: only this suite reddens.
+  //   - WHICH SOURCE RAN. The echo reads src/plugins/plugin-manager.ts; the server runs dist-ts.
+  //     Only a suite that drives install() can tell those apart.
+  // It is also the only suite that reads the installed BYTES back, which is what distinguishes a
+  // dropped link from a copied one — fs.copyFile follows a link, so the dangerous edit leaves no
+  // link on disk to find, only the target's bytes under an innocuous name.
+  'test_plugin_install_symlink_refusal.js',
   // The routed tier's only TENANTS — clause (b), and the gap the design document named itself:
   // "a containment layer with no tenants passes every containment test there is". Delete
   // test_sandbox_routing_end_to_end.js and every sandbox suite above stays green while nothing

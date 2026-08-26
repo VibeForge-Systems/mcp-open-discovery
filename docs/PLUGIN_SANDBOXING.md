@@ -109,12 +109,43 @@ server was started with. The same files are refused at their real paths in the s
 
 No grant computation prevents this, because the permission model never sees the link.
 
-**What keeps it out of reach today is not the sandbox.** Installing a plugin drops the archive's
-symlinks — `copyDirectory` in `src/plugins/plugin-manager.ts` materialises only `isFile()` and
-`isDirectory()` entries — and there is no symlink in any tree the grant names.
-`testing/test_sandbox_grant_reachability.js` asserts both, and asserts the leak itself still works
-rather than describing it as closed. `src/plugins/manifest-identity.ts` already depended on this
-invariant; it is now named and tested instead of incidental.
+**What keeps it out of reach today is that nothing installable writes into a granted tree.** The
+shared tier grants `dist-ts/src` and `plugins/src/<name>` — the compiled runtime and the builtin
+bundle roots, both first-party — plus what the child needs out of `node_modules`, which is a package
+manager's output rather than anyone's bundle. No installed bundle's tree is granted at all:
+`resolvePluginTier` (`src/plugins/plugin-tier.ts`) routes only builtins, and refuses a non-builtin
+with _"installed bundles resolve outside the shared tier grant"_. So nothing a plugin author ships
+gets to write into a directory this tier hands the child.
+
+`testing/test_sandbox_grant_reachability.js` asserts the leak itself still works, rather than
+describing it as closed, and carries the two tripwires that watch the granted trees. The first walks
+the first-party trees, named from `SHARED_TIER_PLUGINS` so that it keeps watching them even if the
+grant computation stops naming them. The second takes its walk roots from the grant set the
+deployment actually computed and asserts the stronger property that **no** granted subtree holds a
+symlink at all — with one exception it does not hardcode either: a subtree that had to be granted
+whole because the per-package narrowing could not hold on that layout is a package manager's entire
+output, carries twelve npm bin shims on a clean `npm ci`, and keeps the weaker property that no link
+in it resolves out of the granted set. Both confirm with `lstat` rather than the
+`readdir` dirent, because a dirent reports a real symlink as a regular file on any filesystem that
+emulates links in a file (CIFS/SMB with `mfsymlinks`), and a tripwire that is blind on a developer's
+own filesystem is not a tripwire.
+
+**Installing a bundle refuses a symbolic link, and that is a different altitude.** `copyDirectory` in
+`src/plugins/plugin-manager.ts` throws `Refusing to install plugin bundle: symbolic link at …`
+rather than copying such an entry or, as it used to, silently dropping it; the kind is read with
+`lstat` for the reason just given. An archive cannot smuggle one past extraction either — an entry
+whose attributes say `S_IFLNK` is written out as a regular file holding the target text.
+`testing/test_plugin_install_symlink_refusal.js` drives a real install over a staged tree with a
+link in it and asserts the refusal, that no link is under the install root, and that the link
+target's bytes are not there either. What that refusal is _for_: `src/plugins/manifest-identity.ts`
+states it as a precondition of its containment guard today, and it is what would make granting an
+installed tree as a subtree a safe change to make later. It is not holding a boundary that exists
+now, because no tier grants that tree.
+
+What none of it covers, said plainly: a plugin installed from a **directory** is never copied — its
+own directory is what gets recorded — so a symlink an operator leaves in such a tree is never seen
+by the refusal. That is local filesystem write access the operator already had, and it is the same
+class as `host` tier itself.
 
 This is a limit of granting a **directory**. A grant derived per **file** does not have it: the
 integrity hash's file list (`computeDistHashDetailed`) skips anything that is not a regular file,
