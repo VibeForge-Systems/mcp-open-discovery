@@ -298,8 +298,12 @@ check('no symlink exists in the first-party trees the sandbox grants today', () 
   const dirsWalked = walked.reduce((total, result) => total + result.dirs, 0);
   // CONTROL TWO. Two floors, both fixed rather than derived from the walk that just ran: on the
   // shipped npm shape these six trees hold 333 files in 21 subdirectories, so both clear by a wide
-  // margin. They catch what the name list above cannot — a tree that is present but unbuilt or
-  // empty, and a walk that reads one level and never descends. Which tree went missing is the name
+  // margin. They catch what the name list above cannot — EVERY tree present but unbuilt or empty,
+  // and a walk that reads one level and never descends. Not ONE tree among several: emptying
+  // plugins/src/prompts by itself leaves 317 of 333 files, which still clears a 100-file floor.
+  // The paragraph at :222-224 states that limit correctly; this clause used to promise the
+  // singular case and did not deliver it. An empty tree cannot hold a symlink, so the cost is
+  // precision here rather than coverage. Which tree went missing is the name
   // list's job, not theirs; the two controls fail on different mistakes and neither subsumes the
   // other.
   assert.ok(
@@ -412,8 +416,13 @@ check('nor in any other subtree the computed grant set names', () => {
   // gates nothing.
   //
   //   (1) THE BUNDLE ROOTS MUST STILL BE IN THE STRICT SET, named independently from
-  //       SHARED_TIER_PLUGINS. This is the control that cannot go vacuous: it counts nothing, it
-  //       demands specific trees by name, and it reddens saying which one stopped being watched.
+  //       SHARED_TIER_PLUGINS. It counts nothing and demands specific trees by name, so it reddens
+  //       saying which one stopped being watched. It cannot go vacuous WHILE THAT TIER LIST IS
+  //       NON-EMPTY, and that qualifier is the fourth way out, measured rather than reasoned:
+  //       empty SHARED_TIER_PLUGINS and this control demands nothing, so a link planted in a
+  //       granted bundle root goes unseen HERE. What catches that is the sibling suite in the same
+  //       group — test_sandbox_grants.js pins the tier list against the recorded self-containment
+  //       measurement and reddens the moment it changes. Do not restate the guarantee without it.
   //       plugins/src/<name> is never a runtime path, so it is strict on every shape. It names all
   //       THREE ways a named tree leaves the strict walk — the grant set stops naming it, the wide
   //       exemption swallows it, or it is simply not on disk — and the third is why there is no

@@ -208,8 +208,10 @@
  * testing/test_sandbox_grant_reachability.js, and the duplication between them is deliberate. The
  * first names the first-party trees itself — from SHARED_TIER_PLUGINS and a literal dist-ts/src — so
  * it keeps watching what this repository owns even if the computation here goes wrong and stops
- * naming them. The second takes its walk roots from the set computed HERE, naming no tree of its
- * own, so it follows the grant onto whatever shape a deployment produces. Both assert that no
+ * naming them. The second takes its walk roots from the set computed HERE, so it follows the grant
+ * onto whatever shape a deployment produces — though not blindly, and the difference is worth
+ * stating: it still names the bundle roots from SHARED_TIER_PLUGINS to confirm they are present,
+ * and REFUSES a shape whose bundle roots are missing rather than following the grant past them. Both assert that no
  * granted subtree holds a symlink at all — save one that had to be granted WHOLE because the
  * per-package narrowing could not hold on the layout, which is a package manager's entire output and
  * carries bin shims by construction. That one keeps the weaker property: no link in it leaves the
