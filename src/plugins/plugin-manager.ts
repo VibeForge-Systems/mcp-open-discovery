@@ -524,9 +524,10 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  * AT WHAT ALTITUDE, stated exactly, because the tree this writes is NOT granted to anything today
  * and a comment claiming otherwise would be the overstatement this project treats as a defect. The
  * output here is `plugins/.installed/<id>`. resolvePluginTier (plugin-tier.ts) refuses to route a
- * non-builtin at all — "installed bundles resolve outside the shared tier grant" — and the shared
- * tier's computed grant set names dist-ts/src, node_modules and plugins/src/<name>, never
- * .installed. So this refusal is doing two real jobs and not a third:
+ * non-builtin at all — "installed bundles resolve outside the shared tier grant" — and every tree
+ * the shared tier's computed grant set names is either first-party or a package manager's own
+ * output: dist-ts/src and plugins/src/<name> on one side, whatever it grants under node_modules on
+ * the other. It never names .installed. So this refusal is doing two real jobs and not a third:
  *   - it is the precondition src/plugins/manifest-identity.ts states out loud, TODAY: that guard
  *     resolves lexically and a pre-existing link at its target still redirects a write, and its
  *     stated reason for not caring is that a bundle cannot deliver one;

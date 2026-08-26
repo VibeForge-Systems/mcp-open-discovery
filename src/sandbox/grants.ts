@@ -58,12 +58,16 @@
  * plugins/src/<name> on one side, whatever is granted under node_modules on the other — so nothing
  * installable writes into any of them: resolvePluginTier (plugin-tier.ts) refuses to route a
  * non-builtin at all, and an installed bundle's tree (plugins/.installed/<id>) is never named here.
- * What watches them for a link that appears anyway is the tripwire in
- * testing/test_sandbox_grant_reachability.js, which takes its walk roots from the set computed HERE
- * rather than naming any tree itself, and asserts that no granted subtree holds a symlink at all —
- * save one that had to be granted WHOLE because the per-package narrowing could not hold on the
- * layout, which is a package manager's entire output and carries bin shims by construction. That one
- * keeps the weaker property: no link in it leaves the granted set.
+ * What watches them for a link that appears anyway is a PAIR of tripwires in
+ * testing/test_sandbox_grant_reachability.js, and the duplication between them is deliberate. The
+ * first names the first-party trees itself — from SHARED_TIER_PLUGINS and a literal dist-ts/src — so
+ * it keeps watching what this repository owns even if the computation here goes wrong and stops
+ * naming them. The second takes its walk roots from the set computed HERE, naming no tree of its
+ * own, so it follows the grant onto whatever shape a deployment produces. Both assert that no
+ * granted subtree holds a symlink at all — save one that had to be granted WHOLE because the
+ * per-package narrowing could not hold on the layout, which is a package manager's entire output and
+ * carries bin shims by construction. That one keeps the weaker property: no link in it leaves the
+ * granted set, and it is exempted by CONTAINMENT of the resolved path, not by how a grant is spelled.
  *
  * SEPARATELY, copyDirectory (plugin-manager.ts) REFUSES an install whose staged bundle contains a
  * symbolic link — an explicit branch citing this limit as its reason, where until recently it was a

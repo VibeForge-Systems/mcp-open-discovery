@@ -145,11 +145,18 @@ code:
   plugin database, or `/proc/<ppid>/environ` and with it every credential the server was
   started with — while those same files are refused at their real paths. Measured on
   v22.22.1. No grant computation can prevent it, because the permission model never sees the
-  link. What keeps it out of reach of an installed plugin today is narrower than it sounds:
-  installing drops an archive's symlinks (`copyDirectory` materialises only files and
-  directories), and no symlink exists in any granted tree. Both are asserted by
-  `testing/test_sandbox_grant_reachability.js`, which also asserts the leak itself still
-  works rather than pretending it is closed. This is a limit of granting a _directory_; it is
+  link. What keeps it out of reach of an installed plugin today is narrower than it sounds.
+  Installing **refuses** an archive that carries a symlink at all: `copyDirectory` decides from
+  `lstat` and throws `SYMLINK_IN_BUNDLE`, so a bundle carrying one is rejected outright rather
+  than quietly installed with the entry dropped. And the trees the sandbox does grant are
+  walked for links on every run — the first-party trees must hold no symlink at all, and
+  neither must any other granted subtree, save a `node_modules` that had to be granted _whole_
+  because the per-package narrowing could not hold on the layout. That one is a package
+  manager's entire output and carries `.bin` shims by construction, so it is held to the weaker
+  property instead: no link inside it leaves the granted set. The refusal is driven end to end
+  by `testing/test_plugin_install_symlink_refusal.js`; the walks are in
+  `testing/test_sandbox_grant_reachability.js`, which also asserts the leak itself still works
+  rather than pretending it is closed. This is a limit of granting a _directory_; it is
   the main reason a grant derived per _file_ is the direction for anything not first-party.
 
 ### What to do about it

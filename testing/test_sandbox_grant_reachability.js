@@ -299,9 +299,8 @@ check('no symlink exists in the first-party trees the sandbox grants today', () 
 // there was nothing to find.
 //
 // SO IT ASKS THE GRANT SET, and asserts the STRONGER property: no subtree the deployment grants
-// contains a symlink at all. On the shipped npm shape that holds across all fifteen granted
-// subtrees — 0 links, 2,310 files — and it is the property that matters, because a link inside a
-// granted subtree is a read grant on its target whether or not the target happens to be granted too.
+// contains a symlink at all. That is the property that matters, because a link inside a granted
+// subtree is a read grant on its target whether or not the target happens to be granted too.
 //
 // ONE EXCEPTION, AND THE GRANT SET NAMES IT ITSELF. computeSharedTierGrants cannot narrow to
 // packages on a layout where the resolver cannot be got through a per-package grant — a store-linked
@@ -311,52 +310,118 @@ check('no symlink exists in the first-party trees the sandbox grants today', () 
 // escape property is what covers it. A grant set that does not report the field at all is one
 // computed before the runtime grant was narrowed: nothing under runtimePaths is narrowed there, so
 // all of it takes the fallback, and its first-party half is walked by the check above regardless.
+//
+// THE EXEMPTION IS DECIDED BY CONTAINMENT, NOT BY THE GRANT STRING, and that distinction is the
+// whole point of this paragraph rather than a detail of it. On the fallback shape the per-package
+// grants do not go away — `node_modules/adm-zip/*` sits in readPaths right beside `node_modules/*` —
+// and on the store-linked layout that PROVOKED the fallback each of them realpaths into the store.
+// Asking a set of raw grant strings whether it `has` the package grant then calls those store
+// directories STRICT, and any link a package manager put inside one — `<pkg>/node_modules/.bin/…`,
+// or a store-internal dependency edge — is reported as a finding although it resolves inside the
+// same wide-granted node_modules and widens nothing. That is the identical false-positive class this
+// check exists to remove, one layer down. So a root is exempt when its REALPATH lies inside the
+// realpath of a subtree the grant set itself declared wide, and never because of how it is spelled.
 check('nor in any other subtree the computed grant set names', () => {
   const grants = computeSharedTierGrants({ repoRoot: REPO_ROOT });
-  const wide = new Set(grants.runtimeAliasSubtrees ?? grants.runtimePaths);
+
+  // The subtrees granted WHOLE, resolved — containment below is decided against realpaths, so these
+  // have to be realpaths too.
+  const wideSubtrees = [];
+  for (const granted of grants.runtimeAliasSubtrees ?? grants.runtimePaths) {
+    if (!granted.endsWith(`${path.sep}*`)) continue; // A bare file grant opens no tree, so it exempts none.
+    try {
+      wideSubtrees.push(fs.realpathSync(granted.slice(0, -2)));
+    } catch {
+      continue; // Declared wide but not on disk: it grants nothing, so it exempts nothing.
+    }
+  }
+  const insideWide = (real) => wideSubtrees.some((subtree) => real === subtree || real.startsWith(subtree + path.sep));
 
   // Deduplicated by realpath: a deployment reached through an alias is granted in both spellings of
-  // the same directory, and walking it twice would double the file count that guards this check.
-  const roots = new Map();
+  // the same directory, and walking it twice would double the file counts that guard this check.
+  const roots = new Set();
   for (const granted of grants.readPaths) {
     if (!granted.endsWith(`${path.sep}*`)) continue; // A derived FILE grant opens no tree to walk.
-    const base = granted.slice(0, -2);
-    let real;
     try {
-      real = fs.realpathSync(base);
+      const real = fs.realpathSync(granted.slice(0, -2));
       if (!fs.statSync(real).isDirectory()) continue;
+      roots.add(real);
     } catch {
       continue; // Granted but not on disk. addPath emits that deliberately; it reaches nothing.
     }
-    roots.set(real, (roots.get(real) ?? false) || wide.has(granted));
   }
 
-  let filesWalked = 0;
-  let dirsWalked = 0;
-  const strict = [];
-  const fallback = [];
-  for (const [root, isWide] of roots) {
-    const { links, files, dirs } = walkForLinks(root);
-    filesWalked += files;
-    dirsWalked += dirs;
-    (isWide ? fallback : strict).push(...links);
-  }
+  const strictRoots = [...roots].filter((real) => !insideWide(real));
+  const wideRoots = [...roots].filter((real) => insideWide(real));
+  const walkAll = (rootList) => {
+    let files = 0;
+    let dirs = 0;
+    const links = [];
+    for (const root of rootList) {
+      const walked = walkForLinks(root);
+      files += walked.files;
+      dirs += walked.dirs;
+      links.push(...walked.links);
+    }
+    return { links, files, dirs };
+  };
+  const strict = walkAll(strictRoots);
+  const fallback = walkAll(wideRoots);
 
-  // THE CONTROL, two fixed floors rather than anything derived from the walk that just ran. Measured
-  // on the shipped npm shape: the narrowed grant set walks 2,310 files in 150 subdirectories across
-  // fifteen subtrees, and the un-narrowed one 132 files in 10 subdirectories across the five bundle
-  // roots it does not hand to the fallback. The DIRECTORY floor earns its place separately from the
-  // file floor: the top level of those fifteen subtrees is already 93 files, so a lost recursion is
-  // only seven files short of clearing a file floor of 100, and on a tree with a few more top-level
-  // files it would clear it outright and report no links at all.
+  // THE CONTROLS, AND EACH ONE GATES THE HALF IT IS PRINTED NEXT TO. That is a correction of a real
+  // defect and not a tidying. The floors here used to accumulate over EVERY root, strict and wide
+  // together, and were then asserted in front of the strict comparison — which made them unfailable
+  // for the half they guarded on any shape that has a wide root, because node_modules alone is 7,283
+  // files in 1,091 subdirectories. Measured: with the strict set forced empty the check printed `ok`
+  // having walked no strict tree at all, and stayed `ok` with /etc/passwd symlinked into
+  // plugins/src/prompts. A floor that gates a different collection than the assertion beside it
+  // gates nothing.
+  //
+  //   (1) THE BUNDLE ROOTS MUST STILL BE IN THE STRICT SET, named independently from
+  //       SHARED_TIER_PLUGINS. This is the control that cannot go vacuous: it counts nothing, it
+  //       demands specific trees by name, and it reddens saying which one stopped being watched.
+  //       plugins/src/<name> is never a runtime path, so it is strict on every shape.
+  //   (2) TWO FIXED FLOORS OVER THE STRICT WALK ONLY. `files` collapses when a root is absent or
+  //       unbuilt; `dirs` when the recursion is lost, which no file floor catches reliably — the
+  //       top level of the granted subtrees is 93 files on its own, seven short of a 100-file floor
+  //       and over it on a tree with a few more. The measured strict minimum across the three
+  //       shapes is the un-narrowed one, 132 files in 10 subdirectories across the five bundle
+  //       roots; the narrowed npm shape walks every granted subtree strictly (2,310 / 150) and the
+  //       narrowed fallback shape walks dist-ts/src and the bundle roots (333 / 21).
+  //   (3) THE SAME TWO FLOORS OVER THE WIDE WALK, when the grant set declared a wide subtree at all.
+  //       Conditional on the SHAPE, never on the walk's own output: the narrowed npm shape reports
+  //       runtimeAliasSubtrees empty and there is legitimately nothing to walk here, while every
+  //       shape that does report one is reporting a package manager's whole output.
+  //
+  // The two halves also gate each other, which is why neither rests on a count alone. Break the
+  // exemption open so every root is called wide and (1) and (2) redden; break it shut so none is and
+  // the strict comparison reddens on the twelve `.bin` shims npm installs by construction.
+  const unwatched = SHARED_TIER_PLUGINS.map((name) => path.join(REPO_ROOT, 'plugins', 'src', name))
+    .filter((root) => fs.existsSync(root) && !strictRoots.includes(fs.realpathSync(root)))
+    .map((root) => path.relative(REPO_ROOT, root));
+  assert.deepEqual(
+    unwatched,
+    [],
+    'a bundle root the shared tier grants is not in the STRICT half of this walk, so the assertion ' +
+      'below has stopped covering it. Either the grant set no longer names it, or the wide exemption ' +
+      `grew until it swallowed it; both are the finding, not a reason to lower the bar:\n  ${unwatched.join('\n  ')}`,
+  );
   assert.ok(
-    filesWalked >= 100 && dirsWalked >= 5,
-    `the walk over ${roots.size} granted subtrees passed ${filesWalked} files in ${dirsWalked} ` +
-      'subdirectories. It is seeing nothing and would report no symlink whatever is on disk — check ' +
-      'that the grant set names trees that exist, and that the build ran',
+    strict.files >= 100 && strict.dirs >= 5,
+    `the STRICT half of this walk covered ${strictRoots.length} granted subtrees and passed ` +
+      `${strict.files} files in ${strict.dirs} subdirectories. It is seeing nothing and would report ` +
+      'no symlink whatever is on disk — check that the grant set names trees that exist, that the ' +
+      'build ran, and that the wide exemption has not swallowed the strict set',
+  );
+  assert.ok(
+    wideRoots.length === 0 || (fallback.files >= 100 && fallback.dirs >= 5),
+    `the grant set declared ${wideSubtrees.length} subtree(s) granted WHOLE, but walking the ` +
+      `${wideRoots.length} root(s) that fall inside them passed ${fallback.files} files in ` +
+      `${fallback.dirs} subdirectories. A subtree granted whole is a package manager's entire ` +
+      'output; seeing this little of it means the escape assertion below is reporting on nothing',
   );
 
-  const found = strict.map(describeLink);
+  const found = strict.links.map(describeLink);
   assert.deepEqual(
     found,
     [],
@@ -370,7 +435,7 @@ check('nor in any other subtree the computed grant set names', () => {
   const grantedRoots = grants.readPaths.map((granted) =>
     granted.endsWith(`${path.sep}*`) ? granted.slice(0, -2) : granted,
   );
-  const escaping = fallback
+  const escaping = fallback.links
     .filter((link) => !grantedRoots.some((root) => link.resolved === root || link.resolved.startsWith(root + path.sep)))
     .map(describeLink);
   assert.deepEqual(

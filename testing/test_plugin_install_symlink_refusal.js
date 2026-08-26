@@ -15,8 +15,9 @@
 //
 // AT WHAT ALTITUDE, because the tree in question has no sandbox tenant today and saying otherwise
 // would be worse than saying nothing. copyDirectory writes plugins/.installed/<id>; resolvePluginTier
-// refuses to route a non-builtin at all, and the shared tier's computed grants name dist-ts/src,
-// node_modules and plugins/src/<name>. So this refusal (a) is the precondition
+// refuses to route a non-builtin at all, and every tree the shared tier's computed grants name is
+// either first-party or a package manager's own output — dist-ts/src and plugins/src/<name> on one
+// side, whatever is granted under node_modules on the other. So this refusal (a) is the precondition
 // src/plugins/manifest-identity.ts states out loud for its containment guard, today, and (b) is what
 // makes granting an installed tree as a subtree a change somebody could later make —
 // docs/PLUGIN_SANDBOX_TIER3_DESIGN.md §9 rejects that alternative on exactly this ground. It is not
