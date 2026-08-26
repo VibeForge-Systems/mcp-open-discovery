@@ -25,17 +25,29 @@
 //   3. WHAT WOULD HOLD THE LINE FOR A TREE THAT IS NOT FIRST-PARTY, which is not in the sandbox at
 //      all: copyDirectory in plugin-manager REFUSES an install whose staged bundle contains a
 //      symbolic link. Say its altitude exactly — no tier grants an installed tree today
-//      (resolvePluginTier refuses to route a non-builtin, and the grant set names dist-ts/src, the
-//      packages the child loads and plugins/src/<name>), so that refusal is not what keeps property
-//      2 out of reach right now. It is what makes granting such a tree a change somebody could make.
+//      (resolvePluginTier refuses to route a non-builtin, and every tree the grant set names is
+//      either first-party or a package manager's own output — dist-ts/src and plugins/src/<name>
+//      on one side, whatever it grants under node_modules on the other, never .installed, which is
+//      phrased that way so it stays true on both the narrowed and the fallback shape), so that
+//      refusal is not what keeps property 2 out of reach right now. It is what makes granting such
+//      a tree a change somebody could make.
 //      It is echoed here because a reader of property 2 asking "so could an installed bundle reach
 //      this?" needs the answer in this file; it is proved end to end by
 //      testing/test_plugin_install_symlink_refusal.js.
-//   4. AND THE TRIPWIRE: there is no symlink in the first-party trees the sandbox grants —
-//      dist-ts/src and the five bundle roots — and none in any other subtree the computed grant set
-//      names either. If either changes, property 2 stops being theoretical and this goes red. Both
-//      walks confirm with lstat rather than trusting the readdir dirent, which is load-bearing:
-//      see the comment on walkForLinks.
+//   4. AND THE TRIPWIRE, whose scope is stated here with its one exception rather than without it,
+//      because an overstated boundary is worse than an absent one. There is no symlink in the
+//      first-party trees the sandbox grants — dist-ts/src and the five bundle roots — and none in
+//      any other subtree the computed grant set names, WITH THE EXCEPTION of a node_modules the
+//      grant set had to grant WHOLE because the per-package narrowing could not hold on the
+//      layout. That one is a package manager's entire output and carries `.bin` shims by
+//      construction; the strong property is not available for it and it is held to the weaker
+//      escape property instead — no link inside it resolves outside the granted set. The grant set
+//      names that exception itself, in runtimeAliasSubtrees, and the exemption is decided by
+//      CONTAINMENT of a resolved path rather than by how a grant is spelled. On the shipped npm
+//      shape there is no such subtree and every granted tree takes the strong property. If any of
+//      that changes, property 2 stops being theoretical and this goes red. Both walks confirm with
+//      lstat rather than trusting the readdir dirent, which is load-bearing: see the comment on
+//      walkForLinks.
 //
 // BINDS NOTHING. Short-lived subprocesses under a temp directory. No port, no broker, no network.
 
@@ -204,8 +216,15 @@ check('an installed archive cannot plant one: copyDirectory refuses a bundle con
  *
  * THE TWO COUNTS ARE NOT DECORATION. They are what stands between a walk that found no link because
  * there is none and a walk that found no link because it looked at nothing, and they fail on
- * different mistakes: `files` collapses when a root is absent or unbuilt, `dirs` when the recursion
- * is lost. Every caller asserts against both.
+ * different mistakes: `files` collapses when the roots handed in are empty or unbuilt, `dirs` when
+ * the recursion is lost. Every caller asserts against both.
+ *
+ * WHAT NEITHER COUNT CAN DO is notice that ONE root among several went missing — the survivors
+ * carry the sum past any fixed floor. Measured on the shipped npm shape: the five bundle roots
+ * together are 132 files of the strict walk's 2,310, so losing every one of them still clears a
+ * 100-file floor with 2,178 to spare, and losing four of the six first-party trees leaves
+ * dist-ts/src's 201 files to clear it alone. That is why every caller also NAMES its trees and
+ * asserts they are present, and why these floors are the second control rather than the only one.
  *
  * lstat, NOT the dirent, and that is the whole point of the helper. `readdirSync(withFileTypes)`
  * reports the type the DIRECTORY ENTRY carries (`d_type`); Node falls back to lstat only on
@@ -254,20 +273,35 @@ check('no symlink exists in the first-party trees the sandbox grants today', () 
   // with the check below is deliberate — this one keeps watching the trees the repository owns even
   // if the grant computation itself goes wrong and stops naming them. The check below is the wider
   // one: it walks whatever the deployment actually computed.
-  const trees = [path.join(REPO_ROOT, 'dist-ts', 'src')];
-  for (const name of SHARED_TIER_PLUGINS) {
-    const root = path.join(REPO_ROOT, 'plugins', 'src', name);
-    if (fs.existsSync(root)) trees.push(root);
-  }
-  assert.ok(trees.length > 1, 'no granted tree was found to walk; the tripwire would pass vacuously');
+  const trees = [
+    path.join(REPO_ROOT, 'dist-ts', 'src'),
+    ...SHARED_TIER_PLUGINS.map((name) => path.join(REPO_ROOT, 'plugins', 'src', name)),
+  ];
+
+  // CONTROL ONE, BY NAME, AND IT DOES NOT SKIP WHAT IS MISSING. Every one of the six must be on
+  // disk. This list used to drop an absent root silently and lean on `trees.length > 1`, which was
+  // measured passing with four of the five bundle roots moved away — the walk quietly shrank to
+  // dist-ts/src, whose 201 files clear the floor below on their own, and nothing said that four
+  // named trees had stopped being watched. A count cannot notice which tree went missing; only a
+  // list of names can.
+  const absent = trees.filter((tree) => !fs.existsSync(tree)).map((tree) => path.relative(REPO_ROOT, tree));
+  assert.deepEqual(
+    absent,
+    [],
+    'a first-party tree this tripwire is supposed to walk is not on disk, so it is no longer being ' +
+      'watched and this check would pass without ever looking at it. Build the tree or correct the ' +
+      `list; do not let it walk what happens to be there:\n  ${absent.join('\n  ')}`,
+  );
 
   const walked = trees.map((tree) => walkForLinks(tree));
   const filesWalked = walked.reduce((total, result) => total + result.files, 0);
   const dirsWalked = walked.reduce((total, result) => total + result.dirs, 0);
-  // THE CONTROL. Two floors, both fixed rather than derived from the walk that just ran: on the
+  // CONTROL TWO. Two floors, both fixed rather than derived from the walk that just ran: on the
   // shipped npm shape these six trees hold 333 files in 21 subdirectories, so both clear by a wide
-  // margin. Each catches a different way of seeing nothing — an unbuilt or absent tree, and a walk
-  // that reads one level and never descends.
+  // margin. They catch what the name list above cannot — a tree that is present but unbuilt or
+  // empty, and a walk that reads one level and never descends. Which tree went missing is the name
+  // list's job, not theirs; the two controls fail on different mistakes and neither subsumes the
+  // other.
   assert.ok(
     filesWalked >= 100 && dirsWalked >= 5,
     `the walk over ${trees.length} first-party trees passed ${filesWalked} files in ${dirsWalked} ` +
@@ -380,31 +414,58 @@ check('nor in any other subtree the computed grant set names', () => {
   //   (1) THE BUNDLE ROOTS MUST STILL BE IN THE STRICT SET, named independently from
   //       SHARED_TIER_PLUGINS. This is the control that cannot go vacuous: it counts nothing, it
   //       demands specific trees by name, and it reddens saying which one stopped being watched.
-  //       plugins/src/<name> is never a runtime path, so it is strict on every shape.
-  //   (2) TWO FIXED FLOORS OVER THE STRICT WALK ONLY. `files` collapses when a root is absent or
-  //       unbuilt; `dirs` when the recursion is lost, which no file floor catches reliably — the
-  //       top level of the granted subtrees is 93 files on its own, seven short of a 100-file floor
-  //       and over it on a tree with a few more. The measured strict minimum across the three
-  //       shapes is the un-narrowed one, 132 files in 10 subdirectories across the five bundle
-  //       roots; the narrowed npm shape walks every granted subtree strictly (2,310 / 150) and the
-  //       narrowed fallback shape walks dist-ts/src and the bundle roots (333 / 21).
+  //       plugins/src/<name> is never a runtime path, so it is strict on every shape. It names all
+  //       THREE ways a named tree leaves the strict walk — the grant set stops naming it, the wide
+  //       exemption swallows it, or it is simply not on disk — and the third is why there is no
+  //       existsSync guard in the filter below; see the comment there.
+  //   (2) TWO FIXED FLOORS OVER THE STRICT WALK ONLY. `files` collapses when the strict set comes
+  //       out empty or its trees are unbuilt; `dirs` when the recursion is lost, which no file
+  //       floor catches reliably — the top level of the granted subtrees is 93 files on its own,
+  //       seven short of a 100-file floor and over it on a tree with a few more. Neither floor can
+  //       see ONE root of many go missing, and that is (1)'s job rather than a gap: measured, the
+  //       five bundle roots are 132 files of this walk's 2,310, so all five could vanish and the
+  //       floor would still clear on the remaining 2,178. The measured strict minimum across the
+  //       three shapes is the un-narrowed one, 132 files in 10 subdirectories across the five
+  //       bundle roots; the narrowed npm shape walks every granted subtree strictly (2,310 / 150)
+  //       and the narrowed fallback shape walks dist-ts/src and the bundle roots (333 / 21).
   //   (3) THE SAME TWO FLOORS OVER THE WIDE WALK, when the grant set declared a wide subtree at all.
   //       Conditional on the SHAPE, never on the walk's own output: the narrowed npm shape reports
   //       runtimeAliasSubtrees empty and there is legitimately nothing to walk here, while every
   //       shape that does report one is reporting a package manager's whole output.
   //
   // The two halves also gate each other, which is why neither rests on a count alone. Break the
-  // exemption open so every root is called wide and (1) and (2) redden; break it shut so none is and
-  // the strict comparison reddens on the twelve `.bin` shims npm installs by construction.
+  // exemption OPEN so every root is called wide and (1) and (2) redden — that direction holds on
+  // every shape, and it is the one worth quoting, because a widening exemption is how this walk
+  // would actually go dormant. Break it SHUT so no root is exempt and the strict comparison reddens
+  // on the twelve `.bin` shims npm installs by construction — but only on a shape that HAS a wide
+  // subtree to break. On the shipped narrowed npm shape runtimeAliasSubtrees is already empty,
+  // `insideWide` is already false for every root, and forcing it shut changes nothing and reddens
+  // nothing. Verified in both directions on the un-narrowed shape and open on the fallback shape.
   const unwatched = SHARED_TIER_PLUGINS.map((name) => path.join(REPO_ROOT, 'plugins', 'src', name))
-    .filter((root) => fs.existsSync(root) && !strictRoots.includes(fs.realpathSync(root)))
+    .filter((root) => {
+      // NO existsSync GUARD, AND ITS ABSENCE IS THE POINT. A guard here was measured letting four
+      // of the five bundle roots be moved off disk with all seven checks still green: an absent
+      // root contributed nothing to `unwatched`, the strict floor cleared on dist-ts/src plus the
+      // nine package roots, and nothing named the tree that had stopped being walked. A bundle
+      // root that is not on disk is not a shape this control tolerates — it is the third way this
+      // walk goes dormant, alongside the grant set dropping a name and the wide exemption
+      // swallowing one, and all three now redden here by name.
+      let real;
+      try {
+        real = fs.realpathSync(root);
+      } catch {
+        return true;
+      }
+      return !strictRoots.includes(real);
+    })
     .map((root) => path.relative(REPO_ROOT, root));
   assert.deepEqual(
     unwatched,
     [],
     'a bundle root the shared tier grants is not in the STRICT half of this walk, so the assertion ' +
       'below has stopped covering it. Either the grant set no longer names it, or the wide exemption ' +
-      `grew until it swallowed it; both are the finding, not a reason to lower the bar:\n  ${unwatched.join('\n  ')}`,
+      'grew until it swallowed it, or it is not on disk at all; all three are the finding, not a ' +
+      `reason to lower the bar:\n  ${unwatched.join('\n  ')}`,
   );
   assert.ok(
     strict.files >= 100 && strict.dirs >= 5,
@@ -464,8 +525,24 @@ check('nor is a path the computed grant set names itself a symlink', () => {
     }
     if (stat.isSymbolicLink()) suspect.push(`${path.relative(REPO_ROOT, base)} -> ${fs.readlinkSync(base)}`);
   }
-  // node_modules is granted in BOTH forms on purpose (see the grants.ts header), so a symlinked
-  // node_modules is expected and is not what this is looking for.
+  // WHAT THIS FILTER EXEMPTS, SAID IN FULL, because the comment here used to justify only half of
+  // it. The predicate drops every granted path whose repo-relative spelling begins `node_modules` —
+  // not merely `node_modules` itself but `node_modules/zod` and every other per-package grant.
+  //
+  // `node_modules` itself is granted in BOTH forms on purpose (see the grants.ts header), so a
+  // symlinked node_modules is expected. The per-package grants are exempt for a reason that was
+  // measured rather than assumed: computeSharedTierGrants RESOLVES each package before granting it,
+  // so a per-package path that is itself a symlink is a shape it reacts to. Built twice on this
+  // tree — `node_modules/zod` and `node_modules/ajv` each moved out of the repository and symlinked
+  // back — and both times grants.ts reported runtimeAliasSubtrees `['node_modules/*']` AND added the
+  // resolved outside directory to readPaths in its own right. The target of such a link is granted
+  // explicitly, so the reach is declared rather than hidden. On the narrowed shape the case cannot
+  // arise at all: an aliased package is precisely what makes the narrowing fall back.
+  //
+  // SO IT IS NOT ASSERTED HERE, DELIBERATELY. A check that these links resolve inside some granted
+  // root is green on every layout that can be built, which is an assertion with no control that
+  // could fail it — house rule 3. If grants.ts ever stops granting the resolved path, this is the
+  // line that has to grow teeth.
   const unexpected = suspect.filter((entry) => !entry.startsWith('node_modules'));
   assert.deepEqual(unexpected, [], `a granted path is itself a symlink:\n  ${unexpected.join('\n  ')}`);
 });
