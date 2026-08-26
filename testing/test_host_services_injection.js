@@ -149,9 +149,13 @@ async function main() {
     // no warning appeared somewhere in a log.
     const loaderPath = path.join(REPO_ROOT, 'dist-ts', 'src', 'plugins', 'plugin-loader.js');
     const source = require('node:fs').readFileSync(loaderPath, 'utf8');
+    // Through `hostServicesFor`, not `getHostServices` directly: the modules are withheld from
+    // anything that is not running out of its own builtin directory. What that gate decides is
+    // measured in test_host_services_withholding.js; what is pinned here is only that the loader
+    // still injects on the path marketplace and registry-tools take.
     assert.match(
       source,
-      /createPlugin\(proxy,\s*getHostServices\(\)\)/,
+      /createPlugin\(proxy,\s*hostServicesFor\(rootDir,\s*manifest\)\)/,
       'the loader must pass host services to createPlugin',
     );
 

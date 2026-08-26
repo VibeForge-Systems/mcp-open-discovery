@@ -23,3 +23,4 @@ test_openapi_bridge_spec_loader.js
 test_openapi_bridge_schema_translation.js
 test_openapi_bridge_dispatch.js
 test_openapi_bridge_activation.js
+test_host_services_withholding.js

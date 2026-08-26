@@ -27,8 +27,9 @@
  *   2. NOT A SECOND CLASSIFIER. `classifyRuntimeRefusals` runs here, EXACTLY ONCE (§3.4), inside
  *      the shared `applyCapturedRegistrations`. By the time anything reaches the host it is an
  *      ordinary MCP result carrying `structuredContent.denied`, and the host must not wrap again.
- *   3. NOT A HOST-SERVICES INJECTOR. The in-process path passes `getHostServices()` as a second
- *      argument to `createPlugin`; this one passes nothing, on purpose. §7 decision A: marketplace
+ *   3. NOT A HOST-SERVICES INJECTOR. The in-process path passes `hostServicesFor(rootDir, manifest)`
+ *      as a second argument to `createPlugin` — the host modules, and only to a bundle running out
+ *      of its own builtin directory; this one passes nothing, on purpose. §7 decision A: marketplace
  *      and registry-tools take host objects by reference and STAY IN THE HOST. Proxying
  *      install/activate into a sandbox would let a contained plugin escape by installing an
  *      uncontained one. A plugin that reaches for services here gets `undefined`, which is the
