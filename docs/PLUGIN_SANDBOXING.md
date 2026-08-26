@@ -109,17 +109,23 @@ server was started with. The same files are refused at their real paths in the s
 
 No grant computation prevents this, because the permission model never sees the link.
 
-**What keeps it out of reach today is that every granted tree is first-party.** The shared tier
-grants `dist-ts/src`, `node_modules` and `plugins/src/<name>` — the compiled runtime, npm's output
-and the builtin bundle roots. No installed bundle's tree is granted at all: `resolvePluginTier`
-(`src/plugins/plugin-tier.ts`) routes only builtins, and refuses a non-builtin with _"installed
-bundles resolve outside the shared tier grant"_. So nothing a plugin author ships gets to write into
-a directory this tier hands the child.
+**What keeps it out of reach today is that nothing installable writes into a granted tree.** The
+shared tier grants `dist-ts/src` and `plugins/src/<name>` — the compiled runtime and the builtin
+bundle roots, both first-party — plus what the child needs out of `node_modules`, which is a package
+manager's output rather than anyone's bundle. No installed bundle's tree is granted at all:
+`resolvePluginTier` (`src/plugins/plugin-tier.ts`) routes only builtins, and refuses a non-builtin
+with _"installed bundles resolve outside the shared tier grant"_. So nothing a plugin author ships
+gets to write into a directory this tier hands the child.
 
 `testing/test_sandbox_grant_reachability.js` asserts the leak itself still works, rather than
-describing it as closed, and carries the two tripwires that watch the granted trees: no symlink in
-the first-party trees, and no symlink under `node_modules` — which does contain twelve npm bin shims
-on a clean `npm ci` — resolving out of the granted set. Both confirm with `lstat` rather than the
+describing it as closed, and carries the two tripwires that watch the granted trees. The first walks
+the first-party trees, named from `SHARED_TIER_PLUGINS` so that it keeps watching them even if the
+grant computation stops naming them. The second takes its walk roots from the grant set the
+deployment actually computed and asserts the stronger property that **no** granted subtree holds a
+symlink at all — with one exception it does not hardcode either: a subtree that had to be granted
+whole because the per-package narrowing could not hold on that layout is a package manager's entire
+output, carries twelve npm bin shims on a clean `npm ci`, and keeps the weaker property that no link
+in it resolves out of the granted set. Both confirm with `lstat` rather than the
 `readdir` dirent, because a dirent reports a real symlink as a regular file on any filesystem that
 emulates links in a file (CIFS/SMB with `mfsymlinks`), and a tripwire that is blind on a developer's
 own filesystem is not a tripwire.

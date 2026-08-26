@@ -54,13 +54,16 @@
  * that, because the permission model never sees the link.
  *
  * WHAT ACTUALLY HOLDS THAT LINE TODAY is not in this file, and it is not one mechanism. Every tree
- * granted above is FIRST-PARTY — dist-ts/src, node_modules and plugins/src/<name> — so nothing
+ * granted above is either FIRST-PARTY or a package manager's own output — dist-ts/src and
+ * plugins/src/<name> on one side, whatever is granted under node_modules on the other — so nothing
  * installable writes into any of them: resolvePluginTier (plugin-tier.ts) refuses to route a
  * non-builtin at all, and an installed bundle's tree (plugins/.installed/<id>) is never named here.
- * What watches the first-party trees for a link that appears anyway is the tripwire in
- * testing/test_sandbox_grant_reachability.js, and that tripwire's own scope is stated in the check:
- * it walks dist-ts/src and the five bundle roots, not node_modules, which carries twelve npm bin
- * shims by construction and is asserted separately not to point out of the granted set.
+ * What watches them for a link that appears anyway is the tripwire in
+ * testing/test_sandbox_grant_reachability.js, which takes its walk roots from the set computed HERE
+ * rather than naming any tree itself, and asserts that no granted subtree holds a symlink at all —
+ * save one that had to be granted WHOLE because the per-package narrowing could not hold on the
+ * layout, which is a package manager's entire output and carries bin shims by construction. That one
+ * keeps the weaker property: no link in it leaves the granted set.
  *
  * SEPARATELY, copyDirectory (plugin-manager.ts) REFUSES an install whose staged bundle contains a
  * symbolic link — an explicit branch citing this limit as its reason, where until recently it was a
