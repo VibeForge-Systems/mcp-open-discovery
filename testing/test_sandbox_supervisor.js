@@ -58,6 +58,7 @@ const { InMemoryTransport } = require(
 
 const { SandboxSupervisor } = require(path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'supervisor.js'));
 const { expectCompletion } = require('./helpers/suite-completion.js');
+const { collectStream } = require('./helpers/stream-wait.js');
 
 // This suite is the reason the guard exists — it silently stopped after its tenth check when the
 // child was unreffed, and the group reported it as a pass. See testing/helpers/suite-completion.js.
@@ -253,15 +254,11 @@ async function main() {
     logger: { debug() {}, info() {}, warn() {}, error() {} },
   });
 
-  let childStderr = '';
   let session = null;
   let secondSession = null;
 
   try {
     await supervisor.start();
-    supervisor.stderr?.on('data', (chunk) => {
-      childStderr += chunk.toString();
-    });
     const captured = await supervisor.activate('fixture-1', fixtureRoot);
 
     await check('the captured set has the shape the in-process loader produces', () => {
@@ -434,22 +431,28 @@ async function main() {
     await check(
       'a call in flight when the child is KILLED reports an UNKNOWN outcome, and is not retried',
       async () => {
-        childStderr = '';
-        supervisor.stderr?.on('data', (chunk) => {
-          childStderr += chunk.toString();
-        });
+        // A FRESH COLLECTOR, because `supervisor.stderr` is a getter over the CURRENT transport and
+        // the config-change check above restarted the child — the stream this listens to is not the
+        // one the collector at the top of the suite is attached to.
+        const killStderr = collectStream(supervisor.stderr, { label: "the restarted child's stderr" });
         const pid = supervisor.pid;
         assert.ok(pid, 'no child to kill');
 
         const inFlight = session.client.callTool({ name: 'fixture_sleeps' });
-        // Long enough for the child to have entered the handler and flushed its marker, short enough
-        // that the call is unambiguously still in flight.
-        await sleep(400);
-        assert.match(
-          childStderr,
-          new RegExp(INVOCATION_MARKER),
-          'the tool never started; the kill would prove nothing',
-        );
+        // WAIT FOR THE MARKER, DO NOT SLEEP TOWARDS IT. The precondition is "the child has entered
+        // the handler", and only the marker says that; a fixed delay says only that time passed, so
+        // a late chunk turns "the tool never started" — a claim about the product — into a report
+        // about the parent's scheduler.
+        //
+        // Waiting costs this check nothing, because there is no upper bound to respect: the fixture
+        // parks on `await new Promise(() => {})` and NEVER returns, so the call is still in flight
+        // however long the marker takes. The old `sleep(400)` was therefore a lower bound guessed
+        // at, with no upper bound it was protecting. The deadline here is only a stuck-child
+        // detector, and it sits well inside the SDK's own request timeout.
+        await killStderr.waitFor(INVOCATION_MARKER, {
+          timeoutMs: 10000,
+          what: "the sleeper's invocation marker (the tool never started; the kill would prove nothing)",
+        });
         process.kill(pid, 'SIGKILL');
 
         const result = await inFlight;

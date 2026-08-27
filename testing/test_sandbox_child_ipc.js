@@ -57,6 +57,7 @@ const {
   buildSandboxOutcomeUnknownResult,
 } = require(path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'protocol.js'));
 const { describePermissionDenial } = require(path.join(REPO_ROOT, 'dist-ts', 'src', 'types', 'tool.types.js'));
+const { collectStream } = require('./helpers/stream-wait.js');
 
 let failures = 0;
 async function check(label, fn) {
@@ -123,6 +124,11 @@ async function createPlugin(server, services) {
       // caller's promise never settles. At load time the SDK's own list_changed notifications happen
       // to close the line first, which is precisely the kind of accident that makes a stdout test
       // pass while the hazard is wide open.
+      //
+      // The same placement is also what makes OBSERVING it racy: this write and the response leave
+      // the child in one tick on two different fds. The stdout-hygiene check below therefore awaits
+      // the chunk instead of snapshotting the buffer, and that wait is not redundant — see
+      // testing/helpers/stream-wait.js.
       process.stdout.write(${JSON.stringify(FIXTURE_STDOUT_NOISE)});
       return {
         content: [{ type: 'text', text: 'ok' }],
@@ -213,11 +219,13 @@ async function connectChild() {
   await client.connect(transport);
 
   // The child's stderr is where plugin output is supposed to end up, so it is evidence, not noise.
-  let stderr = '';
-  transport.stderr?.on('data', (chunk) => {
-    stderr += chunk.toString();
-  });
-  return { client, transport, readStderr: () => stderr };
+  // AWAITED, NOT SNAPSHOTTED. The response crosses stdout and the evidence crosses stderr, and two
+  // pipe fds have no delivery ordering between them — reading this buffer the instant a callTool
+  // promise settles is a coin flip. Measured: the snapshot version of this suite lost the write in
+  // 35 of 200 runs under eight CPU hogs. See testing/helpers/stream-wait.js for why no amount of
+  // sleeping fixes that.
+  const childStderr = collectStream(transport.stderr, { label: "the child's stderr" });
+  return { client, transport, childStderr };
 }
 
 async function main() {
@@ -228,7 +236,7 @@ async function main() {
 
   const fixtureRoot = writeFixture();
   const escapingRoot = writeEscapingFixture();
-  const { client, transport, readStderr } = await connectChild();
+  const { client, transport, childStderr } = await connectChild();
 
   try {
     // ACTIVATION HAPPENS AFTER CONNECT, which is the only order a sandbox can work in: the message
@@ -370,16 +378,25 @@ async function main() {
     });
 
     // --- stdout hygiene -------------------------------------------------------------------------
-    await check('what a plugin writes to stdout arrives on the child’s STDERR instead', () => {
+    await check('what a plugin writes to stdout arrives on the child’s STDERR instead', async () => {
       // The positive half. Every assertion above is the negative half — they all ran, so the
       // unterminated chunk the fixture wrote while loading did not eat the activate response. This
       // one says where it actually went, because "redirected" and "swallowed" look identical from
       // the protocol side and only one of them is acceptable: an operator still needs the line.
-      assert.ok(
-        readStderr().includes(FIXTURE_STDOUT_NOISE),
-        `the plugin's stdout write is missing from the child's stderr. Saw: ${JSON.stringify(readStderr().slice(0, 400))}`,
-      );
-      assert.ok(readStderr().includes('fixture: loaded'), "the plugin's console.log is missing from stderr too");
+      //
+      // AWAITED WITH A DEADLINE, AND THE WAIT IS LOAD-BEARING — DO NOT COLLAPSE IT BACK TO A READ.
+      // The fixture writes this chunk from inside the handler whose response we just awaited (see
+      // the comment on fixture_reports_services), which is exactly what makes it the most exposed
+      // write in the suite: the noise leaves on fd 2 and the response leaves on fd 1 in the same
+      // child tick, and the parent may be told about fd 1 first. The check still bites — a child
+      // that stopped redirecting plugin stdout never puts the needle on stderr at all, so this
+      // fails at the deadline — and stream-wait.js words a deadline differently from an absence so
+      // "it had not arrived yet" is never reported as "it never happened".
+      await childStderr.waitFor(FIXTURE_STDOUT_NOISE, {
+        timeoutMs: 10000,
+        what: "the plugin's stdout write",
+      });
+      await childStderr.waitFor('fixture: loaded', { timeoutMs: 10000, what: "the plugin's console.log" });
     });
 
     // --- deactivate -----------------------------------------------------------------------------
