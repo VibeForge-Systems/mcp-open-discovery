@@ -261,11 +261,13 @@ It reduces what a client can reach. It is not a sandbox: it does not constrain p
 that is already loaded, and it does nothing about a plugin acting on its own initiative.
 
 A redesign that makes the remaining guarantees real is **partly built**: the shared sandbox
-process exists, is spawned under `--permission`, and demonstrably holds every escape the
-in-process path lets through. What does not exist yet is the routing that would put a plugin
-inside it, the per-plugin process for untrusted plugins, and the shutdown/reconciliation
-work around both. Container confinement for the exec three is real today and is the only
-part of this picture currently defending a deployment.
+process exists, is spawned under `--permission`, demonstrably holds every escape the
+in-process path lets through, and **has tenants** — `prompts` and `openapi-bridge` are routed
+into it on a server that configures nothing. What does not exist yet is the per-plugin process
+for untrusted plugins, and the list-changed reconciliation and shutdown work around it. So a
+plugin installed from the marketplace still runs in the host with no boundary. Container
+confinement for the exec three and the shared sandbox for those two routed plugins are the
+parts of this picture currently defending a deployment.
 
 Note that plugins sharing the shared-sandbox process are **not** isolated from each other —
 one JS heap means one co-tenant can monkey-patch another, and the union grant means each can
