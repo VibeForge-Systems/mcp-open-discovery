@@ -361,22 +361,54 @@ creates no sandbox, and no built-in plugin uses that policy.
 the host-side per-capability gate, and the crash contract. Its containment is measured against the
 escape suite on every gated run.
 
-**Not built:** the routing. Nothing calls `SandboxSupervisor` outside its own tests, so no plugin
-runs in the shared tier today — the tier exists as a mechanism and a list, not as a place any code
-puts anything. Also outstanding: the per-plugin process for untrusted plugins, list-changed
-reconciliation, and shutdown ordering.
+**Also built: the routing.** `prompts` and `openapi-bridge` are activated inside the child on a
+server that configures nothing, `zabbix` is opt-in, and `credentials` and `proxmox` are refused by
+code because the grant model issues no write grant. See the top of this document.
+
+**Not built:** the per-plugin process for untrusted plugins — tier 3 below. `resolvePluginTier`
+demotes any non-builtin to the host outright, and `PluginTierName` is exactly
+`'host' | 'shared-sandbox'`, so tier 3 is not merely absent from the code, it is unrepresentable in
+the type. **A plugin installed from the marketplace runs in the host process with no boundary at
+all** — every escape the shared tier refuses is open to it. Also outstanding: list-changed
+reconciliation and shutdown ordering.
 
 Read the table in `SECURITY.md` for which of the four boundaries below is actually holding a
-deployment right now. Only the last one is.
+deployment right now. Two are: container confinement for the exec three, and the shared sandbox for
+the two routed plugins.
 
-Measured cost, which is why the shape is what it is:
+### Measured cost
 
-- the seven self-contained bundles in **one** process under `--permission`: **77.8 MB**, 44 tools;
-- the same seven as **separate** processes: **460 MB**;
-- roughly **87%** of each of those processes is a copy of the Node runtime, not plugin code.
+These are the **shipped** child — the same supervisor, grant computation and entry point production
+spawns — not the synthetic fixture the design was first argued from. Node v22.22.1, 4-core box,
+`VmRSS` sampled to a settled maximum. Reproduce with `node scripts/measure-sandbox-rss.js`.
 
-Per-plugin isolation for the first-party set therefore costs about six times the memory for exactly
-the same 44 tools. The planned split spends that money only where it buys something:
+| what                                                    | RSS          |
+| ------------------------------------------------------- | ------------ |
+| bare `node`, nothing loaded                             | **56.9 MB**  |
+| `node --permission` under the real grant set            | **56.4 MB**  |
+| shared sandbox, 2 tenants (`prompts`, `openapi-bridge`) | **87.0 MB**  |
+| shared sandbox, 3 tenants (+ `zabbix`)                  | **87.6 MB**  |
+| the same 3 tenants as **separate** children             | **261.1 MB** |
+
+Three things follow, and the second corrects a figure this document used to carry.
+
+**The permission model itself is free.** 56.4 MB against 56.9 MB bare — the difference is noise.
+Whatever the sandbox costs, it is not `--permission`.
+
+**The design's 73.5 MB is wrong for the shipped child; the real number is 87.6 MB.** The probe it
+came from did not load the MCP SDK, and the shipped child must: it runs a real MCP server over
+stdio, which is the entire IPC design. The design's own baseline table records `+ MCP SDK` at
+80.8 MB, and the rest is `ajv`, `adm-zip`, `zod-to-json-schema` and the child host. The per-process
+figures move by the same ~21 MB for the same reason — 87 MB each here against the design's 65.7 MB.
+Both halves of the old comparison were understated, which is why the conclusion survives.
+
+**The marginal tenant is nearly free, so the conclusion is stronger than it was.** A third tenant
+cost 0.6 MB. Practically all of the 87.6 MB is runtime and SDK, paid once no matter how many
+plugins share the process. Measured ratio at three tenants is **2.98x**; per-process grows ~87 MB
+per plugin while shared stays flat, so at the design's seven it projects to ~610 MB against ~89 MB,
+or roughly **6.9x** — slightly better than the 6.3x originally claimed.
+
+The planned split spends that money only where it buys something:
 
 1. **Host process** — the server, transports, registry, plugin database.
 2. **One shared sandbox process** for first-party constrainable built-ins, under `--permission` with
