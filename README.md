@@ -48,11 +48,14 @@ It is designed for environments that want more than a demo MCP server:
 .vibeforge/         the repo-owned merge bar: gates.yaml, gate.sh, git hooks
 docker/             compose stack, Dockerfile, and lab profile assets
 docs/               repo-local documentation (see Documentation Map below)
-plugins/            builtin/ signed bundles, scripts/ packaging, src/ typed plugin sources
+plugins/            builtin/ bundles, each pinned by a dist hash in its manifest (an integrity
+                    record, not a signature); scripts/ packaging; src/ typed plugin sources
 scripts/            build, deploy, and measurement scripts
 src/                the typed server runtime, compiled to dist-ts/
-testing/            the policy and smoke suites, grouped by testing/suites/*.txt
-tools/              developer utilities that are not part of the runtime
+testing/            the suites. The five policy groups are listed in testing/suites/*.txt;
+                    test:smoke names its suites inline in package.json
+tools/              plugins/allowlist-deps.json, the one file here: the global dependency
+                    allowlist src/plugins/plugin-loader.ts reads when loading a plugin
 eslint.config.mjs
 package.json
 tsconfig.json
@@ -83,8 +86,9 @@ Useful alternatives:
 - `npm run start:stdio` for stdio-only runtime
 - `npm run start:http` for HTTP-only runtime on port `6270`
 - `npm run start:amqp` for HTTP plus AMQP
-- `npm run docker:up` for the base repo-local Docker stack (server plus its dependencies)
-- `npm run docker:up:lab` for that stack plus the AMQP, OAuth, SNMP, and Zabbix lab profiles
+- `npm run docker:up` starts the `mcp-server` container alone. It is the only service in
+  `docker/compose.yml` without a `profiles:` key, so nothing else comes up with it.
+- `npm run docker:up:lab` starts that container plus the AMQP, OAuth, SNMP, and Zabbix profiles
 - `npm run deploy:ps` for the Windows rebuild and redeploy flow
 
 ## Testing And Validation
