@@ -48,7 +48,12 @@ deployment security is a shared responsibility. Operators should:
 - Provision plugin signing trust anchors out of band. Runtime trust-anchor insertion is
   not exposed as an MCP tool unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true` is set.
 - Enable `REQUIRE_SIGNATURES=true` and configure trusted signing keys when installing
-  third-party plugins, and treat install-from-URL sources as untrusted.
+  third-party plugins, and treat install-from-URL sources as untrusted. Know what that
+  buys, because it is narrower than it sounds: **a signature covers the `dist/` hash
+  string and nothing else.** It attests the code bytes and attests nothing about the
+  manifest sitting beside them, so `permissions`, `entry`, `capabilities`, `name` and
+  `version` can all be rewritten on a genuinely signed, genuinely trusted plugin without
+  invalidating the signature. See "a signature does not attest it" below.
 - Run the Docker lab profiles (AMQP, OAuth, SNMP, Zabbix) on trusted networks only; the
   bundled realm/compose credentials are placeholders and must be replaced.
 
@@ -68,6 +73,19 @@ account (`User=mcpod` in the bundled systemd unit) can reach.
 The manifest's `permissions` block (`network`, `fsRead`, `fsWrite`, `exec`) is best
 understood as **the author telling you what the plugin intends to do**. It is useful for
 review. It is not enforced by a security boundary.
+
+**And a signature does not attest it.** `verifySignature` verifies over
+`Buffer.from(distHash, 'utf8')` and over nothing else
+(`src/plugins/integrity/signature-verifier.ts:12`), where `distHash` is `computeDistHash`
+walking the bundle's `dist/` tree and only that tree
+(`src/plugins/integrity/hash-utils.ts:63-99`). `mcp-plugin.json` is a **sibling** of
+`dist/`, not a member of it, so `permissions`, `entry`, `capabilities`, `name` and
+`version` are outside the hash and therefore outside the signature. That is measured, not
+inferred: flipping all four permission booleans leaves the dist hash byte-identical and
+leaves the signature verifying, which is what
+`testing/test_signature_covers_dist_hash_only.js` does on every gated run. A signature
+tells you who vouched for the CODE. It tells you nothing about what the manifest beside
+that code claims the code may do.
 
 Two mechanisms look at it while a plugin loads in-process:
 
@@ -95,9 +113,30 @@ against an in-process plugin**:
 - Only files with a `.js`/`.cjs`/`.mjs` extension are scanned, while `require()` will
   execute a file with any extension.
 
-None of this is exploitable by an MCP client, and it does not affect a deployment running
-only the built-in plugins shipped in this repository — their source is here and reviewable.
-It matters the moment you install a plugin you did not write and do not trust.
+**Whether an MCP client can reach any of this turns on one setting.**
+`mcp_od_registry_install` is an ordinary MCP tool, and its `source` is documented as "a
+marketplace URL or local file path" (`plugins/src/registry-tools/src/index.ts:225`). A URL
+source is fail-closed — it must verify against a trusted key unless
+`PLUGIN_ALLOW_UNSIGNED_NETWORK` is set — but a **local path** is signature-checked only when
+`REQUIRE_SIGNATURES` or `PLUGIN_REQUIRE_SIGNED` is set
+(`src/plugins/plugin-manager.ts:1063-1073`), and `.env.example:94` ships
+`REQUIRE_SIGNATURES=false`. An installed bundle is then demoted to the host tier
+(`src/plugins/plugin-tier.ts:230`). So the precondition is precise, and it is not "never": **a
+client that can call the install tool with a path to a plugin bundle the server can read, on a
+deployment that has not set `REQUIRE_SIGNATURES`, gets code execution in the host process.** The
+path is not an arbitrary readable file — it has to be something `importPluginFromFile` accepts
+(`src/plugins/plugin-manager.ts:860`, `:883`), which is a directory or a zip carrying a
+`manifestVersion: '2'` `mcp-plugin.json` (`src/plugins/marketplace/local-import.ts:96-133`).
+That is a constraint on the bundle's shape, not on its authorship. At that point the five
+gaps listed above are beside the point: they are limits of an advisory check, and what an
+installed plugin has already been given is the process itself.
+
+Requiring signatures narrows that to whoever holds a trusted key, and no further — do not read
+the correction as more reassuring than it is. The signature covers the `dist/` hash string, so
+the manifest is unattested: a signed bundle's `permissions`, `entry` and `capabilities` can be
+rewritten without invalidating it, as above. None of this affects a deployment running only the
+built-in plugins shipped in this repository — their source is here and reviewable. It matters the
+moment you install a plugin you did not write and do not trust.
 
 ### The sandbox: built, measured, and now on two plugins' path
 
@@ -142,7 +181,7 @@ internal CA the host trusts may be refused, and that surfaces at first tool call
 
 `MCPOD_SANDBOX_TIER=off` restores the previous all-in-process behaviour.
 
-Four things stay open even for a plugin that is routed through the sandbox. Each is asserted
+Five things stay open even for a plugin that is routed through the sandbox. Each is asserted
 to still be open by a suite on the merge bar, so this text cannot quietly drift away from the
 code:
 
@@ -153,6 +192,28 @@ code:
 - **`--allow-child-process` invalidates the model.** A child holding that flag spawns
   processes the model does not constrain, which is why the exec three cannot be in this tier.
 - **Network is enforced by no flag in any tier.** Node 22 has no network permission.
+- **The child inherits the server's entire environment — the one item here that needs no
+  filesystem access at all.** `supervisor.ts:354` is `this.env = options.env ?? process.env`
+  and `:415` hands it to the child's transport; production constructs the supervisor with no
+  `env` (`src/plugins/plugin-tier-runtime.ts:449-464`), so the child holds every variable the
+  server holds — however many that is, the count being a property of the environment the
+  server was started in rather than of the sandbox. One of those is `MCP_CREDS_KEY`, which
+  `plugins/src/credentials/src/creds-crypto.ts:51` decodes as the AES-256 master key for the
+  credential store. State the consequence rather than the mechanism: this is not "a routed
+  plugin can read the environment", it is that **any co-tenant of the shared tier can decrypt
+  every credential the store holds, without reading a single file.** The encrypted store is
+  what the filesystem grant is there to protect, and its key is handed to the child in process
+  state `--permission` does not look at. Omitting `env` would drop the child to the six
+  variables `getDefaultEnvironment()` re-inherits regardless (`HOME`, `LOGNAME`, `PATH`,
+  `SHELL`, `TERM`, `USER`) — measured at exactly six, against a supervisor handed an empty
+  `env`. The tier keeps `process.env` because `credentials`, `proxmox` and `zabbix` are
+  configured entirely through it, so narrowing it is a decision with its own outage rather
+  than an oversight. `testing/test_sandbox_env_inheritance.js` reads a parent-set
+  `MCP_CREDS_KEY` back out of a plugin running inside the real child and asserts that a
+  narrowed child does not see it. Recorded in
+  `docs/PLUGIN_SANDBOX_TIER3_DESIGN.md:437` and `:450`, whose `:452-453` instructed this file
+  to carry it — an instruction that went unfollowed until now, which is why it is stated here
+  as its own item rather than arriving inside the symlink bullet below.
 - **A symlink inside a granted directory reads through it.** Node matches the path a syscall
   asks for against the grant _lexically_, and resolves neither side. A link placed inside a
   granted bundle is therefore a read grant on whatever it points at — `/etc/passwd`, the
@@ -269,12 +330,33 @@ plugin installed from the marketplace still runs in the host with no boundary. C
 confinement for the exec three and the shared sandbox for those two routed plugins are the
 parts of this picture currently defending a deployment.
 
-Note that plugins sharing the shared-sandbox process are **not** isolated from each other —
-one JS heap means one co-tenant can monkey-patch another, and the union grant means each can
-read the others' bundle directories. That is measured, not assumed: a fixture in
-`testing/test_sandbox_escape_containment.js` reads a co-tenant's bundle and the suite asserts
-it still succeeds, so if this ever stops being true the build fails and points here. It is
-the reason untrusted plugins are specified to get their own process, and the reason nothing
-you did not write belongs in the shared tier.
+<!-- replicated-block: co-tenant-isolation -->
+
+**Co-tenants in the shared sandbox are not isolated from each other.** They share one JS heap and
+one union grant, so a plugin in that child can monkey-patch another tenant's functions, read
+whatever a co-tenant left in memory — including a secret `credentials` has just decrypted — and
+read the others' bundle directories.
+
+That is strictly weaker than one process per plugin, and it is accepted only because every tenant
+is a first-party built-in whose source is in this repository. **It is not acceptable for anything
+installed from the marketplace — and nothing installed is in this tier, for a reason that is not a
+defence.** `PluginTierName` is exactly `'host' | 'shared-sandbox'`
+(`src/plugins/plugin-tier.ts:47`) and `resolvePluginTier` demotes every non-builtin to the host
+(`:230`), so **a plugin you install runs in the host process with no boundary at all** — every
+escape the shared tier refuses is open to it. The per-plugin process that would give an untrusted
+plugin its own heap is specified, not built, and is unrepresentable in the type until it is.
+
+**Measured, and pinned in the direction that matters.**
+`testing/test_sandbox_escape_containment.js` activates two synthetic plugins in one sandbox and has
+the first read a file out of the second's bundle. It succeeds, and the suite ASSERTS that it
+succeeds. An accepted weakness nobody re-measures is how a document starts lying about itself; this
+way, isolating co-tenants reddens the build and names the files that then have to change.
+
+<!-- end replicated-block: co-tenant-isolation -->
+
+Replicated verbatim from `docs/PLUGIN_SANDBOX_DESIGN.md` §9, which is the binding contract for
+the shared tier and declares this copy. Do not edit it here alone —
+`testing/test_doc_replica_parity.js` compares the three copies byte for byte and names the one
+that moved. Nothing you did not write belongs in that tier.
 
 This section will be rewritten, not quietly deleted, as the remaining pieces land.
