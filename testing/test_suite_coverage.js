@@ -119,6 +119,13 @@ const MUST_EXIST = [
   'test_suite_coverage.js',
   'test_policy_suite_lists.js',
   'test_plugin_integrity_freshness.js',
+  // test_pre_push_validates_pushed_ref.js is the only thing in the tree that reddens when the
+  // merge bar reports on a tree it never examined. The hook validates the WORKING TREE and never
+  // the pushed ref, so `git push origin X` from a worktree sitting on Y gated Y and returned the
+  // result as X's — sixteen green checks about content nobody looked at. It belongs in clause (a)
+  // because it is a watchdog on the gate itself, and deleting it restores a silent-green in the
+  // one place this repository cannot afford one.
+  'test_pre_push_validates_pushed_ref.js',
   // integrity / archive handling — clause (b)
   'test_integrity_dist_hash.js',
   'test_ondisk_dist_hash_bounds.js',

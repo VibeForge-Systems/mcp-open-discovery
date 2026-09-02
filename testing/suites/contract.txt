@@ -27,6 +27,7 @@ test_exec_boundary_parity.js
 test_stateless_http_post.js
 test_cwd_relative_reads_inventory.js
 test_core_bare_sentinel.js
+test_pre_push_validates_pushed_ref.js
 test_amqp_extension_contract.js
 test_authoring_doc_sandbox_contract.js
 test_doc_links_resolve.js
