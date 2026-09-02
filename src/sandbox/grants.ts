@@ -6,9 +6,11 @@
  * to be known at `spawn()`, so this module is the one place that decides it — before the child
  * exists, from configuration rather than from activation.
  *
- * WHAT GOES IN, AND WHY EACH PART IS SEPARATELY NAMED. The returned set keeps its three components
- * apart instead of merging them into one anonymous list, because they are justified differently and
- * an operator reviewing an allowlist is entitled to know which is which:
+ * WHAT GOES IN, AND WHY EACH PART IS SEPARATELY NAMED. The returned set keeps its three READ
+ * components apart instead of merging them into one anonymous list, because they are justified
+ * differently and an operator reviewing an allowlist is entitled to know which is which. (The set
+ * carries two further components that are not read grants at all — `writePaths` and `envAllowlist`
+ * — and they have sections of their own at the end of this header.)
  *
  *   pluginPaths   one per shared-tier bundle root. The design's headline grant. The manifest lives
  *                 at the root and the code under dist/, so the grant is the bundle root subtree.
@@ -225,6 +227,46 @@
  * pinned end to end by testing/test_plugin_install_symlink_refusal.js. Anything that grants a
  * DIRECTORY to a tenant whose bytes are not first-party inherits this limit; a per-file grant
  * derived from the integrity hash does not, because the hashed set skips symlinks by construction.
+ *
+ * THE WRITE GRANT, AND THE THREE-WAY CONTROL THAT SAID WHOSE FAULT IT WAS.
+ * docs/PLUGIN_SANDBOX_TIER3_DESIGN.md calls the missing write grant "the largest remaining 3am
+ * failure" and records the symptom — every write returns ERR_ACCESS_DENIED at first tool call —
+ * without settling whether that is a limit of Node's permission model or a flag this server never
+ * emitted. It is the second, and one probe with three arms is what says so. Measured on node
+ * v22.22.1:
+ *
+ *   --permission --allow-fs-write=<W>/wr/*   inside grant WROTE | outside DENIED | /tmp DENIED
+ *   CONTROL, no --permission at all          all three WROTE
+ *   CONTROL, the argv this file used to emit all three DENIED
+ *
+ * The middle row is what separates "Node cannot" from "we did not ask": the same probe writes all
+ * three targets the moment the permission model is out of the way, so the flag is not the thing
+ * that was missing — the ask was. The third row is the argv this file used to emit, and it is why
+ * nothing broke: a tier whose plugins write nothing does not notice a write grant it never had.
+ *
+ * AND IT IS FILE-GRANULAR, WHICH DECIDES THE SHAPE. Granted exactly `<dir>/allowed.txt`, a child
+ * WROTE that file and was DENIED both a sibling that already existed and a new file in the same
+ * directory. So a write grant does not have to be a directory, and `writePaths` is therefore
+ * specified as exact files: the same argument `derivedPaths` gets on the read side, where widening
+ * to the containing directory would cover every file the operator later drops beside it.
+ *
+ * SYMLINKS BEHAVE ON THE WRITE SIDE EXACTLY AS THEY DO ON THE READ SIDE — lexical, and resolving
+ * neither end. Measured, same node, with alias A -> real R holding f:
+ *
+ *   grant R/f, write R/f    WROTE      grant R/f, write A/f    DENIED
+ *   grant A/f, write R/f    DENIED     grant A/f, write A/f    WROTE
+ *
+ * which is why write paths go through the same `addPath` as everything else: every spelling on the
+ * way to the realpath is emitted, or the child dies on whichever one it happens to use.
+ *
+ * THE ENVIRONMENT IS A GRANT TOO, AND IT WAS THE WIDEST ONE IN THE FILE. `--permission` constrains
+ * the filesystem and says nothing about `process.env`, so a supervisor that hands the child
+ * `process.env` hands every co-tenant of the shared tier every secret the host was started with. On
+ * this box, measured: 71 variables reached a routed cell, `MCP_CREDS_KEY` among them — which
+ * creds-crypto.ts:51 uses as the credential master key, so every routed co-tenant could decrypt
+ * every stored credential with zero filesystem access, openapi-bridge included, and openapi-bridge
+ * parses third-party specs. See `SANDBOX_ENV_ALLOWLIST` for what is let through and why each name
+ * is there, and `selectChildEnv` for the filter.
  */
 
 import crypto from 'crypto';
@@ -232,6 +274,7 @@ import fs from 'fs';
 import path from 'path';
 
 import { deriveRequiredFsReads, loadBridgeConfig } from '../../plugins/src/openapi-bridge/src/config';
+import type { BridgeConfig } from '../../plugins/src/openapi-bridge/src/types';
 
 /**
  * The five plugins that run in the shared sandbox.
@@ -303,6 +346,90 @@ export const CHILD_RUNTIME_PACKAGES: readonly string[] = Object.freeze([
   'zod-to-json-schema',
 ]);
 
+/**
+ * WHAT A ROUTED CELL MAY SEE OF THE HOST'S ENVIRONMENT, AND WHY EACH NAME IS HERE.
+ *
+ * THE LIST IS SHORT BECAUSE THE MEASUREMENT IS. The shipped child was spawned under the production
+ * argv with a recording Proxy over `process.env`, driven through activation of BOTH plugins the
+ * default routes — prompts and openapi-bridge — and through a dispatched openapi-bridge call. Five
+ * names were read in the whole run: `OPENAPI_BRIDGE_CONFIG`, the operator's own upstream-auth
+ * variable, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_V8_COVERAGE` and `FORCE_COLOR`. Everything else
+ * of the 71 that reached the cell was reachable and unread — which is the definition of authority
+ * nobody asked for.
+ *
+ * THE ONE THAT MATTERS MOST IS NOT ON THIS LIST AND NEVER WILL BE. `MCP_CREDS_KEY` is the
+ * credential master key (creds-crypto.ts:51). The shared tier is ONE heap with no co-tenant
+ * isolation (§9), so while it was in the child's environment every routed plugin could decrypt
+ * every stored credential with no filesystem access at all — including openapi-bridge, whose job is
+ * parsing specs it did not write. Nothing on this list is a secret, and that is the rule the list
+ * is kept by.
+ *
+ *   OPENAPI_BRIDGE_CONFIG          openapi-bridge's whole configuration, read at ACTIVATION.
+ *                                  Measured, and the failure is silent rather than loud: with the
+ *                                  variable withheld the plugin still activates and still serves
+ *                                  `openapi_bridge_status` and `openapi_bridge_list_specs` — it
+ *                                  just registers NONE of the operator's spec tools and says
+ *                                  nothing about it. An over-narrow list would look like a working
+ *                                  server with two thirds of its tools missing.
+ *   NODE_TLS_REJECT_UNAUTHORIZED   read on the dispatch path, and the only entry here that can
+ *                                  RELAX something. It is passed because dropping it would make the
+ *                                  routed path verify TLS differently from the in-process path for
+ *                                  the same plugin against the same upstream — a difference nobody
+ *                                  would predict from "we narrowed the environment", surfacing at
+ *                                  first call rather than at boot. It cannot relax anything the
+ *                                  operator has not already relaxed host-wide.
+ *   TZ                             NOT from the Proxy trace, which could not have seen it: libuv
+ *                                  reads it natively before any JavaScript runs. Measured
+ *                                  separately — a child given `TZ=Asia/Tokyo` renders `new Date(0)`
+ *                                  nine hours away from one given nothing. A deployment that sets
+ *                                  TZ in the process environment only (containers do) would put
+ *                                  every timestamp a tenant prints in a different zone on the two
+ *                                  sides of the boundary.
+ *   LANG, LC_ALL                   same argument, same reason the trace could not see them: ICU
+ *                                  reads them at startup. Measured — `LANG=de_DE.UTF-8` moves
+ *                                  `Intl.DateTimeFormat().resolvedOptions().locale` from `en-US` to
+ *                                  `de-DE`, so a tenant that formats a date or a number renders
+ *                                  differently inside the sandbox than outside it.
+ *
+ * DELIBERATELY WITHHELD, EACH FOR ITS OWN REASON, BECAUSE AN OMISSION NOBODY ARGUED FOR IS THE ONE
+ * THAT COMES BACK:
+ *
+ *   NODE_OPTIONS         this one is not hygiene, it is the boundary. MEASURED on node v22.22.1: a
+ *                        child spawned with `--permission` and NOTHING else, given
+ *                        `NODE_OPTIONS=--allow-fs-write=/tmp/*` in its environment, WROTE — while
+ *                        the identical child with an empty environment got ERR_ACCESS_DENIED. So
+ *                        the environment can widen the very argv this file exists to compute, and
+ *                        a supervisor passing `process.env` through was one operator's shell
+ *                        profile away from having no permission model at all.
+ *   NODE_V8_COVERAGE     read by Node's own bootstrap, and it asks the child to WRITE a coverage
+ *                        directory it has no write grant for. Passing it buys a failed write.
+ *   FORCE_COLOR          cosmetic, and the child's output is not a terminal: stdout belongs to the
+ *                        JSON-RPC framing (child-host's isolateProtocolChannel) and stderr is
+ *                        relabelled onto the host's log.
+ *   NODE_EXTRA_CA_CERTS  named here so its absence is a decision. It points at a FILE, and no read
+ *                        grant is derived for it anywhere in this module, so letting the name
+ *                        through would hand the child a path it cannot open — a warning at first
+ *                        TLS use instead of a fix. Whoever needs it must add the read grant in the
+ *                        same change. `SSL_CERT_FILE` and `SSL_CERT_DIR` are withheld identically.
+ *   everything else      the remaining ~60 on this host — desktop session plumbing, agent tokens,
+ *                        `SSH_AUTH_SOCK`, `MCP_CREDS_KEY` — was measured reachable and unread.
+ *
+ * THE SIX BELOW THE FLOOR, WHICH ARE NOT THIS LIST'S TO GIVE OR WITHHOLD. `StdioClientTransport`
+ * spreads `getDefaultEnvironment()` UNDER whatever env it is handed (SDK 1.30,
+ * client/stdio.js: `env: { ...getDefaultEnvironment(), ...serverParams.env }`), so on POSIX the
+ * child always receives HOME, LOGNAME, PATH, SHELL, TERM and USER whatever this list says.
+ * Measured with `env: {}`: six variables, and they are POPULATED from the host — HOME came through
+ * as `/home/sysop`, not as an empty string. That is a floor, not an allowance, and it is the reason
+ * the honest claim for this narrowing is "71 down to a handful" and not "down to nothing".
+ */
+export const SANDBOX_ENV_ALLOWLIST: readonly string[] = Object.freeze([
+  'LANG',
+  'LC_ALL',
+  'NODE_TLS_REJECT_UNAUTHORIZED',
+  'OPENAPI_BRIDGE_CONFIG',
+  'TZ',
+]);
+
 export interface SandboxGrantSet {
   /** Every granted path, deduplicated and sorted. The sum of the three components below. */
   readPaths: string[];
@@ -330,6 +457,20 @@ export interface SandboxGrantSet {
   /** Exact files derived from configuration at spawn time (§4.2). */
   derivedPaths: string[];
   /**
+   * Every path the child may WRITE, deduplicated and sorted. Empty on the shipped configuration.
+   *
+   * See THE WRITE GRANT in the header for the measurement and for why these are exact files.
+   */
+  writePaths: string[];
+  /**
+   * The environment variable NAMES the child is allowed to see. See THE ENVIRONMENT IS A GRANT TOO.
+   *
+   * Sorted, and the union of `SANDBOX_ENV_ALLOWLIST` with whatever the operator's openapi-bridge
+   * config named. A name here is a name the child MAY see, not one it will: `selectChildEnv` copies
+   * across only the names the source environment actually holds.
+   */
+  envAllowlist: string[];
+  /**
    * Shared-tier plugins with no bundle on disk.
    *
    * Recorded rather than silently skipped: a deployment that ships four of the five is a smaller
@@ -339,10 +480,18 @@ export interface SandboxGrantSet {
   /** The full argv prefix for `node`, `--permission` first. */
   nodeArgs: string[];
   /**
-   * A digest of `readPaths`.
+   * A digest of everything above that the child cannot be given LATER.
    *
    * §4.2's restart trigger. A running child's permissions cannot be widened, so a configuration
-   * change that moves this value is a RESTART, never an amendment — see SandboxSupervisor.
+   * change that moves this value is a RESTART, never an amendment — see SandboxSupervisor. Over the
+   * read paths, the write paths AND the environment allowlist, because all three are fixed at spawn
+   * and all three move with the operator's configuration.
+   *
+   * WHAT IT DOES NOT COVER, said out loud: the environment's VALUES. A rotated upstream token keeps
+   * its variable NAME, so the fingerprint holds still and the child goes on holding the old secret
+   * until something else restarts it. That is not a regression — the child's environment has always
+   * been fixed at spawn — but a fingerprint that names the environment invites the reading that it
+   * tracks the environment, and it tracks only which names are allowed through.
    */
   fingerprint: string;
 }
@@ -373,6 +522,23 @@ export interface ComputeGrantsOptions {
    * in, which is the point of §4.2: the grant is a function of the operator's configuration.
    */
   derivedFsReads?: readonly string[];
+  /**
+   * The environment variable names openapi-bridge will need at CALL time, already derived.
+   *
+   * Injected for tests only, and for the same reason `derivedFsReads` is: left out, this is read
+   * from the operator's own `OPENAPI_BRIDGE_CONFIG`.
+   */
+  derivedAuthEnvVars?: readonly string[];
+  /**
+   * Exact FILES the child may write.
+   *
+   * EXACT FILES, NOT DIRECTORIES, and that is a measurement rather than a preference — see THE
+   * WRITE GRANT in the header. Nothing in the shipped configuration passes this: the two plugins
+   * routed by default write nothing, so the emitted argv is byte-identical to what it was before
+   * the write grant existed. It is here so that the next plugin that needs to write one file is a
+   * configuration change and not a redesign.
+   */
+  writePaths?: readonly string[];
 }
 
 /** A directory subtree grant. Node's own spelling for "this directory and everything under it". */
@@ -542,6 +708,75 @@ function addRuntimePackages(into: Set<string>, nodeModulesDir: string, packages:
   return [...aliasSubtrees].sort();
 }
 
+/**
+ * The environment variable NAMES the operator's openapi-bridge configuration points at.
+ *
+ * THE ENVIRONMENT'S ANSWER TO `deriveRequiredFsReads`, and it exists for the identical reason. A
+ * spec's `upstreamAuth` names a variable rather than carrying the secret, and http-dispatcher.ts
+ * reads that name off `process.env` on EVERY dispatched call (`:51`, `:54`, `:57`, `:58`). So which
+ * variables openapi-bridge needs is a property of the OPERATOR'S CONFIG, not of its code, and a
+ * static allowlist would be wrong in both directions at once — blind to the name this deployment
+ * uses, and carrying names no deployment uses.
+ *
+ * THE FAILURE THIS PREVENTS IS THE QUIET ONE. `process.env[auth.tokenEnvVar] ?? ''` does not throw
+ * on a missing variable: it sends `Authorization: Bearer ` and the upstream answers 401. That is a
+ * refusal at first call, hours after a healthy boot, blamed on the upstream — which is exactly the
+ * shape the CHILD_RUNTIME_PACKAGES header calls the standing risk of any narrowing.
+ *
+ * Measured with the recording Proxy: with a `bearer` spec configured, the child read that variable
+ * by name on the dispatch path and nowhere else in the run.
+ */
+export function deriveUpstreamAuthEnvVars(config: BridgeConfig): string[] {
+  const names = new Set<string>();
+  for (const spec of config.specs) {
+    const auth = spec.upstreamAuth;
+    if (!auth) {
+      continue;
+    }
+    // Switched on `type` rather than collecting every `*EnvVar`-looking key, so a config carrying a
+    // field the dispatcher does not read cannot widen the environment by naming it.
+    switch (auth.type) {
+      case 'bearer':
+        names.add(auth.tokenEnvVar);
+        break;
+      case 'apikey':
+        names.add(auth.keyEnvVar);
+        break;
+      case 'basic':
+        names.add(auth.usernameEnvVar);
+        names.add(auth.passwordEnvVar);
+        break;
+      default:
+        break;
+    }
+  }
+  // Empty strings are dropped: `{ type: 'bearer', tokenEnvVar: '' }` names nothing, and an empty
+  // name in the allowlist would be a row nobody could read.
+  return [...names].filter((name) => name !== '').sort();
+}
+
+/**
+ * Copy across exactly the allowed names, and nothing else.
+ *
+ * NOT A DELETION FROM `process.env` — a fresh object built from an allowlist. A denylist would have
+ * to be right about every secret anyone ever adds to a deployment's environment, and it would be
+ * wrong the first time somebody invented a new one.
+ *
+ * A name that is allowed and absent stays absent rather than arriving as `undefined`: `undefined`
+ * in a spawn environment becomes the literal string "undefined" on some platforms, and a plugin
+ * testing `process.env.X === undefined` would then take the wrong branch.
+ */
+export function selectChildEnv(source: NodeJS.ProcessEnv, allowlist: readonly string[]): NodeJS.ProcessEnv {
+  const selected: NodeJS.ProcessEnv = {};
+  for (const name of allowlist) {
+    const value = source[name];
+    if (typeof value === 'string') {
+      selected[name] = value;
+    }
+  }
+  return selected;
+}
+
 function defaultPluginRootResolver(repoRoot: string): (pluginName: string) => string | null {
   const builtinSourceRoot = path.join(repoRoot, 'plugins', 'src');
   return (pluginName: string) => {
@@ -592,25 +827,49 @@ export function computeSharedTierGrants(options: ComputeGrantsOptions): SandboxG
     addPath(pluginPaths, root, true);
   }
 
+  // Read ONCE, and only if something below actually needs it. `loadBridgeConfig` throws on a
+  // malformed OPENAPI_BRIDGE_CONFIG, so a caller that injects BOTH derived values (the containment
+  // suite does) must still be able to compute a grant set without the operator's environment.
+  let cachedConfig: BridgeConfig | undefined;
+  const bridgeConfig = (): BridgeConfig => (cachedConfig ??= loadBridgeConfig());
+
   const derived = new Set<string>();
-  const derivedSource = options.derivedFsReads ?? deriveRequiredFsReads(loadBridgeConfig());
+  const derivedSource = options.derivedFsReads ?? deriveRequiredFsReads(bridgeConfig());
   for (const filePath of derivedSource) {
     // A FILE grant, not the containing directory. deriveRequiredFsReads exists to avoid handing out
     // a directory wide enough to cover any future spec; widening it here would undo that.
     addPath(derived, filePath, false);
   }
 
+  const written = new Set<string>();
+  for (const filePath of options.writePaths ?? []) {
+    // Same `false` as the derived reads, and for a measured reason rather than a symmetry: Node
+    // enforces a write grant at FILE granularity — granted `<dir>/allowed.txt`, a child was refused
+    // both a sibling and a new file in the same directory. Every symlink spelling is still emitted,
+    // because the write side is as lexical as the read side. See THE WRITE GRANT in the header.
+    addPath(written, filePath, false);
+  }
+
   const readPaths = [...new Set([...runtime, ...pluginPaths, ...derived])].sort();
+  const writePaths = [...written].sort();
+  const envAllowlist = [
+    ...new Set([
+      ...SANDBOX_ENV_ALLOWLIST,
+      ...(options.derivedAuthEnvVars ?? deriveUpstreamAuthEnvVars(bridgeConfig())),
+    ]),
+  ].sort();
 
   return {
     readPaths,
+    writePaths,
+    envAllowlist,
     runtimePaths: [...runtime].sort(),
     runtimeAliasSubtrees,
     pluginPaths: [...pluginPaths].sort(),
     derivedPaths: [...derived].sort(),
     missingPlugins,
-    nodeArgs: buildNodeArgs(readPaths),
-    fingerprint: fingerprintOf(readPaths),
+    nodeArgs: buildNodeArgs(readPaths, writePaths),
+    fingerprint: fingerprintOf(readPaths, writePaths, envAllowlist),
   };
 }
 
@@ -620,20 +879,46 @@ export function computeSharedTierGrants(options: ComputeGrantsOptions): SandboxG
  * ONE FLAG PER PATH, never a comma-joined list. Node accepts both, but a path containing a comma
  * silently becomes two grants for two directories that do not exist — a grant set that is wrong in
  * a way nothing reports.
+ *
+ * READS FIRST, THEN WRITES, and no `--allow-fs-write` at all when there is nothing to write. That
+ * last part is not a micro-optimisation: on the shipped configuration `writePaths` is empty, so
+ * this returns byte-for-byte the argv it returned before the write grant existed, and the third arm
+ * of testing/test_sandbox_write_grant.js is exactly that argv being refused.
+ *
+ * NOT `extraNodeArgs`. SandboxSupervisorOptions documents that hook as "for tests that need the
+ * child to be able to do something production never grants it"; a production write grant reached
+ * through it would be indistinguishable from a test's, which is the one property that hook has.
  */
-export function buildNodeArgs(readPaths: readonly string[]): string[] {
-  return ['--permission', ...readPaths.map((granted) => `--allow-fs-read=${granted}`)];
+export function buildNodeArgs(readPaths: readonly string[], writePaths: readonly string[] = []): string[] {
+  return [
+    '--permission',
+    ...readPaths.map((granted) => `--allow-fs-read=${granted}`),
+    ...writePaths.map((granted) => `--allow-fs-write=${granted}`),
+  ];
 }
 
 /**
  * A stable digest of the grant set.
  *
- * Over the SORTED paths, so two computations that produced the same authority in a different order
- * are the same fingerprint and do not provoke a pointless restart.
+ * Over the SORTED components, so two computations that produced the same authority in a different
+ * order are the same fingerprint and do not provoke a pointless restart.
+ *
+ * THREE COMPONENTS, KEPT APART IN THE DIGEST. They are hashed as a nested array rather than
+ * concatenated into one list, so a path that moves from the read set to the write set moves the
+ * fingerprint. Flattened, the two sets could trade a member and hash identically — a change in what
+ * the child may DO that looked like no change at all.
+ *
+ * The write paths and the environment allowlist are in here for the same reason the read paths are:
+ * none of the three can be handed to a running child, so a configuration change that moves any of
+ * them is a restart. See `SandboxGrantSet.fingerprint` for what this deliberately does NOT cover.
  */
-export function fingerprintOf(readPaths: readonly string[]): string {
+export function fingerprintOf(
+  readPaths: readonly string[],
+  writePaths: readonly string[] = [],
+  envAllowlist: readonly string[] = [],
+): string {
   return crypto
     .createHash('sha256')
-    .update(JSON.stringify([...readPaths].sort()))
+    .update(JSON.stringify([[...readPaths].sort(), [...writePaths].sort(), [...envAllowlist].sort()]))
     .digest('hex');
 }

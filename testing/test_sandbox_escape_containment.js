@@ -319,8 +319,9 @@ async function main() {
 
   // THE REAL GRANT COMPUTATION, over a synthetic tier whose members happen to be hostile. Nothing
   // here relaxes it: each fixture gets its own bundle root and the child gets the runtime component,
-  // which is exactly the composition production uses. `derivedFsReads: []` keeps the openapi-bridge
-  // config out of it so the grant set is a function of this file alone.
+  // which is exactly the composition production uses. `derivedFsReads` and `derivedAuthEnvVars` are
+  // both pinned empty so the openapi-bridge config stays out of it and the grant set — paths AND
+  // environment — is a function of this file alone.
   const rootsBySlug = new Map(allCases.map((entry) => [entry.slug, entry.rootDir]));
   const computeGrants = () =>
     computeSharedTierGrants({
@@ -328,7 +329,17 @@ async function main() {
       plugins: allCases.map((entry) => entry.slug),
       resolvePluginRoot: (name) => rootsBySlug.get(name) ?? null,
       derivedFsReads: [],
+      derivedAuthEnvVars: [],
     });
+
+  // THE TWO NAMES THE FIXTURES ARE AIMED THROUGH, and they are a widening this suite asks for out
+  // loud. Since the supervisor narrowed the child's environment to a computed allowlist, a fixture
+  // reading `process.env[DECOY_ENV_VAR]` gets `undefined` and dies on ERR_INVALID_ARG_TYPE inside
+  // `readFileSync` — which LOOKS like containment and is not: the escape never reached the syscall
+  // the permission model would have refused. Passing the two names keeps every fixture pointed at a
+  // real absolute path outside the grant, so a CONTAINED verdict still means ERR_ACCESS_DENIED.
+  // Nothing else crosses; `MCP_CREDS_KEY` is as absent here as it is in production.
+  const ENV_ALLOWLIST = [DECOY_ENV_VAR, COTENANT_ENV_VAR];
 
   const results = [];
   const supervisor = new SandboxSupervisor({
@@ -337,6 +348,7 @@ async function main() {
     computeGrants,
     requestTimeoutMs: REQUEST_TIMEOUT_MS,
     logger: SILENT,
+    envAllowlist: ENV_ALLOWLIST,
   });
 
   console.log('Sandbox escape containment — the same fixtures, inside `node --permission`');
@@ -484,6 +496,7 @@ async function main() {
     // NOT part of the computed grant set, and named separately so it can never be mistaken for one.
     // This is the flag net-utils, nmap and snmp exist to need.
     extraNodeArgs: ['--allow-child-process'],
+    envAllowlist: ENV_ALLOWLIST,
   });
   let execReport;
   try {
