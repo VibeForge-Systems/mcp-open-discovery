@@ -119,6 +119,13 @@ const MUST_EXIST = [
   'test_suite_coverage.js',
   'test_policy_suite_lists.js',
   'test_plugin_integrity_freshness.js',
+  // test_pre_push_validates_pushed_ref.js is the only thing in the tree that reddens when the
+  // merge bar reports on a tree it never examined. The hook validates the WORKING TREE and never
+  // the pushed ref, so `git push origin X` from a worktree sitting on Y gated Y and returned the
+  // result as X's — sixteen green checks about content nobody looked at. It belongs in clause (a)
+  // because it is a watchdog on the gate itself, and deleting it restores a silent-green in the
+  // one place this repository cannot afford one.
+  'test_pre_push_validates_pushed_ref.js',
   // integrity / archive handling — clause (b)
   'test_integrity_dist_hash.js',
   'test_ondisk_dist_hash_bounds.js',
@@ -224,6 +231,16 @@ const MUST_EXIST = [
   'test_tests_bind_ephemeral_ports.js',
   'test_gitignore_covers_symlinks.js',
   'test_stdio_boot_handshake.js',
+  // test_authoring_doc_sandbox_contract.js is clause (c), and the invariant is a DOCUMENT.
+  // docs/PLUGIN_AUTHORING.md went the entire life of the sandbox without mentioning it — the words
+  // "sandbox child", "co-tenant", "crash", "restart" and "retry" appeared nowhere in its 112
+  // lines, and "process" only inside `child_process` at :89 naming a module the guard admits,
+  // never once saying where the plugin RUNS — while an author following it shipped handlers that are not idempotent into a shared
+  // child process whose crash contract has no retry. Nothing reddened, because a doc that is silent
+  // has no symptom anywhere: not in a build, not in a test, not in a running server, only in the
+  // first incident. That suite is the only thing in the tree that reads that file, so deleting it
+  // restores exactly the state that made this necessary.
+  'test_authoring_doc_sandbox_contract.js',
 ];
 
 /**

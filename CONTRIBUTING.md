@@ -5,7 +5,11 @@ propose changes.
 
 ## Development setup
 
-Requirements: Node.js >= 23.
+Requirements: Node.js `^22.15.0 || >=24` — the range `engines.node` in `package.json` declares.
+Node 23 satisfies neither arm and npm reports `EBADENGINE` on it, which is a hard failure under
+`engine-strict`. The 22.15.0 floor is the systemd unit's `node --use-system-ca`, a flag that only
+reached the 22.x line in 22.15.0; the `>=24` arm is the LTS line the `docker/Dockerfile` image
+pins.
 
 ```bash
 npm install
