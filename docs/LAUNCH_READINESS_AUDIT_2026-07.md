@@ -1,10 +1,27 @@
 # MCP Open Discovery 3.0 — Public Launch Readiness Audit
 
+> **SNAPSHOT — July 2026. Not a live tracker, and not the state of the code you are reading.**
+> This document records what an audit found at HEAD `2243070` in July 2026. Entries carry a
+> `Status:` line only where a remediation round wrote one; the nine **P0-blocker** entries below
+> carry none, so all nine read as open. At least three of them are not: the auth bypasses the
+> verdict names are closed in the shipped code, with the evidence immediately under the verdict.
+> The other six have not been reconciled here and are unknown rather than open. Do not read an
+> un-annotated finding in this file as a present-day disclosure. The statements of record for what is and
+> is not defended TODAY are `SECURITY.md` and `docs/PLUGIN_SANDBOXING.md`, both of which are kept
+> against the code by suites on the merge bar. Last reconciled against the source: **2026-09-02**,
+> and only for the three auth findings above.
+
 _Forensic architectural + code audit for public GitHub release. Method: ultracode multi-agent workflow — 6 subsystem maps, 10 parallel dimension auditors (99 candidate findings), 3-lens adversarial verification per finding (survives if <2 of 3 refute), main-loop synthesis. Baseline: single-commit repo HEAD 2243070, v3.0.0-alpha.1._
 
 ## Verdict
 
-**Not launch-ready as-is.** 9 P0 blockers and 20 launch-blocking issues, including exploitable auth bypasses (OAuth skipped on /mcp, /health leaks the client secret, a dev-token admin backdoor), plugin-integrity bypasses, committed secrets, and a clean-clone build that crashes the server on start. None are architecturally fatal — the typed runtime + plugin model is sound; these are finishable defects. Full remediation plan tracked in Recall project 01KXA6HV5GTHW3Z4V140RMNV7B.
+**This paragraph is the July 2026 verdict and is preserved as written. It is not the state of the repository today** — see the snapshot notice above. As of 2026-09-02 the three auth bypasses it names are CLOSED in the shipped code, verified against the source rather than against a tracker:
+
+- `oauth-bypass-mcp-mount` — `src/runtime/oauth.ts:288-311` matches the absolute path from `request.originalUrl` and no longer carries `'/'` in the skip set, with the reason in a comment at the site.
+- `health-leaks-oauth-client-secret` — `buildHealthResponse` (`src/transports/core/transport-manager.ts:89-108`) builds the OAuth block from an explicit three-field allowlist and never assigns `config.oauth`.
+- `oauth-dev-token-backdoor` — the `mcp_` branch is gated on `OAUTH_ALLOW_DEV_TOKENS` (`src/runtime/oauth.ts:243`), off by default and no longer keyed off `NODE_ENV`.
+
+The original July verdict follows, unedited: _Not launch-ready as-is. 9 P0 blockers and 20 launch-blocking issues, including exploitable auth bypasses (OAuth skipped on /mcp, /health leaks the client secret, a dev-token admin backdoor), plugin-integrity bypasses, committed secrets, and a clean-clone build that crashes the server on start. None are architecturally fatal — the typed runtime + plugin model is sound; these are finishable defects. Full remediation plan tracked in Recall project 01KXA6HV5GTHW3Z4V140RMNV7B._
 
 ## Summary
 
@@ -507,7 +524,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Status:** **OPEN.** Recorded rather than fixed: widening the payload changes what a signature covers and invalidates every already-signed plugin, which cannot ride along with a containment fix.
 - **Category:** security | **Launch-blocking:** no
 - **Location:** `src/plugins/integrity/signature-verifier.ts:11`
-- **Impact:** `Buffer.from(distHash, 'utf8')` is the whole signed payload. Everything else in the manifest — `dist.checksums.files[].path`, `entry`, `capabilities`, `build.bundledRuntimeDependencies` — can be rewritten on a genuinely signed, genuinely trusted plugin without invalidating the signature. The `mcp_od_store_verify` oracle above was reachable this way; the next such field will be too.
+- **Impact:** `Buffer.from(distHash, 'utf8')` is the whole signed payload, and `distHash` covers `dist/**` only (`collectOrderedFiles` in `src/plugins/integrity/hash-utils.ts`), while `mcp-plugin.json` is a SIBLING of `dist/`. Everything else in the manifest — **`permissions`**, `dist.checksums.files[].path`, `entry`, `capabilities`, `name`, `version`, `build.bundledRuntimeDependencies` — can be rewritten on a genuinely signed, genuinely trusted plugin without invalidating the signature. `permissions` is listed first because it is the field an operator is most likely to READ as attested: SECURITY.md tells them to require signatures for third-party plugins, and the four booleans that describe what a plugin intends to do are outside both the hash and the signature. Measured: flipping all four leaves the dist hash byte-identical and the signature verifying (`testing/test_signature_covers_dist_hash_only.js`). The `mcp_od_store_verify` oracle above was reachable this way; the next such field will be too.
 - **Note:** nothing is signed today (`signatures: []` in all 22 committed manifests, the repo is private, no tags, no releases, not on npm, no key material in the tree, `trusted_signing_keys` seeded only by an operator), so the migration cost is currently zero. It will not stay zero.
 
 #### `producer-verifier-dotfile-divergence` — the producer and one verifier disagree about whether dotfiles are hashed

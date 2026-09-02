@@ -33,9 +33,17 @@ The measured position (see the companion doc): seven built-in plugins can run un
 `node --permission` needing nothing granted but their own directory. Three cannot be constrained by
 any Node flag because running external binaries is their purpose. One needs `--allow-addons`.
 
-Running the seven as separate processes costs **460 MB**; running them together in one process with
-a union grant costs **77.8 MB** and enforces the same boundary _against the host_. So the design is
-one shared sandbox process, not one process per plugin.
+Running plugins as separate processes costs about **87 MB each** (261.1 MB for three separate
+children); running them together in one process with a union grant costs **87.6 MB for three
+tenants** and **0.6 MB** for each further co-tenant, and enforces the same boundary _against the
+host_. So the design is one shared sandbox process, not one process per plugin. Those are the
+shipped child, measured by `node scripts/measure-sandbox-rss.js` and tabulated in
+`docs/PLUGIN_SANDBOXING.md`; the **460 MB**
+against **77.8 MB** this section used to quote came from a probe that never loaded the MCP SDK,
+understating the per-process half by about 21 MB per child (65.7 against 87.0) and the shared half
+by about 14 MB (73.5 against 87.6). Projected onto the seven the sentence is about,
+that is roughly 610 MB (7 × 87.0) against 90 MB (87.6 for three tenants, plus 0.6 for each of the
+four more) — the ratio the decision rested on, slightly improved.
 
 **Out of scope here:** the marketplace, the signature scheme, the MCP surface exposed to clients,
 and the exec three — those are the step-4 container work.
@@ -255,7 +263,7 @@ different states and a client can tell them apart.
 ### 4.1 Who starts it
 
 The host starts **one** sandbox child, lazily, on the first activation of a plugin assigned to the
-shared tier. A deployment with no such plugins never pays the 77.8 MB.
+shared tier. A deployment with no such plugins never pays the 87.6 MB.
 
 **BUILT, and laziness is enforced rather than intended.** The supervisor is reached only through
 `sandboxSupervisorIfBuilt()`, which never constructs; `sandboxStatus()` answers from sync getters;
@@ -772,28 +780,76 @@ quietly softens and the containment claim it underwrites becomes decoration.
 
 ## 9. What is explicitly NOT protected
 
-**Co-tenants in the shared sandbox are not isolated from each other.** They share a JS heap, so one
-plugin can monkey-patch another's functions, and the union grant means each can read the others'
-bundle directories.
+<!-- replicated-block: co-tenant-isolation -->
 
-This is a real weakening compared to one process per plugin. It is accepted because these are
-first-party built-ins whose source is in this repository, and because the alternative measured at
-460 MB against 77.8 MB. **It is not acceptable for anything installed from the marketplace**, which
-is why untrusted plugins get their own process — that is where the per-process cost buys something.
+**Co-tenants in the shared sandbox are not isolated from each other.** They share one JS heap and
+one union grant, so a plugin in that child can monkey-patch another tenant's functions, read
+whatever a co-tenant left in memory — including a secret `credentials` has just decrypted — and
+read the others' bundle directories.
 
-**Measured, and pinned in the direction that matters.** `test_sandbox_escape_containment.js`
-activates two synthetic plugins in one sandbox and has the first read a file out of the second's
-bundle. It succeeds, and the suite ASSERTS that it succeeds. An accepted weakness that nobody
-re-measures is how a document starts lying about itself; this way, isolating co-tenants reddens the
-build and names the two files that then have to change.
+That is strictly weaker than one process per plugin, and it is accepted only because every tenant
+is a first-party built-in whose source is in this repository. **It is not acceptable for anything
+installed from the marketplace — and nothing installed is in this tier, for a reason that is not a
+defence.** `PluginTierName` is exactly `'host' | 'shared-sandbox'`
+(`src/plugins/plugin-tier.ts:47`) and `resolvePluginTier` demotes every non-builtin to the host
+(`:230`), so **a plugin you install runs in the host process with no boundary at all** — every
+escape the shared tier refuses is open to it. The per-plugin process that would give an untrusted
+plugin its own heap is specified, not built, and is unrepresentable in the type until it is.
 
-This paragraph is now in `SECURITY.md` and `PLUGIN_SANDBOXING.md` as well, not only here.
+**Measured, and pinned in the direction that matters.**
+`testing/test_sandbox_escape_containment.js` activates two synthetic plugins in one sandbox and has
+the first read a file out of the second's bundle. It succeeds, and the suite ASSERTS that it
+succeeds. An accepted weakness nobody re-measures is how a document starts lying about itself; this
+way, isolating co-tenants reddens the build and names the files that then have to change.
+
+<!-- end replicated-block: co-tenant-isolation -->
+
+**Replicated verbatim** into: `SECURITY.md`, `docs/PLUGIN_SANDBOXING.md`
+
+`testing/test_doc_replica_parity.js` reads that list rather than a hardcoded triple, pulls the
+block out of every file named on it by the two markers above, and fails the build naming the copy
+that diverged and the first line where it does. A fourth copy comes under the gate by being listed
+on that line and carrying the same markers; a copy that carries the markers without being listed
+fails too, so the declaration cannot fall behind the tree. It exists because **two of the three
+copies had drifted into being FALSE**, both in the present tense: this one said untrusted plugins
+"get their own process" (`f6d5e44:docs/PLUGIN_SANDBOX_DESIGN.md:782`), and `PLUGIN_SANDBOXING.md`
+said "the design gives untrusted plugins their own process"
+(`f6d5e44:docs/PLUGIN_SANDBOXING.md:433-434`). `SECURITY.md` was the only correct copy — "untrusted
+plugins are specified to get their own process" (`f6d5e44:SECURITY.md:277`). Agreement between
+copies was never what needed checking: here two of them agreed, and agreed on the wrong tense.
+
+**What the second process would have cost, measured on the shipped child rather than argued.**
+`node scripts/measure-sandbox-rss.js` reports 87.6 MB for three tenants in one child, 261.1 MB for
+the same three as separate children, and 0.6 MB for the marginal co-tenant. The figures this
+section used to carry — 460 MB against 77.8 MB — came from a probe that never loaded the MCP SDK,
+which the shipped child must; the corrected table and the arithmetic are in
+`docs/PLUGIN_SANDBOXING.md`. Both halves moved by about the same amount, which is why the decision
+survived the correction.
 
 **And it is no longer hypothetical.** The default routes two plugins into one child, so `prompts`
 and `openapi-bridge` are co-tenants on a server nobody configured. Both are first-party, which is
 the condition this weakening was accepted under — but the condition is now load-bearing rather than
 prospective, and adding a third tenant is the moment to re-read this section rather than the moment
 to widen the list.
+
+**The child inherits the host's entire environment, and that is the exposure that needs no
+filesystem access at all.** `supervisor.ts:354` is `this.env = options.env ?? process.env` and
+`:415` hands it to `StdioClientTransport`; production constructs the supervisor with no `env`
+(`src/plugins/plugin-tier-runtime.ts:449-464`), so the child holds every variable the server holds
+— however many that is, the count being a property of the environment the server was started in
+rather than of the sandbox. One of them is `MCP_CREDS_KEY`, which
+`plugins/src/credentials/src/creds-crypto.ts:51` decodes as the AES-256 master key for the
+credential store. So **any co-tenant of the shared tier can decrypt every stored credential without
+reading a single file**, which is why none of the filesystem work in §8 touches this: `--permission`
+constrains the filesystem and says nothing about the environment. Omitting `env` drops the child to
+the six variables `getDefaultEnvironment()` re-inherits regardless (`HOME`, `LOGNAME`, `PATH`,
+`SHELL`, `TERM`, `USER`), measured at exactly six — you cannot subtract keys by omitting them, only
+override them to empty. The tier keeps `process.env` because `credentials`, `proxmox` and `zabbix`
+are configured entirely through it, so narrowing it is a decision with its own outage rather than
+an oversight; it is recorded as one. Measured and pinned by
+`testing/test_sandbox_env_inheritance.js`, which reads a parent-set `MCP_CREDS_KEY` back out of a
+plugin running inside the child. First recorded in `docs/PLUGIN_SANDBOX_TIER3_DESIGN.md:437` and
+`:450`, whose `:452-453` instructed `SECURITY.md` to carry this and went unfollowed until now.
 
 ---
 

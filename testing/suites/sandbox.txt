@@ -25,3 +25,4 @@ test_sandbox_routing_repairs.js
 test_sandbox_grant_reachability.js
 test_sandbox_schema_profiles.js
 test_sandbox_runtime_packages.js
+test_sandbox_env_inheritance.js
