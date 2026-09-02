@@ -45,9 +45,17 @@ export interface PluginCapabilities {
  *   `network` and reaches its API through `fetch` without importing any of the five.
  *
  *   There is no field for `dgram`. It is on the restricted list (plugin-loader.ts:11) and nothing
- *   here admits it, so a UDP plugin is unloadable with all four booleans set true. That is why the
- *   shipped `snmp` plugin shells out to snmpget/snmpwalk and consequently declares `exec` — a
- *   strictly larger permission than the socket it wanted.
+ *   here admits it. But "cannot be granted" is not "cannot be reached", and with all four booleans
+ *   set true both refusals are escapable, because both only run at load: the static scan matches a
+ *   QUOTED specifier anywhere in dist/ (:225), and the `Module._load` patch is removed in a finally
+ *   block the moment registration returns (:385) — the same window SECURITY.md:88-89 documents. So
+ *   `require('dgram')` is refused wherever it is written, at registration or in a handler; but a
+ *   handler that builds the specifier by concatenation gets a working `dgram`, measured. Neither
+ *   mechanism is a boundary, and neither runs in a routed tier at all.
+ *
+ *   The shipped `snmp` plugin spawns snmpget/snmpwalk rather than opening a socket, and declares
+ *   `exec`. Nothing in the tree records why it was written that way, so that is a mechanism, not a
+ *   worked example of this trade.
  *
  *   None of this is covered by integrity. computeDistHash walks `dist/**` only and the signature
  *   payload is that hash string alone (signature-verifier.ts:12); mcp-plugin.json is a SIBLING of

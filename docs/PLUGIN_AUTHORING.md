@@ -67,15 +67,19 @@ read from `process.env` is yours alone.
 
 `buildNodeArgs` (`src/sandbox/grants.ts:624-626`) emits `--permission` plus one `--allow-fs-read`
 per granted path, and nothing else. There is no write grant, no `--allow-child-process` and no
-`--allow-worker-threads`. Under a routed tier Node itself refuses at the syscall: a write anywhere,
-a read outside the grant, a `child_process` spawn, a `worker_threads` isolate.
+`--allow-worker`. Under a routed tier Node itself refuses at the syscall: a write anywhere, a read
+outside the grant, a `child_process` spawn, a `worker_threads` isolate.
 
 **None of that happens at load.** Registration builds handlers; the syscall happens when a handler
 runs. So the plugin activates, its tools list, the boot log is clean, and the first real tool call
-is where the author finds out. Filesystem denials arrive as `ERR_ACCESS_DENIED`; `child_process` and
-`worker_threads` arrive as Node's `Access to this API has been restricted`. The host classifies a
-runtime refusal on the error **code** alone (`src/types/tool.types.ts:185`), so a denial stays
-tellable apart from an ordinary tool failure — which it only does if you let it propagate.
+is where the author finds out.
+
+**Do not try to tell the four apart by their text.** On node v22.22.1 all four carry the same
+`code` — `ERR_ACCESS_DENIED` — and the same message shape, `Access to this API has been restricted.
+Use --allow-fs-read to manage permissions.`, with only the suggested flag differing
+(`--allow-fs-read`, `--allow-fs-write`, `--allow-child-process`, `--allow-worker`). That is also the
+reason to trust the code: the host classifies a runtime refusal on the error **code** alone
+(`src/types/tool.types.ts:185`), which catches all four — but only if you let the error propagate.
 
 What this asks of an author: keep whatever writable state a routed plugin needs out of the
 filesystem, and do not swallow a refusal into a generic error. A clean activation is not evidence
@@ -200,12 +204,15 @@ about intent and still unrelated to the egress that actually happens.
 
 **No field grants `dgram`.** `dgram` is on the restricted list (`src/plugins/plugin-loader.ts:11`)
 and none of the four booleans adds it to the allowlist — with all four set true, a plugin that
-requires `dgram` while registering is still refused. UDP is not expressible in this vocabulary. That
-is why the shipped SNMP plugin runs `snmpget`/`snmpwalk` as external binaries
-(`plugins/src/snmp/src/tools.ts:1`, `:341`) and therefore has to declare `exec: true`
-(`plugins/src/snmp/mcp-plugin.json:14-18`) — a strictly larger permission than the UDP socket it
-actually wanted, taken because the smaller one cannot be written down. A new plugin needing UDP
-faces the same trade; make it visible in review rather than quietly widening `exec`.
+requires `dgram` while registering is still refused. UDP is not expressible in this vocabulary.
+
+The shipped SNMP plugin does not open a UDP socket: it spawns `snmpget`/`snmpwalk` as external
+binaries (`plugins/src/snmp/src/tools.ts:1`, `:341`) and declares `exec: true`
+(`plugins/src/snmp/mcp-plugin.json:14-18`). That is the mechanism, and it is all the tree records —
+nothing in it says the missing `dgram` field is _why_ the plugin was written that way, so do not
+read this as a worked example of the trade. What it does show is the shape of the declaration you
+end up filing: `exec` is a broad permission, so if you reach for it, say in review what you are
+actually spawning.
 
 **`permissions` is outside the integrity hash and outside the signature.** `computeDistHash` walks
 `dist/**` only (`src/plugins/integrity/hash-utils.ts:121-139`), and the signature payload is that

@@ -166,7 +166,7 @@
         "fsWrite": { "type": "boolean" },
         "exec": {
           "type": "boolean",
-          "description": "Gates importing child_process while the plugin registers, on the in-process path only. Note that no field grants dgram, which is restricted: a plugin needing UDP has to shell out and therefore declare this, a strictly larger permission than it wants."
+          "description": "Gates importing child_process while the plugin registers, on the in-process path only. Note that no field grants dgram, which is restricted: there is no way to declare an intent to open a UDP socket in this vocabulary."
         }
       }
     },

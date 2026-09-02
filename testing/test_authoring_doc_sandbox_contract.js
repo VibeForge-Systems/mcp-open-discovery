@@ -5,7 +5,9 @@
 //
 // WHY A GREP AND NOT SOMETHING SMARTER. Because the failure this defends against is a person, not
 // a regression. The file spent the whole life of the sandbox never mentioning it: no occurrence of
-// "sandbox child", "co-tenant", "process", "crash", "restart" or "retry" in 112 lines, while the
+// "sandbox child", "co-tenant", "crash", "restart" or "retry" in 112 lines, and "process" only
+// inside `child_process` at :89 naming a module the guard admits, never once saying where the
+// plugin RUNS. Meanwhile the
 // facts were written down in SECURITY.md and docs/PLUGIN_SANDBOXING.md — which authors do not read
 // first. Nothing noticed, because there was nothing to notice with. The way that section leaves
 // again is not a clever refactor; it is one well-meaning edit by someone tidying a doc they have

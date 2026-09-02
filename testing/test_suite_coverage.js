@@ -226,8 +226,9 @@ const MUST_EXIST = [
   'test_stdio_boot_handshake.js',
   // test_authoring_doc_sandbox_contract.js is clause (c), and the invariant is a DOCUMENT.
   // docs/PLUGIN_AUTHORING.md went the entire life of the sandbox without mentioning it — the words
-  // "sandbox child", "co-tenant", "process", "crash", "restart" and "retry" appeared nowhere in its
-  // 112 lines — while an author following it shipped handlers that are not idempotent into a shared
+  // "sandbox child", "co-tenant", "crash", "restart" and "retry" appeared nowhere in its 112
+  // lines, and "process" only inside `child_process` at :89 naming a module the guard admits,
+  // never once saying where the plugin RUNS — while an author following it shipped handlers that are not idempotent into a shared
   // child process whose crash contract has no retry. Nothing reddened, because a doc that is silent
   // has no symptom anywhere: not in a build, not in a test, not in a running server, only in the
   // first incident. That suite is the only thing in the tree that reads that file, so deleting it
