@@ -27,13 +27,109 @@ Recommended structure:
 - return structured content for tool calls
 - support `response_format` for read-oriented tools when practical
 
+## Where Your Plugin Actually Runs
+
+There are two placements. The host decides which one you get, nothing you write in the manifest asks
+for either, and the same bundle behaves differently in each. What follows is only what changes for
+the author — `SECURITY.md` states what a running server enforces and `docs/PLUGIN_SANDBOXING.md` is
+the per-plugin account of what is and is not contained. Read those for the tier model; do not read
+the model back out of this file.
+
+**Installed from the marketplace: the host process, with the host's privileges.** Tier resolution
+returns `host` for any bundle that is not a built-in — `src/plugins/plugin-tier.ts:230`, with the
+reason `installed bundles resolve outside the shared tier grant`. There are exactly two tier names
+(`plugin-tier.ts:47`) and no installed plugin ever reaches the second one. So there is no boundary
+between your code and the server: no separate process, no filesystem confinement, and the
+`permissions` you declared changes nothing about what you can reach at runtime. Write an installed
+plugin as if it were part of the server, because that is what it is.
+
+**A routed built-in: a shared sandbox child process, alongside co-tenants.** Which built-ins are
+routed is `MCPOD_SANDBOX_TIER` — see the policy flags below. There is one supervisor and therefore
+one child (`src/plugins/plugin-tier-runtime.ts:101`), so every routed plugin in that deployment is a
+co-tenant of yours inside a single process. A co-tenant can:
+
+- **read your bundle.** The read grant is issued over each routed plugin's bundle **root**, not a
+  per-tenant slice — `src/sandbox/grants.ts:591`. Every tenant can read every other tenant's
+  `mcp-plugin.json` and `dist/`.
+- **patch your module graph.** The child `require()`s each entry into one module registry —
+  `src/sandbox/child-host.ts:332` — so a co-tenant loaded before you can replace anything you
+  resolve.
+- **read the environment you were started with.** The supervisor passes the host's `process.env`
+  straight through to the child (`src/sandbox/supervisor.ts:354` and `:415`; the comment at `:207`
+  says why). That is the host's whole environment, secrets included.
+
+**The sandbox boundary is between the child and the host. It is not between two tenants of the
+child.** Treat a co-tenant exactly as you would treat any other code running in your own process,
+because that is what it is. Do not ship a secret inside your bundle, and do not assume a value you
+read from `process.env` is yours alone.
+
+### Read Grants Only, And They Fail At First Tool Call
+
+`buildNodeArgs` (`src/sandbox/grants.ts:624-626`) emits `--permission` plus one `--allow-fs-read`
+per granted path, and nothing else. There is no write grant, no `--allow-child-process` and no
+`--allow-worker-threads`. Under a routed tier Node itself refuses at the syscall: a write anywhere,
+a read outside the grant, a `child_process` spawn, a `worker_threads` isolate.
+
+**None of that happens at load.** Registration builds handlers; the syscall happens when a handler
+runs. So the plugin activates, its tools list, the boot log is clean, and the first real tool call
+is where the author finds out. Filesystem denials arrive as `ERR_ACCESS_DENIED`; `child_process` and
+`worker_threads` arrive as Node's `Access to this API has been restricted`. The host classifies a
+runtime refusal on the error **code** alone (`src/types/tool.types.ts:185`), so a denial stays
+tellable apart from an ordinary tool failure — which it only does if you let it propagate.
+
+What this asks of an author: keep whatever writable state a routed plugin needs out of the
+filesystem, and do not swallow a refusal into a generic error. A clean activation is not evidence
+that the grants fit.
+
+### The Load-Time Module Guard Does Not Run In A Routed Tier
+
+The static scan and the `require()` guard described under `permissions` below run **only on the
+in-process path**. The sandbox child requires the bundle with no scan and no guard —
+`child-host.ts:332` is a bare `require(entryPath)`, and the child reads `manifest.permissions`
+nowhere at all — because containment there is the operating system's job.
+
+So the same manifest means different things in the two placements, and neither meaning is
+enforcement: in the host the `permissions` block widens an advisory lint's allowlist, and in the
+child it is inert. `SECURITY.md` states this from the other side.
+
+## The Crash Contract
+
+This is the one item here that changes how handler code is written.
+
+- **No retry and no automatic respawn.** `src/sandbox/supervisor.ts:32-36` states it as a decision
+  rather than an omission: a tool that had already executed a side effect before the crash would
+  execute it twice, and the host cannot know whether it had. A restart is something a caller asks
+  for.
+- **In-flight calls report an outcome of `UNKNOWN`, not failure.** `SandboxOutcomeUnknownError`
+  (`supervisor.ts:88-93`) carries the wording exactly: the call "may have completed, and it has NOT
+  been retried". A tool call reports that as a result; `resources/read` and `prompts/get` throw it.
+  Both carry one machine-readable code.
+- **One tenant's crash takes down every co-tenant.** The child is one process. When it exits the
+  supervisor marks the sandbox dead and logs every plugin that was active in it
+  (`supervisor.ts:429`) — including yours, which did nothing wrong.
+
+Therefore: **write every handler to be idempotent, and put the side effect last.** A caller that
+sees `UNKNOWN` and calls again must not double-write, double-charge or double-enqueue. Where a tool
+genuinely cannot be made idempotent, give it an explicit caller-supplied key that a second call can
+be recognised by, and say so in the tool description — a caller cannot tell "never ran" from "ran
+and the answer was lost" on your behalf.
+
 ## Packaging Rules
 
 - build the plugin before packaging
 - compute and maintain `dist.hash` against the packaged `dist/` tree
-- vendor runtime dependencies into the packaged artifact when the plugin needs them
+- vendor every runtime dependency into the packaged `dist/`, unconditionally
 - keep the manifest capabilities aligned with what the plugin actually registers
 - validate the packaged artifact, not only the source tree
+
+Vendoring is unconditional because both placements refuse the alternative, for different reasons. In
+the host, `PLUGIN_ALLOW_RUNTIME_DEPS` defaults to `false` and an un-vendored dependency is refused
+while the plugin registers. In a routed tier the refusal comes from Node: the child's read grant
+covers your bundle root plus **nine named packages**, measured from the shipped child's own
+`require.cache` (`CHILD_RUNTIME_PACKAGES`, `src/sandbox/grants.ts:294`), and nothing else under the
+server's `node_modules` is readable. A dependency that resolves there is `ERR_ACCESS_DENIED` — at
+module load that is a boot failure, but behind an error branch it is a refusal on the first call
+that takes the branch, hours later.
 
 The repo-local packaging helper is:
 
@@ -63,6 +159,7 @@ Validation should cover:
 
 These flags shape the runtime acceptance rules for packaged plugins.
 
+- `MCPOD_SANDBOX_TIER`
 - `PLUGIN_ALLOW_RUNTIME_DEPS`
 - `REQUIRE_SIGNATURES`
 - `PLUGIN_REQUIRE_SIGNED`
@@ -74,21 +171,50 @@ These flags shape the runtime acceptance rules for packaged plugins.
 
 See `docs/ENVIRONMENT_VARIABLES.md` for the current 3.0 runtime view of those settings.
 
-Two of these are easy to over-read. `SANDBOX_AVAILABLE` is an operator assertion consumed only by
-the `sandbox-required` dependency policy; it creates no sandbox. `PLUGIN_ALLOW_NATIVE` decides
-whether the static scan and the load-time guard refuse `.node` requires from plugin code, which
-they do by default; it is a review aid, not confinement.
+Three of these are easy to over-read, and the first two are easy to mistake for each other.
+`MCPOD_SANDBOX_TIER` is the one that decides host versus shared sandbox child for a built-in; it
+defaults to `prompts,openapi-bridge`, so routing is already **on** for those two on a server that
+configures nothing. `SANDBOX_AVAILABLE` is an operator assertion consumed only by the
+`sandbox-required` dependency policy; it creates no sandbox, and `docs/ENVIRONMENT_VARIABLES.md:172`
+warns in as many words that the two are unrelated and share no code. `PLUGIN_ALLOW_NATIVE` decides
+whether the static scan and the load-time guard refuse `.node` requires from plugin code, which they
+do by default; it is a review aid, not confinement.
 
 ## What The Manifest `permissions` Block Means
 
 `permissions` (`network`, `fsRead`, `fsWrite`, `exec`) is a declaration of intent, useful for
 review. Declare it accurately, and do not treat it as a boundary the runtime will hold for you.
 
-Concretely, it widens the allowlist of core modules the load-time guard will let the plugin
-`require()` while it registers — `network` admits `net`/`dns`/`http`/`https`/`tls`, `fsRead` or
-`fsWrite` admits `fs`, `exec` admits `child_process`. It says nothing about what the plugin may
-reach once it is running, and `network` in particular constrains no egress at all, because Node has
-no network permission.
+Concretely, and on the in-process path only, it widens the allowlist of core modules the load-time
+guard will let the plugin `require()` while it registers — `network` admits
+`net`/`dns`/`http`/`https`/`tls`, `fsRead` or `fsWrite` admits `fs`, `exec` admits `child_process`
+(`src/plugins/plugin-loader.ts:317`, and the static scan's copy of the same mapping at `:167`). It
+says nothing about what the plugin may reach once it is running.
+
+**`network` gates those five imports and nothing else.** It constrains no egress, because Node has
+no network permission — and in particular it does not touch global `fetch`, which is not a module
+and so never reaches the guard. A plugin with `network` unset can call `fetch` freely. The shipped
+case makes the point: `zabbix` declares `network: true`, imports none of the five, and reaches the
+Zabbix API through global `fetch` (`plugins/src/zabbix/src/client.ts:70`). The declaration is honest
+about intent and still unrelated to the egress that actually happens.
+
+**No field grants `dgram`.** `dgram` is on the restricted list (`src/plugins/plugin-loader.ts:11`)
+and none of the four booleans adds it to the allowlist — with all four set true, a plugin that
+requires `dgram` while registering is still refused. UDP is not expressible in this vocabulary. That
+is why the shipped SNMP plugin runs `snmpget`/`snmpwalk` as external binaries
+(`plugins/src/snmp/src/tools.ts:1`, `:341`) and therefore has to declare `exec: true`
+(`plugins/src/snmp/mcp-plugin.json:14-18`) — a strictly larger permission than the UDP socket it
+actually wanted, taken because the smaller one cannot be written down. A new plugin needing UDP
+faces the same trade; make it visible in review rather than quietly widening `exec`.
+
+**`permissions` is outside the integrity hash and outside the signature.** `computeDistHash` walks
+`dist/**` only (`src/plugins/integrity/hash-utils.ts:121-139`), and the signature payload is that
+hash string and nothing more — `Buffer.from(distHash, 'utf8')`,
+`src/plugins/integrity/signature-verifier.ts:12`. `mcp-plugin.json` is a **sibling** of `dist/`, so
+`permissions`, `entry`, `capabilities`, `name` and `version` are covered by neither: flipping all
+four permission booleans leaves the dist hash byte-identical and the signature still verifying.
+Treat the block as a request to a human reviewer, never as an attested fact, and never point at a
+valid signature as evidence that it has not changed.
 
 `docs/PLUGIN_SANDBOXING.md` is the per-plugin account of what is and is not enforced, including the
 three built-ins that run external binaries and therefore cannot be constrained by Node at all.
