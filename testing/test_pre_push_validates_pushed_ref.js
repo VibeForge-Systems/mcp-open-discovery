@@ -56,11 +56,35 @@ function cleanup() {
 }
 process.on('exit', cleanup);
 
+// EVERY SPAWNED GIT MUST BE BLIND TO THE AMBIENT REPOSITORY, and in this suite that is not
+// hygiene — it is the difference between a fixture and a wrecked checkout. `GIT_DIR` OVERRIDES
+// `cwd`: measured, `cwd=<empty dir>` with `GIT_DIR=<repo>/.git` resolves to that repo, not the
+// directory. And git exports `GIT_DIR` to hooks whenever the push comes FROM A LINKED WORKTREE
+// (measured: a plain repo's pre-push sees only GIT_EDITOR/GIT_EXEC_PATH/GIT_PREFIX; a linked
+// worktree's also sees GIT_DIR=<repo>/.git/worktrees/<name>).
+//
+// So without this scrub, running under the very gate this suite guards turned every fixture
+// `git init` / `commit` / `checkout` into a write against the live worktree — observed
+// 2026-09-02: the branch ref was moved to a fixture commit named "first", HEAD was left on the
+// fixture's `sidebranch`, and the fixture's stub gate.sh overwrote the real one. It passed
+// standalone the whole time, because a shell exports no GIT_DIR.
+//
+// The irony is the point: this suite exists because multi-worktree pushes are the hazard, and it
+// was itself unsafe in exactly that case. Same idiom as testing/test_core_bare_sentinel.js.
+function isolatedEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('GIT_')) delete env[key];
+  }
+  return { ...env, ...extra };
+}
+
 function git(cwd, args, options = {}) {
   return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    env: isolatedEnv(),
     ...options,
   }).trim();
 }
@@ -106,7 +130,10 @@ function makeFixture(label) {
   git(work, ['add', '-A']);
   git(work, ['commit', '--quiet', '-m', 'second']);
 
-  execFileSync('git', ['init', '--bare', '--quiet', remote], { stdio: 'ignore' });
+  execFileSync('git', ['init', '--bare', '--quiet', remote], {
+    stdio: 'ignore',
+    env: isolatedEnv(),
+  });
   git(work, ['remote', 'add', 'origin', remote]);
 
   const headSha = git(work, ['rev-parse', 'HEAD']);
@@ -117,7 +144,11 @@ function makeFixture(label) {
 }
 
 function push(work, args) {
-  const result = spawnSync('git', ['push', ...args], { cwd: work, encoding: 'utf8' });
+  const result = spawnSync('git', ['push', ...args], {
+    cwd: work,
+    encoding: 'utf8',
+    env: isolatedEnv(),
+  });
   return {
     status: result.status,
     output: `${result.stdout || ''}${result.stderr || ''}`,
@@ -125,7 +156,10 @@ function push(work, args) {
 }
 
 function remoteHas(remote, ref) {
-  const listed = execFileSync('git', ['ls-remote', '--heads', remote, ref], { encoding: 'utf8' });
+  const listed = execFileSync('git', ['ls-remote', '--heads', remote, ref], {
+    encoding: 'utf8',
+    env: isolatedEnv(),
+  });
   return listed.trim().length > 0;
 }
 
@@ -189,7 +223,10 @@ check('REGRESSION — a deletion-only push still short-circuits and is not refus
 
   // Put a deletable ref on the remote the honest way: from a clone whose HEAD is that branch.
   const clone = path.join(path.dirname(f.work), 'clone');
-  execFileSync('git', ['clone', '--quiet', f.remote, clone], { stdio: 'ignore' });
+  execFileSync('git', ['clone', '--quiet', f.remote, clone], {
+    stdio: 'ignore',
+    env: isolatedEnv(),
+  });
   git(clone, ['config', 'user.email', 'test@example.invalid']);
   git(clone, ['config', 'user.name', 'Pre-push Fixture']);
   git(clone, ['checkout', '--quiet', '-b', 'doomed']);
@@ -213,6 +250,83 @@ check('REGRESSION — a deletion-only push still short-circuits and is not refus
     'a deletion must not pay for the bar — that is what the shortcut is for',
   );
   assert.ok(!remoteHas(f.remote, 'doomed'), 'doomed should be gone from the remote');
+});
+
+// REGRESSION GUARD FOR THIS SUITE'S OWN BLAST RADIUS.
+//
+// Everything above builds throwaway repositories and pushes between them. None of that is worth
+// anything if the git commands land somewhere else, and for eight days they could: see isolatedEnv
+// above for the mechanism. A suite that corrupts the checkout it runs inside is a worse failure
+// than the one it was written to catch, so the isolation is asserted rather than assumed.
+//
+// A DECOY, not the real repository. Pointing GIT_DIR at this repository to prove the fixtures
+// cannot reach it would be betting the checkout on the assertion being right.
+function makeDecoy() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vf-prepush-decoy-'));
+  tempRoots.push(dir);
+  git(dir, ['init', '--quiet', '--initial-branch=main']);
+  git(dir, ['config', 'user.email', 'decoy@example.invalid']);
+  git(dir, ['config', 'user.name', 'Decoy']);
+  git(dir, ['config', 'commit.gpgsign', 'false']);
+  fs.writeFileSync(path.join(dir, 'untouched.txt'), 'do not move me\n');
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '--quiet', '-m', 'decoy']);
+  return dir;
+}
+
+/** HEAD, the checked-out branch, every ref and the worktree — the four things the incident moved. */
+function decoyState(dir) {
+  return [
+    git(dir, ['rev-parse', 'HEAD']),
+    git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']),
+    git(dir, ['for-each-ref', '--format=%(refname) %(objectname)']),
+    git(dir, ['status', '--porcelain']),
+  ].join('|');
+}
+
+check('REGRESSION — an inherited GIT_DIR cannot steer a fixture into the ambient repository', () => {
+  const decoy = makeDecoy();
+  const pristine = decoyState(decoy);
+
+  // CONTROL FOR THE CONTROL. "The decoy did not change" proves nothing unless decoyState() can
+  // see a change at all. This is the exact shape the fixtures used to run: a git command from a
+  // foreign cwd, steered somewhere else entirely by an inherited GIT_DIR.
+  execFileSync('git', ['branch', 'vf-canary'], {
+    cwd: os.tmpdir(),
+    stdio: 'ignore',
+    env: { ...process.env, GIT_DIR: path.join(decoy, '.git'), GIT_WORK_TREE: decoy },
+  });
+  assert.notStrictEqual(
+    decoyState(decoy),
+    pristine,
+    'decoyState() cannot see a ref move, so it could not have caught the real incident either',
+  );
+  git(decoy, ['branch', '-D', 'vf-canary']);
+  assert.strictEqual(decoyState(decoy), pristine, 'control failed to restore the decoy');
+
+  // THE ACTUAL PROPERTY. With GIT_DIR and GIT_WORK_TREE exported exactly as git exports them to a
+  // hook run from a linked worktree, a full fixture build and a refused push must leave the decoy
+  // byte-identical — and must still refuse.
+  const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE };
+  process.env.GIT_DIR = path.join(decoy, '.git');
+  process.env.GIT_WORK_TREE = decoy;
+  let refused;
+  try {
+    const f = makeFixture('envleak');
+    refused = push(f.work, ['origin', 'sidebranch']);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+
+  assert.notStrictEqual(refused.status, 0, `the refusal must survive an inherited GIT_DIR:\n${refused.output}`);
+  assert.strictEqual(
+    decoyState(decoy),
+    pristine,
+    'a fixture reached the ambient repository — this is the 2026-09-02 incident reproducing',
+  );
 });
 
 if (failures > 0) {
