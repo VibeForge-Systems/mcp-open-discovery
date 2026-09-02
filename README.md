@@ -5,7 +5,7 @@ MCP Open Discovery 3.0 Server is the VibeForge Systems TypeScript-first release 
 This repository is the canonical home for the 3.0 server.
 
 - Website: https://vibeforgesystems.com/
-- Source repository: https://github.com/vibeforgesystems/mcp-open-discovery-3.0
+- Source repository: https://github.com/nagual69/mcp_open_discovery_3_0
 
 ## Why 3.0
 
@@ -16,7 +16,7 @@ The focus is straightforward:
 - one typed runtime under `src/`
 - one typed plugin platform under `plugins/src/`
 - one repo-local Docker and deployment story
-- one curated documentation set that matches the extracted runtime as it actually exists
+- one repo-local documentation set that matches the extracted runtime as it actually exists
 
 ## Product Pitch
 
@@ -26,7 +26,7 @@ It is designed for environments that want more than a demo MCP server:
 
 - typed server runtime with explicit transport control
 - built-in plugin lifecycle management
-- policy-aware packaged plugin loading
+- policy-aware packaged plugin loading — an integrity and review surface, not an isolation boundary; read [How plugin code runs](#how-plugin-code-runs) before installing anything
 - HTTP, stdio, and AMQP transport options
 - repo-local Docker lab workflows for validation and demos
 - a packaging model that supports stronger integrity and governance over time
@@ -37,25 +37,27 @@ It is designed for environments that want more than a demo MCP server:
 - Streamable HTTP transport with health and root metadata endpoints
 - stdio transport for local agent and CLI workflows
 - AMQP transport for message-bus-based MCP flows
-- Typed built-in plugins for credentials, memory/CMDB, networking, Nmap, SNMP, Proxmox, Zabbix, prompts, marketplace operations, and registry lifecycle actions
+- Typed built-in plugins for credentials, memory/CMDB, networking, Nmap, SNMP, Proxmox, Zabbix, prompts, OpenAPI-to-MCP bridging, marketplace operations, and registry lifecycle actions
 - Packaged plugin lifecycle validation and policy enforcement
 - Repo-local Docker stack with optional AMQP, OAuth, SNMP, and Zabbix lab profiles
 
 ## Repo Layout
 
 ```text
-docker/
-docs/
-plugins/
-scripts/
-src/
-testing/
+.github/            issue templates and the CI workflow that invokes the merge bar
+.vibeforge/         the repo-owned merge bar: gates.yaml, gate.sh, git hooks
+docker/             compose stack, Dockerfile, and lab profile assets
+docs/               repo-local documentation (see Documentation Map below)
+plugins/            builtin/ signed bundles, scripts/ packaging, src/ typed plugin sources
+scripts/            build, deploy, and measurement scripts
+src/                the typed server runtime, compiled to dist-ts/
+testing/            the policy and smoke suites, grouped by testing/suites/*.txt
+tools/              developer utilities that are not part of the runtime
+eslint.config.mjs
 package.json
 tsconfig.json
 tsconfig.strict.json
-README.md
-LICENSE
-.gitignore
+CHANGELOG.md  CODE_OF_CONDUCT.md  CONTRIBUTING.md  LICENSE  NOTICE  README.md  SECURITY.md
 ```
 
 ## Quick Start
@@ -64,16 +66,25 @@ From the repository root:
 
 ```bash
 npm install
-npm run typecheck
+npm run build
 npm start
 ```
+
+**`npm run build` is not optional on a fresh clone.** Every `npm start*` script runs only
+`build:ts`, which compiles `src/` into `dist-ts/` and nothing else. The built-in plugins are
+compiled separately by `build:plugins` into `plugins/src/*/dist`, that output is gitignored, and
+the server verifies each builtin bundle at boot — so a clone that has never run the full build
+dies during startup with `Error: dist directory missing for plugin credentials`. Run
+`npm run build` once after cloning and after any change under `plugins/src/`; `npm start` alone is
+enough in between.
 
 Useful alternatives:
 
 - `npm run start:stdio` for stdio-only runtime
 - `npm run start:http` for HTTP-only runtime on port `6270`
 - `npm run start:amqp` for HTTP plus AMQP
-- `npm run docker:up` for the repo-local Docker stack
+- `npm run docker:up` for the base repo-local Docker stack (server plus its dependencies)
+- `npm run docker:up:lab` for that stack plus the AMQP, OAuth, SNMP, and Zabbix lab profiles
 - `npm run deploy:ps` for the Windows rebuild and redeploy flow
 
 ## Testing And Validation
@@ -122,6 +133,7 @@ Current packages include:
 - `memory-cmdb`
 - `net-utils`
 - `nmap`
+- `openapi-bridge`
 - `prompts`
 - `proxmox`
 - `registry-tools`
@@ -130,10 +142,45 @@ Current packages include:
 
 These packages define the baseline runtime capability set for the standalone 3.0 server.
 
+### How plugin code runs
+
+Read this before installing a plugin from anywhere.
+
+> **Installing a plugin is equivalent to running its code as the server's user account.**
+>
+> — [SECURITY.md](SECURITY.md), "Plugin execution: what the permission model does and does not do"
+
+**A plugin you install runs in the host process, with no isolation boundary between it and the
+server.** `src/plugins/plugin-tier.ts` has exactly two tiers — `PluginTierName` is
+`'host' | 'shared-sandbox'` — and the tier decision demotes every non-builtin bundle to `host`
+outright (`if (!input.isBuiltin) ... 'installed bundles resolve outside the shared tier grant'`).
+There is no third tier and no per-install option that changes this. Code from an installed bundle
+is `require()`d into the same process as the credential store, the plugin database, and every
+transport.
+
+The sandbox that does exist today carries **two built-in plugins and nothing else**:
+`DEFAULT_ROUTED` in `src/plugins/plugin-tier.ts` is `['prompts', 'openapi-bridge']`. `zabbix` can
+be routed in by setting `MCPOD_SANDBOX_TIER`; `credentials` and `proxmox` are refused by the same
+file with a `SandboxTierUnsupportedError`. Everything else — including every plugin you install —
+resolves to `host`.
+
+The `permissions` block in a plugin's `mcp-plugin.json` is a **declaration by its author**, useful
+for review. It is not a boundary. What the two mechanisms that read it actually do, what the
+sandbox tier does and does not contain, and what an operator can do about either, are documented
+in full — do not infer them from this page:
+
+- [SECURITY.md](SECURITY.md) — the threat model, the permission model's real reach, and the
+  operator responsibilities that go with installing third-party code.
+- [docs/PLUGIN_SANDBOXING.md](docs/PLUGIN_SANDBOXING.md) — the tier model, what is routed, what
+  the child process is and is not denied, and how to configure it.
+
 ## Documentation Map
 
-The repo-local docs are the source of truth for 3.0.
+The repo-local docs are the source of truth for 3.0. Read the first two before you install a
+plugin or expose a transport.
 
+- [Security Policy and Plugin Threat Model](SECURITY.md)
+- [Plugin Sandboxing](docs/PLUGIN_SANDBOXING.md)
 - [Environment Variables](docs/ENVIRONMENT_VARIABLES.md)
 - [HTTP Client Compatibility](docs/BACKWARD_COMPATIBILITY.md)
 - [Quick Reference](docs/QUICK_REFERENCE.md)
@@ -146,7 +193,9 @@ The repo-local docs are the source of truth for 3.0.
 MCP Open Discovery 3.0 Server is not meant to be a thin example wrapper around the MCP SDK. It is the operational VibeForge Systems server baseline for:
 
 - infrastructure discovery workflows
-- governed plugin distribution and activation
+- governed plugin distribution and activation — governance here means signing, integrity records,
+  and a per-capability gate, all of which act on code that still runs in the host process; see
+  [How plugin code runs](#how-plugin-code-runs)
 - transport-flexible MCP deployment
 - local lab validation
 
@@ -154,4 +203,6 @@ MCP Open Discovery 3.0 Server is not meant to be a thin example wrapper around t
 
 - Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 - Release history: see [CHANGELOG.md](CHANGELOG.md).
-- Security disclosures: see [SECURITY.md](SECURITY.md).
+- Security: [SECURITY.md](SECURITY.md) is the security document, not just a disclosure mailbox. It
+  carries the threat model, the plugin execution model, the operator responsibilities for an
+  exposed deployment, and the supported-version and disclosure process.

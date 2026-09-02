@@ -2,11 +2,17 @@
 
 ## Start Modes
 
+Run `npm run build` once after cloning, and again after any change under `plugins/src/`. Every
+`start*` script below runs only `build:ts`; the built-in plugins are compiled by `build:plugins`
+into gitignored `plugins/src/*/dist`, and a boot without them fails with
+`Error: dist directory missing for plugin credentials`.
+
 - local typed runtime: `npm start`
 - stdio only: `npm run start:stdio`
 - HTTP only: `npm run start:http`
 - HTTP plus AMQP: `npm run start:amqp`
-- Docker lab: `npm run docker:up`
+- Docker, base stack: `npm run docker:up`
+- Docker, base stack plus the AMQP, OAuth, SNMP, and Zabbix lab profiles: `npm run docker:up:lab`
 - Windows rebuild and redeploy: `npm run deploy:ps`
 
 ## Default Runtime Conventions
@@ -65,9 +71,20 @@ curl -i -X POST http://localhost:6270/mcp \
 
 ## Docs To Read First
 
+Before installing a plugin or exposing a transport:
+
+- `SECURITY.md` — installing a plugin runs its code as the server's user account; the two
+  sandboxed built-ins are the only routed tenants, and no installed plugin is one of them
+- `docs/PLUGIN_SANDBOXING.md` — what the tiers are, what the sandbox child is and is not denied
+
+Then, for day-to-day work:
+
 - `docs/ENVIRONMENT_VARIABLES.md`
 - `docs/TRANSPORT_ARCHITECTURE.md`
 - `docs/PLUGIN_AUTHORING.md`
+
+Extraction-era background, kept for history rather than for onboarding:
+
 - `docs/REPO_EXTRACTION_CHECKLIST.md`
 - `docs/LEGACY_ASSET_CURATION.md`
 
