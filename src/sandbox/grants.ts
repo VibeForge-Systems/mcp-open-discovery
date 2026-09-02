@@ -261,12 +261,17 @@
  *
  * THE ENVIRONMENT IS A GRANT TOO, AND IT WAS THE WIDEST ONE IN THE FILE. `--permission` constrains
  * the filesystem and says nothing about `process.env`, so a supervisor that hands the child
- * `process.env` hands every co-tenant of the shared tier every secret the host was started with. On
- * this box, measured: 71 variables reached a routed cell, `MCP_CREDS_KEY` among them — which
+ * `process.env` hands every co-tenant of the shared tier every secret the host was started with —
+ * ALL of it, whatever it holds. Measured through the real supervisor by setting the allowlist to
+ * every host name: the cell received the host's whole environment, 70 names on the box this was
+ * measured on, `MCP_CREDS_KEY` among them — which
  * creds-crypto.ts:51 uses as the credential master key, so every routed co-tenant could decrypt
  * every stored credential with zero filesystem access, openapi-bridge included, and openapi-bridge
- * parses third-party specs. See `SANDBOX_ENV_ALLOWLIST` for what is let through and why each name
- * is there, and `selectChildEnv` for the filter.
+ * parses third-party specs. What is let through comes from THREE places, none of which is a
+ * hand-written list: `SANDBOX_ENV_ALLOWLIST` (what Node itself reads),
+ * `SHARED_TIER_PLUGIN_ENV_READS` (scanned out of every shared-tier bundle, including the ones the
+ * default does not route), and `deriveUpstreamAuthEnvVars` (the operator's own config).
+ * `SANDBOX_ENV_WITHHELD` is subtracted from all three, and `selectChildEnv` is the filter.
  */
 
 import crypto from 'crypto';
@@ -347,88 +352,150 @@ export const CHILD_RUNTIME_PACKAGES: readonly string[] = Object.freeze([
 ]);
 
 /**
- * WHAT A ROUTED CELL MAY SEE OF THE HOST'S ENVIRONMENT, AND WHY EACH NAME IS HERE.
+ * WHAT EACH SHARED-TIER PLUGIN READS FROM THE ENVIRONMENT, BY NAME. A MEASUREMENT, NOT A CURATION.
  *
- * THE LIST IS SHORT BECAUSE THE MEASUREMENT IS. The shipped child was spawned under the production
- * argv with a recording Proxy over `process.env`, driven through activation of BOTH plugins the
- * default routes — prompts and openapi-bridge — and through a dispatched openapi-bridge call. Five
- * names were read in the whole run: `OPENAPI_BRIDGE_CONFIG`, the operator's own upstream-auth
- * variable, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_V8_COVERAGE` and `FORCE_COLOR`. Everything else
- * of the 71 that reached the cell was reachable and unread — which is the definition of authority
- * nobody asked for.
+ * ONE ENTRY PER `SHARED_TIER_PLUGINS` NAME — INCLUDING THE THREE THE DEFAULT DOES NOT ROUTE, and
+ * that is the whole reason this exists instead of a hand-written list. The first version of this
+ * allowlist was traced from the TWO builtins the default routes, which measures today's
+ * configuration rather than the tier. `zabbix` is one `MCPOD_SANDBOX_TIER` value away from being
+ * routed and reads `ZABBIX_USERNAME` and `ZABBIX_PASSWORD` in `resolveZabbixConfig` — on the CALL
+ * path, behind a `throw` — so a five-name list that had never heard of it produced a cell that
+ * booted clean and answered "Zabbix username is required" to the first tool call. Both arms of that
+ * are measured against a real routed cell in testing/test_sandbox_child_env.js.
  *
- * THE ONE THAT MATTERS MOST IS NOT ON THIS LIST AND NEVER WILL BE. `MCP_CREDS_KEY` is the
- * credential master key (creds-crypto.ts:51). The shared tier is ONE heap with no co-tenant
- * isolation (§9), so while it was in the child's environment every routed plugin could decrypt
- * every stored credential with no filesystem access at all — including openapi-bridge, whose job is
- * parsing specs it did not write. Nothing on this list is a secret, and that is the rule the list
- * is kept by.
+ * REGENERATED, NOT REVIEWED BY EYE, for the reason CHILD_RUNTIME_PACKAGES is: the same suite
+ * rescans every shared-tier bundle for `process.env.NAME` and `process.env['NAME']` and fails in
+ * BOTH directions — a name a bundle has started reading, and one it has stopped reading.
  *
- *   OPENAPI_BRIDGE_CONFIG          openapi-bridge's whole configuration, read at ACTIVATION.
- *                                  Measured, and the failure is silent rather than loud: with the
- *                                  variable withheld the plugin still activates and still serves
- *                                  `openapi_bridge_status` and `openapi_bridge_list_specs` — it
- *                                  just registers NONE of the operator's spec tools and says
- *                                  nothing about it. An over-narrow list would look like a working
- *                                  server with two thirds of its tools missing.
- *   NODE_TLS_REJECT_UNAUTHORIZED   read on the dispatch path, and the only entry here that can
- *                                  RELAX something. It is passed because dropping it would make the
- *                                  routed path verify TLS differently from the in-process path for
- *                                  the same plugin against the same upstream — a difference nobody
- *                                  would predict from "we narrowed the environment", surfacing at
- *                                  first call rather than at boot. It cannot relax anything the
- *                                  operator has not already relaxed host-wide.
- *   TZ                             NOT from the Proxy trace, which could not have seen it: libuv
- *                                  reads it natively before any JavaScript runs. Measured
- *                                  separately — a child given `TZ=Asia/Tokyo` renders `new Date(0)`
- *                                  nine hours away from one given nothing. A deployment that sets
- *                                  TZ in the process environment only (containers do) would put
- *                                  every timestamp a tenant prints in a different zone on the two
- *                                  sides of the boundary.
- *   LANG, LC_ALL                   same argument, same reason the trace could not see them: ICU
- *                                  reads them at startup. Measured — `LANG=de_DE.UTF-8` moves
- *                                  `Intl.DateTimeFormat().resolvedOptions().locale` from `en-US` to
- *                                  `de-DE`, so a tenant that formats a date or a number renders
- *                                  differently inside the sandbox than outside it.
+ * LITERAL READS ONLY, AND THE GAP IS NAMED. `openapi-bridge` also reads `process.env[<expression>]`
+ * (http-dispatcher.ts, the `upstreamAuth` variable names), which no scan of the source can resolve;
+ * that half is `deriveUpstreamAuthEnvVars`, computed from the operator's own config. The suite
+ * asserts openapi-bridge is the ONLY bundle with a computed read, so a second one cannot appear
+ * without somebody having to decide how it gets derived.
  *
- * DELIBERATELY WITHHELD, EACH FOR ITS OWN REASON, BECAUSE AN OMISSION NOBODY ARGUED FOR IS THE ONE
- * THAT COMES BACK:
+ * A NAME HERE IS A CANDIDATE, NOT A GRANT. `SANDBOX_ENV_WITHHELD` is applied after this, which is
+ * what lets `credentials` and `proxmox` be listed honestly with the master key they read and still
+ * contribute nothing.
+ */
+export const SHARED_TIER_PLUGIN_ENV_READS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  credentials: Object.freeze(['DATA_DIR', 'MCP_CREDS_KEY']),
+  'openapi-bridge': Object.freeze(['OPENAPI_BRIDGE_CONFIG']),
+  prompts: Object.freeze([]),
+  proxmox: Object.freeze(['DATA_DIR', 'MCP_CREDS_KEY']),
+  zabbix: Object.freeze(['ZABBIX_BASE_URL', 'ZABBIX_PASSWORD', 'ZABBIX_USERNAME']),
+});
+
+/**
+ * WHAT A ROUTED CELL MAY SEE THAT NO PLUGIN'S SOURCE NAMES — THE PLATFORM HALF OF THE ALLOWLIST.
  *
- *   NODE_OPTIONS         this one is not hygiene, it is the boundary. MEASURED on node v22.22.1: a
- *                        child spawned with `--permission` and NOTHING else, given
- *                        `NODE_OPTIONS=--allow-fs-write=/tmp/*` in its environment, WROTE — while
- *                        the identical child with an empty environment got ERR_ACCESS_DENIED. So
- *                        the environment can widen the very argv this file exists to compute, and
- *                        a supervisor passing `process.env` through was one operator's shell
- *                        profile away from having no permission model at all.
- *   NODE_V8_COVERAGE     read by Node's own bootstrap, and it asks the child to WRITE a coverage
- *                        directory it has no write grant for. Passing it buys a failed write.
- *   FORCE_COLOR          cosmetic, and the child's output is not a terminal: stdout belongs to the
- *                        JSON-RPC framing (child-host's isolateProtocolChannel) and stderr is
- *                        relabelled onto the host's log.
- *   NODE_EXTRA_CA_CERTS  named here so its absence is a decision. It points at a FILE, and no read
- *                        grant is derived for it anywhere in this module, so letting the name
- *                        through would hand the child a path it cannot open — a warning at first
- *                        TLS use instead of a fix. Whoever needs it must add the read grant in the
- *                        same change. `SSL_CERT_FILE` and `SSL_CERT_DIR` are withheld identically.
- *   everything else      the remaining ~60 on this host — desktop session plumbing, agent tokens,
- *                        `SSH_AUTH_SOCK`, `MCP_CREDS_KEY` — was measured reachable and unread.
+ * Every name here is read by NODE OR ITS LIBRARIES before any plugin runs, so no scan of
+ * `plugins/src` could have found it and no derivation from the operator's config could either. The
+ * plugin half is `SHARED_TIER_PLUGIN_ENV_READS`, the operator half is `deriveUpstreamAuthEnvVars`,
+ * and `computeSharedTierGrants` unions the three and then subtracts `SANDBOX_ENV_WITHHELD`.
  *
- * THE SIX BELOW THE FLOOR, WHICH ARE NOT THIS LIST'S TO GIVE OR WITHHOLD. `StdioClientTransport`
- * spreads `getDefaultEnvironment()` UNDER whatever env it is handed (SDK 1.30,
- * client/stdio.js: `env: { ...getDefaultEnvironment(), ...serverParams.env }`), so on POSIX the
- * child always receives HOME, LOGNAME, PATH, SHELL, TERM and USER whatever this list says.
- * Measured with `env: {}`: six variables, and they are POPULATED from the host — HOME came through
- * as `/home/sysop`, not as an empty string. That is a floor, not an allowance, and it is the reason
- * the honest claim for this narrowing is "71 down to a handful" and not "down to nothing".
+ * EVERY ROW IS BEHAVIOUR-PRESERVATION RATHER THAN AN OBSERVED READ, and saying so is the point:
+ * withholding one of these does not break the child, it makes the routed path behave differently
+ * from the in-process path for the same plugin — the difference nobody predicts from "we narrowed
+ * the environment", surfacing at first call rather than at boot.
+ *
+ *   NODE_TLS_REJECT_UNAUTHORIZED  the only entry here that can RELAX something. Measured against a
+ *                                 local self-signed TLS server on node v22.22.1: a child with an
+ *                                 empty environment failed the request with
+ *                                 `DEPTH_ZERO_SELF_SIGNED_CERT`; the identical child with
+ *                                 `NODE_TLS_REJECT_UNAUTHORIZED=0` completed it, and Node printed
+ *                                 its own warning that certificate verification was disabled. It is
+ *                                 passed because it cannot relax anything the operator has not
+ *                                 already relaxed host-wide, and withholding it would have the same
+ *                                 plugin verify the same upstream differently on the two sides of
+ *                                 the boundary.
+ *   TZ                            libuv reads it natively before any JavaScript runs. Measured: a
+ *                                 child given `TZ=Asia/Tokyo` renders `new Date(0)` as
+ *                                 `Thu Jan 01 1970 09:00:00 GMT+0900`, one given nothing renders
+ *                                 `Wed Dec 31 1969 19:00:00 GMT-0500`.
+ *   LANG, LC_ALL                  ICU reads them at startup. Measured: either one set to
+ *                                 `de_DE.UTF-8` moves `Intl.DateTimeFormat().resolvedOptions()
+ *                                 .locale` from `en-US` to `de-DE`, so a tenant that formats a date
+ *                                 or a number renders differently inside the sandbox than outside.
  */
 export const SANDBOX_ENV_ALLOWLIST: readonly string[] = Object.freeze([
   'LANG',
   'LC_ALL',
   'NODE_TLS_REJECT_UNAUTHORIZED',
-  'OPENAPI_BRIDGE_CONFIG',
   'TZ',
 ]);
+
+/**
+ * NAMES THAT DO NOT CROSS, WHATEVER ELSE DECIDES THEY SHOULD.
+ *
+ * Subtracted from the WHOLE union — the platform list, the per-plugin measurement and the
+ * operator's own `upstreamAuth` names alike. A derivation is only as safe as what it derives from,
+ * and two of the five shared-tier bundles read the credential master key: without this filter,
+ * listing them honestly in `SHARED_TIER_PLUGIN_ENV_READS` would itself be the thing that handed it
+ * over.
+ *
+ *   MCP_CREDS_KEY        the credential master key (creds-crypto.ts:51), read by `credentials` and
+ *                        by `proxmox`. Both are refused by plugin-tier's DATA_DIR_BLOCKED today, so
+ *                        this filter changes nothing about the shipped configuration — it is what
+ *                        stops a future routing decision, or an operator writing that name into an
+ *                        `upstreamAuth` field, from handing every co-tenant of a single heap (§9)
+ *                        the ability to decrypt every stored credential with no filesystem access.
+ *   DATA_DIR             read by the same two bundles, and pointing at a directory the shared-tier
+ *                        grant issues no read or write path for. The name without the grant buys a
+ *                        cell that fails one syscall later rather than one config line earlier.
+ *   NODE_OPTIONS         not hygiene — the boundary. MEASURED on node v22.22.1: a child spawned
+ *                        with `--permission` and nothing else, given
+ *                        `NODE_OPTIONS=--allow-fs-write=/tmp/*`, WROTE, while the identical child
+ *                        with an empty environment got ERR_ACCESS_DENIED. The environment can widen
+ *                        the very argv this file computes, so a supervisor passing `process.env`
+ *                        through was one operator's shell profile away from no permission model at
+ *                        all. Re-measured, not quoted, in testing/test_sandbox_child_env.js.
+ *   NODE_V8_COVERAGE     asks Node to WRITE a coverage directory the child has no write grant for,
+ *                        and the failure is silent. Measured: with the variable set and no
+ *                        `--permission`, the directory is created and holds one coverage file; with
+ *                        `--permission` it is never created, and the child still exits 0 with an
+ *                        empty stderr.
+ *   FORCE_COLOR          cosmetic, and it has nothing to colour: a spawned child's stdout is a pipe
+ *                        (`process.stdout.isTTY` measured false), here held by the transport's
+ *                        JSON-RPC framing, and its stderr is relabelled onto the host's log.
+ *   NODE_EXTRA_CA_CERTS  named so its absence is a decision rather than an oversight. It points at
+ *                        a FILE, and this module derives no read grant for it anywhere, so letting
+ *                        the name through would hand the child a path it cannot open — a warning at
+ *                        first TLS use instead of a fix. Whoever needs it must add the read grant in
+ *                        the same change. `SSL_CERT_FILE` and `SSL_CERT_DIR` are withheld
+ *                        identically.
+ */
+export const SANDBOX_ENV_WITHHELD: readonly string[] = Object.freeze([
+  'DATA_DIR',
+  'FORCE_COLOR',
+  'MCP_CREDS_KEY',
+  'NODE_EXTRA_CA_CERTS',
+  'NODE_OPTIONS',
+  'NODE_V8_COVERAGE',
+  'SSL_CERT_DIR',
+  'SSL_CERT_FILE',
+]);
+
+/**
+ * The environment names a given set of shared-tier plugins reads, as a candidate set.
+ *
+ * TAKES THE PLUGINS THE DEPLOYMENT ACTUALLY ROUTES — `plugin-tier-runtime.ts` passes
+ * `routedPluginNames()` — so opting `zabbix` in with `MCPOD_SANDBOX_TIER` brings its names with it,
+ * and a deployment that does not route it never carries them. Deriving from the routed list rather
+ * than from `SHARED_TIER_PLUGINS` is what keeps the environment as narrow as the tenancy.
+ *
+ * A name this map does not know contributes nothing rather than throwing: `computeSharedTierGrants`
+ * accepts arbitrary plugin lists (every sandbox fixture in testing/ passes one), and a fixture
+ * bundle has no entry here.
+ */
+export function pluginEnvAllowlist(plugins: readonly string[]): string[] {
+  const names = new Set<string>();
+  for (const plugin of plugins) {
+    for (const name of SHARED_TIER_PLUGIN_ENV_READS[plugin] ?? []) {
+      names.add(name);
+    }
+  }
+  return [...names].sort();
+}
 
 export interface SandboxGrantSet {
   /** Every granted path, deduplicated and sorted. The sum of the three components below. */
@@ -465,9 +532,17 @@ export interface SandboxGrantSet {
   /**
    * The environment variable NAMES the child is allowed to see. See THE ENVIRONMENT IS A GRANT TOO.
    *
-   * Sorted, and the union of `SANDBOX_ENV_ALLOWLIST` with whatever the operator's openapi-bridge
-   * config named. A name here is a name the child MAY see, not one it will: `selectChildEnv` copies
-   * across only the names the source environment actually holds.
+   * Sorted, and the union of three sources minus one subtraction: `SANDBOX_ENV_ALLOWLIST` (what
+   * Node itself reads), `pluginEnvAllowlist(plugins)` (what the plugins THIS deployment routes read,
+   * measured from their bundles), and whatever the operator's openapi-bridge config named — less
+   * `SANDBOX_ENV_WITHHELD`.
+   *
+   * DEPENDS ON THE TENANCY, which is why it is here and not a constant: routing `zabbix` with
+   * `MCPOD_SANDBOX_TIER` adds its two credential names, and a deployment that does not route it
+   * never carries them.
+   *
+   * A name here is a name the child MAY see, not one it will: `selectChildEnv` copies across only
+   * the names the source environment actually holds.
    */
   envAllowlist: string[];
   /**
@@ -722,9 +797,6 @@ function addRuntimePackages(into: Set<string>, nodeModulesDir: string, packages:
  * on a missing variable: it sends `Authorization: Bearer ` and the upstream answers 401. That is a
  * refusal at first call, hours after a healthy boot, blamed on the upstream — which is exactly the
  * shape the CHILD_RUNTIME_PACKAGES header calls the standing risk of any narrowing.
- *
- * Measured with the recording Proxy: with a `bearer` spec configured, the child read that variable
- * by name on the dispatch path and nowhere else in the run.
  */
 export function deriveUpstreamAuthEnvVars(config: BridgeConfig): string[] {
   const names = new Set<string>();
@@ -852,12 +924,21 @@ export function computeSharedTierGrants(options: ComputeGrantsOptions): SandboxG
 
   const readPaths = [...new Set([...runtime, ...pluginPaths, ...derived])].sort();
   const writePaths = [...written].sort();
+  // THREE SOURCES, AND THEN A SUBTRACTION. The platform names Node itself reads, the names the
+  // plugins THIS DEPLOYMENT ROUTES read (not the two the default happens to route — see
+  // SHARED_TIER_PLUGIN_ENV_READS for the zabbix failure that measured), and the names the operator's
+  // own bridge config points at. `SANDBOX_ENV_WITHHELD` is subtracted last so no source can put a
+  // withheld name back, including an operator naming one in `upstreamAuth`.
+  const withheld = new Set(SANDBOX_ENV_WITHHELD);
   const envAllowlist = [
     ...new Set([
       ...SANDBOX_ENV_ALLOWLIST,
+      ...pluginEnvAllowlist(plugins),
       ...(options.derivedAuthEnvVars ?? deriveUpstreamAuthEnvVars(bridgeConfig())),
     ]),
-  ].sort();
+  ]
+    .filter((name) => !withheld.has(name))
+    .sort();
 
   return {
     readPaths,

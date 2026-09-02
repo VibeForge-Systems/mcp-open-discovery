@@ -204,20 +204,29 @@ export interface SandboxSupervisorOptions {
    */
   computeGrants?: () => SandboxGrantSet;
   /**
-   * The environment this filters — the SOURCE, not what the child receives.
+   * The environment the child's is FILTERED FROM. A source, NOT the child's environment.
    *
-   * Defaults to the host's. What the child actually gets is `selectChildEnv(env,
-   * grants.envAllowlist)`: the names grants.ts decided on, and nothing else. See
-   * `SANDBOX_ENV_ALLOWLIST` for the measurement behind the list and for the six names the SDK
-   * transport puts in underneath it whatever anyone here says.
+   * NAMED `envSource` AND NOT `env`, WHICH IS THE POINT OF THE NAME. It was `env` and it meant what
+   * every other spawn API in Node means by that word: this object, verbatim, is what the child
+   * gets. It no longer does. What the child gets is
+   * `selectChildEnv(envSource, grants.envAllowlist)` — the names grants.ts decided on and nothing
+   * else — so a caller passing `{ X: 'v' }` under the old name would have silently got a child with
+   * no `X` at all, hours from anything that reported it. The rename makes that a compile error at
+   * the call site instead. A caller that needs a name of its OWN to cross adds it to `envAllowlist`
+   * below; the two together are the only way through.
+   *
+   * Defaults to the host's. See `SANDBOX_ENV_ALLOWLIST` and `SHARED_TIER_PLUGIN_ENV_READS` for
+   * where the names come from, and for the six the SDK transport puts in underneath whatever
+   * anyone here decides.
    *
    * THIS USED TO BE THE CHILD'S ENVIRONMENT VERBATIM, and that was the widest grant in the sandbox.
-   * `--permission` constrains the filesystem and says nothing about `process.env`, so 71 variables
-   * reached a routed cell — `MCP_CREDS_KEY`, the credential master key, among them. The shared tier
+   * `--permission` constrains the filesystem and says nothing about `process.env`, so the host's
+   * WHOLE environment reached a routed cell — 70 names on the box this was measured on, and
+   * `MCP_CREDS_KEY`, the credential master key, among them. The shared tier
    * is one heap with no co-tenant isolation, so that was every routed plugin able to decrypt every
    * stored credential with no filesystem access at all.
    */
-  env?: NodeJS.ProcessEnv;
+  envSource?: NodeJS.ProcessEnv;
   /**
    * Extra environment variable names, allowed on top of the computed set.
    *
@@ -378,7 +387,7 @@ export class SandboxSupervisor {
     this.name = options.name ?? DEFAULT_SANDBOX_NAME;
     this.childEntry = options.childEntry ?? `${repoRoot}/dist-ts/src/sandbox/child-host.js`;
     this.execPath = options.execPath ?? process.execPath;
-    this.envSource = options.env ?? process.env;
+    this.envSource = options.envSource ?? process.env;
     this.extraEnvAllowlist = options.envAllowlist ?? [];
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.logger = options.logger ?? createLogger('SANDBOX');
@@ -452,8 +461,8 @@ export class SandboxSupervisor {
     const transport = new StdioClientTransport({
       command: this.execPath,
       args: [...grants.nodeArgs, ...this.extraNodeArgs, this.childEntry],
-      // NOT `process.env`, and NOT `this.envSource` either — see SandboxSupervisorOptions.env for
-      // what that used to cost. The transport spreads its own six-name default UNDERNEATH this, so
+      // NOT `process.env`, and NOT `this.envSource` either — see SandboxSupervisorOptions.envSource
+      // for what that used to cost. The transport spreads its six-name default UNDERNEATH this, so
       // what the child receives is this object plus HOME/LOGNAME/PATH/SHELL/TERM/USER whatever is
       // decided here; grants.ts records that floor rather than pretending it is not there.
       env: childEnv as Record<string, string>,
