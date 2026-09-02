@@ -398,15 +398,17 @@ Whatever the sandbox costs, it is not `--permission`.
 **The design's 73.5 MB is wrong for the shipped child; the real number is 87.6 MB.** The probe it
 came from did not load the MCP SDK, and the shipped child must: it runs a real MCP server over
 stdio, which is the entire IPC design. The design's own baseline table records `+ MCP SDK` at
-80.8 MB, and the rest is `ajv`, `adm-zip`, `zod-to-json-schema` and the child host. The per-process
-figures move by the same ~21 MB for the same reason — 87 MB each here against the design's 65.7 MB.
-Both halves of the old comparison were understated, which is why the conclusion survives.
+80.8 MB, which accounts for most of the gap; this script reports process totals and does not break
+the remaining ~6.8 MB down by library. The per-process figures moved further still, ~21 MB each —
+87 MB here against the design's 65.7 MB. Both halves of the old comparison were understated, which
+is why the conclusion survives.
 
 **The marginal tenant is nearly free, so the conclusion is stronger than it was.** A third tenant
 cost 0.6 MB. Practically all of the 87.6 MB is runtime and SDK, paid once no matter how many
 plugins share the process. Measured ratio at three tenants is **2.98x**; per-process grows ~87 MB
-per plugin while shared stays flat, so at the design's seven it projects to ~610 MB against ~89 MB,
-or roughly **6.9x** — slightly better than the 6.3x originally claimed.
+per plugin while shared stays flat, so at the design's seven it projects to ~610 MB against 90.0 MB
+(87.6 plus 0.6 for each of the four further tenants), or roughly **6.8x** — slightly better than the
+6.3x originally claimed.
 
 The planned split spends that money only where it buys something:
 

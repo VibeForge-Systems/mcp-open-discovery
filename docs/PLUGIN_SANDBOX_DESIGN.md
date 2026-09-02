@@ -40,7 +40,8 @@ host_. So the design is one shared sandbox process, not one process per plugin. 
 shipped child, measured by `node scripts/measure-sandbox-rss.js` and tabulated in
 `docs/PLUGIN_SANDBOXING.md`; the **460 MB**
 against **77.8 MB** this section used to quote came from a probe that never loaded the MCP SDK,
-understating both halves by about 21 MB per process. Projected onto the seven the sentence is about,
+understating the per-process half by about 21 MB per child (65.7 against 87.0) and the shared half
+by about 14 MB (73.5 against 87.6). Projected onto the seven the sentence is about,
 that is roughly 610 MB (7 × 87.0) against 90 MB (87.6 for three tenants, plus 0.6 for each of the
 four more) — the ratio the decision rested on, slightly improved.
 
