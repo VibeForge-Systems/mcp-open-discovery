@@ -155,13 +155,19 @@
     },
     "permissions": {
       "type": "object",
-      "description": "DECLARED intent, not an enforced sandbox. The plugin is require()d into the server process and has that process's full privileges. These flags drive a best-effort static scan and a load-time module guard with documented gaps — see the 'Plugin execution' section of SECURITY.md. Use them for review; do not rely on them as a boundary.",
+      "description": "DECLARED intent for a human reviewer, not an enforced sandbox, and not attested by the signature. An INSTALLED plugin is require()d into the server process and has that process's full privileges; a ROUTED built-in runs in the shared sandbox child, where child-host.ts reads this block nowhere at all. In the host these flags widen the allowlist of restricted core modules the best-effort static scan and load-time module guard permit while the plugin registers, both with documented gaps — see the 'Plugin execution' section of SECURITY.md and docs/PLUGIN_SANDBOXING.md. mcp-plugin.json is a SIBLING of dist/ and the dist hash covers dist/** only, so changing these booleans leaves the hash and the signature intact. Use them for review; do not rely on them as a boundary.",
       "additionalProperties": false,
       "properties": {
-        "network": { "type": "boolean" },
+        "network": {
+          "type": "boolean",
+          "description": "Gates importing net/dns/http/https/tls while the plugin registers, on the in-process path only. It constrains NO egress: global fetch is not a module, never reaches the guard, and works with this unset."
+        },
         "fsRead": { "type": "boolean" },
         "fsWrite": { "type": "boolean" },
-        "exec": { "type": "boolean" }
+        "exec": {
+          "type": "boolean",
+          "description": "Gates importing child_process while the plugin registers, on the in-process path only. Note that no field grants dgram, which is restricted: there is no way to declare an intent to open a UDP socket in this vocabulary."
+        }
       }
     },
     "externalDependencies": {
