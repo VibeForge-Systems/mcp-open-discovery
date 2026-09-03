@@ -19,7 +19,7 @@
  * `plugin-manager` would make that 1500-line file the thing that spawns processes; putting it in a
  * DI container would make "is the sandbox running?" a question with more than one answer. It is a
  * module-scoped singleton, constructed LAZILY on the first `shared-sandbox` decision — a deployment
- * that routes nothing never pays the child's 77.8 MB, and never spawns a process it cannot reap.
+ * that routes nothing never pays the child's resident cost (docs/PLUGIN_SANDBOXING.md) nor spawns one it cannot reap.
  */
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';

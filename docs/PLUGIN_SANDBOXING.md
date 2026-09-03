@@ -376,7 +376,15 @@ Read the table in `SECURITY.md` for which of the four boundaries below is actual
 deployment right now. Two are: container confinement for the exec three, and the shared sandbox for
 the two routed plugins.
 
+<!-- measured-figures: sandbox-rss -->
+
 ### Measured cost
+
+**This table is the one place in the repository that states these numbers.** The two design
+documents and the source comment in `src/plugins/plugin-tier-runtime.ts` point at it rather than
+restating a figure, because restating is what let them go on quoting numbers that had already been
+corrected here. `testing/test_sandbox_memory_figures_cited_once.js` fails the build if one of the
+figures below reappears outside these markers.
 
 These are the **shipped** child — the same supervisor, grant computation and entry point production
 spawns — not the synthetic fixture the design was first argued from. Node v22.22.1, 4-core box,
@@ -390,25 +398,32 @@ spawns — not the synthetic fixture the design was first argued from. Node v22.
 | shared sandbox, 3 tenants (+ `zabbix`)                  | **87.6 MB**  |
 | the same 3 tenants as **separate** children             | **261.1 MB** |
 
-Three things follow, and the second corrects a figure this document used to carry.
+Three things follow. Each is arithmetic on the rows above, not a further measurement.
 
 **The permission model itself is free.** 56.4 MB against 56.9 MB bare — the difference is noise.
 Whatever the sandbox costs, it is not `--permission`.
 
-**The design's 73.5 MB is wrong for the shipped child; the real number is 87.6 MB.** The probe it
-came from did not load the MCP SDK, and the shipped child must: it runs a real MCP server over
-stdio, which is the entire IPC design. The design's own baseline table records `+ MCP SDK` at
-80.8 MB, which accounts for most of the gap; this script reports process totals and does not break
-the remaining ~6.8 MB down by library. The per-process figures moved further still, ~21 MB each —
-87 MB here against the design's 65.7 MB. Both halves of the old comparison were understated, which
-is why the conclusion survives.
+**The shipped child costs more than the probe the design was first argued from, and so does the
+per-process alternative it is weighed against.** That probe did not load the MCP SDK; the shipped
+child must, because it runs a real MCP server over stdio and that is the entire IPC design. Both
+halves of the old comparison were understated by roughly the same amount, which is why the
+conclusion survived the correction — that property is the point, and it needs no figure to state.
+The retired numbers are recorded once, in the header of `scripts/measure-sandbox-rss.js`, the
+script that exists to stop that gap reopening. It reports process totals and does not break them
+down by library.
 
 **The marginal tenant is nearly free, so the conclusion is stronger than it was.** A third tenant
-cost 0.6 MB. Practically all of the 87.6 MB is runtime and SDK, paid once no matter how many
-plugins share the process. Measured ratio at three tenants is **2.98x**; per-process grows ~87 MB
-per plugin while shared stays flat, so at the design's seven it projects to ~610 MB against 90.0 MB
-(87.6 plus 0.6 for each of the four further tenants), or roughly **6.8x** — slightly better than the
-6.3x originally claimed.
+cost 0.6 MB (87.6 against 87.0). Practically all of 87.6 MB is runtime and SDK, paid once no matter
+how many plugins share the process, so the measured ratio at three tenants is **2.98x**
+(261.1 / 87.6). Separate children grow ~87.0 MB each (261.1 / 3) while the shared child stays flat.
+Across the **five** plugins the tier actually holds — `SHARED_TIER_PLUGINS` in
+`src/sandbox/grants.ts` is exactly `credentials`, `openapi-bridge`, `prompts`, `proxmox` and
+`zabbix` — that projects to ~435 MB against 88.8 MB (87.6 plus 0.6 for each of two further
+tenants), or roughly **4.9x**. Five, not the seven of the section above: seven can be _constrained_
+by `--permission`, five can actually be moved into this child, and the two counts are not
+interchangeable.
+
+<!-- end measured-figures: sandbox-rss -->
 
 The planned split spends that money only where it buys something:
 
@@ -456,8 +471,8 @@ moved.
 Two things the shared block leaves to this document. The `--permission` flags apply to the process
 as a whole, so every co-tenant also holds the **union** of the tier's grants rather than its own —
 one module registry, one set of built-in prototypes, one grant set. And the price of the
-alternative is the table above rather than an adjective: 87.6 MB for three tenants in one child
-against 261.1 MB for the same three as separate children.
+alternative is the **Measured cost** table above rather than an adjective — three tenants in one
+child against the same three as separate children, in the one place this repository states it.
 
 ### The child's environment is an allowlist, not the host's
 

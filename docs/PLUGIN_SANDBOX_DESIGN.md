@@ -33,17 +33,17 @@ The measured position (see the companion doc): seven built-in plugins can run un
 `node --permission` needing nothing granted but their own directory. Three cannot be constrained by
 any Node flag because running external binaries is their purpose. One needs `--allow-addons`.
 
-Running plugins as separate processes costs about **87 MB each** (261.1 MB for three separate
-children); running them together in one process with a union grant costs **87.6 MB for three
-tenants** and **0.6 MB** for each further co-tenant, and enforces the same boundary _against the
-host_. So the design is one shared sandbox process, not one process per plugin. Those are the
-shipped child, measured by `node scripts/measure-sandbox-rss.js` and tabulated in
-`docs/PLUGIN_SANDBOXING.md`; the **460 MB**
-against **77.8 MB** this section used to quote came from a probe that never loaded the MCP SDK,
-understating the per-process half by about 21 MB per child (65.7 against 87.0) and the shared half
-by about 14 MB (73.5 against 87.6). Projected onto the seven the sentence is about,
-that is roughly 610 MB (7 × 87.0) against 90 MB (87.6 for three tenants, plus 0.6 for each of the
-four more) — the ratio the decision rested on, slightly improved.
+Running each of those plugins as its own process costs a full Node runtime and its own copy of the
+MCP SDK every time; running them together in one process with a union grant pays that once and a
+fraction of a megabyte for each further co-tenant, and enforces the same boundary _against the
+host_. So the design is one shared sandbox process, not one process per plugin.
+
+**The figures are not repeated here.** They are measured on the shipped child by
+`node scripts/measure-sandbox-rss.js` and tabulated once, under **Measured cost** in
+`docs/PLUGIN_SANDBOXING.md` — with the projection across the five plugins the tier actually holds,
+and why the probe this section was first argued from understated both halves of the comparison
+without overturning it. This section carried its own copy of those numbers for as long as they were
+wrong, and the copy is what made them hard to correct.
 
 **Out of scope here:** the marketplace, the signature scheme, the MCP surface exposed to clients,
 and the exec three — those are the step-4 container work.
@@ -263,7 +263,7 @@ different states and a client can tell them apart.
 ### 4.1 Who starts it
 
 The host starts **one** sandbox child, lazily, on the first activation of a plugin assigned to the
-shared tier. A deployment with no such plugins never pays the 87.6 MB.
+shared tier. A deployment with no such plugins never pays that child's resident cost at all.
 
 **BUILT, and laziness is enforced rather than intended.** The supervisor is reached only through
 `sandboxSupervisorIfBuilt()`, which never constructs; `sandboxStatus()` answers from sync getters;
@@ -819,12 +819,12 @@ plugins are specified to get their own process" (`f6d5e44:SECURITY.md:277`). Agr
 copies was never what needed checking: here two of them agreed, and agreed on the wrong tense.
 
 **What the second process would have cost, measured on the shipped child rather than argued.**
-`node scripts/measure-sandbox-rss.js` reports 87.6 MB for three tenants in one child, 261.1 MB for
-the same three as separate children, and 0.6 MB for the marginal co-tenant. The figures this
-section used to carry — 460 MB against 77.8 MB — came from a probe that never loaded the MCP SDK,
-which the shipped child must; the corrected table and the arithmetic are in
-`docs/PLUGIN_SANDBOXING.md`. Both halves moved by about the same amount, which is why the decision
-survived the correction.
+`node scripts/measure-sandbox-rss.js` weighs three tenants in one child against the same three as
+separate children, and prices the marginal co-tenant; the table and the arithmetic are under
+**Measured cost** in `docs/PLUGIN_SANDBOXING.md` and are deliberately not restated here. What is
+load-bearing at this point in the argument is a property, not a number: the probe this section was
+first argued from understated BOTH halves of the comparison by about the same amount, so correcting
+it moved the totals and left the ratio the decision rested on standing.
 
 **And it is no longer hypothetical.** The default routes two plugins into one child, so `prompts`
 and `openapi-bridge` are co-tenants on a server nobody configured. Both are first-party, which is
