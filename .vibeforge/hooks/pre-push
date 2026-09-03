@@ -150,18 +150,86 @@ fi
 if [ ! -t 0 ]; then
   refs_seen=0
   content_seen=0
+  # --verify, NOT a bare `rev-parse HEAD`. On an unborn branch the bare form prints the literal
+  # string "HEAD" to stdout after its fatal, so head_sha became "HEAD", every real sha differed
+  # from it, and this hook refused every push in a repo with no commits. Caught by
+  # testing/test_core_bare_sentinel.js, whose fixtures are exactly that shape. --verify fails
+  # cleanly and leaves head_sha empty, which is the case this check stands aside for.
+  head_sha="$(git rev-parse --verify HEAD 2>/dev/null || true)"
+  offending=''
   while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
     [ -n "${local_ref:-}" ] || continue
     refs_seen=$((refs_seen + 1))
     case "${local_sha:-}" in
       '') content_seen=1 ;;      # malformed line — do not guess, run the bar
-      *[!0]*) content_seen=1 ;;  # a real object name — content to validate
+      *[!0]*)                    # a real object name — content to validate
+        content_seen=1
+        # See the worktree-agreement block below for why this is collected.
+        if [ -n "$head_sha" ] && [ "$local_sha" != "$head_sha" ]; then
+          offending="${offending}    ${local_ref} -> ${local_sha}
+"
+        fi
+        ;;
     esac
   done
   if [ "$refs_seen" -gt 0 ] && [ "$content_seen" -eq 0 ]; then
     echo "pre-push: deletion-only push ($refs_seen ref(s), every local sha null) — no content to validate, skipping the merge bar"
     exit 0
   fi
+
+  # --- BEGIN pushed-ref / worktree agreement ---
+  #
+  # THE BAR VALIDATES THE WORKING TREE. IT NEVER LOOKS AT THE REF BEING PUSHED.
+  #
+  # Below, this hook ends in `exec "$ROOT/.vibeforge/gate.sh"`, and the gate runs
+  # `npm run test:ci` against whatever is checked out. Nothing anywhere in this
+  # hook checks out, archives or otherwise materialises the pushed object — so a
+  # push of branch X from a worktree sitting on branch Y validates Y and reports
+  # the result as though it had judged X. Sixteen checks go green and say nothing
+  # about what left the machine.
+  #
+  # That had never bitten, because pushing `main` from the main worktree is
+  # correct by construction. It became reachable the moment this repository
+  # started running multi-worktree agent sessions: four worktrees on four
+  # branches, and `git push origin <branch>` typed in the wrong directory is then
+  # the DEFAULT hazard rather than an exotic mistake. Observed 2026-09-02 —
+  # pushing docs/security-truth-pass from the main worktree started a full
+  # test:ci against main.
+  #
+  # .vibeforge/gate.sh states the doctrine this violated: "A silent coverage gap
+  # — 'it went green because the check never ran' — is the exact failure this
+  # guards against."
+  #
+  # THE FIX IS A REFUSAL, NOT A CHECKOUT. Validating the pushed ref properly
+  # means materialising it somewhere and running the bar there, which makes every
+  # push pay a checkout and needs cleanup on every failure path. Refusing costs
+  # nothing, cannot itself be wrong, and turns a silent wrong answer into a loud
+  # one that names the fix. Push from the branch's own worktree and the bar is
+  # honest again by construction.
+  #
+  # Scope: only content-bearing refs are compared. Deletions carry the null SHA
+  # and are handled by the shortcut above; a malformed line already forces the
+  # full bar and is not second-guessed here. An unresolvable HEAD (unborn branch)
+  # leaves `head_sha` empty and this check stands aside rather than guessing.
+  if [ -n "$offending" ]; then
+    {
+      echo "pre-push: REFUSED — the merge bar validates the WORKING TREE, not the ref you are pushing."
+      echo
+      echo "  HEAD here is  ${head_sha}"
+      echo "  but you are pushing:"
+      printf '%s' "$offending"
+      echo
+      echo "  Running the bar now would test THIS working tree and report the result"
+      echo "  as though it had validated the ref(s) above. That is a green that means"
+      echo "  nothing, so the push is refused instead."
+      echo
+      echo "  Fix: push from the worktree that has that branch checked out."
+      echo "       git worktree list        # find it"
+      echo "  Or:  git push --no-verify     # if you accept an unvalidated push"
+    } >&2
+    exit 1
+  fi
+  # --- END pushed-ref / worktree agreement ---
 fi
 # --- END deletion-only push shortcut ---
 

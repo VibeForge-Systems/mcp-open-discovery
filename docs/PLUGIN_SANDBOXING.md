@@ -398,15 +398,17 @@ Whatever the sandbox costs, it is not `--permission`.
 **The design's 73.5 MB is wrong for the shipped child; the real number is 87.6 MB.** The probe it
 came from did not load the MCP SDK, and the shipped child must: it runs a real MCP server over
 stdio, which is the entire IPC design. The design's own baseline table records `+ MCP SDK` at
-80.8 MB, and the rest is `ajv`, `adm-zip`, `zod-to-json-schema` and the child host. The per-process
-figures move by the same ~21 MB for the same reason — 87 MB each here against the design's 65.7 MB.
-Both halves of the old comparison were understated, which is why the conclusion survives.
+80.8 MB, which accounts for most of the gap; this script reports process totals and does not break
+the remaining ~6.8 MB down by library. The per-process figures moved further still, ~21 MB each —
+87 MB here against the design's 65.7 MB. Both halves of the old comparison were understated, which
+is why the conclusion survives.
 
 **The marginal tenant is nearly free, so the conclusion is stronger than it was.** A third tenant
 cost 0.6 MB. Practically all of the 87.6 MB is runtime and SDK, paid once no matter how many
 plugins share the process. Measured ratio at three tenants is **2.98x**; per-process grows ~87 MB
-per plugin while shared stays flat, so at the design's seven it projects to ~610 MB against ~89 MB,
-or roughly **6.9x** — slightly better than the 6.3x originally claimed.
+per plugin while shared stays flat, so at the design's seven it projects to ~610 MB against 90.0 MB
+(87.6 plus 0.6 for each of the four further tenants), or roughly **6.8x** — slightly better than the
+6.3x originally claimed.
 
 The planned split spends that money only where it buys something:
 
@@ -422,23 +424,66 @@ The planned split spends that money only where it buys something:
 
 This is the part that is easy to miss and expensive to discover late.
 
-The shared sandbox process is one process: one JS heap, one module registry, one set of built-in
-prototypes. Any plugin in it can monkey-patch any other — replace a function on a shared module,
-patch a prototype, wrap a callback, or read whatever a co-tenant left in memory, including a secret
-the `credentials` plugin has just decrypted. The `--permission` flags apply to the process as a
-whole, so every co-tenant also holds the union of the tier's grants, not its own.
+<!-- replicated-block: co-tenant-isolation -->
 
-That is **strictly weaker than one process per plugin**, and it is the price of the six-times memory
-difference. It is defensible only for first-party plugins whose source is in this repository and
-reviewable. A plugin you did not write does not belong in that tier, which is why the design gives
-untrusted plugins their own process even though that is the expensive option.
+**Co-tenants in the shared sandbox are not isolated from each other.** They share one JS heap and
+one union grant, so a plugin in that child can monkey-patch another tenant's functions, read
+whatever a co-tenant left in memory — including a secret `credentials` has just decrypted — and
+read the others' bundle directories.
 
-**This is measured, not assumed.** `testing/test_sandbox_escape_containment.js` activates two
-synthetic plugins in one sandbox and has the first read a file out of the second's bundle. It
-succeeds, and the suite asserts that it succeeds — so this paragraph is pinned to the code from
-both directions. If a future change ever isolates co-tenants, that assertion fails and names this
-document and `SECURITY.md` as the two files to correct in the same commit. A weakness nobody
-re-measures is how a security document starts lying.
+That is strictly weaker than one process per plugin, and it is accepted only because every tenant
+is a first-party built-in whose source is in this repository. **It is not acceptable for anything
+installed from the marketplace — and nothing installed is in this tier, for a reason that is not a
+defence.** `PluginTierName` is exactly `'host' | 'shared-sandbox'`
+(`src/plugins/plugin-tier.ts:47`) and `resolvePluginTier` demotes every non-builtin to the host
+(`:230`), so **a plugin you install runs in the host process with no boundary at all** — every
+escape the shared tier refuses is open to it. The per-plugin process that would give an untrusted
+plugin its own heap is specified, not built, and is unrepresentable in the type until it is.
+
+**Measured, and pinned in the direction that matters.**
+`testing/test_sandbox_escape_containment.js` activates two synthetic plugins in one sandbox and has
+the first read a file out of the second's bundle. It succeeds, and the suite ASSERTS that it
+succeeds. An accepted weakness nobody re-measures is how a document starts lying about itself; this
+way, isolating co-tenants reddens the build and names the files that then have to change.
+
+<!-- end replicated-block: co-tenant-isolation -->
+
+Replicated verbatim from `docs/PLUGIN_SANDBOX_DESIGN.md` §9, which is the binding contract for the
+shared tier and declares this copy. Do not edit it here alone —
+`testing/test_doc_replica_parity.js` compares the three copies byte for byte and names the one that
+moved.
+
+Two things the shared block leaves to this document. The `--permission` flags apply to the process
+as a whole, so every co-tenant also holds the **union** of the tier's grants rather than its own —
+one module registry, one set of built-in prototypes, one grant set. And the price of the
+alternative is the table above rather than an adjective: 87.6 MB for three tenants in one child
+against 261.1 MB for the same three as separate children.
+
+### The child also inherits the host's entire environment
+
+The filesystem is the half of this that `--permission` covers. The environment is the half it does
+not, and it is the half that needs no filesystem access to be worth anything to an attacker.
+
+`supervisor.ts:354` is `this.env = options.env ?? process.env`, and `:415` hands that object to
+`StdioClientTransport`. Production constructs the supervisor with no `env`
+(`src/plugins/plugin-tier-runtime.ts:449-464`), so the child holds every variable the server holds
+— however many that is, the count being a property of the environment the server was started in
+rather than of the sandbox. One of them is `MCP_CREDS_KEY`, which
+`plugins/src/credentials/src/creds-crypto.ts:51` decodes as the AES-256 master key for the
+credential store. **So every co-tenant of the shared tier can decrypt every stored credential
+without reading a file** — which is why the symlink leak and the environment are not two spellings
+of the same finding, and why closing the first does nothing to the second.
+
+Omitting `env` drops the child to the six variables `getDefaultEnvironment()` re-inherits
+regardless (`HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`) — measured at exactly six, with a
+supervisor handed an empty `env`. Keys cannot be subtracted by omission, only overridden to
+empty. The tier keeps `process.env` deliberately — `credentials`,
+`proxmox` and `zabbix` are configured entirely through it, so narrowing it is a decision with its
+own outage and belongs to whoever is willing to own that outage. It is measured and pinned by
+`testing/test_sandbox_env_inheritance.js`, which reads a parent-set `MCP_CREDS_KEY` back out of a
+plugin running inside the real child and asserts that a narrowed child does not see it. See
+`SECURITY.md`, where it is the fifth of the five things that stay open for a routed plugin, and
+`docs/PLUGIN_SANDBOX_TIER3_DESIGN.md:437`, `:450`.
 
 ## What none of this changes
 

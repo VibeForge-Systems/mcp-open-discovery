@@ -1,0 +1,293 @@
+'use strict';
+
+// A PARAGRAPH THAT THREE DOCUMENTS PROMISE TO CARRY VERBATIM, HELD TO THAT PROMISE.
+//
+// docs/PLUGIN_SANDBOX_DESIGN.md §9 is the binding contract for the shared sandbox tier, and it
+// declares that its co-tenant-isolation paragraph is replicated into SECURITY.md and
+// docs/PLUGIN_SANDBOXING.md. Before this suite existed all three had diverged, and TWO of them had
+// drifted into being FALSE in the PRESENT TENSE: DESIGN said untrusted plugins "get their own
+// process" (f6d5e44:docs/PLUGIN_SANDBOX_DESIGN.md:782), and PLUGIN_SANDBOXING.md said "the design
+// gives untrusted plugins their own process" (f6d5e44:docs/PLUGIN_SANDBOXING.md:433-434).
+// SECURITY.md was the only correct copy — "untrusted plugins are specified to get their own
+// process" (f6d5e44:SECURITY.md:277). So a reader who followed TIER3_DESIGN.md:9 to the binding
+// contract got the wrong answer, a second copy agreed with it, and nothing anywhere reddened.
+// Agreement between copies is not the property worth checking; agreement with the SOURCE is.
+//
+// WHAT IS KEYED ON WHAT, and why it is not a hardcoded triple:
+//
+//   - the SOURCE is DESIGN, because that is the document the others cite as binding;
+//   - the TARGETS come from DESIGN's own declaration line ("**Replicated verbatim** into: ..."),
+//     so adding a fourth copy is one edit to the doc that already claims to own the paragraph and
+//     the new copy is gated from that commit onward. Nothing here lists SECURITY.md by name;
+//   - the BLOCK BOUNDS come from markers in the files themselves, so the surrounding prose in each
+//     document is free to differ, which is the only way three documents with three different jobs
+//     can carry one paragraph without one of them being made unreadable.
+//
+// IT FAILS FROM BOTH DIRECTIONS, because a one-directional check on a declaration is a check on
+// whoever remembered to update the declaration:
+//
+//   - a declared file whose copy has drifted fails, NAMING the file and the first line that moved;
+//   - a declared file that carries no copy at all fails;
+//   - a file that carries the markers WITHOUT being declared fails, so a fourth copy cannot be
+//     added quietly and left ungated. That direction is the one that needs an independent
+//     enumeration, so it comes from walking the tree for the markers rather than from the
+//     declaration that is being checked.
+//
+// THE CONTROLS. Every assertion below is over content this file did not compute for itself, and
+// three checks exist only to notice this suite going dormant: the source block must be found at
+// all, it must still contain the sentinel sentence (an emptied block must not trivially match an
+// emptied copy), and the tree walk must have reached the source document itself (a walk that
+// silently stopped matching would otherwise make the "undeclared copy" direction vacuous).
+//
+// BINDS NOTHING, SPAWNS NOTHING: it reads markdown.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+// The document that OWNS the paragraph and declares who else carries it.
+const SOURCE_DOC = path.join('docs', 'PLUGIN_SANDBOX_DESIGN.md');
+
+// The marker convention. Uniform across every file so the block bounds are a property of the
+// files, not of a table in here.
+const START = (id) => `<!-- replicated-block: ${id} -->`;
+const END = (id) => `<!-- end replicated-block: ${id} -->`;
+const BLOCK_RE = /<!-- replicated-block: ([a-z0-9-]+) -->([\s\S]*?)<!-- end replicated-block: \1 -->/g;
+
+// The declaration, as it reads in the source document:
+//   **Replicated verbatim** into: `SECURITY.md`, `docs/PLUGIN_SANDBOXING.md`
+const DECLARATION_RE = /^\*\*Replicated verbatim\*\* into:\s*(.+)$/gm;
+
+// A sentence the source block must still contain. Not a copy of the paragraph — one phrase, so
+// that gutting the block cannot make every comparison pass against an equally gutted copy.
+const SENTINEL = 'Co-tenants in the shared sandbox are not isolated from each other';
+
+// Where a replica may live. Markdown only, and never inside a build output, a dependency tree, or
+// another agent's worktree checkout of this same repository.
+const SKIP_DIRS = new Set(['node_modules', '.git', '.claude', 'dist', 'dist-ts', 'coverage', '.vibeforge']);
+
+let failures = 0;
+function check(label, body) {
+  try {
+    body();
+    console.log(`  ok ${label}`);
+  } catch (error) {
+    failures += 1;
+    console.error(`  FAIL ${label}`);
+    console.error(`       ${error.message}`);
+  }
+}
+
+function markdownFiles(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name)) continue;
+      markdownFiles(path.join(dir, entry.name), out);
+    } else if (entry.isFile() && entry.name.endsWith('.md')) {
+      out.push(path.join(dir, entry.name));
+    }
+  }
+  return out;
+}
+
+/** Every marked block in one document, by id. Outer whitespace trimmed; nothing else touched. */
+function blocksIn(text) {
+  const found = new Map();
+  BLOCK_RE.lastIndex = 0;
+  let match;
+  while ((match = BLOCK_RE.exec(text)) !== null) {
+    found.set(match[1], { body: match[2].trim(), endIndex: match.index + match[0].length });
+  }
+  return found;
+}
+
+/** Backticked repo-relative paths on one declaration line, in order. */
+function declaredPaths(line) {
+  return [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+}
+
+/**
+ * Pair each declaration with the block it follows.
+ *
+ * The declaration carries no id — it is prose a human reads directly under the paragraph it is
+ * about — so the pairing is positional: a declaration belongs to the nearest marked block that
+ * ENDS above it. A declaration with no block above it is an error rather than an ignored line.
+ */
+function pairDeclarations(text, blocks) {
+  const byId = new Map();
+  DECLARATION_RE.lastIndex = 0;
+  let match;
+  while ((match = DECLARATION_RE.exec(text)) !== null) {
+    const at = match.index;
+    let owner = null;
+    for (const [id, block] of blocks) {
+      if (block.endIndex <= at && (owner === null || block.endIndex > blocks.get(owner).endIndex)) {
+        owner = id;
+      }
+    }
+    assert.ok(
+      owner !== null,
+      `${SOURCE_DOC} has a "Replicated verbatim into:" line with no replicated block above it: ${match[0]}`,
+    );
+    assert.ok(
+      !byId.has(owner),
+      `${SOURCE_DOC} declares replication twice for block '${owner}'; one declaration per block.`,
+    );
+    byId.set(owner, { paths: declaredPaths(match[1]), line: match[0] });
+  }
+  return byId;
+}
+
+/** The first line where two copies of a block differ, 1-indexed within the block. */
+function firstDifference(expected, actual) {
+  const left = expected.split('\n');
+  const right = actual.split('\n');
+  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
+    if (left[index] !== right[index]) {
+      return {
+        line: index + 1,
+        expected: left[index] === undefined ? '<end of block>' : left[index],
+        actual: right[index] === undefined ? '<end of block>' : right[index],
+      };
+    }
+  }
+  return null;
+}
+
+function main() {
+  const sourcePath = path.join(REPO_ROOT, SOURCE_DOC);
+  const sourceText = fs.readFileSync(sourcePath, 'utf8');
+  const sourceBlocks = blocksIn(sourceText);
+
+  // CONTROL 1 — the marker convention still exists in the document that owns it. If the markers are
+  // renamed and this constant is not, every loop below iterates over nothing and reports success.
+  check('the source document still carries at least one replicated block', () => {
+    assert.ok(
+      sourceBlocks.size > 0,
+      `${SOURCE_DOC} carries no "${START('<id>')}" marker. Either the paragraph was un-replicated ` +
+        '(say so, and delete this suite) or the marker convention changed and this suite is now blind.',
+    );
+  });
+  if (failures > 0) {
+    console.error('\ntest_doc_replica_parity: FAIL (the source document is not the shape this suite reads)');
+    process.exit(1);
+  }
+
+  // CONTROL 2 — the block still says the thing. Two empty blocks compare equal.
+  check('the source block still carries its sentinel sentence', () => {
+    const carrying = [...sourceBlocks].filter(([, block]) => block.body.includes(SENTINEL)).map(([id]) => id);
+    assert.notEqual(
+      carrying.length,
+      0,
+      `no block in ${SOURCE_DOC} contains the sentinel "${SENTINEL}". A gutted block would compare ` +
+        'equal against equally gutted copies, so this suite refuses to grade one.',
+    );
+  });
+
+  const declarations = pairDeclarations(sourceText, sourceBlocks);
+
+  check('every replicated block in the source declares where it is replicated to', () => {
+    const undeclared = [...sourceBlocks.keys()].filter((id) => !declarations.has(id)).sort();
+    assert.deepEqual(
+      undeclared,
+      [],
+      `these blocks in ${SOURCE_DOC} carry replica markers but no "**Replicated verbatim** into:" ` +
+        `line beneath them, so nothing states where their copies live: ${undeclared.join(', ')}`,
+    );
+  });
+
+  // The comparison itself, driven by the declaration.
+  for (const [id, declaration] of declarations) {
+    const expected = sourceBlocks.get(id).body;
+
+    check(`block '${id}' declares at least one replica`, () => {
+      assert.ok(declaration.paths.length > 0, `the declaration for '${id}' names no file: ${declaration.line}`);
+    });
+
+    for (const relative of declaration.paths) {
+      const target = path.join(REPO_ROOT, relative);
+      check(`block '${id}' is byte-identical in ${relative}`, () => {
+        assert.ok(
+          fs.existsSync(target),
+          `${SOURCE_DOC} declares '${id}' replicated into ${relative}, which does not exist`,
+        );
+        const copy = blocksIn(fs.readFileSync(target, 'utf8')).get(id);
+        assert.ok(
+          copy,
+          `${relative} is declared as a replica of '${id}' but carries no "${START(id)}" / "${END(id)}" ` +
+            'block. Either paste the block in with its markers, or drop the file from the declaration in ' +
+            `${SOURCE_DOC}.`,
+        );
+        const difference = firstDifference(expected, copy.body);
+        assert.equal(
+          difference,
+          null,
+          difference === null
+            ? ''
+            : `THE COPY IN ${relative} HAS DIVERGED from ${SOURCE_DOC} at line ${difference.line} of the ` +
+                `block.\n         ${SOURCE_DOC} has: ${difference.expected}\n         ${relative} has: ` +
+                `${difference.actual}\n       Fix the copy that is wrong, not whichever is easier to edit — ` +
+                `${SOURCE_DOC} is the binding contract, so a change of substance belongs there FIRST and is ` +
+                'then pasted out.',
+        );
+      });
+    }
+  }
+
+  // The other direction, from an independent enumeration: the tree itself.
+  const scanned = markdownFiles(REPO_ROOT);
+  const carriers = new Map();
+  for (const file of scanned) {
+    for (const id of blocksIn(fs.readFileSync(file, 'utf8')).keys()) {
+      const relative = path.relative(REPO_ROOT, file).split(path.sep).join('/');
+      if (!carriers.has(id)) carriers.set(id, new Set());
+      carriers.get(id).add(relative);
+    }
+  }
+
+  // CONTROL 3 — the walk reached the document the declaration comes from. If it did not, the
+  // set comparison below is comparing the declaration against an empty scan and cannot fail.
+  check('the tree walk reaches the source document', () => {
+    const sourceRelative = SOURCE_DOC.split(path.sep).join('/');
+    const reached = scanned.map((file) => path.relative(REPO_ROOT, file).split(path.sep).join('/'));
+    assert.ok(
+      reached.includes(sourceRelative),
+      `the markdown walk did not reach ${sourceRelative}, so its "no undeclared copies" check below ` +
+        'would pass against an empty scan',
+    );
+  });
+
+  for (const [id, declaration] of declarations) {
+    check(`no undeclared copy of block '${id}' exists anywhere in the tree`, () => {
+      const sourceRelative = SOURCE_DOC.split(path.sep).join('/');
+      const allowed = new Set([sourceRelative, ...declaration.paths.map((p) => p.split(path.sep).join('/'))]);
+      const undeclared = [...(carriers.get(id) ?? [])].filter((file) => !allowed.has(file)).sort();
+      assert.deepEqual(
+        undeclared,
+        [],
+        `these files carry the '${id}' block but are not named on the declaration in ${SOURCE_DOC}, so ` +
+          `nothing was checking them: ${undeclared.join(', ')}. Add them to that line — one edit brings a ` +
+          'fourth copy under this gate.',
+      );
+    });
+  }
+
+  if (failures > 0) {
+    console.error(`\ntest_doc_replica_parity: FAIL (${failures} check(s))`);
+    process.exit(1);
+  }
+  const replicaCount = [...declarations.values()].reduce((total, entry) => total + entry.paths.length, 0);
+  console.log(
+    `PASS test_doc_replica_parity (${declarations.size} declared block(s), ${replicaCount} replica(s), ` +
+      `${scanned.length} markdown file(s) scanned)`,
+  );
+}
+
+try {
+  main();
+} catch (error) {
+  console.error(error);
+  process.exit(1);
+}
