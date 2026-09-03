@@ -832,24 +832,19 @@ the condition this weakening was accepted under — but the condition is now loa
 prospective, and adding a third tenant is the moment to re-read this section rather than the moment
 to widen the list.
 
-**The child inherits the host's entire environment, and that is the exposure that needs no
-filesystem access at all.** `supervisor.ts:354` is `this.env = options.env ?? process.env` and
-`:415` hands it to `StdioClientTransport`; production constructs the supervisor with no `env`
-(`src/plugins/plugin-tier-runtime.ts:449-464`), so the child holds every variable the server holds
-— however many that is, the count being a property of the environment the server was started in
-rather than of the sandbox. One of them is `MCP_CREDS_KEY`, which
+**The child's environment is an allowlist, not the host's — the exposure that needed no filesystem
+access is closed in code.** `supervisor.ts` computes the child's environment with `selectChildEnv()`
+rather than passing `process.env` to `StdioClientTransport`. The allowlist is the union of
+`SANDBOX_ENV_ALLOWLIST` (what Node itself reads), `SHARED_TIER_PLUGIN_ENV_READS` (scanned from the
+shared-tier bundles) and `deriveUpstreamAuthEnvVars` (the operator's config), minus
+`SANDBOX_ENV_WITHHELD` applied to the whole union. `MCP_CREDS_KEY` — which
 `plugins/src/credentials/src/creds-crypto.ts:51` decodes as the AES-256 master key for the
-credential store. So **any co-tenant of the shared tier can decrypt every stored credential without
-reading a single file**, which is why none of the filesystem work in §8 touches this: `--permission`
-constrains the filesystem and says nothing about the environment. Omitting `env` drops the child to
-the six variables `getDefaultEnvironment()` re-inherits regardless (`HOME`, `LOGNAME`, `PATH`,
-`SHELL`, `TERM`, `USER`), measured at exactly six — you cannot subtract keys by omitting them, only
-override them to empty. The tier keeps `process.env` because `credentials`, `proxmox` and `zabbix`
-are configured entirely through it, so narrowing it is a decision with its own outage rather than
-an oversight; it is recorded as one. Measured and pinned by
-`testing/test_sandbox_env_inheritance.js`, which reads a parent-set `MCP_CREDS_KEY` back out of a
-plugin running inside the child. First recorded in `docs/PLUGIN_SANDBOX_TIER3_DESIGN.md:437` and
-`:450`, whose `:452-453` instructed `SECURITY.md` to carry this and went unfollowed until now.
+credential store — is in that withheld set, so a co-tenant can no longer decrypt the store without
+reading a file. `NODE_OPTIONS` is withheld for a sharper reason: measured on v22.22.1, it can widen
+the very permission model §8's argv computes. Underneath, `getDefaultEnvironment()` still
+re-inherits `HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM` and `USER`. Measured and pinned by
+`testing/test_sandbox_child_env.js`. First recorded in `docs/PLUGIN_SANDBOX_TIER3_DESIGN.md:437` and
+`:450`, whose `:452-453` instructed `SECURITY.md` to carry it.
 
 ---
 
