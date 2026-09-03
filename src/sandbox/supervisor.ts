@@ -221,10 +221,12 @@ export interface SandboxSupervisorOptions {
    *
    * THIS USED TO BE THE CHILD'S ENVIRONMENT VERBATIM, and that was the widest grant in the sandbox.
    * `--permission` constrains the filesystem and says nothing about `process.env`, so the host's
-   * WHOLE environment reached a routed cell — 70 names on the box this was measured on, and
-   * `MCP_CREDS_KEY`, the credential master key, among them. The shared tier
-   * is one heap with no co-tenant isolation, so that was every routed plugin able to decrypt every
-   * stored credential with no filesystem access at all.
+   * WHOLE environment reached a routed cell — every name the server process carried, and
+   * `MCP_CREDS_KEY`, the credential master key, among them. How many names that is depends on the
+   * host, so it is re-measured by testing/test_sandbox_child_env.js rather than quoted here as
+   * though it were a property of the design. The shared tier is one heap with no co-tenant
+   * isolation, so that was every routed plugin able to decrypt every stored credential with no
+   * filesystem access at all.
    */
   envSource?: NodeJS.ProcessEnv;
   /**
