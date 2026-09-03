@@ -4,7 +4,7 @@ import Module from 'module';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
-import type { PluginManifestV2 } from '../types';
+import type { PluginManifestV2, PluginPermissions } from '../types';
 import { verifyDistHash } from './integrity/hash-utils';
 import { describePermissionDenial } from '../types/tool.types';
 
@@ -70,6 +70,56 @@ function restrictedCoreModuleOf(request: string): (typeof RESTRICTED_MODULES)[nu
   return RESTRICTED_MODULES.includes(root as (typeof RESTRICTED_MODULES)[number])
     ? (root as (typeof RESTRICTED_MODULES)[number])
     : null;
+}
+
+/**
+ * The restricted core modules this `permissions` block admits, and the ONLY statement of that
+ * mapping. Both advisory mechanisms call it: the static scan and the `Module._load` guard.
+ *
+ * WHY IT IS A FUNCTION AND NOT TWO COPIES. It used to be two copies, and they were verbatim
+ * identical in a way that made a manifest field mean something it did not say:
+ *
+ *     if (permissions.fsRead || permissions.fsWrite) { allow('fs'); }
+ *
+ * written out at the scan site and again at the guard site. `fs` is ONE module and it carries
+ * `writeFileSync`, `appendFileSync`, `mkdirSync` and `rmSync`, so the OR made the two booleans
+ * interchangeable: either one alone admitted the whole module. MEASURED against the loader as it
+ * then stood, with a synthetic bundle that writes a file while it registers:
+ *
+ *   {fsRead:true, fsWrite:false}  LOADED, wrote the file
+ *   {fsRead:false, fsWrite:true}  LOADED, wrote the file
+ *   {} (control)                  REFUSED
+ *
+ * A reviewer reading `{ fsRead: true, fsWrite: false }` off a manifest concluded the plugin could
+ * not write. It could. `fsWrite` has been deleted from `PluginPermissions` rather than made real,
+ * because there is no mechanism here that could make it real — see the type's header for the
+ * argument and testing/test_plugin_fs_permission_semantics.js for what is pinned.
+ *
+ * THERE IS ONE FILESYSTEM PERMISSION AND ITS NAME IS NARROWER THAN WHAT IT GRANTS: `fsRead` admits
+ * the whole `fs` module, writes included. Renaming it to `fs` is named debt — it needs the four
+ * shipped manifests that still carry `fsWrite` to move in the same merge.
+ *
+ * NOT A BOUNDARY, at either call site. Both callers document their own gaps, and neither runs in a
+ * routed tier at all.
+ */
+export function restrictedModulesAllowedBy(permissions: PluginPermissions): Set<string> {
+  const allowed = new Set<string>();
+
+  if (permissions.network) {
+    ['net', 'dns', 'http', 'https', 'tls'].forEach((moduleName) => allowed.add(moduleName));
+  }
+  if (permissions.fsRead) {
+    allowed.add('fs');
+  }
+  if (permissions.exec) {
+    allowed.add('child_process');
+  }
+
+  // `dgram` is deliberately absent, and no field can add it: RESTRICTED_MODULES lists it and this
+  // vocabulary has no way to declare an intent to open a UDP socket. That is why the shipped `snmp`
+  // plugin shells out to snmpget/snmpwalk and declares `exec` — a strictly larger permission than
+  // it wants. Pinned as a documented-open case, not as a boundary.
+  return allowed;
 }
 
 function getCapabilityNames(values: string[] | undefined): Set<string> {
@@ -158,18 +208,8 @@ function validateDependencyPolicy(manifest: PluginManifestV2): void {
  */
 function staticSecurityScan(distDir: string, manifest: PluginManifestV2): void {
   const permissions = manifest.permissions ?? {};
-  const allowedModules = new Set<string>();
+  const allowedModules = restrictedModulesAllowedBy(permissions);
   const policy = manifest.dependenciesPolicy ?? 'bundled-only';
-
-  if (permissions.network) {
-    ['net', 'dns', 'http', 'https', 'tls'].forEach((moduleName) => allowedModules.add(moduleName));
-  }
-  if (permissions.fsRead || permissions.fsWrite) {
-    allowedModules.add('fs');
-  }
-  if (permissions.exec) {
-    allowedModules.add('child_process');
-  }
 
   const violations: string[] = [];
   const allowNative = envFlag('PLUGIN_ALLOW_NATIVE');
@@ -307,19 +347,12 @@ async function runCreatePluginWithRuntimeGuards(
   const strictIntegrity = envFlag('STRICT_INTEGRITY');
   const allowNative = envFlag('PLUGIN_ALLOW_NATIVE');
   const permissions = manifest.permissions ?? {};
-  const allowedRestrictedModules = new Set<string>();
+  // The SAME mapping the static scan uses, resolved through the same function so the two cannot
+  // drift apart again. They were two hand-written copies, and the copy is how `fsWrite` came to
+  // mean `fsRead` at both sites without either one saying so.
+  const allowedRestrictedModules = restrictedModulesAllowedBy(permissions);
   const externalAllowlist = new Set((manifest.externalDependencies ?? []).map((dependency) => dependency.name));
   const globalAllowlist = getGlobalDependencyAllowlist();
-
-  if (permissions.network) {
-    ['net', 'dns', 'http', 'https', 'tls'].forEach((moduleName) => allowedRestrictedModules.add(moduleName));
-  }
-  if (permissions.fsRead || permissions.fsWrite) {
-    allowedRestrictedModules.add('fs');
-  }
-  if (permissions.exec) {
-    allowedRestrictedModules.add('child_process');
-  }
 
   type ModuleLoad = (request: string, parent: NodeModule | undefined, isMain: boolean) => unknown;
   const moduleWithPrivateLoad = Module as unknown as { _load: ModuleLoad };

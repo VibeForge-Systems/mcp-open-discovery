@@ -70,20 +70,47 @@ account (`User=mcpod` in the bundled systemd unit) can reach.
 
 ### `permissions` in the manifest is a DECLARATION, not a sandbox
 
-The manifest's `permissions` block (`network`, `fsRead`, `fsWrite`, `exec`) is best
-understood as **the author telling you what the plugin intends to do**. It is useful for
-review. It is not enforced by a security boundary.
+The manifest's `permissions` block (`network`, `fsRead`, `exec`) is best understood as
+**the author telling you what the plugin intends to do**. It is useful for review. It is
+not enforced by a security boundary.
+
+**There is one filesystem permission, and reviewing it as "read-only" is a mistake.**
+`fsRead` admits the `fs` **module**, which carries `writeFileSync`, `appendFileSync`,
+`mkdirSync` and `rmSync`. A plugin declaring it can write, including into the data
+directory holding the encrypted credential store — in the host tier that is the server's
+own process running as the server's own user, and there is no read-only `fs` to hand it.
+A fourth boolean, `fsWrite`, used to sit beside it; both were ORed into the same single
+`fs` allowlist entry, so either one alone admitted the whole module and a manifest reading
+`{ fsRead: true, fsWrite: false }` told a reviewer something false. It has been removed
+rather than made real, because nothing on this path could make it real. The key is still
+accepted by the schema — deprecated, ignored, granting nothing — so that the four shipped
+manifests still carrying it validate; a follow-up drops it from those manifests and from
+the schema in one merge. `testing/test_plugin_fs_permission_semantics.js` pins both
+directions.
+
+**`network` is not egress, and nothing in the block grants `dgram`.** `network` gates the
+import of five modules — `net`, `dns`, `http`, `https`, `tls` — while the plugin registers,
+and constrains no outbound traffic at all: global `fetch` is not a module, never reaches
+the guard, and works with `network` unset. The shipped `zabbix` plugin declares `network`,
+imports none of the five, and reaches its API through `fetch`, so even in the first-party
+case the declaration is unrelated to the egress that happens. In the other direction,
+`dgram` is on the restricted list and **no field can admit it** — with every boolean set
+true a plugin that requires `dgram` while registering is still refused, and UDP is simply
+not expressible in this vocabulary. That is why the shipped `snmp` plugin spawns
+`snmpget`/`snmpwalk` and so has to declare `exec`, a strictly larger permission than
+opening a socket would have needed. Read a `permissions` block as intent stated in a
+vocabulary that cannot express everything a plugin might do.
 
 **And a signature does not attest it.** `verifySignature` verifies over
 `Buffer.from(distHash, 'utf8')` and over nothing else
 (`src/plugins/integrity/signature-verifier.ts:12`), where `distHash` is `computeDistHash`
 walking the bundle's `dist/` tree and only that tree
-(`src/plugins/integrity/hash-utils.ts:63-99`). `mcp-plugin.json` is a **sibling** of
-`dist/`, not a member of it, so `permissions`, `entry`, `capabilities`, `name` and
-`version` are outside the hash and therefore outside the signature. That is measured, not
-inferred: flipping all four permission booleans leaves the dist hash byte-identical and
-leaves the signature verifying, which is what
-`testing/test_signature_covers_dist_hash_only.js` does on every gated run. A signature
+(`src/plugins/integrity/hash-utils.ts:136`, over the file list `collectOrderedFiles`
+collects at `:63-99`). `mcp-plugin.json` is a **sibling** of `dist/`, not a member of it,
+so `permissions`, `entry`, `capabilities`, `name` and `version` are outside the hash and
+therefore outside the signature. That is measured, not inferred: flipping every permission
+boolean leaves the dist hash byte-identical and leaves the signature verifying, which is
+what `testing/test_signature_covers_dist_hash_only.js` does on every gated run. A signature
 tells you who vouched for the CODE. It tells you nothing about what the manifest beside
 that code claims the code may do.
 

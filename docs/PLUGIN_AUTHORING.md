@@ -36,9 +36,9 @@ the per-plugin account of what is and is not contained. Read those for the tier 
 the model back out of this file.
 
 **Installed from the marketplace: the host process, with the host's privileges.** Tier resolution
-returns `host` for any bundle that is not a built-in — `src/plugins/plugin-tier.ts:230`, with the
+returns `host` for any bundle that is not a built-in — `src/plugins/plugin-tier.ts:256`, with the
 reason `installed bundles resolve outside the shared tier grant`. There are exactly two tier names
-(`plugin-tier.ts:47`) and no installed plugin ever reaches the second one. So there is no boundary
+(`plugin-tier.ts:67`) and no installed plugin ever reaches the second one. So there is no boundary
 between your code and the server: no separate process, no filesystem confinement, and the
 `permissions` you declared changes nothing about what you can reach at runtime. Write an installed
 plugin as if it were part of the server, because that is what it is.
@@ -49,26 +49,39 @@ one child (`src/plugins/plugin-tier-runtime.ts:101`), so every routed plugin in 
 co-tenant of yours inside a single process. A co-tenant can:
 
 - **read your bundle.** The read grant is issued over each routed plugin's bundle **root**, not a
-  per-tenant slice — `src/sandbox/grants.ts:591`. Every tenant can read every other tenant's
+  per-tenant slice — `src/sandbox/grants.ts:528`. Every tenant can read every other tenant's
   `mcp-plugin.json` and `dist/`.
 - **patch your module graph.** The child `require()`s each entry into one module registry —
   `src/sandbox/child-host.ts:332` — so a co-tenant loaded before you can replace anything you
   resolve.
-- **read the environment you were started with.** The supervisor passes the host's `process.env`
-  straight through to the child (`src/sandbox/supervisor.ts:354` and `:415`; the comment at `:207`
-  says why). That is the host's whole environment, secrets included.
+- **read the environment you were started with.** Not the host's whole environment any more — the
+  child's is an allowlist, built with `selectChildEnv()` from a computed set
+  (`src/sandbox/supervisor.ts:458`; the `envSource` field doc at `:206-228` says why it is named
+  that and what it used to be). `MCP_CREDS_KEY` and `DATA_DIR` are subtracted from it. But the
+  allowlist is one union for the whole tier, so every name that crosses is readable by **every**
+  tenant: a value your plugin needs is a value your co-tenants get. `SECURITY.md` states the
+  narrowing and what it does not close.
 
 **The sandbox boundary is between the child and the host. It is not between two tenants of the
 child.** Treat a co-tenant exactly as you would treat any other code running in your own process,
 because that is what it is. Do not ship a secret inside your bundle, and do not assume a value you
 read from `process.env` is yours alone.
 
-### Read Grants Only, And They Fail At First Tool Call
+### Reads Are Granted, Writes Are Not Asked For, And Both Fail At First Tool Call
 
-`buildNodeArgs` (`src/sandbox/grants.ts:624-626`) emits `--permission` plus one `--allow-fs-read`
-per granted path, and nothing else. There is no write grant, no `--allow-child-process` and no
-`--allow-worker`. Under a routed tier Node itself refuses at the syscall: a write anywhere, a read
-outside the grant, a `child_process` spawn, a `worker_threads` isolate.
+`buildNodeArgs` (`src/sandbox/grants.ts:979-985`) emits `--permission` plus one `--allow-fs-read`
+per granted read path, then one `--allow-fs-write` per granted **write** path. A write grant is
+therefore a mechanism that exists — it is exact-file granular and measured by
+`testing/test_sandbox_write_grant.js`. What is true is that **nothing computes a write path in the
+shipped configuration**: `ComputeGrantsOptions.writePaths` is caller-supplied, both real callers
+compute one tier-wide grant at spawn with no manifest in scope, and the emitted argv accordingly
+carries no `--allow-fs-write` at all. There is also no `--allow-child-process` and no
+`--allow-worker`. So under a routed tier Node itself refuses at the syscall: a write anywhere, a
+read outside the grant, a `child_process` spawn, a `worker_threads` isolate.
+
+Nothing in your manifest changes that. No `permissions` field is an input to the grant computation,
+and deliberately so — the block is not covered by the integrity hash, so reading it in the widening
+direction would let a bundle grant itself a write path.
 
 **None of that happens at load.** Registration builds handlers; the syscall happens when a handler
 runs. So the plugin activates, its tools list, the boot log is clean, and the first real tool call
@@ -100,7 +113,7 @@ child it is inert. `SECURITY.md` states this from the other side.
 
 This is the one item here that changes how handler code is written.
 
-- **No retry and no automatic respawn.** `src/sandbox/supervisor.ts:32-36` states it as a decision
+- **No retry and no automatic respawn.** `src/sandbox/supervisor.ts:33-36` states it as a decision
   rather than an omission: a tool that had already executed a side effect before the crash would
   execute it twice, and the host cannot know whether it had. A restart is something a caller asks
   for.
@@ -110,7 +123,7 @@ This is the one item here that changes how handler code is written.
   Both carry one machine-readable code.
 - **One tenant's crash takes down every co-tenant.** The child is one process. When it exits the
   supervisor marks the sandbox dead and logs every plugin that was active in it
-  (`supervisor.ts:429`) — including yours, which did nothing wrong.
+  (`supervisor.ts:482-485`) — including yours, which did nothing wrong.
 
 Therefore: **write every handler to be idempotent, and put the side effect last.** A caller that
 sees `UNKNOWN` and calls again must not double-write, double-charge or double-enqueue. Where a tool
@@ -130,7 +143,7 @@ Vendoring is unconditional because both placements refuse the alternative, for d
 the host, `PLUGIN_ALLOW_RUNTIME_DEPS` defaults to `false` and an un-vendored dependency is refused
 while the plugin registers. In a routed tier the refusal comes from Node: the child's read grant
 covers your bundle root plus **nine named packages**, measured from the shipped child's own
-`require.cache` (`CHILD_RUNTIME_PACKAGES`, `src/sandbox/grants.ts:294`), and nothing else under the
+`require.cache` (`CHILD_RUNTIME_PACKAGES`, `src/sandbox/grants.ts:346`), and nothing else under the
 server's `node_modules` is readable. A dependency that resolves there is `ERR_ACCESS_DENIED` — at
 module load that is a boot failure, but behind an error branch it is a refusal on the first call
 that takes the branch, hours later.
@@ -186,14 +199,30 @@ do by default; it is a review aid, not confinement.
 
 ## What The Manifest `permissions` Block Means
 
-`permissions` (`network`, `fsRead`, `fsWrite`, `exec`) is a declaration of intent, useful for
-review. Declare it accurately, and do not treat it as a boundary the runtime will hold for you.
+`permissions` (`network`, `fsRead`, `exec`) is a declaration of intent, useful for review. Declare
+it accurately, and do not treat it as a boundary the runtime will hold for you.
 
 Concretely, and on the in-process path only, it widens the allowlist of core modules the load-time
 guard will let the plugin `require()` while it registers — `network` admits
-`net`/`dns`/`http`/`https`/`tls`, `fsRead` or `fsWrite` admits `fs`, `exec` admits `child_process`
-(`src/plugins/plugin-loader.ts:317`, and the static scan's copy of the same mapping at `:167`). It
-says nothing about what the plugin may reach once it is running.
+`net`/`dns`/`http`/`https`/`tls`, `fsRead` admits `fs`, `exec` admits `child_process`. One function
+states that mapping and both mechanisms call it (`restrictedModulesAllowedBy`,
+`src/plugins/plugin-loader.ts:105`). It says nothing about what the plugin may reach once it is
+running.
+
+**There is ONE filesystem permission, and its name is narrower than what it grants.** `fsRead`
+admits the `fs` **module**, and that module carries `writeFileSync`, `appendFileSync`, `mkdirSync`
+and `rmSync`. So a plugin that declares `fsRead` can **write** — including into `$DATA_DIR`, where
+the encrypted credential store lives — because in the host tier it is the server's own process
+running as the server's own user, and there is no read-only `fs` to hand it instead. Declaring
+`fsRead` states that your plugin touches the filesystem at all, not that it only reads.
+
+`fsWrite` used to sit beside it and is **gone**: both booleans were ORed into the same single `fs`
+allowlist entry, so either one alone admitted the whole module and `{ fsRead: true, fsWrite: false }`
+told a reviewer something false. It was deleted rather than made real — `fs` is one module, the
+guard is torn down before any handler runs, and a fourth advisory flag that looked like a write
+boundary would have been worse than none. The key is still accepted by the schema, marked deprecated
+and ignored, only so the four shipped manifests that still carry it validate; it grants nothing. If
+you are writing a new manifest, do not declare it.
 
 **`network` gates those five imports and nothing else.** It constrains no egress, because Node has
 no network permission — and in particular it does not touch global `fetch`, which is not a module
@@ -203,8 +232,15 @@ Zabbix API through global `fetch` (`plugins/src/zabbix/src/client.ts:70`). The d
 about intent and still unrelated to the egress that actually happens.
 
 **No field grants `dgram`.** `dgram` is on the restricted list (`src/plugins/plugin-loader.ts:11`)
-and none of the four booleans adds it to the allowlist — with all four set true, a plugin that
-requires `dgram` while registering is still refused. UDP is not expressible in this vocabulary.
+and no boolean adds it to the allowlist — with every one of them set true, a plugin that requires
+`dgram` **while registering** is still refused. UDP is not expressible in this vocabulary.
+
+Keep that claim at its measured boundary: it is a statement about **load time**, not about reach. A
+tool handler that builds the specifier at call time — `require('dg' + 'ram')` — gets a working
+`dgram.createSocket`, measured, because the static scan matches quoted specifiers only and the
+`Module._load` patch is removed in a `finally` block the moment registration returns. The same
+handler gets a working `fs` from a bundle that declared no permissions at all. So "refused" here
+means "refused at registration", and that is the whole of what either mechanism can say.
 
 The shipped SNMP plugin does not open a UDP socket: it spawns `snmpget`/`snmpwalk` as external
 binaries (`plugins/src/snmp/src/tools.ts:1`, `:341`) and declares `exec: true`
@@ -218,10 +254,16 @@ actually spawning.
 `dist/**` only (`src/plugins/integrity/hash-utils.ts:121-139`), and the signature payload is that
 hash string and nothing more — `Buffer.from(distHash, 'utf8')`,
 `src/plugins/integrity/signature-verifier.ts:12`. `mcp-plugin.json` is a **sibling** of `dist/`, so
-`permissions`, `entry`, `capabilities`, `name` and `version` are covered by neither: flipping all
-four permission booleans leaves the dist hash byte-identical and the signature still verifying.
-Treat the block as a request to a human reviewer, never as an attested fact, and never point at a
-valid signature as evidence that it has not changed.
+`permissions`, `entry`, `capabilities`, `name` and `version` are covered by neither: flipping every
+permission boolean leaves the dist hash byte-identical and the signature still verifying. Treat the
+block as a request to a human reviewer, never as an attested fact, and never point at a valid
+signature as evidence that it has not changed.
+
+That is also the standing argument against ever turning one of these fields into a real grant. A
+field the author controls, that no integrity check covers, must never be read in the **widening**
+direction: a bundle could then widen its own grant by editing a file the signature does not reach.
+Read in the **refusing** direction it is sound — a bundle that lies is contained and fails later —
+which is why `docs/PLUGIN_SANDBOX_TIER3_DESIGN.md` keys a planned routing refusal on it.
 
 `docs/PLUGIN_SANDBOXING.md` is the per-plugin account of what is and is not enforced, including the
 three built-ins that run external binaries and therefore cannot be constrained by Node at all.
