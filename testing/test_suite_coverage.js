@@ -126,6 +126,15 @@ const MUST_EXIST = [
   // because it is a watchdog on the gate itself, and deleting it restores a silent-green in the
   // one place this repository cannot afford one.
   'test_pre_push_validates_pushed_ref.js',
+  // test_gate_does_not_mutate_repo.js is the general form of the one above, and it exists because
+  // the suite above CAUSED the incident it now guards: run from a linked worktree, its fixtures
+  // inherited GIT_DIR — which overrides cwd — and moved this repository's branch ref, HEAD and
+  // gate.sh. Fixing that suite fixed one file. This one asserts the two guards that make the class
+  // impossible: the hooks scrub every GIT_* name before the bar runs, and they refuse afterwards if
+  // running the bar moved HEAD, a ref or the worktree, whatever the gate reported. Both guards live
+  // in the hooks rather than gate.sh, which is regenerable by a skill; nothing else in the tree
+  // reddens if a regeneration or an `exec` quietly takes them away.
+  'test_gate_does_not_mutate_repo.js',
   // integrity / archive handling — clause (b)
   'test_integrity_dist_hash.js',
   'test_ondisk_dist_hash_bounds.js',

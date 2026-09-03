@@ -235,4 +235,80 @@ fi
 
 ROOT="$(git rev-parse --show-toplevel)"
 echo "pre-push: running the local merge bar (.vibeforge/gate.sh) — bypass with 'git push --no-verify'"
-exec "$ROOT/.vibeforge/gate.sh"
+vf_run_gate() { "$ROOT/.vibeforge/gate.sh"; }
+
+# --- BEGIN merge-bar isolation ---
+# BYTE-IDENTICAL IN BOTH HOOKS. Two properties, both learned on 2026-09-02.
+#
+# 1. THE BAR MUST NOT INHERIT THIS REPOSITORY THROUGH THE ENVIRONMENT. git exports GIT_DIR to a
+#    hook whenever the operation comes from a LINKED WORKTREE — measured: a primary worktree's
+#    hook is handed only GIT_EDITOR, GIT_EXEC_PATH and GIT_PREFIX, while a linked worktree's is
+#    also handed GIT_DIR=<repo>/.git/worktrees/<name>. GIT_DIR OVERRIDES cwd, so every git that a
+#    check or a suite spawns lands HERE however carefully it passed a cwd of its own.
+#
+#    That is not hypothetical. testing/test_pre_push_validates_pushed_ref.js built its fixtures
+#    that way and, run from a linked worktree, moved this repository's branch ref to a fixture
+#    commit, left HEAD on a fixture branch and overwrote .vibeforge/gate.sh with a stub. It passed
+#    standalone the entire time, because a shell exports no GIT_DIR. Scrubbing here rather than in
+#    each suite is the point: a suite written next year cannot reintroduce it. Same rule as
+#    isolatedEnv() in the suites — every GIT_* name, no keep-list.
+#
+# 2. RUNNING THE BAR MUST NOT CHANGE THIS REPOSITORY. The gate is a measurement, and a measurement
+#    that moves what it measures is worth nothing. The four things that incident moved are
+#    snapshotted below — HEAD, the checked-out branch, every local ref, the worktree — and any
+#    difference afterwards refuses the operation whatever the gate itself reported. This catches
+#    the CLASS rather than the environment route: any check or suite that writes to this checkout
+#    trips it, including one that gets here by a mechanism nobody has thought of yet.
+for vf_var in $(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p'); do
+  unset "$vf_var"
+done
+
+vf_repo_state() {
+  git rev-parse HEAD 2>/dev/null || echo '<unborn>'
+  git symbolic-ref -q HEAD 2>/dev/null || echo '<detached>'
+  git for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags 2>/dev/null || true
+  # TRACKED files only. The bar legitimately leaves scratch behind — gate.sh keeps a cache, the
+  # core.bare sentinel appends a forensic log — and untracked litter is not repository corruption.
+  # Everything the 2026-09-02 incident actually did is still covered: it moved refs and HEAD (above),
+  # rewrote config (below), and overwrote .vibeforge/gate.sh, which is TRACKED and so still shows up
+  # here as a modification.
+  git status --porcelain --untracked-files=no 2>/dev/null || true
+  # AND THE CONTENT, not just the status letters. `git status` reports THAT a tracked file differs
+  # from HEAD, never HOW: a file already modified before the bar ran, and modified AGAIN by it,
+  # reads as ' M' both times and would slip through. Hashing the whole tracked diff closes that.
+  git diff HEAD 2>/dev/null | sha256sum 2>/dev/null || true
+  # CONFIG IS PART OF THE REPOSITORY, and it is the field that hurt. The 2026-09-02 fixtures ran
+  # `git config user.name/user.email/commit.gpgsign/core.hooksPath` and every one of them landed
+  # here. Nine commits were then authored as "Pre-push Fixture <test@example.invalid>", and
+  # core.hooksPath was left pointing into a worktree that was later deleted — at which point git
+  # silently stopped running any hook at all. None of that moves HEAD, a ref or a tracked file, so
+  # a snapshot without this line watches the bar wreck the repository and reports nothing.
+  git config --local --list 2>/dev/null | sort || true
+}
+
+vf_state_before="$(vf_repo_state)"
+vf_gate_rc=0
+vf_run_gate || vf_gate_rc=$?
+vf_state_after="$(vf_repo_state)"
+
+if [ "$vf_state_before" != "$vf_state_after" ]; then
+  {
+    vf_who="$(basename "$0" 2>/dev/null || echo hook)"
+    echo
+    echo "$vf_who: REFUSED — running the merge bar CHANGED THIS REPOSITORY."
+    echo
+    echo "  The bar is a measurement. One that moves what it measures cannot be trusted, so this"
+    echo "  refuses whatever the gate reported (it exited $vf_gate_rc)."
+    echo
+    echo "  What moved (< before, > after):"
+    diff <(printf '%s\n' "$vf_state_before") <(printf '%s\n' "$vf_state_after") \
+      | sed -n 's/^[<>]/    &/p' | head -40
+    echo
+    echo "  A check or a suite wrote to this checkout. Look before doing anything else:"
+    echo "       git status && git log --oneline -3 && git reflog -8"
+  } >&2
+  exit 1
+fi
+
+exit "$vf_gate_rc"
+# --- END merge-bar isolation ---
