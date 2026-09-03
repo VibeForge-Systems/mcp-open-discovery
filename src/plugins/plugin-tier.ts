@@ -30,10 +30,30 @@
  *
  *   credentials, proxmox      REFUSED BY CODE, not merely defaulted off. See DATA_DIR_BLOCKED.
  *
- * PROMOTION CRITERION. `zabbix` joins the default set when it has been run under the sandbox
- * against a real endpoint with its TLS behaviour recorded as a measurement. `credentials` and
- * `proxmox` become routable at all when a write-grant component lands in `buildNodeArgs` and is
- * measured. Until then this file names which of the five have cleared the bar.
+ * PROMOTION CRITERION, and one half of it has already been met without unblocking anything.
+ *
+ *   zabbix                  joins the default set when it has been run under the sandbox against a
+ *                           real endpoint with its TLS behaviour recorded as a measurement. Its
+ *                           environment is no longer part of the problem: `ZABBIX_USERNAME`,
+ *                           `ZABBIX_PASSWORD` and `ZABBIX_BASE_URL` are in the shared-tier grant's
+ *                           env allowlist whenever this deployment routes it (grants.ts,
+ *                           `SHARED_TIER_PLUGIN_ENV_READS`), so opting it in no longer fails at
+ *                           first tool call for want of a credential.
+ *
+ *   credentials, proxmox    THE CRITERION THIS COMMENT USED TO STATE — "when a write-grant
+ *                           component lands in `buildNodeArgs` and is measured" — IS NOW
+ *                           SATISFIED, and it did not unblock them. `buildNodeArgs` emits
+ *                           `--allow-fs-write=` per write path and `ComputeGrantsOptions.writePaths`
+ *                           is where a $DATA_DIR grant would go. DATA_DIR_BLOCKED still refuses
+ *                           both, because the write grant was never the only blocker and is no
+ *                           longer the binding one: the shared tier is ONE process with no
+ *                           co-tenant isolation (PLUGIN_SANDBOX_DESIGN.md §9). Routing
+ *                           `credentials` would put the decrypted credential store in the same heap
+ *                           as openapi-bridge, whose job is parsing specifications somebody else
+ *                           wrote, and would mean handing that heap `MCP_CREDS_KEY` — which
+ *                           grants.ts withholds from every routed cell for exactly that reason.
+ *                           The remaining criterion is per-tenant isolation, the step-4 container
+ *                           work, and no flag or grant in this file can stand in for it.
  */
 
 import path from 'path';
@@ -79,10 +99,13 @@ export class SandboxTierUnsupportedError extends Error {
 /**
  * Shared-tier plugins that a routed deployment would BREAK, measured.
  *
- * `buildNodeArgs` (grants.ts) emits `['--permission', ...readPaths.map(p => '--allow-fs-read='+p)]`
- * and nothing else. There is no write grant anywhere in the grant model. A child spawned under the
- * real computed grant set returns ERR_ACCESS_DENIED for `mkdirSync`, for `writeFileSync`, for
- * reading `mcp_creds_store.json`, and even for `existsSync($DATA_DIR)`.
+ * `buildNodeArgs` (grants.ts) emits `--allow-fs-read=` per read path and `--allow-fs-write=` per
+ * write path. THE GRANT MODEL HAS A WRITE COMPONENT; the shipped configuration issues no write
+ * path, so the argv still carries no `--allow-fs-write` at all and the measurement below is
+ * unchanged. A child spawned under the real computed grant set returns ERR_ACCESS_DENIED for
+ * `mkdirSync`, for `writeFileSync`, for reading `mcp_creds_store.json`, and even for
+ * `existsSync($DATA_DIR)` — measured on node v22.22.1, where all four throw rather than returning
+ * a falsy answer, `existsSync` included.
  *
  * Both of these plugins touch that directory on the CALL path, not at import: `credentials` through
  * creds-crypto/store, and `proxmox` because its client reads the credential store on every call.
@@ -141,7 +164,9 @@ function parseRouted(raw: string | undefined): readonly string[] {
       // exactly what they did not get and why.
       logger.warn('MCPOD_SANDBOX_TIER=all withheld plugins that the shared-tier grant cannot serve', {
         withheld,
-        reason: 'they read and write $DATA_DIR and the shared-tier grant issues no write grant',
+        reason:
+          'they read and write $DATA_DIR, for which the shipped grant issues no write path, and ' +
+          'they hold the credential master key in a tier that has no co-tenant isolation',
       });
     }
     return Object.freeze(SHARED_TIER_PLUGINS.filter((name) => !DATA_DIR_BLOCKED.includes(name)));
@@ -156,7 +181,8 @@ function parseRouted(raw: string | undefined): readonly string[] {
     if (DATA_DIR_BLOCKED.includes(name)) {
       throw new SandboxTierUnsupportedError(
         name,
-        `${name} reads and writes $DATA_DIR; the shared-tier grant issues no write grant. ` +
+        `${name} reads and writes $DATA_DIR, for which the shipped grant issues no write path, ` +
+          'and it holds the credential master key in a tier with no co-tenant isolation. ' +
           'Routing it would fail at first tool call.',
       );
     }

@@ -459,31 +459,42 @@ one module registry, one set of built-in prototypes, one grant set. And the pric
 alternative is the table above rather than an adjective: 87.6 MB for three tenants in one child
 against 261.1 MB for the same three as separate children.
 
-### The child also inherits the host's entire environment
+### The child's environment is an allowlist, not the host's
 
-The filesystem is the half of this that `--permission` covers. The environment is the half it does
-not, and it is the half that needs no filesystem access to be worth anything to an attacker.
+The filesystem is the half of this that `--permission` covers. The environment is the half it never
+did, and it is the half that needs no filesystem access to be worth anything to an attacker — so it
+is narrowed in code rather than described as accepted.
 
-`supervisor.ts:354` is `this.env = options.env ?? process.env`, and `:415` hands that object to
-`StdioClientTransport`. Production constructs the supervisor with no `env`
-(`src/plugins/plugin-tier-runtime.ts:449-464`), so the child holds every variable the server holds
-— however many that is, the count being a property of the environment the server was started in
-rather than of the sandbox. One of them is `MCP_CREDS_KEY`, which
-`plugins/src/credentials/src/creds-crypto.ts:51` decodes as the AES-256 master key for the
-credential store. **So every co-tenant of the shared tier can decrypt every stored credential
-without reading a file** — which is why the symlink leak and the environment are not two spellings
-of the same finding, and why closing the first does nothing to the second.
+`supervisor.ts` computes the child's environment with `selectChildEnv()` instead of handing over
+`process.env`. What survives is the union of three sources: `SANDBOX_ENV_ALLOWLIST`, the four names
+Node itself reads (`LANG`, `LC_ALL`, `NODE_TLS_REJECT_UNAUTHORIZED`, `TZ`) — the one hand-written
+list, because no scan of this repository could discover what the runtime reads;
+`SHARED_TIER_PLUGIN_ENV_READS`, scanned out of the shared-tier bundles; and
+`deriveUpstreamAuthEnvVars`, the operator's own config. `SANDBOX_ENV_WITHHELD` is then subtracted
+from all three, removing `MCP_CREDS_KEY`, `DATA_DIR`, `NODE_OPTIONS`, `NODE_V8_COVERAGE`,
+`FORCE_COLOR`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `SSL_CERT_DIR`.
 
-Omitting `env` drops the child to the six variables `getDefaultEnvironment()` re-inherits
-regardless (`HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`) — measured at exactly six, with a
-supervisor handed an empty `env`. Keys cannot be subtracted by omission, only overridden to
-empty. The tier keeps `process.env` deliberately — `credentials`,
-`proxmox` and `zabbix` are configured entirely through it, so narrowing it is a decision with its
-own outage and belongs to whoever is willing to own that outage. It is measured and pinned by
-`testing/test_sandbox_env_inheritance.js`, which reads a parent-set `MCP_CREDS_KEY` back out of a
-plugin running inside the real child and asserts that a narrowed child does not see it. See
-`SECURITY.md`, where it is the fifth of the five things that stay open for a routed plugin, and
-`docs/PLUGIN_SANDBOX_TIER3_DESIGN.md:437`, `:450`.
+Two of those subtractions carry the weight. `MCP_CREDS_KEY` is the AES-256 master key for the
+credential store (`plugins/src/credentials/src/creds-crypto.ts:51`), so withholding it is what stops
+a co-tenant decrypting the store with no filesystem access at all. `NODE_OPTIONS` is the boundary
+itself: measured on node v22.22.1, a `--permission` child given
+`NODE_OPTIONS=--allow-fs-write=/tmp/*` WROTE, while the same child with an empty environment got
+`ERR_ACCESS_DENIED` — the environment could widen the very argv the grant computation produces.
+
+The allowlist follows the tenancy rather than a fixed list, so opting `zabbix` in with
+`MCPOD_SANDBOX_TIER` brings its names with it and a deployment that does not route it never carries
+them. Underneath all of this, `StdioClientTransport` still spreads the six variables
+`getDefaultEnvironment()` re-inherits (`HOME`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `USER`).
+
+All of it is measured and pinned by `testing/test_sandbox_child_env.js`, which asserts the absences
+against a real routed cell and pairs every absence with a presence — including that both plugins the
+default routes still activate, and that zabbix still answers a real tool call. Narrowing an
+environment fails quietly otherwise: withhold `OPENAPI_BRIDGE_CONFIG` and openapi-bridge activates,
+serves its management tools, and registers none of the operator's spec tools.
+
+This narrows the environment; it does not close every route to the parent's. A symlink to
+`/proc/<ppid>/environ` inside a granted tree still reads what the server was started with, which is
+the separate finding above.
 
 ## What none of this changes
 

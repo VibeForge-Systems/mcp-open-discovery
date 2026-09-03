@@ -50,7 +50,7 @@ import {
 
 import type { CapturedRegistrations } from '../plugins/plugin-loader';
 import { createLogger, type Logger } from '../utils/logger';
-import { computeSharedTierGrants, type SandboxGrantSet } from './grants';
+import { computeSharedTierGrants, selectChildEnv, type SandboxGrantSet } from './grants';
 import {
   SANDBOX_ACTIVATE_METHOD,
   SANDBOX_CAPABILITY_WITHHELD_CODE,
@@ -204,14 +204,39 @@ export interface SandboxSupervisorOptions {
    */
   computeGrants?: () => SandboxGrantSet;
   /**
-   * The child's environment.
+   * The environment the child's is FILTERED FROM. A source, NOT the child's environment.
    *
-   * Defaults to the host's, which is behaviour-preserving rather than lax: in-process these plugins
-   * read the same `process.env`, and credentials/proxmox/zabbix are configured entirely through it.
-   * `--permission` constrains the filesystem, not the environment, so narrowing this is a separate
-   * decision with its own consequences and is not smuggled in here.
+   * NAMED `envSource` AND NOT `env`, WHICH IS THE POINT OF THE NAME. It was `env` and it meant what
+   * every other spawn API in Node means by that word: this object, verbatim, is what the child
+   * gets. It no longer does. What the child gets is
+   * `selectChildEnv(envSource, grants.envAllowlist)` — the names grants.ts decided on and nothing
+   * else — so a caller passing `{ X: 'v' }` under the old name would have silently got a child with
+   * no `X` at all, hours from anything that reported it. The rename makes that a compile error at
+   * the call site instead. A caller that needs a name of its OWN to cross adds it to `envAllowlist`
+   * below; the two together are the only way through.
+   *
+   * Defaults to the host's. See `SANDBOX_ENV_ALLOWLIST` and `SHARED_TIER_PLUGIN_ENV_READS` for
+   * where the names come from, and for the six the SDK transport puts in underneath whatever
+   * anyone here decides.
+   *
+   * THIS USED TO BE THE CHILD'S ENVIRONMENT VERBATIM, and that was the widest grant in the sandbox.
+   * `--permission` constrains the filesystem and says nothing about `process.env`, so the host's
+   * WHOLE environment reached a routed cell — 70 names on the box this was measured on, and
+   * `MCP_CREDS_KEY`, the credential master key, among them. The shared tier
+   * is one heap with no co-tenant isolation, so that was every routed plugin able to decrypt every
+   * stored credential with no filesystem access at all.
    */
-  env?: NodeJS.ProcessEnv;
+  envSource?: NodeJS.ProcessEnv;
+  /**
+   * Extra environment variable names, allowed on top of the computed set.
+   *
+   * The environment's answer to `extraNodeArgs`, and named separately for the same reason: a test
+   * whose fixture is handed a path through the environment needs that name to cross, and a widening
+   * that arrives through the same field as the computed allowlist could never be told apart from
+   * it. testing/test_sandbox_escape_containment.js is the caller — its decoy and co-tenant fixtures
+   * are pointed at their targets this way. Production passes nothing.
+   */
+  envAllowlist?: readonly string[];
   requestTimeoutMs?: number;
   logger?: Logger;
   /** The node binary. */
@@ -287,7 +312,18 @@ export class SandboxSupervisor {
 
   private readonly childEntry: string;
   private readonly execPath: string;
-  private readonly env: NodeJS.ProcessEnv;
+  private readonly envSource: NodeJS.ProcessEnv;
+  private readonly extraEnvAllowlist: readonly string[];
+  /**
+   * The names this host PUT in the child's environment on the last spawn.
+   *
+   * The cheap half of the narrowing: a string-level answer to "what did we hand it", which is what
+   * says WHICH name leaked when the in-cell probe in testing/test_sandbox_child_env.js goes red. It
+   * is not the whole answer and must not be read as one — the SDK transport adds six names of its
+   * own underneath, so a name absent here can still be present in the child, and only a probe
+   * inside the cell can tell you what is really there.
+   */
+  private childEnvNames: string[] = [];
   private readonly requestTimeoutMs: number;
   private readonly logger: Logger;
   private readonly extraNodeArgs: readonly string[];
@@ -351,7 +387,8 @@ export class SandboxSupervisor {
     this.name = options.name ?? DEFAULT_SANDBOX_NAME;
     this.childEntry = options.childEntry ?? `${repoRoot}/dist-ts/src/sandbox/child-host.js`;
     this.execPath = options.execPath ?? process.execPath;
-    this.env = options.env ?? process.env;
+    this.envSource = options.envSource ?? process.env;
+    this.extraEnvAllowlist = options.envAllowlist ?? [];
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.logger = options.logger ?? createLogger('SANDBOX');
     this.extraNodeArgs = options.extraNodeArgs ?? [];
@@ -374,6 +411,11 @@ export class SandboxSupervisor {
   /** The grant set this child was spawned with — not a fresh computation. */
   get grants(): SandboxGrantSet | null {
     return this.grantSet;
+  }
+
+  /** The environment names this host handed the last child. See the field for what it omits. */
+  get childEnvironmentNames(): readonly string[] {
+    return this.childEnvNames;
   }
 
   /** The child's stderr, which is where plugin output goes (see child-host's isolateProtocolChannel). */
@@ -409,10 +451,21 @@ export class SandboxSupervisor {
       });
     }
 
+    // COMPUTED HERE AND NOT IN THE CONSTRUCTOR, for the reason the grant set is: the allowlist is
+    // part of what `computeGrants()` returns, so a restart provoked by a changed bridge config
+    // picks up the environment names that config now points at. A value captured once at
+    // construction would leave the new child on the old allowlist.
+    const childEnv = selectChildEnv(this.envSource, [...grants.envAllowlist, ...this.extraEnvAllowlist]);
+    this.childEnvNames = Object.keys(childEnv).sort();
+
     const transport = new StdioClientTransport({
       command: this.execPath,
       args: [...grants.nodeArgs, ...this.extraNodeArgs, this.childEntry],
-      env: this.env as Record<string, string>,
+      // NOT `process.env`, and NOT `this.envSource` either — see SandboxSupervisorOptions.envSource
+      // for what that used to cost. The transport spreads its six-name default UNDERNEATH this, so
+      // what the child receives is this object plus HOME/LOGNAME/PATH/SHELL/TERM/USER whatever is
+      // decided here; grants.ts records that floor rather than pretending it is not there.
+      env: childEnv as Record<string, string>,
       // The child takes stdout away from plugins and gives it to the transport, so everything a
       // plugin prints arrives here. Piped rather than inherited so the host can label it.
       stderr: 'pipe',

@@ -181,7 +181,20 @@ internal CA the host trusts may be refused, and that surfaces at first tool call
 
 `MCPOD_SANDBOX_TIER=off` restores the previous all-in-process behaviour.
 
-Five things stay open even for a plugin that is routed through the sandbox. Each is asserted
+**The child's environment is an allowlist, not the server's.** `supervisor.ts` builds it with
+`selectChildEnv()` from a computed set rather than passing `process.env` through: the union of
+`SANDBOX_ENV_ALLOWLIST` (the four names Node itself reads — `LANG`, `LC_ALL`,
+`NODE_TLS_REJECT_UNAUTHORIZED`, `TZ`), a per-bundle scan of what the routed plugins actually read,
+and the operator's own `upstreamAuth` names — minus `SANDBOX_ENV_WITHHELD`, which is subtracted
+from the whole union and removes `MCP_CREDS_KEY`, `DATA_DIR`, `NODE_OPTIONS`, `NODE_V8_COVERAGE`,
+`FORCE_COLOR`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `SSL_CERT_DIR`. So the credential master
+key does not reach a routed cell, and `NODE_OPTIONS` cannot widen the very permission model the
+argv sets. `testing/test_sandbox_child_env.js` asserts those absences against a real cell, with
+controls that the same cell still receives what it legitimately needs. This narrows the
+environment; it does not close every route to the parent's — see the symlink item below, where a
+link to `/proc/<ppid>/environ` reads the environment the server was started with.
+
+Four things stay open even for a plugin that is routed through the sandbox. Each is asserted
 to still be open by a suite on the merge bar, so this text cannot quietly drift away from the
 code:
 
@@ -192,28 +205,6 @@ code:
 - **`--allow-child-process` invalidates the model.** A child holding that flag spawns
   processes the model does not constrain, which is why the exec three cannot be in this tier.
 - **Network is enforced by no flag in any tier.** Node 22 has no network permission.
-- **The child inherits the server's entire environment — the one item here that needs no
-  filesystem access at all.** `supervisor.ts:354` is `this.env = options.env ?? process.env`
-  and `:415` hands it to the child's transport; production constructs the supervisor with no
-  `env` (`src/plugins/plugin-tier-runtime.ts:449-464`), so the child holds every variable the
-  server holds — however many that is, the count being a property of the environment the
-  server was started in rather than of the sandbox. One of those is `MCP_CREDS_KEY`, which
-  `plugins/src/credentials/src/creds-crypto.ts:51` decodes as the AES-256 master key for the
-  credential store. State the consequence rather than the mechanism: this is not "a routed
-  plugin can read the environment", it is that **any co-tenant of the shared tier can decrypt
-  every credential the store holds, without reading a single file.** The encrypted store is
-  what the filesystem grant is there to protect, and its key is handed to the child in process
-  state `--permission` does not look at. Omitting `env` would drop the child to the six
-  variables `getDefaultEnvironment()` re-inherits regardless (`HOME`, `LOGNAME`, `PATH`,
-  `SHELL`, `TERM`, `USER`) — measured at exactly six, against a supervisor handed an empty
-  `env`. The tier keeps `process.env` because `credentials`, `proxmox` and `zabbix` are
-  configured entirely through it, so narrowing it is a decision with its own outage rather
-  than an oversight. `testing/test_sandbox_env_inheritance.js` reads a parent-set
-  `MCP_CREDS_KEY` back out of a plugin running inside the real child and asserts that a
-  narrowed child does not see it. Recorded in
-  `docs/PLUGIN_SANDBOX_TIER3_DESIGN.md:437` and `:450`, whose `:452-453` instructed this file
-  to carry it — an instruction that went unfollowed until now, which is why it is stated here
-  as its own item rather than arriving inside the symlink bullet below.
 - **A symlink inside a granted directory reads through it.** Node matches the path a syscall
   asks for against the grant _lexically_, and resolves neither side. A link placed inside a
   granted bundle is therefore a read grant on whatever it points at — `/etc/passwd`, the
