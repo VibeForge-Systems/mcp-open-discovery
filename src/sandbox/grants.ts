@@ -263,14 +263,18 @@
  * the filesystem and says nothing about `process.env`, so a supervisor that hands the child
  * `process.env` hands every co-tenant of the shared tier every secret the host was started with —
  * ALL of it, whatever it holds. Measured through the real supervisor by setting the allowlist to
- * every host name: the cell received the host's whole environment, 70 names on the box this was
- * measured on, `MCP_CREDS_KEY` among them — which
- * creds-crypto.ts:51 uses as the credential master key, so every routed co-tenant could decrypt
- * every stored credential with zero filesystem access, openapi-bridge included, and openapi-bridge
- * parses third-party specs. What is let through comes from THREE places, none of which is a
- * hand-written list: `SANDBOX_ENV_ALLOWLIST` (what Node itself reads),
- * `SHARED_TIER_PLUGIN_ENV_READS` (scanned out of every shared-tier bundle, including the ones the
- * default does not route), and `deriveUpstreamAuthEnvVars` (the operator's own config).
+ * every host name: the cell received the host's entire environment, `MCP_CREDS_KEY` among it —
+ * which creds-crypto.ts:51 uses as the credential master key, so every routed co-tenant could
+ * decrypt every stored credential with zero filesystem access, openapi-bridge included, and
+ * openapi-bridge parses third-party specs. How many names that is depends on the host, so the
+ * figure is re-measured by testing/test_sandbox_child_env.js rather than quoted here as though it
+ * were a property of the design.
+ *
+ * What is let through comes from THREE places. ONE of them is a hand-written list, and it is
+ * hand-written because it enumerates what NODE ITSELF reads, which no scan of this repository could
+ * discover: `SANDBOX_ENV_ALLOWLIST`. The other two are derived — `SHARED_TIER_PLUGIN_ENV_READS`
+ * (scanned out of every shared-tier bundle, including the ones the default does not route) and
+ * `deriveUpstreamAuthEnvVars` (the operator's own config).
  * `SANDBOX_ENV_WITHHELD` is subtracted from all three, and `selectChildEnv` is the filter.
  */
 
@@ -455,8 +459,10 @@ export const SANDBOX_ENV_ALLOWLIST: readonly string[] = Object.freeze([
  *                        `--permission` it is never created, and the child still exits 0 with an
  *                        empty stderr.
  *   FORCE_COLOR          cosmetic, and it has nothing to colour: a spawned child's stdout is a pipe
- *                        (`process.stdout.isTTY` measured false), here held by the transport's
- *                        JSON-RPC framing, and its stderr is relabelled onto the host's log.
+ *                        — measured, `typeof process.stdout.isTTY` in the child is `'undefined'`,
+ *                        not `false`; Node leaves the property unset on a non-TTY stream rather
+ *                        than setting it false. Here that pipe is held by the transport's JSON-RPC
+ *                        framing, and the child's stderr is relabelled onto the host's log.
  *   NODE_EXTRA_CA_CERTS  named so its absence is a decision rather than an oversight. It points at
  *                        a FILE, and this module derives no read grant for it anywhere, so letting
  *                        the name through would hand the child a path it cannot open — a warning at

@@ -5,8 +5,9 @@
 // The permission model bounds the filesystem and says nothing at all about `process.env`. So while
 // the supervisor handed the child `process.env` verbatim, every co-tenant of the shared tier held
 // every secret the host was started with — all of it, whatever it holds. Re-measured through the
-// real supervisor on the development box: 70 names reached a routed cell, `MCP_CREDS_KEY` among
-// them, and the count is simply whatever that host carries. That name is the credential master key
+// real supervisor on the development box: the host's entire environment reached a routed cell,
+// `MCP_CREDS_KEY` among it. How many names that is, is a fact about the host and not about this
+// design, so it is measured here and not quoted. That name is the credential master key
 // (plugins/src/credentials/src/creds-crypto.ts), the shared tier is ONE process with no co-tenant
 // isolation (§9), and openapi-bridge — one of the two plugins the default routes — exists to parse
 // specifications somebody else wrote. Reading a decrypted credential store needed no filesystem
