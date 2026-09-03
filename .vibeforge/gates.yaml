@@ -333,7 +333,27 @@ checks:
       build; declaring the build separately would compile everything a second
       time for no added coverage.
 
-      It is the slow part of the bar. Iterate with
+      A FAILING SUITE NO LONGER TRUNCATES THIS CHECK, and that is the difference
+      between a red FAIL line and a useful one. `test:policy` used to chain its
+      five groups with `&&`, and testing/run-suites.js stopped each group at its
+      first failing suite, so one red suite hid the state of most of the bar:
+      with the 5th of sandbox's 20 suites failing, 27 of the 92 policy suites ran
+      and 65 did not — and 50 of those 65 were in groups that never started, so
+      nothing was printed about them at all. The runner now runs every suite in
+      every group and ends each group with a block naming each suite that failed
+      and its status; those blocks are in this check's own output, above SUMMARY.
+
+      What FAIL means here is unchanged: the exit status is still the FIRST
+      failing suite's own, so this check goes red on exactly the runs it went red
+      on before. Only the amount you learn from one red run changed. A developer
+      bisecting a single suite can still stop at the first failure with
+      `--fail-fast`, or VF_FAIL_FAST=1, on testing/run-suites.js.
+
+      It is the slow part of the bar, and running past failures makes a RED run
+      slower still — measured on one developer machine, the same tree with three
+      failing sandbox suites took 308 s stopping early (28 suites measured) and
+      634 s running everything (all 92 measured). A GREEN run is unaffected: it
+      ran every suite either way. Iterate with
       `.vibeforge/gate.sh --stage commit`, which skips it.
     run: npm run test:ci
 
