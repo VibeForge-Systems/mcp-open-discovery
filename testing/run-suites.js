@@ -11,12 +11,17 @@
 //
 // IT RUNS EVERY LISTED SUITE, AND IT USED TO STOP AT THE FIRST FAILURE. It
 // replaced an `&&` chain and copied that chain's behaviour, which cost more than
-// it was worth: `test_sandbox_child_ipc.js` is the 5th of the sandbox group's 20
-// suites, and when it failed the run stopped there. With test:policy also
-// chaining its five groups with `&&`, 27 of the 92 policy suites ran and 65 did
-// not — and 50 of those 65 were in groups that never started, so nothing was
-// printed about them at all. One red suite hid the state of 70% of the bar.
-// (Counts measured with readSuiteList over testing/suites/*.txt, not by eye.)
+// it was worth. Take `test_sandbox_child_ipc.js`, the 5th of the sandbox group's
+// 20 suites: HAD it failed, the run would have stopped there, and with
+// test:policy also chaining its five groups with `&&`, 27 of the 92 policy
+// suites would have run and 65 would not — 50 of those 65 in groups that never
+// started, so nothing printed about them at all. One red suite hiding the state
+// of 70% of the bar.
+//
+// That is a DERIVATION from the group sizes, not an incident: child_ipc passes.
+// The suite positions and totals are measured with readSuiteList over
+// testing/suites/*.txt rather than counted by eye, and the arithmetic follows
+// from them for whichever suite happens to fail first.
 //
 // So the run no longer stops. Three properties are preserved and asserted by
 // testing/test_policy_suite_lists.js:

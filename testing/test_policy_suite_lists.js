@@ -366,16 +366,36 @@ function checkRunnerReportsASignalLikeAShellDoes() {
 // run through `sh` against a recording `npm` shim on PATH, so what is measured
 // is which group scripts actually got invoked. A regex over the script body
 // would pass for any string that happens to look right.
-function runTestPolicyWithNpmShim({ failOn, failWith }) {
+/**
+ * Runs the REAL `test:policy` script from package.json against a shim `npm`, so the sequencing can
+ * be driven without running 92 suites.
+ *
+ * TAKES A LIST OF FAILURES, NOT ONE, and that is the whole point of the shape. With a single
+ * failing group no assertion here can tell a first-wins latch from a last-wins one: both exit with
+ * the only code there was. `keep() { r=$1; }` passed this file green until a second failure was
+ * added, while gates.yaml shipped the claim that the status is the FIRST failure's own.
+ */
+function runTestPolicyWithNpmShim({ failures }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-test-policy-'));
   const calls = path.join(dir, 'npm-calls.txt');
   fs.writeFileSync(calls, '');
   const shim = path.join(dir, 'npm');
   fs.writeFileSync(
     shim,
-    ['#!/bin/sh', 'echo "$*" >> "$NPM_CALLS"', '[ "$*" = "$NPM_FAIL" ] && exit "$NPM_FAIL_CODE"', 'exit 0', ''].join(
-      '\n',
-    ),
+    [
+      '#!/bin/sh',
+      'echo "$*" >> "$NPM_CALLS"',
+      // NPM_FAILURES is "<argv>=<code>;<argv>=<code>". Exit on the first entry that matches.
+      'OLDIFS=$IFS; IFS=";"',
+      'for pair in $NPM_FAILURES; do',
+      '  IFS=$OLDIFS',
+      '  [ "$*" = "${pair%%=*}" ] && exit "${pair##*=}"',
+      '  IFS=";"',
+      'done',
+      'IFS=$OLDIFS',
+      'exit 0',
+      '',
+    ].join('\n'),
   );
   fs.chmodSync(shim, 0o755);
 
@@ -385,8 +405,7 @@ function runTestPolicyWithNpmShim({ failOn, failWith }) {
       ...process.env,
       PATH: `${dir}${path.delimiter}${process.env.PATH}`,
       NPM_CALLS: calls,
-      NPM_FAIL: failOn,
-      NPM_FAIL_CODE: String(failWith),
+      NPM_FAILURES: failures.map(([argv, code]) => `${argv}=${code}`).join(';'),
     },
   });
   const invoked = fs
@@ -398,7 +417,7 @@ function runTestPolicyWithNpmShim({ failOn, failWith }) {
 }
 
 function checkTestPolicyDoesNotAbortOnAGroupFailure(groups) {
-  const failed = runTestPolicyWithNpmShim({ failOn: 'run test:policy:sandbox', failWith: 42 });
+  const failed = runTestPolicyWithNpmShim({ failures: [['run test:policy:sandbox', 42]] });
   const notRun = groups.filter((group) => !failed.invoked.includes(`run test:policy:${group}`));
   assert.deepEqual(
     notRun,
@@ -413,9 +432,41 @@ function checkTestPolicyDoesNotAbortOnAGroupFailure(groups) {
     `test:policy must still exit with the first failing group's status (42); got ${failed.status}`,
   );
 
+  // FIRST-WINS, WHICH THE SINGLE-FAILURE CASE ABOVE CANNOT SEE. With one failing group, a
+  // first-wins latch and a last-wins assignment produce the same number, so `keep() { r=$1; }`
+  // satisfied every assertion in this file while gates.yaml claimed the opposite. Two groups fail
+  // here, with different codes, and the FIRST one's status is what must come out.
+  const twoFailed = runTestPolicyWithNpmShim({
+    failures: [
+      ['run test:policy:sandbox', 42],
+      ['run test:policy:contract', 9],
+    ],
+  });
+  assert.equal(
+    twoFailed.status,
+    42,
+    `with sandbox (42) failing before contract (9), test:policy must exit 42 — the FIRST failure's ` +
+      `status. Got ${twoFailed.status}. 9 means keep() is last-wins, which contradicts what ` +
+      `.vibeforge/gates.yaml tells a reader this check does.`,
+  );
+  const stillNotRun = groups.filter((group) => !twoFailed.invoked.includes(`run test:policy:${group}`));
+  assert.deepEqual(stillNotRun, [], `two failing groups must still not stop the rest: ${stillNotRun.join(', ')}`);
+
+  // CONTROL FOR THAT ASSERTION. If only the LATER group fails, the status must be ITS code — 9,
+  // not 42. Without this, asserting 42 above would also pass against an implementation that
+  // hardcoded the sandbox group's status, or that always reported the earliest group whether it
+  // failed or not.
+  const lateOnly = runTestPolicyWithNpmShim({ failures: [['run test:policy:contract', 9]] });
+  assert.equal(
+    lateOnly.status,
+    9,
+    `when only the LAST group fails, its status (9) must be the one reported; got ${lateOnly.status}. ` +
+      `42 would mean the check above is passing for the wrong reason.`,
+  );
+
   // CONTROL. A failed BUILD must still abort before any group runs: continuing
   // past a group failure must not have turned into continuing past anything.
-  const build = runTestPolicyWithNpmShim({ failOn: 'run build:ts', failWith: 3 });
+  const build = runTestPolicyWithNpmShim({ failures: [['run build:ts', 3]] });
   const ranAnyway = groups.filter((group) => build.invoked.includes(`run test:policy:${group}`));
   assert.deepEqual(
     ranAnyway,

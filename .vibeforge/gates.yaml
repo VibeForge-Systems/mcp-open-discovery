@@ -350,11 +350,13 @@ checks:
       `--fail-fast`, or VF_FAIL_FAST=1, on testing/run-suites.js.
 
       It is the slow part of the bar, and running past failures makes a RED run
-      slower still — measured on one developer machine, the same tree with three
-      failing sandbox suites took 308 s stopping early (28 suites measured) and
-      634 s running everything (all 92 measured). A GREEN run is unaffected: it
-      ran every suite either way. Iterate with
-      `.vibeforge/gate.sh --stage commit`, which skips it.
+      slower still: every suite after the first failure now runs instead of being
+      skipped. How much slower depends entirely on WHERE the first failure falls
+      — a failure in the last group costs nothing, one in the first group costs
+      the other four — so no single number describes it and none is quoted here.
+      Measure your own with `time npm run test:policy`. A GREEN run is unaffected:
+      it ran every suite either way. Iterate with
+      `.vibeforge/gate.sh --stage commit`, which skips this check entirely.
     run: npm run test:ci
 
   - id: security-suites-wired
