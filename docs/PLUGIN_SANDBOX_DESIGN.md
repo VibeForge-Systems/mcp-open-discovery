@@ -823,8 +823,9 @@ copies was never what needed checking: here two of them agreed, and agreed on th
 separate children, and prices the marginal co-tenant; the table and the arithmetic are under
 **Measured cost** in `docs/PLUGIN_SANDBOXING.md` and are deliberately not restated here. What is
 load-bearing at this point in the argument is a property, not a number: the probe this section was
-first argued from understated BOTH halves of the comparison by about the same amount, so correcting
-it moved the totals and left the ratio the decision rested on standing.
+first argued from understated BOTH halves of the comparison, and understated the per-process half by
+about half again as much as the shared half — so correcting it moved the totals and left the ratio
+the decision rested on slightly better than it found it.
 
 **And it is no longer hypothetical.** The default routes two plugins into one child, so `prompts`
 and `openapi-bridge` are co-tenants on a server nobody configured. Both are first-party, which is

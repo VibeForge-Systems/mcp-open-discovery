@@ -15,7 +15,8 @@
 // to add a paragraph will reach for the number rather than the pointer.
 //
 // THREE THINGS ARE ASSERTED.
-//   (a) No figure the canonical block states appears anywhere outside that block.
+//   (a) No figure the canonical block states appears outside that block, in any SCANNED file.
+//       Scanned means .md, .ts and .js outside SKIP_DIRS — see limit 5 below. Not "anywhere".
 //   (b) No RETIRED figure — the pre-f7ed973 probe's 77.8 / 460 / 73.5 / 65.7 — appears in any .md
 //       or .ts file. That is the merge bar for this work, written down so it outlives the branch.
 //   (c) The block still states its own derived arithmetic, so (a) cannot be satisfied by gutting
@@ -56,6 +57,12 @@
 //      and are deliberately not in the forbidden set. Forbidding "all memory figures" would
 //      pressure someone into deleting real evidence.
 //   4. This file itself, which necessarily contains the strings it forbids and is exempted by path.
+//   5. ANY FILE THIS DOES NOT WALK. Both (a) and (b) see only EXTENSIONS (.md, .ts, .js) outside
+//      SKIP_DIRS. A figure restated in .env.example, a JSON file, a Dockerfile or a shell script
+//      passes green — measured, by appending one to .env.example and watching all seven checks
+//      stay ok. The scope is a deliberate cost/benefit (walking everything means walking build
+//      output and fixtures), but it is a hole, and the canonical block must not tell readers it
+//      catches restatements "outside these markers" without qualification.
 //
 // A NOTE FOR WHOEVER TURNS THIS RED. If you are adding a figure: the fix is almost never to add an
 // exemption. It is to point at docs/PLUGIN_SANDBOXING.md "### Measured cost" the way the other
@@ -76,12 +83,20 @@ const BLOCK_START = '<!-- measured-figures: sandbox-rss -->';
 const BLOCK_END = '<!-- end measured-figures: sandbox-rss -->';
 
 /**
- * Control (ii). A row the block must still carry, and a floor on how many figures the table yields.
- * Without these, deleting the table would leave the derived forbidden set empty and every
- * outside-the-block assertion would pass against a document that no longer says anything.
+ * Control (ii). A floor on how many figures the table yields. Without it, deleting the table would
+ * leave the derived forbidden set empty and every outside-the-block assertion would pass against a
+ * document that no longer says anything.
+ *
+ * DELIBERATELY STRUCTURAL RATHER THAN A NAMED ROW. This used to also require the literal string
+ * '261.1 MB', which contradicted this file's own instruction that re-measuring means editing the
+ * table and letting the forbidden set follow: an honest re-run on a new box edited the table
+ * consistently and turned the suite RED with a message blaming a gutted table. A count cannot make
+ * that mistake.
  */
-const SENTINEL_ROW = '261.1 MB';
 const MIN_TABLE_FIGURES = 5;
+
+/** An upper bound on the exempt region. See the bounded check for why an exemption needs one. */
+const MAX_BLOCK_LINES = 60;
 
 /**
  * The arithmetic the block performs on its own rows. Hand-listed because it is derived rather than
@@ -139,7 +154,8 @@ function check(label, body) {
  *
  * The lookbehind is what keeps `87.0 MB` from matching inside `187.0 MB`, and the trailing `\b`
  * keeps `4.9x` from matching `4.9xyz`. Whitespace before the unit is flexible because a line wrap
- * can put a newline there.
+ * can put a newline there — and `hitsIn` scans the whole file text rather than line by line, so
+ * that flexibility is real rather than merely written down.
  */
 function figurePattern(figure) {
   const [number, unit] = figure.endsWith('x') ? [figure.slice(0, -1), 'x'] : [figure.replace(/ MB$/, ''), 'MB'];
@@ -160,12 +176,24 @@ function walk(dir, out = []) {
   return out;
 }
 
-/** Every hit of `figure` in `text`, labelled `file:line` and naming WHICH figure was restated. */
+/**
+ * Every hit of `figure` in `text`, labelled `file:line` and naming WHICH figure was restated.
+ *
+ * SCANS THE WHOLE TEXT, NOT LINE BY LINE, which is the only way the `\s*` before the unit can span
+ * a newline. This used to split on '\n' first, so a hand-wrapped `87.6\nMB` could never match while
+ * the pattern's comment claimed it could — a real gap in exactly the markdown this suite guards.
+ */
 function hitsIn(relPath, text, figure, pattern) {
   const found = [];
-  text.split('\n').forEach((line, index) => {
-    if (pattern.test(line)) found.push(`${relPath}:${index + 1} [${figure}] ${line.trim()}`);
-  });
+  const scanner = new RegExp(pattern.source, 'g');
+  const lines = text.split('\n');
+  let match;
+  while ((match = scanner.exec(text)) !== null) {
+    const lineNumber = text.slice(0, match.index).split('\n').length;
+    const shown = (lines[lineNumber - 1] || '').trim();
+    found.push(`${relPath}:${lineNumber} [${figure}] ${shown}`);
+    if (match.index === scanner.lastIndex) scanner.lastIndex += 1;
+  }
   return found;
 }
 
@@ -178,6 +206,27 @@ function main() {
     assert.ok(startAt !== -1, `${CANONICAL_DOC} no longer contains ${BLOCK_START}`);
     assert.ok(endAt !== -1, `${CANONICAL_DOC} no longer contains ${BLOCK_END}`);
     assert.ok(endAt > startAt, `${CANONICAL_DOC}'s measured-figures markers are inverted`);
+
+    // AND SMALL. The block is an EXEMPTION from assertion (a), and an exemption with no upper
+    // bound is a way to satisfy (a) by swallowing the document: moving the end marker to EOF and
+    // restating two figures in between kept all seven checks green. A block that has grown past
+    // its own subsection is no longer "the one place these numbers live", so it must not contain a
+    // heading, and it must stay short enough that a reader can see all of it at once.
+    const region = canonicalText.slice(startAt, endAt + BLOCK_END.length);
+    const regionLines = region.split('\n');
+    // The block opens with its OWN heading ("### Measured cost"), which is the section it is. A
+    // SECOND heading means it has grown past that section and swallowed the next one.
+    const headings = regionLines.filter((line) => /^#{1,4} /.test(line));
+    assert.ok(
+      headings.length <= 1,
+      `the measured-figures block now spans ${headings.length} headings (${headings.join(' | ')}), so ` +
+        `it has grown past its own section — everything inside it is exempt from the "cited once" rule`,
+    );
+    assert.ok(
+      regionLines.length <= MAX_BLOCK_LINES,
+      `the measured-figures block is ${regionLines.length} lines (max ${MAX_BLOCK_LINES}). It is an ` +
+        `EXEMPTION from the cited-once rule; widening it is how that rule gets satisfied vacuously`,
+    );
   });
   if (startAt === -1 || endAt === -1 || endAt <= startAt) {
     console.error('FAIL test_sandbox_memory_figures_cited_once (canonical block unusable)');
@@ -191,11 +240,6 @@ function main() {
   // Table rows read as: | some label | **87.6 MB** |
   const tableFigures = [...block.matchAll(/\|\s*\*\*(\d+\.\d+ MB)\*\*\s*\|/g)].map((match) => match[1]);
   check('the canonical block still carries its table', () => {
-    assert.ok(
-      block.includes(SENTINEL_ROW),
-      `the block no longer contains "${SENTINEL_ROW}" — if the table was gutted, every "not restated ` +
-        'elsewhere" assertion below would pass against a document that says nothing',
-    );
     assert.ok(
       tableFigures.length >= MIN_TABLE_FIGURES,
       `only ${tableFigures.length} table figure(s) parsed out of the canonical block (floor is ` +

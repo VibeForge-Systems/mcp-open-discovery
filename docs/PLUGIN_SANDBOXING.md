@@ -384,7 +384,9 @@ the two routed plugins.
 documents and the source comment in `src/plugins/plugin-tier-runtime.ts` point at it rather than
 restating a figure, because restating is what let them go on quoting numbers that had already been
 corrected here. `testing/test_sandbox_memory_figures_cited_once.js` fails the build if one of the
-figures below reappears outside these markers.
+figures below reappears outside these markers in any `.md`, `.ts` or `.js` file it walks. That is
+the scope, stated rather than rounded up to "anywhere": a figure restated in a `.env` sample, a JSON
+file or a shell script is not caught, and the suite's own header lists what else it cannot see.
 
 These are the **shipped** child — the same supervisor, grant computation and entry point production
 spawns — not the synthetic fixture the design was first argued from. Node v22.22.1, 4-core box,
@@ -398,7 +400,9 @@ spawns — not the synthetic fixture the design was first argued from. Node v22.
 | shared sandbox, 3 tenants (+ `zabbix`)                  | **87.6 MB**  |
 | the same 3 tenants as **separate** children             | **261.1 MB** |
 
-Three things follow. Each is arithmetic on the rows above, not a further measurement.
+Three things follow. The first is arithmetic on the rows above; the second adds a method note about
+the probe these figures replaced, and the third cites the source that fixes the tenant count. None
+is a further measurement.
 
 **The permission model itself is free.** 56.4 MB against 56.9 MB bare — the difference is noise.
 Whatever the sandbox costs, it is not `--permission`.
@@ -406,8 +410,10 @@ Whatever the sandbox costs, it is not `--permission`.
 **The shipped child costs more than the probe the design was first argued from, and so does the
 per-process alternative it is weighed against.** That probe did not load the MCP SDK; the shipped
 child must, because it runs a real MCP server over stdio and that is the entire IPC design. Both
-halves of the old comparison were understated by roughly the same amount, which is why the
-conclusion survived the correction — that property is the point, and it needs no figure to state.
+halves of the old comparison were understated, but NOT by the same amount: the per-process side moved
+about half again as far as the shared side (roughly 21 MB per cell against roughly 14 MB for the
+shared child). That is why the conclusion did not merely survive the correction — the ratio the
+decision rested on came out better than it went in.
 The retired numbers are recorded once, in the header of `scripts/measure-sandbox-rss.js`, the
 script that exists to stop that gap reopening. It reports process totals and does not break them
 down by library.
