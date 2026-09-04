@@ -148,7 +148,7 @@ source is fail-closed — it must verify against a trusted key unless
 `REQUIRE_SIGNATURES` or `PLUGIN_REQUIRE_SIGNED` is set
 (`src/plugins/plugin-manager.ts:1063-1073`), and `.env.example:94` ships
 `REQUIRE_SIGNATURES=false`. An installed bundle is then demoted to the host tier
-(`src/plugins/plugin-tier.ts:230`). So the precondition is precise, and it is not "never": **a
+(`src/plugins/plugin-tier.ts:256`). So the precondition is precise, and it is not "never": **a
 client that can call the install tool with a path to a plugin bundle the server can read, on a
 deployment that has not set `REQUIRE_SIGNATURES`, gets code execution in the host process.** The
 path is not an arbitrary readable file — it has to be something `importPluginFromFile` accepts

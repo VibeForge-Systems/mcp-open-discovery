@@ -116,9 +116,11 @@ export function restrictedModulesAllowedBy(permissions: PluginPermissions): Set<
   }
 
   // `dgram` is deliberately absent, and no field can add it: RESTRICTED_MODULES lists it and this
-  // vocabulary has no way to declare an intent to open a UDP socket. That is why the shipped `snmp`
-  // plugin shells out to snmpget/snmpwalk and declares `exec` — a strictly larger permission than
-  // it wants. Pinned as a documented-open case, not as a boundary.
+  // vocabulary has no way to declare an intent to open a UDP socket. Alongside that, the shipped
+  // `snmp` plugin shells out to snmpget/snmpwalk and declares `exec` — a strictly larger permission
+  // than a UDP socket would be. Whether the missing field is WHY it shells out is not recorded
+  // anywhere in this tree, so it is not asserted here; the two facts are stated and left adjacent.
+  // Pinned as a documented-open case, not as a boundary.
   return allowed;
 }
 
@@ -347,9 +349,14 @@ async function runCreatePluginWithRuntimeGuards(
   const strictIntegrity = envFlag('STRICT_INTEGRITY');
   const allowNative = envFlag('PLUGIN_ALLOW_NATIVE');
   const permissions = manifest.permissions ?? {};
-  // The SAME mapping the static scan uses, resolved through the same function so the two cannot
-  // drift apart again. They were two hand-written copies, and the copy is how `fsWrite` came to
-  // mean `fsRead` at both sites without either one saying so.
+  // The SAME mapping the static scan uses, resolved through the same function. They were two
+  // hand-written copies, and the copy is how `fsWrite` came to mean `fsRead` at both sites without
+  // either one saying so.
+  //
+  // ONE CALL SITE IS NOT A GUARANTEE, so this does not claim to be one. Nothing here detects a
+  // future re-duplication: inlining correct copies of this mapping at both sites passes every
+  // suite, because what is pinned is the BEHAVIOUR at each site, not the number of places the
+  // mapping is written. A copy that also drifts is caught; a faithful copy is not.
   const allowedRestrictedModules = restrictedModulesAllowedBy(permissions);
   const externalAllowlist = new Set((manifest.externalDependencies ?? []).map((dependency) => dependency.name));
   const globalAllowlist = getGlobalDependencyAllowlist();

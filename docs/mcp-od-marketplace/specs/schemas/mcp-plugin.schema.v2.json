@@ -169,7 +169,7 @@
         "fsWrite": {
           "type": "boolean",
           "deprecated": true,
-          "description": "IGNORED. Grants nothing, gates nothing, and is read by no code. It was ORed with fsRead into the same single `fs` allowlist entry, so either boolean alone admitted the whole module and `{fsRead: true, fsWrite: false}` told a reviewer something false; it was deleted from the loader and from PluginPermissions rather than made real, because `fs` is one module and the in-process guard is torn down before any tool handler runs. Retained here only so the four first-party manifests that still carry the key validate against a schema with additionalProperties:false. A follow-up drops the key from those manifests and removes this property in the same merge. Use fsRead."
+          "description": "IGNORED. Grants nothing and gates nothing: no runtime code branches on it. The only code that reads it is the suite that pins this fact. It was ORed with fsRead into the same single `fs` allowlist entry, so either boolean alone admitted the whole module and `{fsRead: true, fsWrite: false}` told a reviewer something false; it was deleted from the loader and from PluginPermissions rather than made real, because `fs` is one module and the in-process guard is torn down before any tool handler runs. Retained here only so the four first-party manifests that still carry the key validate against a schema with additionalProperties:false. A follow-up drops the key from those manifests and removes this property in the same merge. Use fsRead."
         },
         "exec": {
           "type": "boolean",
