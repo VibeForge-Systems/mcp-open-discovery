@@ -282,7 +282,7 @@ A **cell** is `(grant, environment, isolation class)`. There are exactly two kin
 
 - `shared` — every routed builtin. One cell, one union grant, byte-identical to today. The
   co-tenancy weakening the project already accepted for first-party builtins stands unchanged, and
-  the 77.8 MB lazy-construction argument (`plugin-tier-runtime.ts:22`) survives intact.
+  the lazy-construction argument (`plugin-tier-runtime.ts:22`) survives intact.
 - `plugin:<pluginId>` — one cell per installed plugin, singleton **by construction**, because two
   installed plugins are mutually untrusted and the shared tier's accepted trade does not transfer.
 
@@ -853,9 +853,12 @@ host path has the same latent collision.
    absent — a plugin doing `if ('HOME' in process.env)` sees `true`.
 7. **Memory.** Measured, `ps -o rss=`: bare node **56.1 MB**; four concurrent cells **90872, 90500,
    90296, 89884 kB** — **88.3 MB average, 353.1 MB total**. Marginal cost of a contained plugin
-   ≈ **88 MB**; of a shared-tier co-tenant ≈ 0.5 MB. **My figure is higher than both the codebase's
-   committed 77.8 MB (`plugin-tier-runtime.ts:22`) and the briefing's 65 MB.** I am citing mine, with
-   the method stated so it can be re-run. Ten contained plugins is ~880 MB.
+   ≈ **88 MB**. The shared-tier co-tenant's marginal cost is a different measurement on a different
+   child and is not restated here — it is measured under **Measured cost** in
+   `docs/PLUGIN_SANDBOXING.md`, and this section previously guessed it low. **My per-cell figure is
+   higher than the probe the shared-tier design was first argued from**, which understated it; that
+   correction is recorded there too. I am citing mine, with the method stated so it can be re-run.
+   Ten contained plugins is ~880 MB.
 8. **Boot latency.** Four cells spawned concurrently in **1540 ms**. Concurrency is what makes this
    affordable — but `plugin-registry.initialize()` is a serial
    `for (const plugin of activePlugins) { await activate(...) }` (`plugin-registry.ts:57-69`), so **at
