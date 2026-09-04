@@ -33,25 +33,39 @@ export interface PluginCapabilities {
  *
  * What it actually drives, and only on the in-process path: the allowlist of restricted core
  * modules a plugin may `require()` while it registers — `network` admits net/dns/http/https/tls,
- * `fsRead` or `fsWrite` admits fs, `exec` admits child_process (plugin-loader.ts:317, with the
- * static scan's copy of the same mapping at :167). In a ROUTED tier none of that runs at all:
- * child-host.ts:332 is a bare `require(entryPath)` and reads this block nowhere. The same manifest
- * therefore means different things in the two placements.
+ * `fsRead` admits fs, `exec` admits child_process. ONE function states that mapping and both
+ * mechanisms call it (`restrictedModulesAllowedBy`, plugin-loader.ts:105), because it used to be two
+ * hand-written copies and they drifted from their own meaning. In a ROUTED tier none of it runs at
+ * all: child-host.ts:332 is a bare `require(entryPath)` and reads this block nowhere. The same
+ * manifest therefore means different things in the two placements.
  *
- * THREE THINGS AN AUTHOR READS OFF THIS TYPE AND SHOULD NOT.
+ * FOUR THINGS AN AUTHOR READS OFF THIS TYPE AND SHOULD NOT.
+ *
+ *   THERE IS ONE FILESYSTEM PERMISSION, AND ITS NAME IS NARROWER THAN WHAT IT GRANTS. `fsRead`
+ *   admits the `fs` MODULE, and that module carries `writeFileSync`, `appendFileSync`, `mkdirSync`
+ *   and `rmSync`. A plugin declaring `fsRead` can write — including into the data directory that
+ *   holds the encrypted credential store, because in the host tier it is the server's own process
+ *   and the server's own user. There is no read-only `fs` to hand it. `fsWrite` used to sit beside
+ *   `fsRead` here and was deleted rather than made real: both booleans were ORed into the same
+ *   `allowedModules.add('fs')`, so either one alone admitted the whole module and
+ *   `{ fsRead: true, fsWrite: false }` told a reviewer something false. MEASURED, both sites, in
+ *   testing/test_plugin_fs_permission_semantics.js. The honest name for the surviving field is
+ *   `fs`; renaming it needs the four shipped manifests that still carry `fsWrite` to move in the
+ *   same merge, and is named debt rather than a thing quietly left.
  *
  *   `network` is not egress. It gates those five IMPORTS. Global `fetch` is not a module, never
  *   reaches the guard, and is reachable with `network` unset — the shipped `zabbix` plugin declares
  *   `network` and reaches its API through `fetch` without importing any of the five.
  *
  *   There is no field for `dgram`. It is on the restricted list (plugin-loader.ts:11) and nothing
- *   here admits it. But "cannot be granted" is not "cannot be reached", and with all four booleans
- *   set true both refusals are escapable, because both only run at load: the static scan matches a
- *   QUOTED specifier anywhere in dist/ (:225), and the `Module._load` patch is removed in a finally
- *   block the moment registration returns (:385) — the same window SECURITY.md:88-89 documents. So
- *   `require('dgram')` is refused wherever it is written, at registration or in a handler; but a
- *   handler that builds the specifier by concatenation gets a working `dgram`, measured. Neither
- *   mechanism is a boundary, and neither runs in a routed tier at all.
+ *   here admits it. But "cannot be granted" is not "cannot be reached", and with every boolean set
+ *   true both refusals are escapable, because both only run at load: the static scan matches a
+ *   QUOTED specifier anywhere in dist/ (:265), and the `Module._load` patch is removed in a finally
+ *   block the moment registration returns (:418) — the same window SECURITY.md:133-134 documents.
+ *   So `require('dgram')` is refused wherever it is written, at registration or in a handler; but a
+ *   handler that builds the specifier by concatenation gets a working `dgram`. MEASURED: so does a
+ *   handler that builds `'f'+'s'`, from a bundle declaring no permissions at all. Neither mechanism
+ *   is a boundary, and neither runs in a routed tier at all.
  *
  *   The shipped `snmp` plugin spawns snmpget/snmpwalk rather than opening a socket, and declares
  *   `exec`. Nothing in the tree records why it was written that way, so that is a mechanism, not a
@@ -59,14 +73,17 @@ export interface PluginCapabilities {
  *
  *   None of this is covered by integrity. computeDistHash walks `dist/**` only and the signature
  *   payload is that hash string alone (signature-verifier.ts:12); mcp-plugin.json is a SIBLING of
- *   dist/, so flipping all four booleans leaves the hash byte-identical and still verifying.
+ *   dist/, so flipping every boolean leaves the hash byte-identical and still verifying. That is
+ *   also the argument against ever wiring one of these fields into a real GRANT: an unattested
+ *   field in the widening direction would let a bundle widen its own grant by editing a file no
+ *   integrity check covers.
  *
  * docs/PLUGIN_AUTHORING.md carries the author-facing form, SECURITY.md the enforcement position.
  */
 export interface PluginPermissions {
   network?: boolean;
+  /** THE filesystem permission. Admits the whole `fs` module, writes included. See the header. */
   fsRead?: boolean;
-  fsWrite?: boolean;
   exec?: boolean;
 }
 

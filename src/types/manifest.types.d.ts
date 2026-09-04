@@ -29,7 +29,6 @@ export interface PluginCapabilities {
 export interface PluginPermissions {
     network?: boolean;
     fsRead?: boolean;
-    fsWrite?: boolean;
     exec?: boolean;
 }
 export interface PluginDist {

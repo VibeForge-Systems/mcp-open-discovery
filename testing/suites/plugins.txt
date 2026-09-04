@@ -24,3 +24,4 @@ test_openapi_bridge_schema_translation.js
 test_openapi_bridge_dispatch.js
 test_openapi_bridge_activation.js
 test_host_services_withholding.js
+test_plugin_fs_permission_semantics.js
