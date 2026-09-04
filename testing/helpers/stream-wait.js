@@ -66,7 +66,9 @@
 // SO THE DEADLINE MUST FAIL THE CHECK, NEVER FALL THROUGH TO THE READ. A wait that expires and then
 // reads the buffer anyway is strictly WORSE than the sleep it replaced: the sleep at least flakes,
 // while a silent fallthrough DELETES a security assertion and keeps printing it green. Every caller
-// here is expected to assert on the outcome of `waitForEnd` before reading `text()`.
+// making a NEGATIVE assertion is expected to assert on the outcome of `waitForEnd` before reading
+// `text()`. A caller whose assertions are positive may read without it — an unfinished stream can
+// then only fail it, never certify it — and at least one does.
 
 /**
  * Accumulate a child stream and let a suite AWAIT what it is about to assert on.

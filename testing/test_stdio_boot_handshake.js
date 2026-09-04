@@ -124,8 +124,11 @@ function startServer(dataDir) {
     unparsable: [], // lines that were not JSON at all
     messages: [], // lines that were
     stderr: () => stderrStream.text(),
-    // Set by stop(). Every check that reads a buffer asserts on this FIRST, so a stream that never
-    // finished reddens the suite instead of being read as "nothing more was written".
+    // Set by stop(). Every NEGATIVE assertion that reads a buffer asserts on this FIRST, so a
+    // stream that never finished reddens the suite instead of being read as "nothing more was
+    // written". The positive guard below (:321) deliberately does not: its assertions are
+    // length > 0 and /\[SERVER\]/, so an unfinished stream can only make it fail, which is the
+    // safe direction. Adding a NEGATIVE assertion beside it would need this precondition.
     streamsEnded: false,
     streamEndError: null,
     exited: null,
@@ -300,7 +303,9 @@ async function main() {
     // did not end FAILS here; it does not fall through to a read that would certify silence.
     assert.ok(
       server.streamsEnded,
-      `fd 1 never finished, so this check observed nothing rather than nothing-wrong. This is a ` +
+      `one of the server's streams never finished, so this check observed nothing rather than ` +
+        `nothing-wrong (streamsEnded is the AND of the fd 1 and fd 2 waits; the error below names ` +
+        `which). This is a ` +
         `deadline, NOT a product defect — the server did not close its streams in time: ${server.streamEndError}`,
     );
     assert.deepEqual(

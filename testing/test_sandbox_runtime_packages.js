@@ -375,7 +375,10 @@ async function main() {
       `the child failed at ${run.failure.at}: ${run.failure.message}. ` +
       (denial
         ? `It was refused a read, which means a package it needs is missing from CHILD_RUNTIME_PACKAGES:\n    ${denial.slice(0, 4).join('\n    ')}`
-        : `No ERR_ACCESS_DENIED on its stderr, so this is NOT the grant. stderr:\n${stderr.slice(0, 800)}`)
+        : run.stderrEnded
+          ? `No ERR_ACCESS_DENIED on its finished stderr, so this is NOT the grant. stderr:\n${stderr.slice(0, 800)}`
+          : `stderr did NOT finish, so absence here certifies nothing — this diagnostic cannot tell ` +
+            `you whether the grant was the cause. stderr so far:\n${stderr.slice(0, 800)}`)
     );
   }
 

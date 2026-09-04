@@ -253,10 +253,17 @@ async function main() {
           'the child did not churn, so the zero below proves nothing',
         );
 
-        // AND NOW A DELIVERY GUARANTEE ON THE CHANNEL THE ZEROS ARE ABOUT. A relay would reach this
-        // client over its own transport, in order; a request/response round trip on that same
-        // transport therefore cannot complete until everything already queued for it has been
-        // delivered. That is a guarantee about the thing being asserted, which a sleep never was.
+        // A ROUND TRIP ON THE CHANNEL THE ZEROS ARE ABOUT — BUT BE PRECISE ABOUT WHAT IT BUYS HERE.
+        // On a pipe transport this would be a real flush: a relay reaches the client in order, so a
+        // request/response on the same transport cannot complete until everything queued ahead of it
+        // has been delivered. THIS session is wired with InMemoryTransport.createLinkedPair(), whose
+        // send() invokes the peer's onmessage SYNCHRONOUSLY and only queues before start(). So after
+        // connect there is nothing queued and no flush to wait for: this is a microtask drain, not a
+        // delivery guarantee. Measured — with the relay mutation applied and this line removed, the
+        // decisive check below still failed 3/3, so it is not load-bearing.
+        //
+        // It is kept because it costs nothing and becomes a real guarantee the day this fixture is
+        // rewired to a pipe. What the zeros actually rest on is the non-zero control above.
         //
         // WHAT IT DOES NOT CLOSE, said plainly rather than implied away: a relay initiated AFTER
         // this round trip is still unobservable. The assertion is a NEGATIVE with no needle, so no
