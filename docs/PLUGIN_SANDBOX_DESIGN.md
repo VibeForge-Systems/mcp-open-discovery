@@ -791,8 +791,8 @@ That is strictly weaker than one process per plugin, and it is accepted only bec
 is a first-party built-in whose source is in this repository. **It is not acceptable for anything
 installed from the marketplace — and nothing installed is in this tier, for a reason that is not a
 defence.** `PluginTierName` is exactly `'host' | 'shared-sandbox'`
-(`src/plugins/plugin-tier.ts:47`) and `resolvePluginTier` demotes every non-builtin to the host
-(`:230`), so **a plugin you install runs in the host process with no boundary at all** — every
+(`src/plugins/plugin-tier.ts:67`) and `resolvePluginTier` demotes every non-builtin to the host
+(`:256`), so **a plugin you install runs in the host process with no boundary at all** — every
 escape the shared tier refuses is open to it. The per-plugin process that would give an untrusted
 plugin its own heap is specified, not built, and is unrepresentable in the type until it is.
 

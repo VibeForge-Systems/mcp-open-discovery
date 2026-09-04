@@ -135,6 +135,19 @@ const MUST_EXIST = [
   // in the hooks rather than gate.sh, which is regenerable by a skill; nothing else in the tree
   // reddens if a regeneration or an `exec` quietly takes them away.
   'test_gate_does_not_mutate_repo.js',
+  // test_plugin_fs_permission_semantics.js is the only thing that reddens if `fsWrite` becomes a
+  // second filesystem permission again. It pins the retired field as a DOCUMENTED-OPEN case at both
+  // loader sites — a bundle declaring only `fsWrite` must NOT get `fs` — so the alias that made a
+  // reviewer's "read-only" approval mean unrestricted writes to $DATA_DIR cannot come back quietly.
+  // Clause (a): it is a watchdog on a permission boundary, and deleting it restores a silent lie in
+  // the one field marketplace reviewers actually read.
+  'test_plugin_fs_permission_semantics.js',
+  // test_sandbox_memory_figures_cited_once.js keeps the architecture's justifying measurement in one
+  // place. Five stale figures disagreed across the tree before it existed, and the disagreement is
+  // what makes a reader unable to tell which number was measured. It belongs here because the
+  // failure it prevents is silent by construction: nothing else notices a figure being restated,
+  // and a restated figure is how the last set drifted.
+  'test_sandbox_memory_figures_cited_once.js',
   // integrity / archive handling — clause (b)
   'test_integrity_dist_hash.js',
   'test_ondisk_dist_hash_bounds.js',

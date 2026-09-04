@@ -172,6 +172,12 @@ child-process grants everything the service account can do.
 Measured against the **shipped bundles** — `plugins/src/<name>/dist`, the tree that actually gets
 loaded — not against the TypeScript sources.
 
+These are what each manifest DECLARES. `fsWrite` still appears in several of them and is now
+**ignored** — there is one filesystem permission, and `fsRead` is it; see `SECURITY.md` and
+`docs/PLUGIN_AUTHORING.md`. The column is left as-shipped rather than edited, because what a
+manifest says and what the runtime does are exactly the two things this table exists to let you
+compare.
+
 | Plugin           | Declared `permissions`         | Tier              | Flags its bundle needs                  |
 | ---------------- | ------------------------------ | ----------------- | --------------------------------------- |
 | `credentials`    | `fsRead`, `fsWrite`            | self-contained    | read of its own directory               |
@@ -456,8 +462,8 @@ That is strictly weaker than one process per plugin, and it is accepted only bec
 is a first-party built-in whose source is in this repository. **It is not acceptable for anything
 installed from the marketplace — and nothing installed is in this tier, for a reason that is not a
 defence.** `PluginTierName` is exactly `'host' | 'shared-sandbox'`
-(`src/plugins/plugin-tier.ts:47`) and `resolvePluginTier` demotes every non-builtin to the host
-(`:230`), so **a plugin you install runs in the host process with no boundary at all** — every
+(`src/plugins/plugin-tier.ts:67`) and `resolvePluginTier` demotes every non-builtin to the host
+(`:256`), so **a plugin you install runs in the host process with no boundary at all** — every
 escape the shared tier refuses is open to it. The per-plugin process that would give an untrusted
 plugin its own heap is specified, not built, and is unrepresentable in the type until it is.
 

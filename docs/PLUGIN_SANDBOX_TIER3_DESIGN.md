@@ -32,20 +32,20 @@ landed separately, ahead of this document.
 
 ## 1. The problem, in the code as it stands today
 
-`src/plugins/plugin-tier.ts:47` declares the whole tier vocabulary:
+`src/plugins/plugin-tier.ts:67` declares the whole tier vocabulary:
 
 ```ts
 export type PluginTierName = 'host' | 'shared-sandbox';
 ```
 
-There is no third value, and `PluginTierDecision` (`src/plugins/plugin-tier.ts:49-59`) carries only
+There is no third value, and `PluginTierDecision` (`src/plugins/plugin-tier.ts:69-79`) carries only
 `{tier, reason}` — no bundle root, no child identity, no grant. An installed plugin therefore runs
 `require()`d into the server process with no boundary at all.
 
 **The briefing names the wrong mechanism for this, and all three designs' readers caught it.** The
-briefing quotes rule 4 (`src/plugins/plugin-tier.ts:230-232`, `if (!input.isBuiltin) return
+briefing quotes rule 4 (`src/plugins/plugin-tier.ts:256-258`, `if (!input.isBuiltin) return
 {tier:'host', ...}`). Rule 4 is almost never reached. **Rule 2 fires first**
-(`src/plugins/plugin-tier.ts:224-226`):
+(`src/plugins/plugin-tier.ts:253-255`):
 
 ```ts
 if (!SHARED_TIER_PLUGINS.includes(input.manifest.name)) {
@@ -510,14 +510,14 @@ pluginIdValue)` and rethrows (`:1110-1113`), so a refusal cleanly reverses the t
 
 **What is refused** (each an activation-time failure, none at first tool call):
 
-| #   | Condition                                                                   | Note                                                                                                                                                                                                                                                                                                                                                                                                           |
-| --- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | `installedBundleRootFor(id) === null`                                       | Not under `EXTRACT_ROOT`, or realpath escapes. **This is the directory-install case** — `local-import.ts:80-88` records the operator's own path and copies nothing, and `plugin-manager.ts:931-933` says outright _"the extraction record for a directory install points AT THE SOURCE, which the plugin executes from forever after."_ Granting a subtree of a developer's home directory is not containment. |
-| 2   | `getCurrentExtraction(id).extraction_path` disagrees with the computed root | The TEXT column used only to say no.                                                                                                                                                                                                                                                                                                                                                                           |
-| 3   | `resolvePluginRoot`'s fall-through fired                                    | A non-builtin whose extraction directory was deleted resolving to `plugins/src/<name>` (`plugin-manager.ts:577-580`). Today rule 4 stops this by **demoting**; tier 3 stops it by **refusing**. The tier-3 arm is placed _after_ the `!isBuiltin` split so the ordering hazard cannot reopen.                                                                                                                  |
-| 4   | `computeDistHashDetailed(...).hash !== manifest.dist.hash`                  | Tier 3 is the **first routed path where the hash is actually checked** — today `verifyHash` is `!isBuiltin` (`plugin-loader.ts:644`) and everything routed is a builtin, so nothing routed is ever hash-verified.                                                                                                                                                                                              |
-| 5   | `manifest.permissions.fsWrite === true` or `exec === true`                  | Sound **only because the field is used in the refusing direction**: a bundle that lies `false` is contained and fails later; one that tells the truth fails now. **Not** `network: true` — Node 22 enforces nothing there and refusing on it would imply an enforcement that does not exist.                                                                                                                   |
-| 6   | `dependenciesPolicy: 'sandbox-required'` that did not get a cell            | Today satisfied by `SANDBOX_AVAILABLE`, whose own docs say it _"creates no sandbox and changes no enforcement"_ (`docs/ENVIRONMENT_VARIABLES.md:169-173`; `plugin-loader.ts:117-119`). Once cells exist that flag becomes a lie in the _opposite_ direction.                                                                                                                                                   |
+| #   | Condition                                                                                                                                                                                                         | Note                                                                                                                                                                                                                                                                                                                                                                                                           |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | `installedBundleRootFor(id) === null`                                                                                                                                                                             | Not under `EXTRACT_ROOT`, or realpath escapes. **This is the directory-install case** — `local-import.ts:80-88` records the operator's own path and copies nothing, and `plugin-manager.ts:931-933` says outright _"the extraction record for a directory install points AT THE SOURCE, which the plugin executes from forever after."_ Granting a subtree of a developer's home directory is not containment. |
+| 2   | `getCurrentExtraction(id).extraction_path` disagrees with the computed root                                                                                                                                       | The TEXT column used only to say no.                                                                                                                                                                                                                                                                                                                                                                           |
+| 3   | `resolvePluginRoot`'s fall-through fired                                                                                                                                                                          | A non-builtin whose extraction directory was deleted resolving to `plugins/src/<name>` (`plugin-manager.ts:577-580`). Today rule 4 stops this by **demoting**; tier 3 stops it by **refusing**. The tier-3 arm is placed _after_ the `!isBuiltin` split so the ordering hazard cannot reopen.                                                                                                                  |
+| 4   | `computeDistHashDetailed(...).hash !== manifest.dist.hash`                                                                                                                                                        | Tier 3 is the **first routed path where the hash is actually checked** — today `verifyHash` is `!isBuiltin` (`plugin-loader.ts:644`) and everything routed is a builtin, so nothing routed is ever hash-verified.                                                                                                                                                                                              |
+| 5   | `manifest.permissions.fsWrite === true` or `exec === true` — **`fsWrite` was RETIRED after this was written; there is one filesystem permission and `fsRead` is it, so this rule now reduces to `exec === true`** | Sound **only because the field is used in the refusing direction**: a bundle that lies `false` is contained and fails later; one that tells the truth fails now. **Not** `network: true` — Node 22 enforces nothing there and refusing on it would imply an enforcement that does not exist.                                                                                                                   |
+| 6   | `dependenciesPolicy: 'sandbox-required'` that did not get a cell                                                                                                                                                  | Today satisfied by `SANDBOX_AVAILABLE`, whose own docs say it _"creates no sandbox and changes no enforcement"_ (`docs/ENVIRONMENT_VARIABLES.md:169-173`; `plugin-loader.ts:117-119`). Once cells exist that flag becomes a lie in the _opposite_ direction.                                                                                                                                                   |
 
 **The policy lever is a new variable, and it has exactly two values.**
 `MCPOD_UNTRUSTED_PLUGINS ∈ {host, contain}`.
@@ -1198,7 +1198,7 @@ Each names the measurement or the maintainer call it needs.
    `resetRoutedPluginNamesCache()` have none today, and `docs/PLUGIN_SANDBOX_DESIGN.md:869-871`
    records that as open. A new cell spawns its own child so it needs no refresh — but an operator
    changing the env allowlist has no way to apply it without a restart.
-9. **Should rule 5 compare realpath rather than `path.resolve`?** `plugin-tier.ts:235` is lexical
+9. **Should rule 5 compare realpath rather than `path.resolve`?** `plugin-tier.ts:261` is lexical
    while `grants.ts:174-215` deliberately expands every symlink form because deployments symlink
    these trees. A symlinked deployment can therefore be demoted to host and told _"outside the
    granted builtin tree"_, which is not what happened. **Maintainer call:** is bringing rule 5 into
