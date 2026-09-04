@@ -26,6 +26,11 @@
 //      through activation of BOTH routed builtins (prompts and openapi-bridge), a tools/list, a real
 //      tool call and four real error paths. Zero ERR_ACCESS_DENIED anywhere in its stderr. A DENY
 //      row somewhere else means nothing if the child cannot boot and serve, so this comes first.
+//      READ FROM A FINISHED STREAM, and the word finished is doing real work: property 2 is a
+//      NEGATIVE, so there is nothing to wait FOR and a buffer read early reports "no refusal" when
+//      it means "not delivered yet". driveChild now waits for the child's stderr to END and records
+//      whether it did; the check asserts that first. See the comment on `finish` for what was
+//      measured, and testing/helpers/stream-wait.js for why a sleep could not do this job.
 //   3. THE ERROR PATHS REALLY RAN. Property 2 would pass vacuously if every request had failed for
 //      an unrelated reason, so each error path is asserted to have produced the error it was aiming
 //      at — not merely "an error".
@@ -77,6 +82,7 @@ const { CHILD_RUNTIME_PACKAGES, computeSharedTierGrants } = require(
   path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'grants.js'),
 );
 const { expectCompletion } = require('./helpers/suite-completion.js');
+const { collectStream } = require('./helpers/stream-wait.js');
 
 // THE MARKER, RESTATED RATHER THAN IMPORTED, and that is not laziness. The probe installs a
 // process-level `exit` handler the moment it is loaded, so `require`-ing it here would make THIS
@@ -170,26 +176,54 @@ function packageOf(filePath) {
 async function driveChild(nodeArgs) {
   const transport = new StdioClientTransport({ command: process.execPath, args: nodeArgs, stderr: 'pipe' });
   const client = new Client({ name: 'runtime-packages-suite', version: '0.0.0' }, { capabilities: {} });
-  let stderr = '';
-  const run = { activations: {}, errors: {}, failure: null, stderr: () => stderr };
 
-  // Attached BEFORE connect. On a child that dies during startup this is the only evidence there is,
-  // and attaching afterwards would miss all of it.
-  const attachStderr = () => {
-    transport.stderr?.on('data', (chunk) => {
-      stderr += chunk.toString();
-    });
+  // Attached BEFORE connect, and it can be: with `stderr: 'pipe'` the SDK builds the PassThrough in
+  // its CONSTRUCTOR and pipes the real fd 2 into it at spawn (client/stdio.js:57-62, :110-112, and
+  // its own doc at :116-121). On a child that dies during startup this is the only evidence there
+  // is, and attaching after connect would miss all of it.
+  const collected = collectStream(transport.stderr, { label: "the child's stderr" });
+  const run = {
+    activations: {},
+    errors: {},
+    failure: null,
+    // Whether the buffer below is FINISHED. Every negative assertion on it checks this first.
+    stderrEnded: false,
+    stderrEndError: null,
+    stderr: () => collected.text(),
+  };
+
+  /**
+   * ONE ENDING FOR ALL FOUR EXIT PATHS, AND IT IS A DELIVERY GUARANTEE RATHER THAN A GUESS.
+   *
+   * This used to be `setTimeout(500)` on the three failure paths and `close()` plus `setTimeout(1500)`
+   * on the success path. Measured on this box, 3/3 runs against a real sandbox child: `close()`
+   * already awaits the child's 'close' event (SDK client/stdio.js:150-185) and Node emits that only
+   * once the stdio streams have closed, so the stderr PassThrough had ALREADY ENDED 0-2 ms BEFORE
+   * close() resolved (close itself took 8-12 ms). An ended stream cannot deliver anything further,
+   * so the 1500 ms could not have been protecting the read — it was 1.5 s of nothing, twice a run.
+   *
+   * What the sleeps could not do is notice the case they were nominally there for: close() SIGKILLs
+   * and returns WITHOUT awaiting 'close' when the child outlives 2 s + 2 s (stdio.js:175-182), and a
+   * buffer read there is unfinished with no way for the reader to tell. So the wait is now on the
+   * stream's own end, and its OUTCOME is recorded — a deadline reddens the checks below instead of
+   * letting them certify a partial read.
+   */
+  const finish = async () => {
+    await transport.close().catch(() => undefined);
+    try {
+      await collected.waitForEnd({ timeoutMs: 10_000 });
+      run.stderrEnded = true;
+    } catch (error) {
+      run.stderrEndError = String(error && error.message);
+    }
+    return run;
   };
 
   try {
-    const connecting = client.connect(transport);
-    attachStderr();
-    await connecting;
+    await client.connect(transport);
   } catch (error) {
     run.failure = { at: 'connect', message: String(error && error.message) };
-    // Whatever the child managed to say before it died is still arriving.
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    return run;
+    return finish();
   }
 
   try {
@@ -205,8 +239,7 @@ async function driveChild(nodeArgs) {
     }
   } catch (error) {
     run.failure = { at: 'activate', message: String(error && error.message) };
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    return run;
+    return finish();
   }
 
   try {
@@ -224,8 +257,7 @@ async function driveChild(nodeArgs) {
     );
   } catch (error) {
     run.failure = { at: 'serve', message: String(error && error.message) };
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    return run;
+    return finish();
   }
 
   // FOUR ERROR PATHS. A package required only when something goes wrong does not appear in a
@@ -258,11 +290,9 @@ async function driveChild(nodeArgs) {
     ),
   );
 
-  await transport.close();
-  // The probe writes on `exit`, which happens after close() has resolved. Give the pipe a moment to
-  // deliver it; a missing marker is reported as a failure rather than silently read as "no modules".
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
-  return run;
+  // The probe writes on `exit`. Waiting for the stream to END is what makes "the marker is not
+  // there" a finding rather than a guess about when the exit handler ran.
+  return finish();
 }
 
 async function main() {
@@ -411,6 +441,18 @@ async function main() {
     // The whole narrowing, in one assertion. A package missing from CHILD_RUNTIME_PACKAGES surfaces
     // here — at module load as a dead child, on an error branch as a refusal logged by the loader
     // while everything else still looks healthy.
+    //
+    // AND THE PRECONDITION IS THE POINT OF THE PRECONDITION. This is a SECURITY claim shaped as a
+    // negative: there is no needle to wait for, so the only sound moment to read is once nothing
+    // further can arrive. Getting that wrong does not flake the assertion — it DELETES it, silently,
+    // in green. An over-narrowed grant could be refused by the runtime, have its ERR_ACCESS_DENIED
+    // still in the pipe, and a check that read anyway would certify the grant clean. So an
+    // unfinished stream fails HERE, and says which of the two things happened.
+    assert.ok(
+      production.stderrEnded,
+      `the child's stderr never finished, so this check observed nothing rather than nothing-wrong — ` +
+        `it CANNOT certify the grant. This is a deadline, not a refusal: ${production.stderrEndError}`,
+    );
     const stderr = production.stderr();
     const denials = stderr.match(/ERR_ACCESS_DENIED|Access to this API has been restricted/g) ?? [];
     assert.deepEqual(
@@ -507,9 +549,22 @@ async function main() {
       CHILD_ENTRY,
     ]);
     assert.equal(withProbe.failure, null, quoteFailure(withProbe));
+    // The marker is written from an `exit` handler, so "it is not in the buffer" has two very
+    // different causes and they need different fixes: the probe did not write, or the child was
+    // SIGKILLed before its exit handler could. Only a FINISHED stream can tell them apart, which is
+    // why this is asserted before the buffer is searched rather than folded into the message.
+    assert.ok(
+      withProbe.stderrEnded,
+      `the probed child's stderr never finished, so a missing marker below would be unattributable: ` +
+        `${withProbe.stderrEndError}`,
+    );
     const stderr = withProbe.stderr();
     const start = stderr.indexOf(REQUIRE_CACHE_MARKER);
-    assert.ok(start >= 0, `the probe wrote no require.cache marker; stderr:\n${stderr.slice(-1200)}`);
+    assert.ok(
+      start >= 0,
+      `the child's stderr ENDED without the require.cache marker, so the probe did not write it — ` +
+        `this is not a timing artefact, the stream is finished. stderr:\n${stderr.slice(-1200)}`,
+    );
     const payload = stderr.slice(start + REQUIRE_CACHE_MARKER.length, stderr.indexOf(REQUIRE_CACHE_END, start));
     assert.ok(!payload.startsWith('ERROR:'), `the probe failed inside the child: ${payload}`);
 
