@@ -26,6 +26,24 @@
 // this mistake. Until now the invariant was documented and enforced by nobody. A comment is not a
 // test; the assertion below is.
 //
+// AND IT IS MEASURED OVER THE WHOLE LIFE OF fd 1, INCLUDING SHUTDOWN. That is a correction, not a
+// flourish. This suite used to read `unparsable` while the child was still alive and `stop()` was
+// still twenty-odd lines away, which meant the assertion the file exists for was taken at an
+// arbitrary mid-session moment. Measured on this box, 3/3 runs: the server writes exactly FOUR
+// lines to fd 1 over its entire life, the old read happened after THREE, and the fourth is
+// `serverLog('info', 'Received shutdown signal')` from src/server.ts:346 arriving on fd 1 as an MCP
+// `notifications/message`. So a quarter of everything the protocol channel ever carried — and the
+// entire shutdown path — sat outside the assertion, deterministically, on an idle machine. The
+// server is now stopped and BOTH its streams awaited to their end before any of these checks read
+// anything, and `streamsEnded` is asserted first so a deadline reddens the suite instead of
+// silently certifying a buffer nobody waited for. Cost, measured: SIGTERM to exit in 23-30 ms, with
+// stdout's 'end' 0-2 ms ahead of it.
+//
+// THE CONSEQUENCE, SAID OUT LOUD RATHER THAN DISCOVERED LATER. Any future write to fd 1 on the
+// shutdown path that is not framed JSON-RPC now reddens this suite. That is the point of moving the
+// read, but it is a widening of what this file gates and the next person should not meet it as a
+// mystery.
+//
 // THE GUARD MATTERS AS MUCH AS THE ASSERTION. "no garbage on stdout" passes trivially against a
 // server that logs nothing at all, so this also asserts the boot DID write diagnostics — to
 // stderr. The pair is what has teeth: the server must be noisy, and noisy somewhere else.
@@ -41,6 +59,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS } = require('@modelcontextprotocol/sdk/types.js');
+const { collectStream } = require('./helpers/stream-wait.js');
 
 const REPO = path.resolve(__dirname, '..');
 const ENTRY = path.join(REPO, 'dist-ts', 'src', 'main.js');
@@ -92,12 +111,26 @@ function startServer(dataDir) {
     env,
   });
 
+  // THE END SIGNAL, AND ONLY THE END SIGNAL, IS WHAT THESE TWO ARE FOR ON STDOUT. The incremental
+  // parser below stays exactly as it was — it is what lets a stdout-purity failure NAME the
+  // offending line, which a collector's flat buffer could not. The collector rides alongside it so
+  // `stop()` can await fd 1 actually finishing rather than guessing when it has.
+  const stdoutStream = collectStream(child.stdout, { label: "the server's stdout (fd 1)" });
+  const stderrStream = collectStream(child.stderr, { label: "the server's stderr" });
+
   const state = {
     child,
     stdoutLines: [], // every complete line fd 1 emitted, raw
     unparsable: [], // lines that were not JSON at all
     messages: [], // lines that were
-    stderr: '',
+    stderr: () => stderrStream.text(),
+    // Set by stop(). Every NEGATIVE assertion that reads a buffer asserts on this FIRST, so a
+    // stream that never finished reddens the suite instead of being read as "nothing more was
+    // written". The positive guard below (:321) deliberately does not: its assertions are
+    // length > 0 and /\[SERVER\]/, so an unfinished stream can only make it fail, which is the
+    // safe direction. Adding a NEGATIVE assertion beside it would need this precondition.
+    streamsEnded: false,
+    streamEndError: null,
     exited: null,
   };
 
@@ -128,10 +161,6 @@ function startServer(dataDir) {
     }
   });
 
-  child.stderr.on('data', (chunk) => {
-    state.stderr += chunk.toString('utf8');
-  });
-
   child.on('exit', (code, signal) => {
     state.exited = { code, signal };
     for (const resolve of pending.values()) resolve(null);
@@ -160,18 +189,32 @@ function startServer(dataDir) {
   };
 
   state.stop = async () => {
-    if (state.exited) return;
-    child.kill('SIGTERM');
-    await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL');
-        resolve();
-      }, 5000);
-      child.on('exit', () => {
-        clearTimeout(timer);
-        resolve();
+    if (!state.exited) {
+      child.kill('SIGTERM');
+      await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          resolve();
+        }, 5000);
+        child.on('exit', () => {
+          clearTimeout(timer);
+          resolve();
+        });
       });
-    });
+    }
+
+    // AND THEN WAIT FOR THE PIPES, WHICH 'exit' DOES NOT PROMISE. 'exit' fires when the process is
+    // reaped; bytes it wrote can still be unread in the parent. Node's 'close' would cover it, but
+    // only if nothing else holds fd 1 open, and the deadline is what keeps a suite that hunts
+    // leaked processes from HANGING instead of failing. A test that hangs is worse than one that
+    // flakes, so this expires — and a caller that reads a buffer without checking `streamsEnded`
+    // gets a red, not a quiet green.
+    const ends = await Promise.allSettled([
+      stdoutStream.waitForEnd({ timeoutMs: 5000 }),
+      stderrStream.waitForEnd({ timeoutMs: 5000 }),
+    ]);
+    state.streamsEnded = ends.every((outcome) => outcome.status === 'fulfilled');
+    state.streamEndError = ends.find((outcome) => outcome.status === 'rejected')?.reason?.message ?? null;
   };
 
   return state;
@@ -196,7 +239,7 @@ async function main() {
   } catch (error) {
     console.error(`  FAIL the server did not complete an MCP handshake over stdio: ${error.message}`);
     console.error('  --- child stderr ---');
-    console.error(server.stderr.split('\n').slice(-25).join('\n'));
+    console.error(server.stderr().split('\n').slice(-25).join('\n'));
     if (server.unparsable.length) {
       console.error('  --- non-JSON lines seen on stdout ---');
       console.error(server.unparsable.slice(0, 5).join('\n'));
@@ -206,6 +249,13 @@ async function main() {
     console.error('FAIL test_stdio_boot_handshake');
     process.exit(1);
   }
+
+  // STOPPED BEFORE ANYTHING IS READ, AND THAT IS THE POINT. `initialize` and `toolsList` are already
+  // in hand, so the three checks that use them are unaffected — but the two that read a BUFFER must
+  // not read one that is still filling. See the header: the fourth and last line fd 1 ever carries
+  // is written on this path, and the old ordering never saw it.
+  await server.stop();
+  fs.rmSync(dataDir, { recursive: true, force: true });
 
   check('initialize is answered, and answered for the request that was sent', () => {
     // Its predecessor accepted any line containing the substring `"result"`, which a log line, a
@@ -243,9 +293,21 @@ async function main() {
     assert.ok(names.includes(PROBE_TOOL), `${PROBE_TOOL} is served in-process but not by the booted server`);
   });
 
-  check('stdout carries JSON-RPC and nothing else', () => {
+  check('stdout carries JSON-RPC and nothing else, over the whole life of fd 1', () => {
     // THE assertion this file exists for. One console.log on the boot path corrupts every stdio
     // client, and nothing else in this repository would notice.
+    //
+    // THIS PRECONDITION IS NOT CEREMONY. Everything below is a NEGATIVE assertion, and a negative
+    // read from a stream that has not finished reports "absent" when it means "not delivered yet" —
+    // the stray line this file exists to catch is exactly what would be in flight. So a stream that
+    // did not end FAILS here; it does not fall through to a read that would certify silence.
+    assert.ok(
+      server.streamsEnded,
+      `one of the server's streams never finished, so this check observed nothing rather than ` +
+        `nothing-wrong (streamsEnded is the AND of the fd 1 and fd 2 waits; the error below names ` +
+        `which). This is a ` +
+        `deadline, NOT a product defect — the server did not close its streams in time: ${server.streamEndError}`,
+    );
     assert.deepEqual(
       server.unparsable,
       [],
@@ -262,13 +324,13 @@ async function main() {
 
   check('guard: the boot logged its diagnostics, and logged them to stderr', () => {
     // Without this, the assertion above passes against a server that prints nothing anywhere, and
-    // the suite would certify silence rather than correct routing.
-    assert.ok(server.stderr.length > 0, 'the server booted without a single diagnostic line on stderr');
-    assert.match(server.stderr, /\[SERVER\]/, 'expected the runtime startup log on stderr');
+    // the suite would certify silence rather than correct routing. It is also the control for the
+    // collector itself: if `collectStream` ever stopped receiving, this is the check that notices
+    // the buffers went empty rather than clean.
+    const stderr = server.stderr();
+    assert.ok(stderr.length > 0, 'the server booted without a single diagnostic line on stderr');
+    assert.match(stderr, /\[SERVER\]/, 'expected the runtime startup log on stderr');
   });
-
-  await server.stop();
-  fs.rmSync(dataDir, { recursive: true, force: true });
 
   if (failures > 0) {
     console.error(`FAIL test_stdio_boot_handshake (${failures} assertion(s) failed)`);

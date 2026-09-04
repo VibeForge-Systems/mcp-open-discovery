@@ -256,8 +256,35 @@ async function main() {
       assert.equal(again.hadManagedTransports, true);
     });
 
+    /**
+     * Poll until `pid` is gone, or the deadline expires. Returns whether it went.
+     *
+     * DELIBERATELY DECLARED HERE, HALFWAY DOWN main(), AND THAT IS NOT AN ACCIDENT.
+     * docs/PLUGIN_SANDBOX_TIER3_DESIGN.md cites THIS FILE BY LINE NUMBER in three places — `:193-195`
+     * at doc line 769, and `:209` and `:245-247` at doc lines 752 and 984, where they are named as
+     * the pinned literals a future Tier-3 commit must change. A helper added beside `processAlive` at
+     * the top would shift all four, in a document that is not this task's to repair. So every edit in
+     * this file stays BELOW line 247, and this sits next to its first caller instead.
+     *
+     * WHY IT IS NOT A SLEEP. The 250 ms it replaces was a guess about how fast the kernel reaps.
+     * Measured for the fixture deployment elsewhere in this task, over 5 rounds, the child is gone
+     * 10-15 ms after teardown returns — so the number was far larger than an ordinary run needs and
+     * still no bound at all on a loaded one. A slow reap made this check report a LEAK that was
+     * really a process mid-exit: a false red, and the kind that teaches people to re-run rather than
+     * to read. The reap this suite drives is `stopServer()`, not the fixture's, so that figure is
+     * indicative rather than a measurement of this path — which is the reason to poll for the answer
+     * instead of encoding either number.
+     */
+    const waitForProcessGone = async (pid, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (processAlive(pid) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      return !processAlive(pid);
+    };
+
     await check('the child process is gone', async () => {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await waitForProcessGone(childPid);
       assert.equal(processAlive(childPid), false, 'the sandbox child outlived the shutdown');
       assert.ok(
         !liveSandboxChildPids().includes(childPid),
@@ -290,7 +317,7 @@ async function main() {
       // child a leak. The failed boot logs the pid it spawned; that exact process must be gone.
       const spawnedPid = /Sandbox started[^\n]*"pid":(\d+)/.exec(result.output);
       assert.ok(spawnedPid, `the failed boot's log does not name the pid it spawned: ${result.output.slice(-400)}`);
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await waitForProcessGone(Number(spawnedPid[1]));
       assert.equal(
         processAlive(Number(spawnedPid[1])),
         false,

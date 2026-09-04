@@ -70,6 +70,42 @@ async function settle() {
   }
 }
 
+/**
+ * Poll until `read()` returns something `done()` accepts, then return it. Returns the LAST value
+ * seen when the deadline expires, so the caller's own assertion reports what actually happened.
+ *
+ * This replaces a fixed `settle()` in front of the CONTROL below. The distinction matters: for a
+ * value that is supposed to ARRIVE, waiting for it is a delivery guarantee and the deadline is the
+ * only honest way to give up. For the zeros this suite asserts there is no such thing — see the
+ * comment at the decisive check for what remains open there.
+ */
+async function pollUntil(read, done, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  let value = read();
+  while (!done(value) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    value = read();
+  }
+  return value;
+}
+
+/**
+ * Poll until this deployment has no live sandbox child, or the deadline expires.
+ *
+ * The 250 ms sleep this replaces was a guess about the kernel. Measured on this box over 5 rounds,
+ * the child is gone 10-15 ms after `deployment.cleanup()` returns — so the number was both far
+ * larger than every ordinary run needs and unjustifiable as a bound on a loaded one.
+ */
+async function waitForNoSandboxChild(withinRoot, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  let live = liveSandboxChildPids(withinRoot);
+  while (live.length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    live = liveSandboxChildPids(withinRoot);
+  }
+  return live;
+}
+
 async function main() {
   console.log('test_sandbox_list_changed_isolation: the child announces, the host decides, the client hears the host');
 
@@ -85,6 +121,19 @@ async function main() {
     await manager.install(deployment.routedRoot, { actor: 'suite', isBuiltin: true, autoActivate: true });
     const supervisor = runtime.sandboxSupervisorIfBuilt();
     assert.ok(supervisor, 'the routed activation did not construct a supervisor');
+
+    // THE CONTROL FOR THE LEAK SCAN AT THE END OF THIS FILE, taken here because here is the one
+    // moment a live child is known to exist. `liveSandboxChildPids` filters on this deployment's
+    // tempRoot appearing in the child's argv (routed_builtin_fixture.js); the day that stops being
+    // true the scan returns [] forever and the final check certifies "nothing survived" while being
+    // structurally unable to see anything. Compared against `sandboxStatus().pid` — an independently
+    // sourced number — and never against the scan itself, which would be equal by construction.
+    const livePid = runtime.sandboxStatus().pid;
+    assert.ok(
+      liveSandboxChildPids(deployment.tempRoot).includes(livePid),
+      `the leak scan cannot find the child running right now (pid ${livePid}), so the zero it reports ` +
+        `at the end of this suite would prove nothing`,
+    );
 
     // -------------------------------------------------------------------------------------------
     // 1. The sinks are specific handlers, and there is no fallback.
@@ -175,18 +224,53 @@ async function main() {
         // publishes nothing — so anything the session receives can only have come from the child.
         await supervisor.deactivate(deployment.routedId);
         await supervisor.activate(deployment.routedId, deployment.routedRoot);
-        await settle();
 
-        const childAfter = supervisor.childListChangedCounts;
+        // THE CONTROL IS WAITED FOR, NOT SLEPT PAST. This was `settle()` — five 20 ms turns, which
+        // is a guess with no relation to when the twelve announcements actually land.
+        //
+        // MEASURED, and the method is worth stating so it can be re-taken: read the delta at the
+        // instant `activate()` resolves, then poll for the full {6,2,2} and record how much longer
+        // it took. Eight consecutive rounds against the same live child, all eight already complete
+        // at `activate()`, extra wait 0 ms. That is not luck — the child's announcements and its
+        // activate REPLY cross the same stdout pipe, in order, so the reply cannot arrive before the
+        // announcements that preceded it. The 100 ms was buying nothing.
+        //
+        // So this poll normally returns on its first read. What it buys is the two cases the sleep
+        // handled badly: a child that announces LATE is waited for rather than missed, and a child
+        // that announces too FEW times fails naming the delta it actually reached.
+        const delta = () => {
+          const after = supervisor.childListChangedCounts;
+          return {
+            tools: after.tools - childBefore.tools,
+            resources: after.resources - childBefore.resources,
+            prompts: after.prompts - childBefore.prompts,
+          };
+        };
+        const reached = await pollUntil(delta, (seen) => seen.tools >= 6 && seen.resources >= 2 && seen.prompts >= 2);
         assert.deepEqual(
-          {
-            tools: childAfter.tools - childBefore.tools,
-            resources: childAfter.resources - childBefore.resources,
-            prompts: childAfter.prompts - childBefore.prompts,
-          },
+          reached,
           { tools: 6, resources: 2, prompts: 2 },
           'the child did not churn, so the zero below proves nothing',
         );
+
+        // A ROUND TRIP ON THE CHANNEL THE ZEROS ARE ABOUT — BUT BE PRECISE ABOUT WHAT IT BUYS HERE.
+        // On a pipe transport this would be a real flush: a relay reaches the client in order, so a
+        // request/response on the same transport cannot complete until everything queued ahead of it
+        // has been delivered. THIS session is wired with InMemoryTransport.createLinkedPair(), whose
+        // send() invokes the peer's onmessage SYNCHRONOUSLY and only queues before start(). So after
+        // connect there is nothing queued and no flush to wait for: this is a microtask drain, not a
+        // delivery guarantee. Measured — with the relay mutation applied and this line removed, the
+        // decisive check below still failed 3/3, so it is not load-bearing.
+        //
+        // It is kept because it costs nothing and becomes a real guarantee the day this fixture is
+        // rewired to a pipe. What the zeros actually rest on is the non-zero control above.
+        //
+        // WHAT IT DOES NOT CLOSE, said plainly rather than implied away: a relay initiated AFTER
+        // this round trip is still unobservable. The assertion is a NEGATIVE with no needle, so no
+        // amount of waiting closes it and none is claimed to. What makes the zeros worth anything is
+        // the non-zero above, measured in the same breath.
+        await session.client.listTools();
+
         assert.deepEqual(
           { ...session.notifications },
           { tools: 0, resources: 0, prompts: 0 },
@@ -300,10 +384,11 @@ async function main() {
     await deployment.cleanup();
   }
 
-  // Scoped to THIS run's temp deployment, so a concurrent run's healthy child is not a leak.
+  // Scoped to THIS run's temp deployment, so a concurrent run's healthy child is not a leak. The
+  // control that keeps this zero from being vacuous is taken at the top of main(), where the same
+  // scan with the same tempRoot is asserted to FIND the live child.
   await check('no sandbox child process outlived this suite', async () => {
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    const leaked = liveSandboxChildPids(deployment.tempRoot);
+    const leaked = await waitForNoSandboxChild(deployment.tempRoot);
     assert.deepEqual(leaked, [], `sandbox child processes survived the suite: ${leaked.join(', ')}`);
   });
 

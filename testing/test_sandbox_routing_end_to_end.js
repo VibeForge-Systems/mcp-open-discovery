@@ -39,7 +39,8 @@
 //   7. §3.5 THE CRASH CONTRACT REACHES A REAL CLIENT. The child is SIGKILLed with a call in flight;
 //      the client gets the ratified UNKNOWN code, nothing respawns underneath it, and the next call
 //      says the same thing rather than quietly succeeding in a fresh process.
-//   8. NOTHING IS LEFT RUNNING.
+//   8. NOTHING IS LEFT RUNNING — and section 2 carries the control that keeps that zero honest, by
+//      asserting the same scan CAN find the child while it is alive.
 //
 // SYNTHETIC FIXTURES ONLY (testing/helpers/routed_builtin_fixture.js). No shipped plugin is loaded
 // in this process, so this suite cannot start passing or failing because a builtin changed.
@@ -76,6 +77,27 @@ async function check(label, fn) {
     failures += 1;
     console.error(`  FAIL ${label}: ${error.message}`);
   }
+}
+
+/**
+ * Poll until this deployment has no live sandbox child, or the deadline expires. Returns what is
+ * still there.
+ *
+ * A FIXED SLEEP IS A GUESS ABOUT THE KERNEL, and it was 250 ms here. Measured on this box over 5
+ * rounds, the child is gone 10-15 ms after `deployment.cleanup()` RETURNS (35-52 ms after it is
+ * called) — so the old number was ~17-25x the gap it needed to cover, and still a number nobody
+ * could justify: too long every ordinary run, and no argument at all that it is long enough on a
+ * loaded one. A poll answers the actual question ("is it gone yet?"), returns sooner in the common
+ * case, and reports a genuine leak BY PID rather than by having waited long enough.
+ */
+async function waitForNoSandboxChild(withinRoot, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  let live = liveSandboxChildPids(withinRoot);
+  while (live.length > 0 && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    live = liveSandboxChildPids(withinRoot);
+  }
+  return live;
 }
 
 /** Read the pid the fixture stamped into a tools/call result. */
@@ -158,6 +180,19 @@ async function main() {
 
       const argv = require('node:fs').readFileSync(`/proc/${childPid}/cmdline`, 'utf8').split('\u0000');
       assert.equal(argv[1], '--permission', `the child's argv does not start with --permission: ${argv.slice(0, 3)}`);
+
+      // THE CONTROL FOR SECTION 8'S ZERO, and it belongs here because here is where a live child is
+      // known to exist. `liveSandboxChildPids` filters on this deployment's tempRoot appearing in a
+      // child's argv; if that ever stops being true, the leak scan at the end returns [] forever and
+      // certifies "nothing survived" without being able to see anything at all. The expected value
+      // is `childPid` from `sandboxStatus()` — NOT a number derived from the scan, which would be
+      // equal by construction and could not fail.
+      assert.ok(
+        liveSandboxChildPids(deployment.tempRoot).includes(childPid),
+        `the leak scan cannot find the child that is running right now (pid ${childPid}), so the zero ` +
+          `it reports at the end of this suite would prove nothing. The tempRoot filter in ` +
+          `routed_builtin_fixture.js no longer matches this child's argv.`,
+      );
 
       assert.deepEqual([...runtime.sandboxRoutedPluginIds()], [deployment.routedId]);
       assert.equal(runtime.isRoutedPluginId(deployment.hostId), false);
@@ -413,9 +448,11 @@ async function main() {
   //    the crash, or during teardown, is a process this deployment's argv names and nothing killed.
   // ---------------------------------------------------------------------------------------------
   await check('no sandbox child process outlived this suite', async () => {
-    // The reap is bounded and asynchronous at the OS level; give the kernel a moment to reap.
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    const leaked = liveSandboxChildPids(deployment.tempRoot);
+    // The reap is bounded and asynchronous at the OS level, so this waits for the answer instead of
+    // sleeping past the question. The CONTROL for this zero is in section 2: the same scan, with the
+    // same tempRoot, found the live child while it was running. Without that, the day argv stops
+    // carrying tempRoot this returns [] forever and passes having looked at nothing.
+    const leaked = await waitForNoSandboxChild(deployment.tempRoot);
     assert.deepEqual(leaked, [], `sandbox child processes survived the suite: ${leaked.join(', ')}`);
   });
 

@@ -43,6 +43,32 @@
 // Conflating those is how the next person misdiagnoses this. A test that says "the write never
 // happened" when it means "I stopped waiting" sends them looking for a product defect that is not
 // there.
+//
+// AND THE OTHER HALF OF THE PROBLEM, WHICH `waitFor` CANNOT REACH: A NEGATIVE ASSERTION.
+//
+// `waitFor` needs a needle. "NOT ONE ERR_ACCESS_DENIED anywhere in that child's stderr" has none —
+// there is nothing to wait FOR, so the only sound moment to read the buffer is once nothing further
+// can arrive. That is what `waitForEnd` is: the same three-way honesty, with the stream's own end as
+// the delivery guarantee instead of a byte pattern.
+//
+// WHY A SLEEP IS NOT THAT, MEASURED against test_sandbox_runtime_packages.js's driveChild. It closed
+// the transport and then slept 1500 ms. `StdioClientTransport.close()` (SDK client/stdio.js:150-185)
+// awaits the child's 'close' event, and Node emits ChildProcess 'close' only after the stdio streams
+// have closed — so on the HEALTHY path the stderr PassThrough had already ENDED 0-2 ms BEFORE close()
+// resolved (3/3 runs on this box, close itself taking 8-12 ms). An ended stream cannot deliver
+// anything further, so the sleep was not protecting the assertion; it was costing 3 s a run.
+//
+// The exposure it left open is the case a sleep cannot help with either. close() has a SIGKILL
+// escape at stdio.js:175-182: a child that outlives 2 s + 2 s is SIGKILLed and close() returns
+// WITHOUT awaiting 'close'. A negative assertion read there cannot tell "the child was never
+// refused" from "the refusal is still in the pipe" — and it reports the first, in green.
+//
+// SO THE DEADLINE MUST FAIL THE CHECK, NEVER FALL THROUGH TO THE READ. A wait that expires and then
+// reads the buffer anyway is strictly WORSE than the sleep it replaced: the sleep at least flakes,
+// while a silent fallthrough DELETES a security assertion and keeps printing it green. Every caller
+// making a NEGATIVE assertion is expected to assert on the outcome of `waitForEnd` before reading
+// `text()`. A caller whose assertions are positive may read without it — an unfinished stream can
+// then only fail it, never certify it — and at least one does.
 
 /**
  * Accumulate a child stream and let a suite AWAIT what it is about to assert on.
@@ -149,6 +175,58 @@ function collectStream(stream, options = {}) {
         };
         waiters.add(check);
         // The stream may already have ended between construction and this call.
+        check();
+      });
+    },
+
+    /**
+     * Resolve once NOTHING FURTHER CAN ARRIVE; reject at the deadline, and reject at once if there
+     * is no stream to end.
+     *
+     * This is the delivery guarantee a NEGATIVE assertion needs. Read `text()` only after this has
+     * RESOLVED, and assert on that fact — a rejection means the read would have been a guess.
+     *
+     * @param {{ timeoutMs?: number }} [waitOptions]
+     */
+    waitForEnd(waitOptions = {}) {
+      const timeoutMs = waitOptions.timeoutMs === undefined ? 5000 : waitOptions.timeoutMs;
+
+      if (ended) {
+        return Promise.resolve(text);
+      }
+      if (!stream) {
+        return Promise.reject(
+          new Error(
+            `${label} was never piped, so it can never end and nothing was ever collected from it — a ` +
+              `negative assertion read from this buffer would be certifying an empty string, not an absence.`,
+          ),
+        );
+      }
+
+      return new Promise((resolve, reject) => {
+        let check = () => {};
+        const timer = setTimeout(() => {
+          waiters.delete(check);
+          reject(
+            new Error(
+              `TIMEOUT after ${timeoutMs}ms: ${label} had NOT ended, so more may still be in flight. A ` +
+                `negative assertion read here would prove nothing — it would report "absent" when it means ` +
+                `"not delivered yet". Check whether the child is refusing to die before hunting a product ` +
+                `defect. Saw ${text.length} byte(s): ${tail()}`,
+            ),
+          );
+        }, timeoutMs);
+
+        check = () => {
+          if (!ended) {
+            return;
+          }
+          clearTimeout(timer);
+          waiters.delete(check);
+          resolve(text);
+        };
+        waiters.add(check);
+        // The stream may have ended between construction and this call.
         check();
       });
     },
