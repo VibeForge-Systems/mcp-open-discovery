@@ -14,8 +14,9 @@ controls** — this document does not describe them as boundaries anywhere, and 
 anything else.
 
 Of the three shared-tier plugins that are not routed, `credentials` and `proxmox` are refused by
-code (they need a write grant the model does not issue) and `zabbix` is opt-in with unmeasured TLS
-behaviour under the child. `MCPOD_SANDBOX_TIER=off` puts all eleven back in-process.
+code — not for want of a write grant, which would not unblock them; see "The tiers" below — and
+`zabbix` is opt-in with unmeasured TLS behaviour under the child. `MCPOD_SANDBOX_TIER=off` puts
+all eleven back in-process.
 
 Read `SECURITY.md` first: it states what a running server is doing. This document states what each
 tier's boundary is, and — in the "Enforced today?" column of `SECURITY.md`'s table — which of them
@@ -203,8 +204,10 @@ It is not a complete runtime budget:
 
 - `credentials` writes `mcp_creds_store.json` and `mcp_creds_key` under `DATA_DIR` when a tool runs
   (`plugins/src/credentials/src/creds-crypto.ts`), and `memory-cmdb` writes its SQLite database
-  there. A real deployment therefore also grants `--allow-fs-write` scoped to `DATA_DIR`, which is
-  a per-tier grant rather than a per-plugin one — anything sharing that process shares that write.
+  there. The shipped configuration grants neither of them a write path, and both are refused from
+  the tier by code — see the `datadir-refusal` block below for why a write grant is not what is
+  missing. The reason a write path would not settle it is visible right here: the grant is per-tier,
+  not per-plugin, so anything sharing that process would share that write.
 - **`snmp` probes `/.dockerenv` and `/proc/1/cgroup` at load time** to decide whether to run its
   binaries directly or `docker exec` them into the lab container
   (`plugins/src/snmp/src/tools.ts`). Under `--permission`, reads of both paths **throw**
@@ -369,7 +372,41 @@ escape suite on every gated run.
 
 **Also built: the routing.** `prompts` and `openapi-bridge` are activated inside the child on a
 server that configures nothing, `zabbix` is opt-in, and `credentials` and `proxmox` are refused by
-code because the grant model issues no write grant. See the top of this document.
+code — for the reason below, which is not the one this paragraph used to give.
+
+<!-- replicated-block: datadir-refusal -->
+
+**`credentials` and `proxmox` are refused by code, and a missing write grant is not the reason.**
+`buildNodeArgs` emits one `--allow-fs-write=` per computed write path (`src/sandbox/grants.ts:979`)
+and `ComputeGrantsOptions.writePaths` is where a `$DATA_DIR` grant would go, so the write component
+exists and is measured by `testing/test_sandbox_write_grant.js`. The criterion this refusal used to
+carry — "when a write-grant component lands in `buildNodeArgs` and is measured" — has been MET, and
+it unblocked neither plugin. Issuing a `$DATA_DIR` write path would not change the answer.
+
+**Two properties of the tier block them, and neither is a flag.** The shared tier is ONE process
+with no isolation between co-tenants (§9 of `docs/PLUGIN_SANDBOX_DESIGN.md`), so routing
+`credentials` would put the decrypted credential store in the same heap as `openapi-bridge`, whose
+job is parsing specifications somebody else wrote. And the child is never given `MCP_CREDS_KEY`:
+`SANDBOX_ENV_WITHHELD` (`src/sandbox/grants.ts:473`) subtracts it from the whole union, for exactly
+that reason — so a routed `credentials` could not decrypt a stored secret even with a write path,
+and the only way to hand it the key is the thing the first property forbids.
+
+**The remaining criterion is per-tenant isolation — the per-plugin process that is specified and not
+built — and no grant, flag or env var inside the shared tier can stand in for it**
+(`src/plugins/plugin-tier.ts:43-56`). Until then both are refused with a named
+`SandboxTierUnsupportedError` rather than defaulted off, because a default-off flag still lets one
+env-var typo take out credential storage on a live server. The measured outage is real and stands on
+its own: under the shipped grant set a child returns `ERR_ACCESS_DENIED` for `mkdirSync`, for
+`writeFileSync`, for reading `mcp_creds_store.json` and even for `existsSync($DATA_DIR)` — on node
+v22.22.1 all four throw rather than returning a falsy answer — and both plugins touch that directory
+on the CALL path, so it lands at first tool call rather than at a healthy-looking boot.
+
+<!-- end replicated-block: datadir-refusal -->
+
+Replicated verbatim from `docs/PLUGIN_SANDBOX_DESIGN.md` §4.1a, which is the binding contract for
+the shared tier and declares this copy. Do not edit it here alone —
+`testing/test_doc_replica_parity.js` compares the copies byte for byte and names the one that
+moved.
 
 **Not built:** the per-plugin process for untrusted plugins — tier 3 below. `resolvePluginTier`
 demotes any non-builtin to the host outright, and `PluginTierName` is exactly

@@ -101,7 +101,27 @@ function main() {
           (error) => {
             assert.equal(error.name, 'SandboxTierUnsupportedError', `threw ${error.name}: ${error.message}`);
             assert.match(error.message, new RegExp(blocked), 'the refusal must name the plugin it refused');
-            assert.match(error.message, /DATA_DIR|\$DATA_DIR/, 'the refusal must say WHY, not just that');
+            // THE REASON, not a token both reasons share. `$DATA_DIR` appears in the current
+            // refusal AND in the one it replaced ("issues no write path"), so matching it proves
+            // only that the sentence mentions a directory. Pin the two facts the code actually
+            // gives — one heap with no co-tenant isolation, and MCP_CREDS_KEY withheld — because
+            // those are what a maintainer would have to change the DESIGN to make false. The
+            // docs were wrong about this for a month while a matching assertion stayed green.
+            assert.match(
+              error.message,
+              /co-tenant isolation|ONE process/,
+              'the refusal must give co-tenancy as the reason, not merely mention $DATA_DIR',
+            );
+            assert.match(
+              error.message,
+              /MCP_CREDS_KEY/,
+              'the refusal must name the withheld key as the second, independent blocker',
+            );
+            assert.doesNotMatch(
+              error.message,
+              /issues no write path|no write grant/,
+              'the refusal must NOT give the write grant as the reason — plugin-tier.ts:43-56 disavows it',
+            );
             return true;
           },
         );

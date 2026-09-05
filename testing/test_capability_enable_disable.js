@@ -81,10 +81,47 @@ function computeDistHash(distDir) {
   return `sha256:${hash.digest('hex')}`;
 }
 
+// FIXTURE SIGNING. A local-path install is signature-checked UNCONDITIONALLY now
+// (src/plugins/plugin-manager.ts, pinned by testing/test_local_install_requires_signature.js), so
+// a third-party fixture has to be signed exactly as a real third-party plugin would be. That is
+// the only correct fix available: no environment variable re-opens the local path any more, and
+// marking a fixture builtin would change the dist-hash check, the root resolution and the tier
+// decision — silently moving the goalposts of what this suite tests.
+//
+// ONE EPHEMERAL KEYPAIR PER RUN, never a committed private key: nothing in this public repository
+// should carry key material, and a per-run key also keeps two suites from sharing trust.
+const FIXTURE_KEY_ID = 'capability-gate-fixture-key';
+const fixtureKeys = crypto.generateKeyPairSync('ed25519');
+const FIXTURE_PUBLIC_KEY_PEM = fixtureKeys.publicKey.export({ type: 'spki', format: 'pem' });
+
+function signatureFor(distHash) {
+  return [
+    {
+      alg: 'Ed25519',
+      keyId: FIXTURE_KEY_ID,
+      signature: crypto.sign(null, Buffer.from(distHash, 'utf8'), fixtureKeys.privateKey).toString('base64'),
+    },
+  ];
+}
+
+function trustFixtureKey(pluginDb) {
+  pluginDb.insertTrustedKey({
+    id: FIXTURE_KEY_ID,
+    key_type: 'enterprise',
+    algorithm: 'Ed25519',
+    public_key_pem: FIXTURE_PUBLIC_KEY_PEM,
+    owner: 'test fixtures',
+    enterprise_id: null,
+    added_at: new Date().toISOString(),
+    added_by: 'test',
+  });
+}
+
 async function writeFixturePlugin(rootDir, name, entrySource, capabilities) {
   const distDir = path.join(rootDir, 'dist');
   await fsp.mkdir(distDir, { recursive: true });
   await fsp.writeFile(path.join(distDir, 'index.js'), entrySource, 'utf8');
+  const distHash = computeDistHash(distDir);
   await fsp.writeFile(
     path.join(rootDir, 'mcp-plugin.json'),
     JSON.stringify(
@@ -93,7 +130,8 @@ async function writeFixturePlugin(rootDir, name, entrySource, capabilities) {
         name,
         version: '1.0.0',
         entry: 'dist/index.js',
-        dist: { hash: computeDistHash(distDir) },
+        dist: { hash: distHash },
+        signatures: signatureFor(distHash),
         capabilities,
       },
       null,
@@ -177,6 +215,7 @@ async function main() {
   const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
   const pluginManager = require('../dist-ts/src/plugins/plugin-manager');
   const pluginDb = require('../dist-ts/src/plugins/db/plugin-db');
+  trustFixtureKey(pluginDb);
 
   const buildServer = (name) =>
     new McpServer(

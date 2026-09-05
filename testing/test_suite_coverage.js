@@ -119,6 +119,27 @@ const MUST_EXIST = [
   'test_suite_coverage.js',
   'test_policy_suite_lists.js',
   'test_plugin_integrity_freshness.js',
+  // test_blessed_build_is_content_addressed.js is the push-stage owner the line above defers to,
+  // and it is clause (a) in the strictest form the floor has: two other mechanisms have DOWNGRADED
+  // THEMSELVES to advisory in reliance on it, by name. The plugin-integrity-fresh `why` in
+  // .vibeforge/gates.yaml says its dist arm is advisory "deliberately" because this suite "owns the
+  // blocking dist answer at push", and plugins/scripts/check-plugin-integrity-freshness.js carries
+  // that same sentence as a string constant, printed beside every advisory finding it makes. Delete
+  // the file and both keep printing it: a stale dist.hash is reported, in prose, as some other
+  // gate's blocking problem, and no gate anywhere refuses it. Measured on the deleted tree —
+  // test_plugin_integrity_freshness.js, the line above, stayed green. The bar keeps running and
+  // keeps reporting green; what stops being true is that the committed bundles were built from the
+  // committed source. And the line holds something non-vacuous in place: the suite now refuses to
+  // report a verdict on a build that did not run, where a dead build previously scored as a passing
+  // tick — so what the floor defends here is a check that actually measured something.
+  //
+  // Its sibling test_blessed_manifests_stay_formatted.js stays OFF, and the difference is the
+  // deferral above rather than importance — nothing surrendered its teeth to it. gates.yaml names it
+  // once, but the blocking `format` check it is named inside reddens on a re-dirtied manifest in its
+  // own right, so losing that suite loses coverage, not teeth. (It carries the same did-the-build-
+  // run guard, so that guard is not what distinguishes them.) Recorded so the exclusion is a
+  // decision on the record rather than an oversight.
+  'test_blessed_build_is_content_addressed.js',
   // test_pre_push_validates_pushed_ref.js is the only thing in the tree that reddens when the
   // merge bar reports on a tree it never examined. The hook validates the WORKING TREE and never
   // the pushed ref, so `git push origin X` from a worktree sitting on Y gated Y and returned the
@@ -168,6 +189,23 @@ const MUST_EXIST = [
   'test_marketplace_signature_provenance.js',
   'test_plugin_deactivate_unregisters.js',
   'test_manifest_capability_truth.js',
+  // test_local_install_requires_signature.js pins the SHIPPED DEFAULT of a supply-chain control,
+  // which is a different property from the mechanism working — and only the second was ever
+  // measured. test_typed_policy_enforcements.js does prove the gate refuses an unsigned bundle, but
+  // it sets REQUIRE_SIGNATURES='true' before it looks, so it stayed green through the entire life of
+  // a plugin-manager that let a LOCAL path install unsigned whenever nobody set the flag. Nobody
+  // did: .env.example, scripts/server.env.template and docs/ENVIRONMENT_VARIABLES.md all shipped it
+  // off. `source` on mcp_od_registry_install is an unvalidated string and an installed bundle runs
+  // in the host tier, so that default was arbitrary code execution behind a control the documents
+  // told operators they had. Every case here strips the signature environment from the child and
+  // asserts INSIDE the child that it really was stripped before reading anything into a refusal,
+  // which is what makes it a measurement of the DEFAULT rather than of the code path. Clause (b),
+  // and it outlives the fix: the expression can be re-widened or the flag re-consulted, and nothing
+  // else in the tree would say so. Its two controls are load-bearing in the other direction — a
+  // signed local bundle still installs, and a builtin is still exempt — so the suite cannot be
+  // satisfied by an install() that merely broke, and the obvious over-fix of signing everything
+  // reddens here rather than when the eleven builtins stop booting.
+  'test_local_install_requires_signature.js',
   // sandbox and host surface — clause (b). test_sandbox_escape_containment.js is the ONLY
   // proof that the shared sandbox tier actually refuses the eleven escapes that succeed on
   // the in-process path: delete it and the exemption above still says the sandboxed half of
@@ -263,6 +301,21 @@ const MUST_EXIST = [
   // first incident. That suite is the only thing in the tree that reads that file, so deleting it
   // restores exactly the state that made this necessary.
   'test_authoring_doc_sandbox_contract.js',
+  // test_doc_replica_parity.js is this band's second DOCUMENT invariant, and it is clause (a) as
+  // much as (c): the mechanism it enforces is a promise the documents make in their own prose.
+  // docs/PLUGIN_SANDBOX_DESIGN.md declares "**Replicated verbatim** into:" over two blocks now,
+  // SECURITY.md and docs/PLUGIN_SANDBOXING.md carry the copies behind `<!-- replicated-block: -->`
+  // markers, and all three name this file by path — five citations between them — as the thing
+  // holding them to it. It is the ONLY reader of those markers in the tree, so deleting it leaves
+  // every one of those sentences standing, promising a gate that is gone, while the copies go back
+  // to drifting freely. They had: two of three copies were FALSE in the present tense, and nothing
+  // was red anywhere. That is clause (c) too — a drifted copy is invisible in a clone, in a build
+  // and in a run, and surfaces only when someone reasons from the wrong copy. Measured with the file
+  // and its contract.txt line removed together: test_doc_links_resolve.js,
+  // test_sandbox_memory_figures_cited_once.js and test_authoring_doc_sandbox_contract.js all stayed
+  // green, because the links suite reads only README.md and docs/QUICK_REFERENCE.md and the five
+  // now-dangling citations sit outside both. Nothing in the tree notices but the line below.
+  'test_doc_replica_parity.js',
 ];
 
 /**

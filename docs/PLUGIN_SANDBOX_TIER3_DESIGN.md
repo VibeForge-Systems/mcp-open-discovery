@@ -43,9 +43,9 @@ There is no third value, and `PluginTierDecision` (`src/plugins/plugin-tier.ts:6
 `require()`d into the server process with no boundary at all.
 
 **The briefing names the wrong mechanism for this, and all three designs' readers caught it.** The
-briefing quotes rule 4 (`src/plugins/plugin-tier.ts:256-258`, `if (!input.isBuiltin) return
+briefing quotes rule 4 (`src/plugins/plugin-tier.ts:264-266`, `if (!input.isBuiltin) return
 {tier:'host', ...}`). Rule 4 is almost never reached. **Rule 2 fires first**
-(`src/plugins/plugin-tier.ts:253-255`):
+(`src/plugins/plugin-tier.ts:258-260`):
 
 ```ts
 if (!SHARED_TIER_PLUGINS.includes(input.manifest.name)) {
@@ -834,10 +834,18 @@ host path has the same latent collision.
    `SECURITY.md` without the network exclusion in the same sentence.
 2. **There is still no write grant, and this is the largest remaining 3am failure.**
    `buildNodeArgs` (`grants.ts:290-292`) emits `--permission` plus `--allow-fs-read=` and nothing
-   else; `SandboxGrantSet` (`:72-97`) has no write field. Every write returns `ERR_ACCESS_DENIED` at
-   **first tool call**. For the shared tier the project could enumerate five plugins and refuse two
-   by name (`DATA_DIR_BLOCKED`, `plugin-tier.ts:79-96`); for the marketplace it can enumerate
-   nothing. Refusal 5 catches only the honest manifest.
+   else; `SandboxGrantSet` (`:72-97`) has no write field.
+   > **SUPERSEDED 2026-09-05, and left in place because the rest of the finding still stands.** The
+   > write-grant MECHANISM landed in PR #108: `SandboxGrantSet.writePaths` exists (`grants.ts:537`),
+   > `buildNodeArgs` emits `--allow-fs-write` (`:983`), and it is file-granular. What did NOT change
+   > is the conclusion — the shipped configuration still computes no write path, and `credentials`
+   > and `proxmox` are still refused, for one-heap co-tenancy and the withheld `MCP_CREDS_KEY`
+   > rather than for the missing grant. See `src/plugins/plugin-tier.ts:43-56` and the
+   > `datadir-refusal` block in `docs/PLUGIN_SANDBOX_DESIGN.md`. Sentences above this note describe
+   > the tree at **Base: `dccb01b`**, not today's. Every write returns `ERR_ACCESS_DENIED` at
+   > **first tool call**. For the shared tier the project could enumerate five plugins and refuse two
+   > by name (`DATA_DIR_BLOCKED`, `plugin-tier.ts:79-96`); for the marketplace it can enumerate
+   > nothing. Refusal 5 catches only the honest manifest.
 3. **Reads outside the bundle fail at first tool call.** No `derivedPaths` for a cell: deriving them
    would mean trusting an unsigned manifest or executing bundle code during grant computation, i.e.
    before the boundary exists.

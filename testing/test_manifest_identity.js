@@ -9,9 +9,14 @@
 // before the fix that archive installed "successfully" and wrote dist/index.js and
 // mcp-plugin.json outside plugins/.installed. Reproduced end to end, then closed.
 //
-// No signature is required on that path: requireSignatures is false for a local-file source
-// unless REQUIRE_SIGNATURES/PLUGIN_REQUIRE_SIGNED is set, and both mcp_od_registry_install and
-// mcp_od_store_install take `source` as an unvalidated string.
+// The identity check runs BEFORE signature verification, and it has to: it is what decides the
+// directory the bundle is written into. A local-path install is now signature-checked
+// unconditionally (src/plugins/plugin-manager.ts, pinned by
+// testing/test_local_install_requires_signature.js), so the archives below would be refused twice
+// over — but they are refused HERE, on identity, and the assertions require the error to name the
+// offending manifest field rather than the signature. That ordering is the property: `source` on
+// both mcp_od_registry_install and mcp_od_store_install is an unvalidated string, so an escaping
+// id has to be stopped before it is joined onto EXTRACT_ROOT, not merely before it is trusted.
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');

@@ -47,13 +47,18 @@ deployment security is a shared responsibility. Operators should:
   committed `.env.example` and `docker/` files contain placeholders only.
 - Provision plugin signing trust anchors out of band. Runtime trust-anchor insertion is
   not exposed as an MCP tool unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true` is set.
-- Enable `REQUIRE_SIGNATURES=true` and configure trusted signing keys when installing
-  third-party plugins, and treat install-from-URL sources as untrusted. Know what that
-  buys, because it is narrower than it sounds: **a signature covers the `dist/` hash
-  string and nothing else.** It attests the code bytes and attests nothing about the
-  manifest sitting beside them, so `permissions`, `entry`, `capabilities`, `name` and
-  `version` can all be rewritten on a genuinely signed, genuinely trusted plugin without
-  invalidating the signature. See "a signature does not attest it" below.
+- Treat that trust-anchor store as a security boundary in its own right, because **every
+  non-builtin install is verified against it** and whoever can add a key to it decides what
+  installs. A store holding no active key refuses every third-party install rather than
+  waving it through (`src/plugins/integrity/signature-verifier.ts:25-55`).
+  `REQUIRE_SIGNATURES=true` is not the switch that turns that on — it is narrower than its
+  name, and what it does is set out under "whether an MCP client can reach any of this"
+  below. Treat install-from-URL sources as untrusted, and know what a signature buys either
+  way, because it is narrower than it sounds: **a signature covers the `dist/` hash string
+  and nothing else.** It attests the code bytes and attests nothing about the manifest
+  sitting beside them, so `permissions`, `entry`, `capabilities`, `name` and `version` can
+  all be rewritten on a genuinely signed, genuinely trusted plugin without invalidating the
+  signature. See "a signature does not attest it" below.
 - Run the Docker lab profiles (AMQP, OAuth, SNMP, Zabbix) on trusted networks only; the
   bundled realm/compose credentials are placeholders and must be replaced.
 
@@ -140,30 +145,57 @@ against an in-process plugin**:
 - Only files with a `.js`/`.cjs`/`.mjs` extension are scanned, while `require()` will
   execute a file with any extension.
 
-**Whether an MCP client can reach any of this turns on one setting.**
+**Whether an MCP client can reach any of this turns on where the bundle came from.**
 `mcp_od_registry_install` is an ordinary MCP tool, and its `source` is documented as "a
-marketplace URL or local file path" (`plugins/src/registry-tools/src/index.ts:225`). A URL
-source is fail-closed — it must verify against a trusted key unless
-`PLUGIN_ALLOW_UNSIGNED_NETWORK` is set — but a **local path** is signature-checked only when
-`REQUIRE_SIGNATURES` or `PLUGIN_REQUIRE_SIGNED` is set
-(`src/plugins/plugin-manager.ts:1063-1073`), and `.env.example:94` ships
-`REQUIRE_SIGNATURES=false`. An installed bundle is then demoted to the host tier
-(`src/plugins/plugin-tier.ts:256`). So the precondition is precise, and it is not "never": **a
-client that can call the install tool with a path to a plugin bundle the server can read, on a
-deployment that has not set `REQUIRE_SIGNATURES`, gets code execution in the host process.** The
-path is not an arbitrary readable file — it has to be something `importPluginFromFile` accepts
-(`src/plugins/plugin-manager.ts:860`, `:883`), which is a directory or a zip carrying a
-`manifestVersion: '2'` `mcp-plugin.json` (`src/plugins/marketplace/local-import.ts:96-133`).
-That is a constraint on the bundle's shape, not on its authorship. At that point the five
-gaps listed above are beside the point: they are limits of an advisory check, and what an
-installed plugin has already been given is the process itself.
+marketplace URL or local file path" (`plugins/src/registry-tools/src/index.ts:225`), where "local
+path" means any bundle this process can read — the argument is an unvalidated string. Both source
+types run through the same signature check, and there is exactly one way to install a bundle that
+does not verify. `performInstall` computes it in two lines
+(`src/plugins/plugin-manager.ts:1085-1086`):
 
-Requiring signatures narrows that to whoever holds a trusted key, and no further — do not read
-the correction as more reassuring than it is. The signature covers the `dist/` hash string, so
-the manifest is unattested: a signed bundle's `permissions`, `entry` and `capabilities` can be
-rewritten without invalidating it, as above. None of this affects a deployment running only the
-built-in plugins shipped in this repository — their source is here and reviewable. It matters the
-moment you install a plugin you did not write and do not trust.
+```ts
+const unsignedInstallPermitted = isNetwork && allowUnsignedNetwork && !envRequireSignatures;
+const requireSignatures = !options.isBuiltin && !unsignedInstallPermitted;
+```
+
+- **A local path is verified unconditionally.** `isNetwork &&` guards the whole exemption
+  (`:1066`), so `unsignedInstallPermitted` is false for a directory or an archive whatever the
+  environment says: `REQUIRE_SIGNATURES`, `PLUGIN_REQUIRE_SIGNED` and
+  `PLUGIN_ALLOW_UNSIGNED_NETWORK` all leave a local install requiring a verified signature.
+  It used to be the other way round — a local path was checked only when `REQUIRE_SIGNATURES`
+  was set, and `.env.example` ships `REQUIRE_SIGNATURES=false`, so the check was off on every
+  deployment that had never heard of the flag. What changed is a **removal**, not a flipped
+  default, because a default is off wherever nobody set it.
+  `testing/test_local_install_requires_signature.js` pins that with the whole signature
+  environment stripped from the child, and asserts inside the child that it really was stripped
+  before drawing any conclusion from a refusal.
+- **Built-in first-party plugins are exempt on every path** (`!options.isBuiltin`): they are
+  compiled from in-repo source, enforcement must not brick their bootstrap, and all eleven
+  built-ins install unsigned on every boot. `isBuiltin` is set by `plugin-registry.ts` and by
+  nothing a bundle can reach.
+- **The one remaining unsigned door is a NETWORK source** on a deployment that explicitly set
+  `PLUGIN_ALLOW_UNSIGNED_NETWORK` and did not set `REQUIRE_SIGNATURES` (or its alternate
+  `PLUGIN_REQUIRE_SIGNED`) over the top of it. That is now the whole of what
+  `REQUIRE_SIGNATURES` does: it overrides that opt-out. With the opt-out off — the default —
+  network installs already require a verified signature and setting it changes nothing.
+
+So the precondition for code execution in the host process is precise, and it is narrower than
+the shape of the tool call: **a client that can call the install tool with a URL, on a deployment
+that has turned `PLUGIN_ALLOW_UNSIGNED_NETWORK` on, gets code execution in the host process.** An
+installed bundle is demoted to the host tier (`src/plugins/plugin-tier.ts:264`) whichever door it
+came through, and at that point the five gaps listed above are beside the point: they are limits
+of an advisory check, and what an installed plugin has already been given is the process itself.
+
+Do not read the closed door as more reassuring than it is. Verification narrows installs to
+whoever holds a trusted key, and no further. The signature covers the `dist/` hash string, so the
+manifest is unattested: a signed bundle's `permissions`, `entry` and `capabilities` can be
+rewritten without invalidating it, as above. And "a trusted key" means an **active key in this
+server's own signing-key store** — `verifySignatures` skips any key that is absent or inactive
+there and vouches for nothing else (`src/plugins/integrity/signature-verifier.ts:36-38`), so that
+store is itself a security
+boundary: whoever can add a key to it decides what installs. None of this affects a deployment
+running only the built-in plugins shipped in this repository — their source is here and
+reviewable. It matters the moment you install a plugin you did not write and do not trust.
 
 ### The sandbox: built, measured, and now on two plugins' path
 
@@ -199,12 +231,46 @@ escapes are closed against them. The other nine built-ins — including the othe
 shared-tier plugins — still load in-process exactly as described above, and the eleven
 escapes are open against them and against any plugin you install.
 
-Two of those three are refused by code rather than merely defaulted off: `credentials` and
-`proxmox` read and write `$DATA_DIR` on the call path and the shared-tier grant issues no
-write grant, so naming them would be a measured outage of credential storage rather than a
-risk to weigh. `zabbix` is opt-in (`MCPOD_SANDBOX_TIER=zabbix`) and its TLS behaviour under
+Of those three, `zabbix` is opt-in (`MCPOD_SANDBOX_TIER=zabbix`) and its TLS behaviour under
 the child is **unmeasured**: the child does not inherit the host's `--use-system-ca`, so an
-internal CA the host trusts may be refused, and that surfaces at first tool call.
+internal CA the host trusts may be refused, and that surfaces at first tool call. The other two
+are refused by code rather than merely defaulted off, and the reason is not the one it is
+easiest to assume:
+
+<!-- replicated-block: datadir-refusal -->
+
+**`credentials` and `proxmox` are refused by code, and a missing write grant is not the reason.**
+`buildNodeArgs` emits one `--allow-fs-write=` per computed write path (`src/sandbox/grants.ts:979`)
+and `ComputeGrantsOptions.writePaths` is where a `$DATA_DIR` grant would go, so the write component
+exists and is measured by `testing/test_sandbox_write_grant.js`. The criterion this refusal used to
+carry — "when a write-grant component lands in `buildNodeArgs` and is measured" — has been MET, and
+it unblocked neither plugin. Issuing a `$DATA_DIR` write path would not change the answer.
+
+**Two properties of the tier block them, and neither is a flag.** The shared tier is ONE process
+with no isolation between co-tenants (§9 of `docs/PLUGIN_SANDBOX_DESIGN.md`), so routing
+`credentials` would put the decrypted credential store in the same heap as `openapi-bridge`, whose
+job is parsing specifications somebody else wrote. And the child is never given `MCP_CREDS_KEY`:
+`SANDBOX_ENV_WITHHELD` (`src/sandbox/grants.ts:473`) subtracts it from the whole union, for exactly
+that reason — so a routed `credentials` could not decrypt a stored secret even with a write path,
+and the only way to hand it the key is the thing the first property forbids.
+
+**The remaining criterion is per-tenant isolation — the per-plugin process that is specified and not
+built — and no grant, flag or env var inside the shared tier can stand in for it**
+(`src/plugins/plugin-tier.ts:43-56`). Until then both are refused with a named
+`SandboxTierUnsupportedError` rather than defaulted off, because a default-off flag still lets one
+env-var typo take out credential storage on a live server. The measured outage is real and stands on
+its own: under the shipped grant set a child returns `ERR_ACCESS_DENIED` for `mkdirSync`, for
+`writeFileSync`, for reading `mcp_creds_store.json` and even for `existsSync($DATA_DIR)` — on node
+v22.22.1 all four throw rather than returning a falsy answer — and both plugins touch that directory
+on the CALL path, so it lands at first tool call rather than at a healthy-looking boot.
+
+<!-- end replicated-block: datadir-refusal -->
+
+Replicated verbatim from `docs/PLUGIN_SANDBOX_DESIGN.md`, which owns this paragraph and declares
+this copy. Do not edit it here alone — `testing/test_doc_replica_parity.js` compares every copy
+byte for byte and names the one that moved. It is carried here in full, rather than summarised,
+because the summary is what was wrong: this document said the blocker was a missing write grant,
+which is the reading a maintainer "fixes" by issuing the write path.
 
 `MCPOD_SANDBOX_TIER=off` restores the previous all-in-process behaviour.
 
@@ -255,8 +321,11 @@ code:
 ### What to do about it
 
 - Install only plugins you would be willing to run as the service account.
-- Keep `REQUIRE_SIGNATURES=true` with your own trusted keys for anything third-party, and
-  review `dist/` before installing from a URL.
+- Provision your own trusted signing keys before installing anything third-party. Every
+  non-builtin install verifies against that store and an empty store refuses them all, so this
+  is the control, not `REQUIRE_SIGNATURES` — set that only to override
+  `PLUGIN_ALLOW_UNSIGNED_NETWORK` on a deployment that turned it on. Review `dist/` before
+  installing from a URL either way: a signature says who vouched for the code, not what it does.
 - Run the server as an unprivileged, dedicated user with the narrowest filesystem and
   network reach the deployment allows. The bundled unit does this; keep it that way.
 
@@ -270,12 +339,12 @@ design are in [docs/PLUGIN_SANDBOXING.md](docs/PLUGIN_SANDBOXING.md).
 **Read the "Enforced today?" column before the others.** It is the difference between a
 boundary that exists in this repository and a boundary that is holding your deployment.
 
-| Tier                   | Plugins                                                         | The enforcement boundary                                                                                                                                                                                                                                                                                           | Enforced today?                                                                                                                     |
-| ---------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Shared sandbox (5)     | `credentials`, `openapi-bridge`, `prompts`, `proxmox`, `zabbix` | One child under `--permission` with an `--allow-fs-read` per bundle root. Holds all eleven escape fixtures, at the syscall. Co-tenants are **not** isolated from each other, and a symlink inside a granted directory reads through to its target.                                                                 | **Two of five: `prompts` and `openapi-bridge`, by default.** `zabbix` opt-in; `credentials` and `proxmox` refused (no write grant). |
-| Host, by necessity (2) | `marketplace`, `registry-tools`                                 | **None, by design.** They take the plugin manager and plugin database _by reference_, which cannot cross a process boundary, and proxying install/activate into a sandbox would let a contained plugin escape by installing an uncontained one. First-party and reviewable; that is the whole of their protection. | No, and no plan to. Never sandbox-able as written.                                                                                  |
-| Native addon (1)       | `memory-cmdb`                                                   | Needs `--allow-addons`; native code is machine code in the process, outside the permission model. The process/OS is the boundary.                                                                                                                                                                                  | No. Not a sandbox candidate.                                                                                                        |
-| External binaries (3)  | `net-utils`, `nmap`, `snmp`                                     | **No Node flag, ever.** `--allow-child-process` invalidates the model, so the OS unit the server runs in is the boundary — container or systemd, per deployment.                                                                                                                                                   | Yes — by the container or the unit, not by Node.                                                                                    |
+| Tier                   | Plugins                                                         | The enforcement boundary                                                                                                                                                                                                                                                                                           | Enforced today?                                                                                                                                                                                                                                    |
+| ---------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Shared sandbox (5)     | `credentials`, `openapi-bridge`, `prompts`, `proxmox`, `zabbix` | One child under `--permission` with an `--allow-fs-read` per bundle root. Holds all eleven escape fixtures, at the syscall. Co-tenants are **not** isolated from each other, and a symlink inside a granted directory reads through to its target.                                                                 | **Two of five: `prompts` and `openapi-bridge`, by default.** `zabbix` opt-in; `credentials` and `proxmox` refused by code — one heap and a withheld `MCP_CREDS_KEY`, **not** a missing write grant. The full reason is under "The sandbox", above. |
+| Host, by necessity (2) | `marketplace`, `registry-tools`                                 | **None, by design.** They take the plugin manager and plugin database _by reference_, which cannot cross a process boundary, and proxying install/activate into a sandbox would let a contained plugin escape by installing an uncontained one. First-party and reviewable; that is the whole of their protection. | No, and no plan to. Never sandbox-able as written.                                                                                                                                                                                                 |
+| Native addon (1)       | `memory-cmdb`                                                   | Needs `--allow-addons`; native code is machine code in the process, outside the permission model. The process/OS is the boundary.                                                                                                                                                                                  | No. Not a sandbox candidate.                                                                                                                                                                                                                       |
+| External binaries (3)  | `net-utils`, `nmap`, `snmp`                                     | **No Node flag, ever.** `--allow-child-process` invalidates the model, so the OS unit the server runs in is the boundary — container or systemd, per deployment.                                                                                                                                                   | Yes — by the container or the unit, not by Node.                                                                                                                                                                                                   |
 
 The first row is the one to be careful about, and it is now the row that is half true rather
 than the row that is aspirational. `testing/test_sandbox_escape_containment.js` proves on

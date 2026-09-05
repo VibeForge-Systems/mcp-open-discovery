@@ -36,7 +36,7 @@ the per-plugin account of what is and is not contained. Read those for the tier 
 the model back out of this file.
 
 **Installed from the marketplace: the host process, with the host's privileges.** Tier resolution
-returns `host` for any bundle that is not a built-in — `src/plugins/plugin-tier.ts:256`, with the
+returns `host` for any bundle that is not a built-in — `src/plugins/plugin-tier.ts:264`, with the
 reason `installed bundles resolve outside the shared tier grant`. There are exactly two tier names
 (`plugin-tier.ts:67`) and no installed plugin ever reaches the second one. So there is no boundary
 between your code and the server: no separate process, no filesystem confinement, and the

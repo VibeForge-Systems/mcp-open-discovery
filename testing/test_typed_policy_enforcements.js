@@ -37,7 +37,45 @@ function computeDistHash(distDir) {
   return `sha256:${hash.digest('hex')}`;
 }
 
-async function createSpecPlugin(rootDir, { name, entryCode, manifestExtras = {} }) {
+// FIXTURE SIGNING. A local-path install is signature-checked UNCONDITIONALLY now
+// (src/plugins/plugin-manager.ts, pinned by testing/test_local_install_requires_signature.js), so
+// a third-party fixture has to be signed exactly as a real third-party plugin would be. That is
+// the only correct fix available: no environment variable re-opens the local path any more, and
+// marking a fixture builtin would change the dist-hash check, the root resolution and the tier
+// decision — silently moving the goalposts of what this suite tests.
+//
+// ONE EPHEMERAL KEYPAIR PER RUN, never a committed private key: nothing in this public repository
+// should carry key material, and a per-run key also keeps two suites from sharing trust.
+const FIXTURE_KEY_ID = 'typed-policy-fixture-key';
+const fixtureKeys = crypto.generateKeyPairSync('ed25519');
+const FIXTURE_PUBLIC_KEY_PEM = fixtureKeys.publicKey.export({ type: 'spki', format: 'pem' });
+
+function signatureFor(distHash) {
+  return [
+    {
+      alg: 'Ed25519',
+      keyId: FIXTURE_KEY_ID,
+      signature: crypto.sign(null, Buffer.from(distHash, 'utf8'), fixtureKeys.privateKey).toString('base64'),
+    },
+  ];
+}
+
+function trustFixtureKey(pluginDb) {
+  pluginDb.insertTrustedKey({
+    id: FIXTURE_KEY_ID,
+    key_type: 'enterprise',
+    algorithm: 'Ed25519',
+    public_key_pem: FIXTURE_PUBLIC_KEY_PEM,
+    owner: 'test fixtures',
+    enterprise_id: null,
+    added_at: new Date().toISOString(),
+    added_by: 'test',
+  });
+}
+
+// `signed` defaults ON. A case that wants an UNSIGNED bundle passes `signed: false` and is
+// opting into a refusal — see 'required signatures reject unsigned install' below.
+async function createSpecPlugin(rootDir, { name, entryCode, manifestExtras = {}, signed = true }) {
   const distDir = path.join(rootDir, 'dist');
   const entryPath = path.join(distDir, 'index.js');
   await writeFile(entryPath, entryCode);
@@ -48,6 +86,7 @@ async function createSpecPlugin(rootDir, { name, entryCode, manifestExtras = {} 
     version: '1.0.0',
     entry: 'dist/index.js',
     dist: { hash: distHash },
+    ...(signed ? { signatures: signatureFor(distHash) } : {}),
     ...manifestExtras,
   };
   await writeFile(path.join(rootDir, 'mcp-plugin.json'), JSON.stringify(manifest, null, 2));
@@ -107,6 +146,7 @@ async function main() {
   const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
   const pluginManager = require('../dist-ts/src/plugins/plugin-manager');
   const pluginDb = require('../dist-ts/src/plugins/db/plugin-db');
+  trustFixtureKey(pluginDb);
   const server = new McpServer(
     { name: 'typed-policy-suite', version: '0.0.0' },
     {
@@ -386,6 +426,11 @@ async function main() {
           name: 'unsigned-plugin-denied',
           entryCode: validToolRegistration('unsigned_tool'),
           manifestExtras: { capabilities: { tools: ['unsigned_tool'] } },
+          // Deliberately unsigned. This case is about the FLAG, so its fixture must be the one
+          // thing the flag could act on. Note it would now be refused with the flag unset too —
+          // the shipped default is covered by testing/test_local_install_requires_signature.js,
+          // not here.
+          signed: false,
         });
         throw new Error('Expected unsigned plugin install to fail when signatures are required');
       } catch (error) {

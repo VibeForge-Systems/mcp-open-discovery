@@ -137,6 +137,54 @@ function distHash(files) {
   return `sha256:${hash.digest('hex')}`;
 }
 
+// FIXTURE SIGNING. A local-path install is signature-checked UNCONDITIONALLY now
+// (src/plugins/plugin-manager.ts, pinned by testing/test_local_install_requires_signature.js), so
+// a third-party fixture has to be signed exactly as a real third-party plugin would be. That is
+// the only correct fix available: no environment variable re-opens the local path any more, and
+// marking a fixture builtin would change the dist-hash check, the root resolution and the tier
+// decision — silently moving the goalposts of what this suite tests.
+//
+// ONE EPHEMERAL KEYPAIR PER RUN, never a committed private key: nothing in this public repository
+// should carry key material, and a per-run key also keeps two suites from sharing trust.
+//
+// The install happens in a CHILD PROCESS, so the key is trusted by SOURCE injected into that
+// child (TRUST_FIXTURE_KEY_JS below) rather than by a call here: the parent's database handle is
+// not the child's. Every child that installs a signed fixture must include it.
+const FIXTURE_KEY_ID = 'staging-fixture-key';
+const fixtureKeys = crypto.generateKeyPairSync('ed25519');
+const FIXTURE_PUBLIC_KEY_PEM = fixtureKeys.publicKey.export({ type: 'spki', format: 'pem' });
+
+function signatureFor(distHash) {
+  return [
+    {
+      alg: 'Ed25519',
+      keyId: FIXTURE_KEY_ID,
+      signature: crypto.sign(null, Buffer.from(distHash, 'utf8'), fixtureKeys.privateKey).toString('base64'),
+    },
+  ];
+}
+
+/** Child-process source that trusts this run's fixture key. Requires a `db` binding in scope. */
+const TRUST_FIXTURE_KEY_JS = `db.insertTrustedKey({
+  id: ${JSON.stringify(FIXTURE_KEY_ID)},
+  key_type: 'enterprise',
+  algorithm: 'Ed25519',
+  public_key_pem: ${JSON.stringify(FIXTURE_PUBLIC_KEY_PEM)},
+  owner: 'test fixtures',
+  enterprise_id: null,
+  added_at: new Date().toISOString(),
+  added_by: 'test',
+});`;
+
+// WHICH FIXTURES ARE SIGNED, and why only one. Signing is applied to writePluginDirectory alone,
+// because that is the only fixture here that reaches performInstall's signature gate by a LOCAL
+// PATH. hostileBundle must stay unsigned — it is refused earlier as a decompression bomb, and
+// signing it would let a regression in that refusal hide behind a later one. cleanBundle must
+// stay unsigned too: it is consumed either by importPluginFromFile, which is the importer and has
+// no signature gate at all, or by case 7b over the network with PLUGIN_ALLOW_UNSIGNED_NETWORK
+// on — where an UNSIGNED bundle is precisely the thing under test. The builtin-bootstrap case
+// installs real in-repo source with { isBuiltin: true } and is the exemption proof; it stays
+// unsigned as well.
 /** A bundle whose dist/ hash is HONEST — so it passes integrity and reaches the extraction sink. */
 function hostileBundle(name = 'leak-probe', bombCount = 6, bombBytes = 4 * MIB) {
   const distFiles = [{ rel: 'index.js', content: Buffer.from('module.exports = {};\n') }];
@@ -190,12 +238,14 @@ function writePluginDirectory(root, name = 'dir-probe') {
   for (const file of files) {
     fs.writeFileSync(path.join(distDir, file.rel), file.content);
   }
+  const hash = distHash(files);
   const manifest = {
     manifestVersion: '2',
     name,
     version: '1.0.0',
     entry: 'dist/index.js',
-    dist: { hash: distHash(files) },
+    dist: { hash },
+    signatures: signatureFor(hash),
     capabilities: { tools: [], resources: [], prompts: [] },
   };
   fs.writeFileSync(path.join(root, 'mcp-plugin.json'), JSON.stringify(manifest, null, 2));
@@ -204,9 +254,17 @@ function writePluginDirectory(root, name = 'dir-probe') {
 
 /** Run a script against a fresh DB / plugins root, the way test_manifest_identity does. */
 function runInstall(script, env = {}) {
-  const preamble = Object.entries(env)
-    .map(([key, value]) => `process.env[${JSON.stringify(key)}] = ${JSON.stringify(String(value))};`)
-    .join('\n');
+  const preamble =
+    Object.entries(env)
+      .map(([key, value]) => `process.env[${JSON.stringify(key)}] = ${JSON.stringify(String(value))};`)
+      .join('\n') +
+    // Trust this run's fixture key in the database the env lines above just named, so a signed
+    // local-path fixture can install. Must follow those lines: plugin-db reads PLUGIN_DB_PATH at
+    // require time. Cases whose fixture is deliberately unsigned are unaffected — an unused
+    // trusted key changes no outcome.
+    `\ntry { const db = require(${DB}); ${TRUST_FIXTURE_KEY_JS} } catch (error) {
+       if (!/UNIQUE constraint|PRIMARY KEY/i.test(String(error && error.message))) throw error;
+     }\n`;
   const out = execFileSync(process.execPath, ['-e', `${preamble}\n${script}`], {
     encoding: 'utf8',
     cwd: REPO_ROOT,

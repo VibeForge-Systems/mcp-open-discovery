@@ -149,6 +149,19 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
 - `REQUIRE_SIGNATURES`
 - `PLUGIN_REQUIRE_SIGNED`
   - Default: `false`
+  - **Network (URL) installs only.** A plugin installed from a local path — a directory or an
+    archive on this host — is signature-verified against the trusted-key store unconditionally:
+    with these unset, set to `false`, or absent from the environment entirely. No environment
+    variable re-opens that path. Enforced in `performInstall`
+    (`src/plugins/plugin-manager.ts`) and pinned by
+    `testing/test_local_install_requires_signature.js`.
+  - What a truthy value (`1`, `true`, `yes`, `on`) does is override
+    `PLUGIN_ALLOW_UNSIGNED_NETWORK`: a network install then requires a verified signature even on
+    a deployment that turned that opt-out on. With `PLUGIN_ALLOW_UNSIGNED_NETWORK` off — the
+    default — network installs already require one, so setting this changes nothing.
+  - Built-in first-party plugins are exempt on every path. They are compiled from in-repo source
+    and the eleven install unsigned at each boot; enforcement must not brick their bootstrap.
+  - `PLUGIN_REQUIRE_SIGNED` is an alias read at the same place; either being truthy is enough.
 
 - `PLUGIN_ALLOW_RUNTIME_DEPS`
   - Default: `false`
@@ -183,9 +196,13 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
   - The shared tier is `credentials`, `openapi-bridge`, `prompts`, `proxmox`, `zabbix`. Naming
     anything else **throws at activation** rather than silently falling back to in-process: a
     plugin an operator asked to contain, that cannot be contained, must be visibly refused.
-  - `credentials` and `proxmox` are refused by name for a measured reason: both read and write
-    `$DATA_DIR` on the call path and the shared-tier grant issues no write grant, so routing either
-    is an outage of credential storage that surfaces at first tool call.
+  - `credentials` and `proxmox` are refused by name, and **not because a write grant is missing** —
+    issuing one would not unblock them. The shared tier is one process with no isolation between
+    co-tenants, and `MCP_CREDS_KEY` is withheld from the child, so a routed `credentials` could not
+    decrypt a stored secret even with a write path; both also read and write `$DATA_DIR` on the call
+    path, which the shipped grant does not cover, so routing either is an outage of credential
+    storage that surfaces at first tool call. The plugin sandboxing guide under docs/ carries the
+    full reason and the measurement behind it.
   - `zabbix` is accepted but **unmeasured**: the child does not inherit the host's
     `--use-system-ca`, so an internal CA the host trusts may be refused inside the child, and that
     also lands at first tool call rather than at activation.
@@ -248,7 +265,7 @@ These control authentication, credential storage, and plugin-trust behavior. Rev
 - `MCPOD_SANDBOX_TIER` — Documented in full under "Plugin Policy And Packaging" above. It is listed here because it decides which plugins run behind a boundary Node enforces and which run in the server process: `off` puts all eleven built-ins back in-process, which is a reduction in enforcement, not a tuning knob.
 - `OAUTH_ALLOW_DEV_TOKENS` — Off by default. When `true`, any bearer token prefixed `mcp_` is accepted as a full-scope development token. NEVER enable this in an exposed or production environment (read at `src/runtime/oauth.ts`).
 - `MCP_CREDS_KEY` — Base64-encoded 32-byte master key used to encrypt the credentials and Proxmox credential stores (AES-256-GCM). If unset, a key file is generated under the data directory. Read at `plugins/src/credentials/src/store.ts`.
-- `REQUIRE_SIGNATURES` / `PLUGIN_REQUIRE_SIGNED` — Enforce that installed plugins are signed and verified against the trusted-key store. Built-in first-party plugins are exempt; third-party installs are rejected when enforcement is on and no valid trusted-key signature is present.
+- `REQUIRE_SIGNATURES` / `PLUGIN_REQUIRE_SIGNED` — **Network (URL) installs only.** Documented in full under "Plugin Policy And Packaging" above; this entry is a pointer, not a second definition. A truthy value overrides `PLUGIN_ALLOW_UNSIGNED_NETWORK`, so a network install requires a verified trusted-key signature even on a deployment that turned that opt-out on. It is NOT the control over local-path installs, and leaving it off does not accept them unsigned: a plugin installed from a directory or an archive on this host is signature-verified unconditionally, with these unset, `false`, or absent. Built-in first-party plugins are exempt on every path.
 - `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` — Off by default. When `true`, the `mcp_od_registry_add_signing_key` tool may insert a trusted signing key at runtime. Prefer provisioning trust anchors out of band; leave this off in production.
 - `PLUGIN_ALLOW_UNSIGNED_NETWORK` — Off by default. When `true`, plugins installed from a URL are NOT required to be signature-verified (network installs are otherwise fail-closed).
 - `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` — Off by default. When `true`, an unsigned plugin installed from a URL may be auto-activated; otherwise such installs are left inactive for manual review.
