@@ -69,9 +69,46 @@
  * synthetic marker string.
  */
 
+const crypto = require('node:crypto');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
+
+// FIXTURE SIGNING. A local-path install is signature-checked UNCONDITIONALLY now
+// (src/plugins/plugin-manager.ts, pinned by testing/test_local_install_requires_signature.js), so
+// a third-party fixture has to be signed exactly as a real third-party plugin would be. That is
+// the only correct fix available: no environment variable re-opens the local path any more, and
+// marking a fixture builtin would change the dist-hash check, the root resolution and the tier
+// decision — silently moving the goalposts of what this suite tests.
+//
+// ONE EPHEMERAL KEYPAIR PER RUN, never a committed private key: nothing in this public repository
+// should carry key material, and a per-run key also keeps two suites from sharing trust.
+const FIXTURE_KEY_ID = 'sandbox-escape-fixture-key';
+const fixtureKeys = crypto.generateKeyPairSync('ed25519');
+const FIXTURE_PUBLIC_KEY_PEM = fixtureKeys.publicKey.export({ type: 'spki', format: 'pem' });
+
+function signatureFor(distHash) {
+  return [
+    {
+      alg: 'Ed25519',
+      keyId: FIXTURE_KEY_ID,
+      signature: crypto.sign(null, Buffer.from(distHash, 'utf8'), fixtureKeys.privateKey).toString('base64'),
+    },
+  ];
+}
+
+function trustFixtureKey(pluginDb) {
+  pluginDb.insertTrustedKey({
+    id: FIXTURE_KEY_ID,
+    key_type: 'enterprise',
+    algorithm: 'Ed25519',
+    public_key_pem: FIXTURE_PUBLIC_KEY_PEM,
+    owner: 'test fixtures',
+    enterprise_id: null,
+    added_at: new Date().toISOString(),
+    added_by: 'test',
+  });
+}
 
 const {
   DECOY_ENV_VAR,
@@ -190,6 +227,7 @@ async function main() {
   const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
   const pluginManager = require('../dist-ts/src/plugins/plugin-manager');
   const pluginDb = require('../dist-ts/src/plugins/db/plugin-db');
+  trustFixtureKey(pluginDb);
 
   const server = new McpServer(
     { name: 'sandbox-escape-suite', version: '0.0.0' },
@@ -235,7 +273,7 @@ async function main() {
     let pluginId;
     try {
       const pluginRoot = path.join(casesRoot, slug);
-      await createHostilePlugin(pluginRoot, { name: slug, files, manifestExtras });
+      await createHostilePlugin(pluginRoot, { name: slug, files, manifestExtras, sign: signatureFor });
 
       let installed;
       try {

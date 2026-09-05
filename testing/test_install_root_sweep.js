@@ -101,14 +101,55 @@ const DIST_FILES = [
   { rel: 'sub/util.js', content: Buffer.from('module.exports = 1;\n') },
 ];
 
+// FIXTURE SIGNING. A local-path install is signature-checked UNCONDITIONALLY now
+// (src/plugins/plugin-manager.ts, pinned by testing/test_local_install_requires_signature.js), so
+// a third-party fixture has to be signed exactly as a real third-party plugin would be. That is
+// the only correct fix available: no environment variable re-opens the local path any more, and
+// marking a fixture builtin would change the dist-hash check, the root resolution and the tier
+// decision — silently moving the goalposts of what this suite tests.
+//
+// ONE EPHEMERAL KEYPAIR PER RUN, never a committed private key: nothing in this public repository
+// should carry key material, and a per-run key also keeps two suites from sharing trust.
+//
+// The install happens in a CHILD PROCESS, so the key is trusted by SOURCE injected into that
+// child (TRUST_FIXTURE_KEY_JS below) rather than by a call here: the parent's database handle is
+// not the child's. Every child that installs a signed fixture must include it.
+const FIXTURE_KEY_ID = 'sweep-fixture-key';
+const fixtureKeys = crypto.generateKeyPairSync('ed25519');
+const FIXTURE_PUBLIC_KEY_PEM = fixtureKeys.publicKey.export({ type: 'spki', format: 'pem' });
+
+function signatureFor(distHash) {
+  return [
+    {
+      alg: 'Ed25519',
+      keyId: FIXTURE_KEY_ID,
+      signature: crypto.sign(null, Buffer.from(distHash, 'utf8'), fixtureKeys.privateKey).toString('base64'),
+    },
+  ];
+}
+
+/** Child-process source that trusts this run's fixture key. Requires a `db` binding in scope. */
+const TRUST_FIXTURE_KEY_JS = `db.insertTrustedKey({
+  id: ${JSON.stringify(FIXTURE_KEY_ID)},
+  key_type: 'enterprise',
+  algorithm: 'Ed25519',
+  public_key_pem: ${JSON.stringify(FIXTURE_PUBLIC_KEY_PEM)},
+  owner: 'test fixtures',
+  enterprise_id: null,
+  added_at: new Date().toISOString(),
+  added_by: 'test',
+});`;
+
 /** A plugin that installs cleanly, as an ARCHIVE — so install() copies it into the install root. */
 function cleanBundle(name, version = '1.0.0') {
+  const hash = distHash(DIST_FILES);
   const manifest = {
     manifestVersion: '2',
     name,
     version,
     entry: 'dist/index.js',
-    dist: { hash: distHash(DIST_FILES) },
+    dist: { hash },
+    signatures: signatureFor(hash),
     capabilities: { tools: [], resources: [], prompts: [] },
   };
   return buildRawZip([
@@ -146,9 +187,18 @@ function freshWorkspace(prefix) {
 }
 
 function preamble(env) {
-  return Object.entries(env)
-    .map(([key, value]) => `process.env[${JSON.stringify(key)}] = ${JSON.stringify(String(value))};`)
-    .join('\n');
+  return (
+    Object.entries(env)
+      .map(([key, value]) => `process.env[${JSON.stringify(key)}] = ${JSON.stringify(String(value))};`)
+      .join('\n') +
+    // Trust this run's fixture key in whatever database the env lines above just named. Injected
+    // HERE, in the one preamble every child shares, so a child added later cannot forget it.
+    // Must follow the env lines: plugin-db reads PLUGIN_DB_PATH at require time. The catch is for
+    // a case whose second child opens a database its first child already seeded.
+    `\ntry { const db = require(${DB}); ${TRUST_FIXTURE_KEY_JS} } catch (error) {
+       if (!/UNIQUE constraint|PRIMARY KEY/i.test(String(error && error.message))) throw error;
+     }\n`
+  );
 }
 
 /** Run a script in a child with its own DB and plugins root; it prints one JSON line. */

@@ -165,8 +165,11 @@ function parseRouted(raw: string | undefined): readonly string[] {
       logger.warn('MCPOD_SANDBOX_TIER=all withheld plugins that the shared-tier grant cannot serve', {
         withheld,
         reason:
-          'they read and write $DATA_DIR, for which the shipped grant issues no write path, and ' +
-          'they hold the credential master key in a tier that has no co-tenant isolation',
+          'the shared tier is ONE process with no co-tenant isolation, so the decrypted ' +
+          'credential store under $DATA_DIR that they read would sit in the same heap as ' +
+          'openapi-bridge, and MCP_CREDS_KEY is withheld from every routed cell, so they could ' +
+          'not decrypt that store there in any case. Issuing a $DATA_DIR write path would not ' +
+          'change either answer',
       });
     }
     return Object.freeze(SHARED_TIER_PLUGINS.filter((name) => !DATA_DIR_BLOCKED.includes(name)));
@@ -181,9 +184,14 @@ function parseRouted(raw: string | undefined): readonly string[] {
     if (DATA_DIR_BLOCKED.includes(name)) {
       throw new SandboxTierUnsupportedError(
         name,
-        `${name} reads and writes $DATA_DIR, for which the shipped grant issues no write path, ` +
-          'and it holds the credential master key in a tier with no co-tenant isolation. ' +
-          'Routing it would fail at first tool call.',
+        `${name} cannot be served by the shared tier, and a missing write grant is not the ` +
+          'reason. The tier is ONE process with no co-tenant isolation, so the decrypted ' +
+          `credential store under $DATA_DIR that ${name} reads would sit in the same heap as ` +
+          'openapi-bridge, whose job is parsing specifications somebody else wrote; and ' +
+          'MCP_CREDS_KEY is withheld from every routed cell (SANDBOX_ENV_WITHHELD in ' +
+          'sandbox/grants.ts), so it could not decrypt that store there in any case. Issuing a ' +
+          '$DATA_DIR write path would not change either answer — the remaining criterion is ' +
+          'per-tenant isolation.',
       );
     }
     if (!SHARED_TIER_PLUGINS.includes(name)) {

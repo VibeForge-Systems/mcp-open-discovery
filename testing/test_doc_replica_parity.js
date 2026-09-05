@@ -34,10 +34,12 @@
 //     declaration that is being checked.
 //
 // THE CONTROLS. Every assertion below is over content this file did not compute for itself, and
-// three checks exist only to notice this suite going dormant: the source block must be found at
-// all, it must still contain the sentinel sentence (an emptied block must not trivially match an
-// emptied copy), and the tree walk must have reached the source document itself (a walk that
-// silently stopped matching would otherwise make the "undeclared copy" direction vacuous).
+// three things are checked only to notice this suite going dormant: the source block must be found
+// at all; EVERY block must still contain ITS OWN sentinel sentence, in the source and in each copy
+// (an emptied block must not trivially match an emptied copy, and a block that still carries its
+// sentence must not vouch for a sibling that was emptied); and the tree walk must have reached the
+// source document itself (a walk that silently stopped matching would otherwise make the
+// "undeclared copy" direction vacuous).
 //
 // BINDS NOTHING, SPAWNS NOTHING: it reads markdown.
 
@@ -60,9 +62,21 @@ const BLOCK_RE = /<!-- replicated-block: ([a-z0-9-]+) -->([\s\S]*?)<!-- end repl
 //   **Replicated verbatim** into: `SECURITY.md`, `docs/PLUGIN_SANDBOXING.md`
 const DECLARATION_RE = /^\*\*Replicated verbatim\*\* into:\s*(.+)$/gm;
 
-// A sentence the source block must still contain. Not a copy of the paragraph — one phrase, so
-// that gutting the block cannot make every comparison pass against an equally gutted copy.
-const SENTINEL = 'Co-tenants in the shared sandbox are not isolated from each other';
+// One sentence each block must still contain, KEYED BY BLOCK ID. Not a copy of the paragraph — one
+// phrase per block, so that gutting a block cannot make every comparison pass against an equally
+// gutted copy.
+//
+// Keyed, and required below to be EXHAUSTIVE, because a single scalar sentinel graded the FILE
+// rather than the BLOCK. With one phrase and an "is it carried anywhere" test, a surviving block
+// vouched for an emptied one: 'datadir-refusal' could be deleted from the source AND from every
+// declared copy in the same commit with this suite still fully green, because the co-tenant
+// paragraph still contained the one hardcoded phrase. A third block added later gets the same
+// treatment as these two — CONTROL 2 fails until it is named here — which is what makes this a rule
+// rather than a patch for today's two blocks.
+const SENTINELS = new Map([
+  ['co-tenant-isolation', 'Co-tenants in the shared sandbox are not isolated from each other'],
+  ['datadir-refusal', 'a missing write grant is not the reason'],
+]);
 
 // Where a replica may live. Markdown only, and never inside a build output, a dependency tree, or
 // another agent's worktree checkout of this same repository.
@@ -175,14 +189,46 @@ function main() {
     process.exit(1);
   }
 
-  // CONTROL 2 — the block still says the thing. Two empty blocks compare equal.
-  check('the source block still carries its sentinel sentence', () => {
-    const carrying = [...sourceBlocks].filter(([, block]) => block.body.includes(SENTINEL)).map(([id]) => id);
-    assert.notEqual(
-      carrying.length,
-      0,
-      `no block in ${SOURCE_DOC} contains the sentinel "${SENTINEL}". A gutted block would compare ` +
-        'equal against equally gutted copies, so this suite refuses to grade one.',
+  // CONTROL 2 — EVERY block still says the thing IT exists to say. Two empty blocks compare equal,
+  // so byte-identity alone cannot tell a replicated paragraph from a replicated absence. Per block
+  // id, in three parts: the map covers every block, every block matches its phrase, and no entry
+  // outlives its block.
+  check('every replicated block in the source is named in SENTINELS', () => {
+    const unnamed = [...sourceBlocks.keys()].filter((id) => !SENTINELS.has(id)).sort();
+    assert.deepEqual(
+      unnamed,
+      [],
+      `these blocks in ${SOURCE_DOC} have no entry in the SENTINELS map of ` +
+        `testing/test_doc_replica_parity.js: ${unnamed.join(', ')}. Until each is named there it ` +
+        'could be emptied in the source AND in every declared copy at once with every comparison ' +
+        'below still passing. Add one short phrase from the block — one that would not survive the ' +
+        'block being gutted or rewritten to mean something else.',
+    );
+  });
+
+  check('every replicated block in the source still carries its own sentinel sentence', () => {
+    const gutted = [...sourceBlocks]
+      .filter(([id, block]) => SENTINELS.has(id) && !block.body.includes(SENTINELS.get(id)))
+      .map(([id]) => `${id} (missing: "${SENTINELS.get(id)}")`)
+      .sort();
+    assert.deepEqual(
+      gutted,
+      [],
+      `these blocks in ${SOURCE_DOC} no longer contain their own sentinel sentence: ` +
+        `${gutted.join('; ')}. A gutted block would compare equal against equally gutted copies, so ` +
+        'this suite refuses to grade one. If the paragraph was rewritten on purpose, update its ' +
+        'SENTINELS entry in the same commit.',
+    );
+  });
+
+  check('every SENTINELS entry names a block the source still carries', () => {
+    const orphaned = [...SENTINELS.keys()].filter((id) => !sourceBlocks.has(id)).sort();
+    assert.deepEqual(
+      orphaned,
+      [],
+      `SENTINELS in testing/test_doc_replica_parity.js names blocks that ${SOURCE_DOC} does not ` +
+        `carry: ${orphaned.join(', ')}. Either the block was renamed, and the entry now guards ` +
+        'nothing — rename it — or it was deleted, and the entry should go with it.',
     );
   });
 
@@ -208,18 +254,40 @@ function main() {
 
     for (const relative of declaration.paths) {
       const target = path.join(REPO_ROOT, relative);
-      check(`block '${id}' is byte-identical in ${relative}`, () => {
-        assert.ok(
-          fs.existsSync(target),
-          `${SOURCE_DOC} declares '${id}' replicated into ${relative}, which does not exist`,
-        );
-        const copy = blocksIn(fs.readFileSync(target, 'utf8')).get(id);
+      const exists = fs.existsSync(target);
+      const copy = exists ? blocksIn(fs.readFileSync(target, 'utf8')).get(id) : undefined;
+
+      check(`block '${id}' is present in ${relative}`, () => {
+        assert.ok(exists, `${SOURCE_DOC} declares '${id}' replicated into ${relative}, which does not exist`);
         assert.ok(
           copy,
           `${relative} is declared as a replica of '${id}' but carries no "${START(id)}" / "${END(id)}" ` +
             'block. Either paste the block in with its markers, or drop the file from the declaration in ' +
             `${SOURCE_DOC}.`,
         );
+      });
+      // Nothing further can be said about a copy that is not there, and the check above already
+      // named why. Cascading a diff failure onto it would only bury the message that matters.
+      if (!copy) continue;
+
+      // The sentinel again, in the COPY. Byte-identity against a source that carries the sentence
+      // implies this — but only for as long as the diff below actually works, and a control that
+      // leans on the thing it is controlling is not one. This is the assertion that reddens when a
+      // block is emptied in the source and in every copy at once, which byte-identity cannot see.
+      // Skipped when the id has no entry: the first CONTROL 2 check has already failed for that.
+      if (SENTINELS.has(id)) {
+        check(`block '${id}' still carries its sentinel sentence in ${relative}`, () => {
+          assert.ok(
+            copy.body.includes(SENTINELS.get(id)),
+            `THE COPY IN ${relative} no longer contains the sentinel sentence for block '${id}': ` +
+              `"${SENTINELS.get(id)}". The paragraph was emptied or rewritten here. If that was ` +
+              `deliberate it belongs in ${SOURCE_DOC} FIRST, with its SENTINELS entry updated in ` +
+              'the same commit, and is then pasted out.',
+          );
+        });
+      }
+
+      check(`block '${id}' is byte-identical in ${relative}`, () => {
         const difference = firstDifference(expected, copy.body);
         assert.equal(
           difference,

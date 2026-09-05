@@ -35,7 +35,7 @@ export interface AddTrustedKeyInput {
   algorithm: SigningAlgorithm;
   public_key_pem: string;
   owner?: string;
-  enterprise_id?: string;
+  enterprise_id?: string | null;
   added_at: string;
   added_by: string;
 }

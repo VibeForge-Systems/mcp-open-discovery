@@ -1063,14 +1063,27 @@ async function performInstall(
   const envRequireSignatures =
     /^(1|true|yes|on)$/i.test(process.env.REQUIRE_SIGNATURES ?? '') ||
     /^(1|true|yes|on)$/i.test(process.env.PLUGIN_REQUIRE_SIGNED ?? '');
-  // A network (URL) source is untrusted and fail-closed by default: it must be signature-
-  // verified against the trusted-key store unless an operator explicitly opts out. The env
-  // flags still force enforcement for ALL sources.
   const isNetwork = artifact.sourceType === 'marketplace' && artifact.sourceUrl !== null;
   const allowUnsignedNetwork = /^(1|true|yes|on)$/i.test(process.env.PLUGIN_ALLOW_UNSIGNED_NETWORK ?? '');
-  // Built-in first-party plugins are trusted by virtue of being compiled from in-repo source
-  // (same rationale as the dist-hash exemption); enforcement must not brick their bootstrap.
-  const requireSignatures = (envRequireSignatures || (isNetwork && !allowUnsignedNetwork)) && !options.isBuiltin;
+  // EVERY NON-BUILTIN INSTALL IS SIGNATURE-CHECKED. There is exactly one way to install a bundle
+  // that does not verify, and the next line is all of it: a NETWORK source, on a deployment that
+  // explicitly set PLUGIN_ALLOW_UNSIGNED_NETWORK and did not set REQUIRE_SIGNATURES /
+  // PLUGIN_REQUIRE_SIGNED over the top of it. Network semantics are exactly what they were.
+  //
+  // A LOCAL PATH HAS NO SUCH DOOR, and no environment variable opens one: `isNetwork &&` guards
+  // the whole exemption, so `unsignedInstallPermitted` is false for a directory or an archive
+  // whatever the environment says. That is a REMOVAL, not a flipped default, and it is deliberate.
+  // `source` on mcp_od_registry_install and mcp_od_store_install is an unvalidated string, so
+  // "local path" means "any bundle this process can read", and an installed bundle runs in the
+  // host tier (plugin-tier.ts). A default was the wrong shape of control for that: a default is
+  // off on every deployment that never heard of the flag, which is all of them.
+  //
+  // Built-in first-party plugins stay exempt: they are compiled from in-repo source (the same
+  // rationale as the dist-hash exemption at loadInstallArtifact), enforcement must not brick their
+  // bootstrap, and the eleven install unsigned on every boot. `isBuiltin` is set by
+  // plugin-registry.ts and never by anything a bundle can reach.
+  const unsignedInstallPermitted = isNetwork && allowUnsignedNetwork && !envRequireSignatures;
+  const requireSignatures = !options.isBuiltin && !unsignedInstallPermitted;
   if (requireSignatures && !signatureStatus.verified) {
     throw new Error(
       `Signature verification failed for plugin ${id}: ${signatureStatus.error ?? 'No valid signature found'}`,

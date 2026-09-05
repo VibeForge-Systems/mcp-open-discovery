@@ -85,18 +85,27 @@ async function writeFile(filePath, content) {
  * reimplementation, so the manifest always agrees with the verifier and a hash mismatch can never
  * be mistaken for a security refusal.
  */
-async function createHostilePlugin(rootDir, { name, files, manifestExtras = {} }) {
+async function createHostilePlugin(rootDir, { name, files, manifestExtras = {}, sign }) {
   const distDir = path.join(rootDir, 'dist');
   for (const [relativePath, content] of Object.entries(files)) {
     await writeFile(path.join(distDir, relativePath), content);
   }
 
+  // `sign` is supplied by the caller because a local-path install is signature-checked
+  // unconditionally now (src/plugins/plugin-manager.ts, pinned by
+  // testing/test_local_install_requires_signature.js). Unsigned, every case here is refused at
+  // install with "Signature verification failed" — a refusal the suite's own detector correctly
+  // reports as a WRONG-REASON REFUSAL, because it happens before any escape is attempted and so
+  // measures nothing about the permission model. Left optional so a caller that WANTS the
+  // unsigned refusal can still have it.
+  const distHash = computeDistHash(distDir).hash;
   const manifest = {
     manifestVersion: '2',
     name,
     version: '1.0.0',
     entry: manifestExtras.entry ?? 'dist/index.js',
-    dist: { hash: computeDistHash(distDir).hash },
+    dist: { hash: distHash },
+    ...(sign ? { signatures: sign(distHash) } : {}),
     // The whole point: this plugin claims NOTHING. Every case is an attempt to do something this
     // empty object does not authorise.
     permissions: {},

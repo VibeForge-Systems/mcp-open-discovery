@@ -278,11 +278,61 @@ the environment, and returns a REASON with the answer. Six ordered rules; every 
 distinct string, because "this plugin is not sandboxed" has six different causes and four of them
 are an operator's configuration while two are a property of the deployment.
 
-| Plugin                      | Posture               | Why                                                                                                                                                                                    |
-| --------------------------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prompts`, `openapi-bridge` | **routed by default** | measured: zero `fs` imports in their `src/`. openapi-bridge's only reads are spec files, which is exactly what `derivedPaths` and `ensureGrantsCurrent` exist for.                     |
-| `zabbix`                    | opt-in                | filesystem-clean, but it makes outbound TLS and the child does NOT inherit the host's `--use-system-ca`. Its failure mode is a first tool call, not an activation.                     |
-| `credentials`, `proxmox`    | **refused by code**   | both touch `$DATA_DIR` on the CALL path and the grant model issues no write grant. Routing either is a measured outage of credential storage, so it throws rather than defaulting off. |
+| Plugin                      | Posture               | Why                                                                                                                                                                |
+| --------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `prompts`, `openapi-bridge` | **routed by default** | measured: zero `fs` imports in their `src/`. openapi-bridge's only reads are spec files, which is exactly what `derivedPaths` and `ensureGrantsCurrent` exist for. |
+| `zabbix`                    | opt-in                | filesystem-clean, but it makes outbound TLS and the child does NOT inherit the host's `--use-system-ca`. Its failure mode is a first tool call, not an activation. |
+| `credentials`, `proxmox`    | **refused by code**   | NOT for want of a write grant — see the paragraph below. One heap with no co-tenant isolation, and `MCP_CREDS_KEY` is withheld from the child.                     |
+
+<!-- replicated-block: datadir-refusal -->
+
+**`credentials` and `proxmox` are refused by code, and a missing write grant is not the reason.**
+`buildNodeArgs` emits one `--allow-fs-write=` per computed write path (`src/sandbox/grants.ts:979`)
+and `ComputeGrantsOptions.writePaths` is where a `$DATA_DIR` grant would go, so the write component
+exists and is measured by `testing/test_sandbox_write_grant.js`. The criterion this refusal used to
+carry — "when a write-grant component lands in `buildNodeArgs` and is measured" — has been MET, and
+it unblocked neither plugin. Issuing a `$DATA_DIR` write path would not change the answer.
+
+**Two properties of the tier block them, and neither is a flag.** The shared tier is ONE process
+with no isolation between co-tenants (§9 of `docs/PLUGIN_SANDBOX_DESIGN.md`), so routing
+`credentials` would put the decrypted credential store in the same heap as `openapi-bridge`, whose
+job is parsing specifications somebody else wrote. And the child is never given `MCP_CREDS_KEY`:
+`SANDBOX_ENV_WITHHELD` (`src/sandbox/grants.ts:473`) subtracts it from the whole union, for exactly
+that reason — so a routed `credentials` could not decrypt a stored secret even with a write path,
+and the only way to hand it the key is the thing the first property forbids.
+
+**The remaining criterion is per-tenant isolation — the per-plugin process that is specified and not
+built — and no grant, flag or env var inside the shared tier can stand in for it**
+(`src/plugins/plugin-tier.ts:43-56`). Until then both are refused with a named
+`SandboxTierUnsupportedError` rather than defaulted off, because a default-off flag still lets one
+env-var typo take out credential storage on a live server. The measured outage is real and stands on
+its own: under the shipped grant set a child returns `ERR_ACCESS_DENIED` for `mkdirSync`, for
+`writeFileSync`, for reading `mcp_creds_store.json` and even for `existsSync($DATA_DIR)` — on node
+v22.22.1 all four throw rather than returning a falsy answer — and both plugins touch that directory
+on the CALL path, so it lands at first tool call rather than at a healthy-looking boot.
+
+<!-- end replicated-block: datadir-refusal -->
+
+**Replicated verbatim** into: `SECURITY.md`, `docs/PLUGIN_SANDBOXING.md`
+
+`testing/test_doc_replica_parity.js` reads that list rather than a hardcoded pair, pulls the block
+out of every file named on it by the two markers above, and fails the build naming the copy that
+diverged and the first line where it does. It exists because this paragraph is the one PR #108 left
+stating a FALSE reason for a live security refusal — five restatements across this document,
+`docs/PLUGIN_SANDBOXING.md` and `docs/ENVIRONMENT_VARIABLES.md` — and because the reason is the
+kind a reader will otherwise "fix" by issuing the write path.
+
+**What this gate does NOT cover, stated rather than left silent.** `docs/ENVIRONMENT_VARIABLES.md`
+carries a short pointer instead of a copy, because `test_env_docs_parity.js` reads every
+`[A-Z][A-Z0-9_]{3,}` token in that file as a documented environment variable and would flag
+`SANDBOX_ENV_WITHHELD`, `ERR_ACCESS_DENIED` and `DATA_DIR_BLOCKED` as ghosts. `README.md` states the
+refusal without giving a reason, so there is nothing there to drift. `SECURITY.md` was the real gap and is now closed: it
+carries this block verbatim and is named on the declaration above, so the gate compares it too. Its
+tier table keeps a short pointer rather than a fourth copy, because a table cell cannot hold the
+block and a truncated copy is the drift this gate exists to catch. A tree-wide grep gate for the
+phrase was considered and rejected: it would need day-one exemptions for
+`testing/test_sandbox_write_grant.js`, `docs/PLUGIN_AUTHORING.md` and `src/sandbox/grants.ts`, all of
+which discuss the write grant legitimately.
 
 Rule 5 is the one worth reading twice: the tier admits `shared-sandbox` only when the root that will
 be SENT to the child equals the root the grant was COMPUTED from. A plugin whose row resolves
@@ -956,13 +1006,14 @@ And one found while repairing the others, which nothing had reported:
   sentence now describes the runtime of the two plugins the default routes — and of nothing else. A
   host-tier plugin is exactly as contained as it was before this work, which is to say not at all.
 - **Three of the five shared-tier plugins are not routed, and two of them cannot be.**
-  `credentials` and `proxmox` need a WRITE grant that does not exist anywhere in `grants.ts`; they
-  are refused by code rather than defaulted off, because a default-off flag still lets one env-var
-  typo take out credential storage on a live server. `zabbix` is one env var away and its TLS
-  behaviour under the child is **unmeasured** — the child does not inherit the host's
-  `--use-system-ca`, so an internal CA the host trusts may be refused, and that lands at first tool
-  call rather than at activation. `MCPOD_SANDBOX_TIER=all` routes it; that is the one value of the
-  flag that can produce a first-call failure rather than an activation failure.
+  `credentials` and `proxmox` need per-tenant isolation, which this tier does not have; a write
+  grant would not unblock them and §4.1a says why. They are refused by code rather than defaulted
+  off, because a default-off flag still lets one env-var typo take out credential storage on a live
+  server. `zabbix` is one env var away and its TLS behaviour under the child is **unmeasured** — the
+  child does not inherit the host's `--use-system-ca`, so an internal CA the host trusts may be
+  refused, and that lands at first tool call rather than at activation. `MCPOD_SANDBOX_TIER=all`
+  routes it; that is the one value of the flag that can produce a first-call failure rather than an
+  activation failure.
 - **Resource templates cross as a string only.** The host rebuilds a `ResourceTemplate` around its
   proxy reader with `list: undefined`, so a sandboxed template can be matched and read but not
   enumerated or completed. Whether `list`/`complete` should become IPC calls is undecided. Related
