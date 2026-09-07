@@ -41,6 +41,28 @@ set -euo pipefail
 #
 # Nothing in here may abort the hook: a repaired repository has to go on and
 # commit normally, so every command is guarded against `set -e`.
+#
+# WHY THIS BLOCK STAYS IN BOTH HOOKS EVEN THOUGH THE TWO PATHS DIFFER — decided
+# 2026-09-07, recorded so the question is not re-opened by the next reader who
+# notices the asymmetry.
+#
+# On the PUSH path this is fully reachable and was verified end to end through
+# real git. On the COMMIT path an ordinary `git commit` never gets here: with
+# core.bare=true git exits 128 before it spawns any hook at all, so the only
+# commit that reaches this code is an explicit `GIT_WORK_TREE=... git commit`.
+# That is not how anyone commits in this repository.
+#
+# It stays anyway. It costs one `git config --get` per commit; it does cover the
+# explicit-worktree case; and the two hooks being byte-identical is itself
+# asserted by testing/test_core_bare_sentinel.js, so stripping one half would
+# trade an unreachable branch for a drift hazard between two security-adjacent
+# hooks. The alternative — delete it and reshape that assertion — was considered
+# and rejected on that trade, not on the code's reachability.
+#
+# Note for anyone reading the suite: testing/test_core_bare_sentinel.js drives
+# the hook with runHook(), which spawns `bash <hookpath>` directly rather than
+# through git. That is a fair way to unit-test a hook body, and it is also why
+# the commit-path branch greens despite being unreachable through git itself.
 if [ "$(git config --get core.bare 2>/dev/null || true)" = "true" ]; then
   git config --local core.bare false 2>/dev/null || true
 
