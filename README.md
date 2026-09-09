@@ -202,6 +202,7 @@ expose a transport or install a plugin.
 | [docs/PLUGIN_AUTHORING.md](docs/PLUGIN_AUTHORING.md)             | Writing and packaging a typed plugin                                  |
 | [docs/BACKWARD_COMPATIBILITY.md](docs/BACKWARD_COMPATIBILITY.md) | HTTP client compatibility                                             |
 | [docs/OAUTH_DEPLOYMENT.md](docs/OAUTH_DEPLOYMENT.md)             | Putting an identity provider in front                                 |
+| [docs/SERVICENOW_OAUTH.md](docs/SERVICENOW_OAUTH.md)             | Registering a ServiceNow instance as an OAuth client                  |
 
 ---
 
