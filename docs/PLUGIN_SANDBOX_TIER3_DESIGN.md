@@ -1,7 +1,29 @@
 # Tier 3 — Contained cells for installed plugins
 
 **Status:** design, for implementation. **Base:** `dccb01b` (verified `git rev-parse HEAD`).
-**Environment for every measurement in this document:** Node **v22.22.1**, this checkout, this machine.
+
+> **STATUS CORRECTION 2026-09-09 — THIS DOCUMENT'S BASE IS 68 COMMITS OLD. READ THIS FIRST.**
+>
+> `dccb01b` was 2026-08-23. HEAD is now `24a4d70` (2026-09-07), 68 commits later, and the shared
+> tier this document reasons _around_ has moved underneath it. Nothing below has been deleted —
+> the measurements are the reason the file exists — but three classes of statement have gone stale
+> and are corrected in place where they appear:
+>
+> - **The write grant landed.** PR #108 added `SandboxGrantSet.writePaths` (`grants.ts:537`) and
+>   `buildNodeArgs` now emits `--allow-fs-write` (`:983`), file-granular. What did NOT change is the
+>   conclusion drawn from its absence: the shipped configuration still computes no write path, and
+>   `credentials`/`proxmox` are still refused — for one-heap co-tenancy and a withheld
+>   `MCP_CREDS_KEY`, not for a missing grant (`src/plugins/plugin-tier.ts:43-56`).
+> - **Finding 5's contradiction was resolved.** Both documents it cites were rewritten; see the
+>   note at that finding.
+> - **Line citations drift.** This file carries ~26 stale `file.ts:N` references against today's
+>   tree, tracked as Ballast `01M1NQVRPCDB242JB440YNX3KS`. Re-derive any citation before relying
+>   on it rather than quoting it forward.
+>
+> Every citation in this block was verified against `24a4d70` on 2026-09-09. What is NOT stale:
+> tier 3 still does not exist, `PluginTierName` is still `'host' | 'shared-sandbox'`, every
+> installed bundle still resolves to `host`, and the node measurements still reproduce on v22.22.1.
+> **Environment for every measurement in this document:** Node **v22.22.1**, this checkout, this machine.
 
 Every number below was measured by running it. Where a measurement contradicts an existing comment,
 a shipped document, or one of the three input designs, that is called out rather than smoothed over.
@@ -94,6 +116,14 @@ Five further facts that constrain any fix:
    (`PLUGIN_SANDBOXING.md:7-9`; `SECURITY.md:116-118`). And
    `docs/PLUGIN_SANDBOXING.md:318-319` promises tier 2 "a write scoped to `DATA_DIR`" that
    `src/sandbox/grants.ts:290-292` has never emitted.
+   > **SUPERSEDED 2026-09-09 — the finding was acted on and is now closed.** All three citations
+   > point at unrelated text today, and one says the opposite of what is reported here:
+   > `SECURITY.md:230-235` now states that the shared-tier escapes ARE closed against the routed
+   > plugins. `PLUGIN_SANDBOXING.md:300-306` and `:318-319` are now the exec-broker section. The
+   > `DATA_DIR` write promise was removed from `PLUGIN_SANDBOXING.md` on 2026-09-05 and the
+   > refusal reason corrected across five documents and two runtime strings (PR #113). The
+   > "has never emitted" clause is also false as of PR #108 — see the header correction. Kept
+   > because the finding was real when written and the repair is the useful record.
 
 ---
 
