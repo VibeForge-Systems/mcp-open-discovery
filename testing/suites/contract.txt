@@ -34,3 +34,4 @@ test_doc_replica_parity.js
 test_authoring_doc_sandbox_contract.js
 test_doc_links_resolve.js
 test_sandbox_memory_figures_cited_once.js
+test_prepare_arms_git_hooks.js

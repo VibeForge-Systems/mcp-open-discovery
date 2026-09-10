@@ -14,6 +14,7 @@
     "CHANGELOG.md"
   ],
   "scripts": {
+    "prepare": "node -e \"const fs=require('fs');if(!fs.existsSync('.git')){console.log('prepare: no .git here, so git hooks were not armed (expected in container builds and tarball installs)');process.exit(0)}require('child_process').execFileSync('git',['config','core.hooksPath','.vibeforge/hooks'],{stdio:'inherit'})\"",
     "build": "npm run build:ts && npm run build:plugins",
     "build:ts": "node node_modules/typescript/bin/tsc -p tsconfig.json && node scripts/copy-build-assets.js",
     "build:plugins": "npm run build:plugin:credentials && npm run build:plugin:marketplace && npm run build:plugin:memory-cmdb && npm run build:plugin:net-utils && npm run build:plugin:nmap && npm run build:plugin:proxmox && npm run build:plugin:prompts && npm run build:plugin:registry-tools && npm run build:plugin:snmp && npm run build:plugin:zabbix && npm run build:plugin:openapi-bridge",
