@@ -269,8 +269,9 @@ check('a bar that writes GIT CONFIG is refused — the field that actually did t
 // core.hooksPath names a directory that is not there; it simply runs no hook. Two commits landed
 // ungated before anyone noticed, and nothing in the tree would ever have said so.
 //
-// This check runs inside test:ci, which .github/workflows/ci.yml runs WITHOUT any hook involved,
-// so a repository whose local hooks have been silently unwired still fails in CI.
+// This check runs inside test:ci, and test:ci is now reached only through the gate the hooks
+// invoke — which is exactly what an unwired repository stops calling (see the NOT COVERED block at
+// the top of .vibeforge/gates.yaml). So the guard below fires on a deliberate run and nowhere else.
 check("this repository's hook wiring resolves to its own .vibeforge/hooks", () => {
   const configured = spawnSync('git', ['config', '--get', 'core.hooksPath'], {
     cwd: REPO_ROOT,

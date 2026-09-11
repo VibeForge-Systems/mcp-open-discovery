@@ -23,10 +23,11 @@
 // resigning, and an already-published plugin still verifies.
 //
 // RESIDUAL, STATED RATHER THAN HIDDEN. This still reads ICU collation tables, which can move
-// between Node builds (local: node v22.22.1, full-icu; CI pins node 24). That risk is converted
-// from unverified to measured by testCommittedBuiltinsHashToTheirOwnManifest, which pins all 11
-// real artifacts and runs on CI's Node — if ICU data ever changes the order of a real plugin path,
-// that test goes red rather than a deployment silently failing verification. A Node built with
+// between Node builds (local: node v22.22.1, full-icu). testCommittedBuiltinsHashToTheirOwnManifest
+// pins all 11 real artifacts, so a collation change that reorders a real plugin path goes red
+// rather than a deployment silently failing verification — but only on the Node it runs under, and
+// that is now only the local bar's, 22.x. Drift arriving with a newer Node is measured by nothing;
+// see the NOT COVERED block at the top of .vibeforge/gates.yaml. A Node built with
 // small-icu resolves 'en-US' to a stub and could collate differently; that is why the pin exists.
 //
 // THERE ARE FOUR SORT SITES, not three. This module is the canonical one and backs both sites in

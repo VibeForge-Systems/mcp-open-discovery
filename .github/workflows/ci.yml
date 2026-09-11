@@ -1,12 +1,21 @@
 name: CI
 
+# DORMANT. GitHub Actions is disabled for this repository as of 2026-08-01
+# (actions/permissions reports enabled=false), so nothing in this file runs and
+# there is no `green in CI` to compare a local green against. What that leaves
+# uncovered is listed once, in the NOT COVERED block at the top of
+# .vibeforge/gates.yaml — do not restate it here. Everything below describes
+# what WOULD run; the file is kept current so re-enabling Actions restores that
+# coverage with no work.
+#
 # The checks themselves live in .vibeforge/gates.yaml, not here. This workflow
 # only supplies a machine and invokes the gate, so there is one definition of
 # the merge bar rather than two that can drift — a check added to the manifest
-# is picked up here with no change to this file, and `green locally` and
-# `green in CI` mean the same thing because they run the same commands.
+# would be picked up here with no change to this file, and were this to run,
+# `green locally` and `green in CI` would mean the same thing because they run
+# the same commands.
 #
-# What this file still owns is the environment: node version, and the docker
+# What this file would own is the environment: node version, and the docker
 # daemon for the image build. Those are the parts a laptop cannot reproduce.
 
 on:
@@ -22,9 +31,11 @@ jobs:
 
       # The gate is deliberately NOT pinned to the same node the maintainers
       # run locally. package.json declares engines.node "^22.15.0 || >=24" and
-      # local work happens on 22, so running 24 here is the one piece of matrix
-      # coverage this project has. Widen it to a matrix if that stops being
-      # enough — in particular, nothing exercises the 22.15 end of the range.
+      # local work happens on 22, so a run here would be the only thing
+      # covering the 24 end of that range. Nothing covers it today — see the
+      # NOT COVERED block at the top of .vibeforge/gates.yaml. Nothing
+      # exercises the 22.15 end either, run or no run; widen this to a matrix
+      # if 24 alone stops being enough once it runs again.
       #
       # The floor is 22.15.0, not 22.13.0. This comment said 22.13 until the
       # close-out round: that was the value the branch RAISED, because the

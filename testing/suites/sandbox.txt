@@ -1,7 +1,9 @@
 # testing/suites/sandbox.txt — the sandbox group of `npm run test:policy`.
 #
-# ONE SUITE PER LINE, and nothing else on the line. Run in the order below,
-# stopping at the first failure. Add a suite by APPENDING a line; that is a
+# ONE SUITE PER LINE, and nothing else on the line. Run in the order below.
+# EVERY listed suite runs — it does NOT stop at the first failure; run-suites.js
+# keeps going and reports all of them (see its header, and package.json's keep()).
+# This header said otherwise until 2026-09-11. Add a suite by APPENDING a line; that is a
 # whole-line addition to a file marked `merge=union` in .gitattributes, so two
 # branches adding different suites merge with no conflict and no manual paste.
 #

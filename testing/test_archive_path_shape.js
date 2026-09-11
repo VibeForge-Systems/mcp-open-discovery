@@ -463,7 +463,7 @@ const BLIND_CHILD = `
 
 function testBothCountersAreBlindToTheAllocation() {
   // Run in a CHILD, under a heap cap, because the whole point is that this allocates. Guarding it
-  // keeps a future adm-zip that amplifies harder from wedging CI instead of failing it.
+  // keeps a future adm-zip that amplifies harder from wedging the local bar instead of failing it.
   const buffer = shapedArchive({ records: 62, depth: 194 });
   const dir = tempDir('mcpod-shape-blind-');
   const archivePath = path.join(dir, 'shape.zip');

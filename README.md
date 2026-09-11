@@ -172,7 +172,8 @@ decoration, not coverage.
 ## Repo layout
 
 ```text
-.github/            issue templates and the CI workflow that invokes the merge bar
+.github/            issue templates, and a dormant CI workflow — Actions is disabled
+                    for this repository (see NOT COVERED in .vibeforge/gates.yaml)
 .vibeforge/         the repo-owned merge bar: gates.yaml, gate.sh, git hooks
 docker/             compose stack, Dockerfile, and lab profile assets
 docs/               repo-local documentation (see the map below)

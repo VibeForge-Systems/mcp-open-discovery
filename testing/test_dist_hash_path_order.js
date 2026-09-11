@@ -73,10 +73,10 @@ function testCommittedBuiltinsHashToTheirOwnManifest() {
   // names include the `LICENSE`/`index.cjs` case pairs that actually diverge, were asserted only
   // against a shape regex (`/^sha256:[a-f0-9]{64}$/`), which passes on any drifted value.
   //
-  // This is the test that makes "the comparator change is a no-op" provable instead of asserted,
-  // and it is also the ICU-drift detector: it runs on CI's Node 24 while local work happens on 22,
-  // so a collation-table change that reorders a real plugin path goes red here rather than
-  // silently failing verification on a deployment.
+  // This is the test that makes "the comparator change is a no-op" provable instead of asserted.
+  // It pins those digests on whatever node runs it, and that is only the local bar's 22 — so it is
+  // NOT an ICU-drift detector for node 24; a collation-table change arriving with a newer Node is
+  // measured by nothing. See the NOT COVERED block at the top of .vibeforge/gates.yaml.
   const archives = fs.readdirSync(BUILTIN_DIR).filter((file) => file.endsWith('.zip'));
   assert.equal(archives.length, 11, 'expected 11 committed builtin archives');
 
