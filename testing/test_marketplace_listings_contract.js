@@ -1,0 +1,254 @@
+'use strict';
+
+// OD DISCOVERS MARKETPLACE PACKAGES THROUGH /api/listings — THE ROUTE THE MARKETPLACE ACTUALLY SERVES.
+//
+// MarketplaceClient.listAvailable() used to request GET /api/plugins/available. mcp-od-marketplace
+// has never mounted that route, so discovery against a real marketplace got a 404 and an empty
+// catalogue. The path appeared in exactly one place in this tree and nothing pinned it, which is how
+// it survived; this file is the pin.
+//
+// THE CONTROL IS THE LEGACY ROUTE ITSELF. The fixture below serves a well-formed 200 at
+// /api/plugins/available with a plugin of its own. Without that, a client that regressed to the old
+// path would get a 404 from the fixture, return nothing, and a check phrased as "some plugins came
+// back" would still pass on the right-looking half of the data. With it, a regression shows up as a
+// plugin that should not exist.
+//
+// The rest pins the mapping, and every case is one the marketplace really produces:
+//   - a DRAFT outranking the published release in latestVersion,
+//   - a family capability rollup inflated by drafts,
+//   - a manifest name the marketplace's sanitized packageName does not equal,
+//   - download URLs that are root-relative, absent, off-host, and climbing out of the base,
+//   - a marketplace mounted under a path prefix, which is what the base-path handling exists for.
+//
+// Binds one loopback port via the ephemeral helper, touches no network beyond it.
+
+const assert = require('node:assert/strict');
+const http = require('node:http');
+const { listenEphemeral } = require('./helpers/ephemeral');
+
+const { MarketplaceClient } = require('../dist-ts/src/plugins/marketplace/marketplace-client');
+
+let failures = 0;
+async function check(name, fn) {
+  try {
+    await fn();
+    console.log(`  ok   ${name}`);
+  } catch (error) {
+    failures += 1;
+    console.error(`  FAIL ${name}\n       ${error.message}`);
+  }
+}
+
+const requests = [];
+let mode = 'normal';
+
+const PAGE_1 = [
+  {
+    id: 'fam-alpha',
+    packageName: 'alpha-one',
+    pluginName: 'alpha--one',
+    displayName: 'Alpha',
+    description: 'alpha package',
+    category: 'network',
+    tags: ['a'],
+    isPublic: true,
+    latestVersion: '2.0.0', // a DRAFT outranks the published release
+    latestPublishedVersion: '1.4.0',
+    capabilities: { tools: 15, prompts: 3, resources: 0 }, // family rollup, inflated by drafts
+    latestPublishedRelease: {
+      version: '1.4.0',
+      publishedAt: '2026-09-01T00:00:00.000Z',
+      capabilities: { tools: 5, prompts: 1, resources: 0, hasMixedCapabilities: true },
+    },
+    ownerUsername: 'alice',
+    downloadUrl: '/api/listings/alpha-one/versions/1.4.0/download',
+    signedBy: 'vibeforge',
+    stats: { downloads: 7, views: 1, stars: 2 },
+    updatedAt: '2026-09-02T00:00:00.000Z',
+  },
+  {
+    id: 'fam-beta',
+    packageName: 'beta',
+    pluginName: 'beta',
+    latestVersion: '0.1.0',
+    latestPublishedVersion: null,
+    latestPublishedRelease: null,
+    ownerUsername: 'bob',
+    downloadUrl: null,
+    signedBy: null,
+  },
+];
+
+const PAGE_2 = [
+  {
+    id: 'fam-gamma',
+    packageName: 'gamma',
+    pluginName: 'gamma',
+    latestPublishedVersion: '1.0.0',
+    latestPublishedRelease: {
+      version: '1.0.0',
+      publishedAt: null,
+      capabilities: { tools: 1, prompts: 0, resources: 0 },
+    },
+    ownerUsername: 'carol',
+    downloadUrl: 'https://evil.example/steal.zip',
+    signedBy: 'rogue-key-type',
+  },
+  {
+    id: 'fam-delta',
+    packageName: 'delta',
+    pluginName: null,
+    latestPublishedVersion: '3.0.0',
+    latestPublishedRelease: { version: '3.0.0', capabilities: null },
+    ownerUsername: null,
+    downloadUrl: null,
+    signedBy: 'enterprise',
+  },
+  {
+    id: 'fam-epsilon',
+    packageName: 'epsilon',
+    pluginName: 'epsilon',
+    latestPublishedVersion: '1.0.0',
+    latestPublishedRelease: { version: '1.0.0', capabilities: { tools: 0, prompts: 0, resources: 1 } },
+    ownerUsername: 'erin',
+    downloadUrl: '/../../escape.zip',
+    signedBy: null,
+  },
+];
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://fixture.invalid');
+  requests.push({ path: url.pathname, params: Object.fromEntries(url.searchParams) });
+  const send = (status, body) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(body));
+  };
+  if (url.pathname === '/store/api/plugins/available') {
+    return send(200, {
+      plugins: [
+        { name: 'from-the-legacy-route', version: '9.9.9', latestVersion: '9.9.9', downloadUrl: '/legacy.zip' },
+      ],
+    });
+  }
+  if (url.pathname === '/store/api/listings') {
+    const page = Number(url.searchParams.get('page') || 1);
+    if (mode === 'runaway') {
+      return send(200, { listings: [], pagination: { current: page, pages: 1000, total: 100000, limit: 100 } });
+    }
+    const listings = page === 1 ? PAGE_1 : page === 2 ? PAGE_2 : [];
+    return send(200, { listings, pagination: { current: page, pages: 2, total: 5, limit: 100 } });
+  }
+  return send(404, { error: 'not found' });
+});
+
+(async () => {
+  const port = await listenEphemeral(server);
+  // Mounted under /store on purpose: resolving a root-relative URL against the ORIGIN would drop it.
+  const base = `http://127.0.0.1:${port}/store`;
+  const client = new MarketplaceClient({ baseUrl: base, token: null });
+  const listingCalls = () => requests.filter((request) => request.path === '/store/api/listings');
+
+  console.log('OD discovers marketplace packages through /api/listings');
+
+  let plugins = [];
+  await check('discovery reads /api/listings and never the legacy route', async () => {
+    plugins = await client.listAvailable();
+    const legacy = requests.filter((request) => request.path.endsWith('/api/plugins/available'));
+    assert.equal(legacy.length, 0, 'the client still requested /api/plugins/available');
+    assert.ok(
+      !plugins.some((plugin) => plugin.name === 'from-the-legacy-route'),
+      'a plugin came from the legacy route',
+    );
+  });
+
+  await check('it walks every page, at the server maximum, in a stable order', () => {
+    assert.deepEqual(
+      listingCalls().map((call) => call.params.page),
+      ['1', '2'],
+    );
+    for (const call of listingCalls()) {
+      assert.equal(call.params.limit, '100');
+      assert.equal(call.params.sort, 'package');
+    }
+    assert.deepEqual(
+      plugins.map((plugin) => plugin.name),
+      ['alpha--one', 'gamma', 'delta', 'epsilon'],
+    );
+  });
+
+  const byName = new Map(plugins.map((plugin) => [plugin.name, plugin]));
+
+  await check('a family with no published version is not offered for install', () => {
+    assert.ok(!byName.has('beta'), 'a family with only a draft was offered');
+  });
+
+  await check('version comes from the latest PUBLISHED release, never latestVersion', () => {
+    const alpha = byName.get('alpha--one');
+    assert.equal(alpha.version, '1.4.0');
+    assert.equal(alpha.latestVersion, '1.4.0', 'a draft version reached latestVersion');
+  });
+
+  await check('capabilities come from the published release, not the draft-inflated rollup', () => {
+    assert.deepEqual(byName.get('alpha--one').capabilities, { tools: 5, resources: 0, prompts: 1 });
+    assert.deepEqual(byName.get('delta').capabilities, { tools: 0, resources: 0, prompts: 0 });
+  });
+
+  await check('name is the manifest name, and packageName only when a marketplace sends none', () => {
+    assert.ok(byName.has('alpha--one'), 'matched on the sanitized packageName instead of the manifest name');
+    assert.ok(!byName.has('alpha-one'));
+    assert.ok(byName.has('delta'), 'fallback to packageName when pluginName is null');
+  });
+
+  await check('a root-relative downloadUrl resolves under the configured base, keeping /store', () => {
+    assert.equal(byName.get('alpha--one').downloadUrl, `${base}/api/listings/alpha-one/versions/1.4.0/download`);
+  });
+
+  await check('a downloadUrl that leaves the configured base is refused, not handed to install()', () => {
+    assert.equal(byName.get('gamma').downloadUrl, null, 'an off-host URL survived');
+    assert.equal(byName.get('epsilon').downloadUrl, null, 'a ../ escape survived');
+    assert.equal(byName.get('delta').downloadUrl, null);
+  });
+
+  await check('signedBy passes through only the key types OD understands', () => {
+    assert.equal(byName.get('alpha--one').signedBy, 'vibeforge');
+    assert.equal(byName.get('delta').signedBy, 'enterprise');
+    assert.equal(byName.get('gamma').signedBy, null, 'an unknown key type reached OD');
+  });
+
+  await check('author and publishedAt are null where the marketplace has none, not an empty string', () => {
+    assert.equal(byName.get('delta').author, null);
+    assert.equal(byName.get('gamma').publishedAt, null);
+    assert.equal(byName.get('alpha--one').author, 'alice');
+  });
+
+  await check('checkForUpdates offers the published version, not a draft', async () => {
+    const [update, missing] = await client.checkForUpdates([
+      { name: 'alpha--one', version: '1.0.0' },
+      { name: 'not-in-the-catalogue', version: '1.0.0' },
+    ]);
+    assert.equal(update.update_available, true);
+    assert.equal(update.latest_version, '1.4.0');
+    assert.equal(update.download_url, `${base}/api/listings/alpha-one/versions/1.4.0/download`);
+    assert.equal(missing.update_available, false);
+    assert.equal(missing.download_url, null);
+  });
+
+  await check('a runaway page count stops at the cap instead of looping for ever', async () => {
+    mode = 'runaway';
+    requests.length = 0;
+    const result = await client.listAvailable();
+    assert.equal(listingCalls().length, 100, `expected the 100-page cap, made ${listingCalls().length} requests`);
+    assert.deepEqual(result, []);
+    mode = 'normal';
+  });
+
+  server.close();
+  if (failures > 0) {
+    console.error(`\n${failures} check(s) failed`);
+    process.exit(1);
+  }
+  console.log('\nall checks passed');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

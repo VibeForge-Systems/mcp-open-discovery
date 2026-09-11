@@ -10,24 +10,49 @@ export interface MarketplacePlugin {
   version: string;
   latestVersion: string;
   description: string;
-  author: string;
+  author: string | null;
   category: string;
   tags: string[];
   downloads: number;
   stars: number;
   isPublic: boolean;
   capabilities: MarketplacePluginCapabilities;
-  downloadUrl: string;
+  downloadUrl: string | null;
   signedBy: 'vibeforge' | 'enterprise' | null;
-  publishedAt: string;
+  publishedAt: string | null;
   updatedAt: string;
 }
 
-export interface MarketplaceListResponse {
-  plugins: MarketplacePlugin[];
-  total: number;
-  page: number;
-  pageSize: number;
+/**
+ * One entry of GET /api/listings on an mcp-od-marketplace server — the fields OD reads. The server
+ * response is untrusted input, so everything a marketplace might reasonably omit is optional here.
+ */
+export interface MarketplaceListing {
+  id: string;
+  packageName: string;
+  /** The author's manifest name. packageName is a sanitized key and is not the same thing. */
+  pluginName?: string | null;
+  displayName?: string;
+  description?: string;
+  category?: string | null;
+  tags?: string[];
+  isPublic?: boolean;
+  latestPublishedVersion: string | null;
+  ownerUsername?: string | null;
+  downloadUrl?: string | null;
+  signedBy?: string | null;
+  stats?: { downloads?: number; stars?: number };
+  latestPublishedRelease: {
+    version?: string;
+    publishedAt?: string | null;
+    capabilities?: { tools?: number; prompts?: number; resources?: number } | null;
+  } | null;
+  updatedAt?: string;
+}
+
+export interface MarketplaceListingsResponse {
+  listings: MarketplaceListing[];
+  pagination: { current: number; pages: number; total: number; limit: number };
 }
 
 export interface MarketplaceTokenRecord {

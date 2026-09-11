@@ -36,3 +36,4 @@ test_doc_links_resolve.js
 test_sandbox_memory_figures_cited_once.js
 test_prepare_arms_git_hooks.js
 test_gate_mirrors_name_real_ci_jobs.js
+test_marketplace_listings_contract.js
