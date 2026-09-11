@@ -16,4 +16,5 @@ Closes #
 ## Notes
 
 - [ ] This change does not introduce new committed secrets or weaken auth/plugin-integrity.
-- Strict typecheck (`npm run typecheck:strict`) is advisory and may still report pre-existing errors.
+- Strict typecheck (`npm run typecheck:strict`) is blocking at the push stage — a strict error refuses the push, so there is no pre-existing backlog to excuse one.
+- These boxes are self-reported. `.vibeforge/gate.sh` is the only thing that actually checks this code; see the NOT COVERED block at the top of `.vibeforge/gates.yaml`.

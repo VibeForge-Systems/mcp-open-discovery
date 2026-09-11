@@ -47,7 +47,9 @@
  * fixtures — and a suite that is always loud is a suite that stops being read.
  *
  *   node testing/test_plugin_sandbox_escapes.js
- *       SKIPS, exits 0, and prints how to run it. This is what CI does today.
+ *       SKIPS, exits 0, and prints how to run it. Nothing runs this path but a human typing it:
+ *       the bar leaves this suite out by name (testing/test_suite_coverage.js), and there is no
+ *       hosted run to pick it up — see NOT COVERED at the top of .vibeforge/gates.yaml.
  *   MCPOD_SANDBOX_ESCAPES=1 node testing/test_plugin_sandbox_escapes.js     (npm run test:sandbox-escapes)
  *       Runs. Reports every open gap loudly and exits 0. Controls, regressions and harness
  *       errors are still fatal — see IT NEVER SILENTLY PASSES below.

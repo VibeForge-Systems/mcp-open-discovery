@@ -445,7 +445,8 @@ targets for `@cfworker/json-schema`, `content-type`, `cross-spawn`, `eventsource
 `pkce-challenge`, `raw-body`, all in transport/auth files the stdio child never imports. A missing
 package in the _static_ graph fails at **boot** — loud, and `SandboxStartupError` already quotes 40
 lines of child stderr (`supervisor.ts:124, :157-184`). A lazily-required one fails at first call. The
-list is generated from `require.cache` and diffed in CI (test 3, §8), so drift reddens the build.
+list is generated from `require.cache` and diffed against the committed file (test 3, §8), so drift
+fails the merge bar — not CI; see the NOT COVERED block in `.vibeforge/gates.yaml`.
 
 **Two adjacent grants.ts defects to fix in the same change** — a second tier walks into both:
 
@@ -1096,7 +1097,7 @@ repo today.
    manifest. Assert the first five `ERR_ACCESS_DENIED` and the last OK. **Replaces**
    `test_sandbox_grants.js:121-127`.
 3. **`runtime_package_list_has_not_drifted`** — regenerate from `require.cache` after boot and
-   `deepEqual` against the committed generated file. Two derivations. Reddens CI, not 3am.
+   `deepEqual` against the committed generated file. Two derivations. Reddens the merge bar, not 3am.
 4. **`dist_ts_src_narrowing_serves_the_real_shared_tier`** — spawn on the narrowed set, activate
    `prompts` and `openapi-bridge`, call `openapi_bridge_status` and `openapi_bridge_list_specs`.
    Assert the prompt count against the literal **6** and the two tool names against literals.

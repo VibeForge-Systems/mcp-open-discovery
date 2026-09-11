@@ -19,7 +19,8 @@
 // that one assertion and no other, and all 165 survivors printed it green. On an idle box the same
 // suite loses it closer to 1 run in 150, which is precisely why it survived three rounds of
 // investigation: a dozen green runs at that rate is the expected outcome, not an exoneration.
-// It is not CI-specific and never was; CI is only where a red costs the thirteen suites after it.
+// It is not CI-specific and never was; with Actions disabled the push-stage bar is the only place
+// a red stops anything at all — see NOT COVERED at the top of .vibeforge/gates.yaml.
 //
 // WHAT DOES NOT FIX IT: SEPARATING THE TWO WRITES. Modelled on this box with the same shape — a
 // child writing an unterminated stderr marker and then a response line, the parent snapshotting on

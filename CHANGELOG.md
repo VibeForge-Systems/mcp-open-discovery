@@ -30,7 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `typescript` and `@types/node` are now declared devDependencies (previously resolved only
   transitively). Added `@types/express`, `@types/better-sqlite3`, `@types/adm-zip`.
 - Strict TypeScript (`typecheck:strict`, with `exactOptionalPropertyTypes` +
-  `noUncheckedIndexedAccess`) now passes with zero errors and is a blocking CI gate.
+  `noUncheckedIndexedAccess`) now passes with zero errors and blocks a push as the
+  `typecheck-strict` check in the local merge bar. Hosted CI is not in the loop; see
+  the NOT COVERED block at the top of `.vibeforge/gates.yaml`.
+- GitHub Actions was disabled for this repository on 2026-08-01.
+  `.github/workflows/ci.yml` is left in place but no longer runs; `.vibeforge/gate.sh`
+  is the only bar that checks this code. The NOT COVERED block at the top of
+  `.vibeforge/gates.yaml` says what that leaves open.
 
 ### Added
 
