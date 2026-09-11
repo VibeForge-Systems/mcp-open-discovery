@@ -30,3 +30,4 @@ test_blessed_manifests_stay_formatted.js
 test_plugin_install_symlink_refusal.js
 test_signature_covers_dist_hash_only.js
 test_local_install_requires_signature.js
+test_trusted_key_revocation.js

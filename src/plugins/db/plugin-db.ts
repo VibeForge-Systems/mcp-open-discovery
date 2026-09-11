@@ -565,6 +565,49 @@ export function getAllTrustedKeys(): TrustedKeySummary[] {
     .all() as TrustedKeySummary[];
 }
 
+/**
+ * REVOKING A TRUST ANCHOR. Until this existed there was no way to stop trusting a key.
+ *
+ * `is_active`, `revoked_at` and `revoke_reason` have been on this table since it was created, and
+ * verifySignatures has always honoured the first — a key with is_active = 0 is skipped, so an
+ * install signed only by it stops verifying. The ENFORCEMENT half was built. Nothing ever wrote
+ * those columns: insertTrustedKey hardcodes is_active = 1 and no other statement in the tree
+ * touches them. So a key an operator added stayed trusted until somebody opened the SQLite file by
+ * hand, and a leaked key could not be withdrawn at all.
+ *
+ * That gap got worse the moment the marketplace became a trust root: rotation means publishing a
+ * new key and retiring the old one, and "retire" has had no implementation.
+ *
+ * Returns false rather than throwing when nothing changed — the key is unknown, or it was already
+ * revoked. Both are states an operator can act on and neither is exceptional, so the caller gets to
+ * say which it was rather than catching to find out.
+ */
+export function revokeTrustedKey(keyId: string, reason: string): boolean {
+  const result = getDb()
+    .prepare(
+      `
+      UPDATE trusted_signing_keys
+      SET is_active = 0, revoked_at = @revoked_at, revoke_reason = @revoke_reason
+      WHERE id = @id AND is_active = 1
+      `,
+    )
+    .run({ id: keyId, revoked_at: new Date().toISOString(), revoke_reason: reason });
+  return result.changes > 0;
+}
+
+/**
+ * A key record REGARDLESS of whether it is still active, which getTrustedSigningKey deliberately
+ * will not return.
+ *
+ * That filter is right for verification — a revoked key must be invisible to the thing deciding
+ * whether a signature holds. It is wrong for an operator asking "what happened to this key?", who
+ * needs to see revoked_at and revoke_reason. Two callers, two needs; keeping them as separate
+ * functions means the verification path cannot accidentally acquire the permissive one.
+ */
+export function getTrustedKeyRecord(keyId: string): TrustedSigningKey | undefined {
+  return getDb().prepare('SELECT * FROM trusted_signing_keys WHERE id = ?').get(keyId) as TrustedSigningKey | undefined;
+}
+
 export function insertTrustedKey(keyData: AddTrustedKeyInput): void {
   getDb()
     .prepare(
