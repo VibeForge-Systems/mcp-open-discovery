@@ -1,6 +1,6 @@
 # MCP Open Discovery 3.0
 
-**A Model Context Protocol server for infrastructure discovery — 79 tools across 11 typed plugins, three transports, and a merge bar that runs on your machine instead of someone else's.**
+**A Model Context Protocol server for infrastructure discovery — 80 tools across 11 typed plugins, three transports, and a merge bar that runs on your machine instead of someone else's.**
 
 [![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-brightgreen.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%5E22.15%20%7C%7C%20%3E%3D24-339933.svg)](package.json)

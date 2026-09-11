@@ -45,8 +45,9 @@ deployment security is a shared responsibility. Operators should:
   it in an exposed or production environment.
 - Keep real secrets out of version control. `.env` and `data/` are gitignored; the
   committed `.env.example` and `docker/` files contain placeholders only.
-- Provision plugin signing trust anchors out of band. Runtime trust-anchor insertion is
-  not exposed as an MCP tool unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true` is set.
+- Provision plugin signing trust anchors out of band. Runtime trust-anchor insertion and
+  revocation are not exposed as MCP tools unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true` is set;
+  `scripts/revoke-signing-key.js` withdraws a key on the host without it.
 - Treat that trust-anchor store as a security boundary in its own right, because **every
   non-builtin install is verified against it** and whoever can add a key to it decides what
   installs. A store holding no active key refuses every third-party install rather than

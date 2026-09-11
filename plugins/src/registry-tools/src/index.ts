@@ -22,6 +22,7 @@ import {
   ReadAnnotations,
   ReadOnlyResponseInputShape,
   RemoveAnnotations,
+  RevokeSigningKeyInputShape,
   SigningKeyInputShape,
   UpdateInputShape,
   WriteAnnotations,
@@ -330,7 +331,7 @@ const toolDefinitions: ToolRegistration[] = [
       'out of band (env/CLI/file).',
     inputSchema: SigningKeyInputShape,
     annotations: WriteAnnotations,
-    handler: async ({ algorithm, enterprise_id, key_id, owner, public_key_pem }) => {
+    handler: async ({ algorithm, enterprise_id, key_id, key_type, owner, public_key_pem }) => {
       // A caller who can add a trusted key can sign a malicious plugin and defeat signature
       // enforcement. Refuse unless an operator has explicitly opted in out of band.
       if (!/^(1|true)$/i.test(process.env.MCP_ALLOW_RUNTIME_TRUST_ANCHOR || '')) {
@@ -342,7 +343,7 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         getPluginDb().insertTrustedKey({
           id: key_id,
-          key_type: 'enterprise',
+          key_type: key_type ?? 'enterprise',
           algorithm,
           public_key_pem,
           owner,
@@ -352,9 +353,58 @@ const toolDefinitions: ToolRegistration[] = [
         });
         return buildJsonResponse({
           key_id,
-          key_type: 'enterprise',
+          key_type: key_type ?? 'enterprise',
           owner,
           message: `Trusted signing key added: ${key_id}`,
+        });
+      } catch (error) {
+        return buildErrorResponse(error);
+      }
+    },
+  },
+  {
+    name: 'mcp_od_registry_revoke_signing_key',
+    description:
+      'Withdraw trust from a signing key: signatures from it stop verifying for every future install. ' +
+      'Does NOT uninstall or deactivate plugins already installed under the key — assess those separately. ' +
+      'A trust-anchor operation, disabled unless the operator sets MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true, ' +
+      'because a caller who can revoke the marketplace key can refuse every marketplace install.',
+    inputSchema: RevokeSigningKeyInputShape,
+    annotations: RemoveAnnotations,
+    handler: async ({ key_id, reason }) => {
+      // Gated exactly like add_signing_key. Revoking reduces trust, which sounds safe, but a caller who
+      // can withdraw the key the marketplace signs with can make every marketplace install fail — a
+      // denial of service through the trust store. Same operator opt-in, same out-of-band preference.
+      if (!/^(1|true)$/i.test(process.env.MCP_ALLOW_RUNTIME_TRUST_ANCHOR || '')) {
+        return buildErrorResponse(
+          'Revoking a trusted signing key at runtime is disabled. Set MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true ' +
+            'to permit it, or run scripts/revoke-signing-key.js on the host.',
+        );
+      }
+      try {
+        const db = getPluginDb();
+        const before = db.getTrustedKeyRecord(key_id);
+        if (!before) {
+          return buildErrorResponse(`No trusted key with id "${key_id}". Nothing was changed.`);
+        }
+        if (!before.is_active) {
+          return buildErrorResponse(
+            `Key "${key_id}" was already revoked at ${String(before.revoked_at)}: ${String(before.revoke_reason)}. ` +
+              'Nothing was changed — the original reason is kept.',
+          );
+        }
+        if (!db.revokeTrustedKey(key_id, reason.trim())) {
+          return buildErrorResponse(`Revocation of "${key_id}" reported no change. Nothing was written.`);
+        }
+        const after = db.getTrustedKeyRecord(key_id);
+        return buildJsonResponse({
+          key_id,
+          key_type: after?.key_type ?? null,
+          revoked_at: after?.revoked_at ?? null,
+          revoke_reason: after?.revoke_reason ?? null,
+          message:
+            `Revoked ${key_id}. Signatures from it no longer verify. ` +
+            'Plugins already installed under it are untouched and still running — assess them separately.',
         });
       } catch (error) {
         return buildErrorResponse(error);
