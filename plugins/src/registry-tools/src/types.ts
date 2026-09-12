@@ -107,12 +107,17 @@ export const SigningKeyInputShape = {
   key_type: z
     .enum(['vibeforge', 'enterprise'])
     .default('enterprise')
-    .describe("Trust class: 'vibeforge' for the marketplace publishing key, 'enterprise' for an organisation's own"),
+    .describe(
+      "A label, copied to an installed plugin's signer_type; it grants no extra trust. " +
+        "'vibeforge' for the marketplace publishing key, 'enterprise' for an organisation's own",
+    ),
 } satisfies z.ZodRawShape;
 
 export const RevokeSigningKeyInputShape = {
   key_id: z.string().describe('Id of the trusted key to withdraw'),
-  reason: z.string().min(1).describe('Recorded verbatim as revoke_reason; write it for whoever reads it next'),
+  // Trimmed BEFORE the length check, so whitespace alone is refused rather than stored as an empty
+  // reason. scripts/revoke-signing-key.js refuses the same input on the host.
+  reason: z.string().trim().min(1).describe('Stored trimmed as revoke_reason; write it for whoever reads it next'),
 } satisfies z.ZodRawShape;
 
 export interface PluginSummaryRecord {

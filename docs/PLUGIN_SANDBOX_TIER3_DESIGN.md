@@ -809,7 +809,7 @@ installed third-party plugin that declared `createPlugin(server, services)` got 
 
 Exactly **two** of eleven builtins take a second parameter — `marketplace`
 (`plugins/src/marketplace/src/index.ts:509`) and `registry-tools`
-(`plugins/src/registry-tools/src/index.ts:371`) — and both declare it `services?: HostServices`,
+(`plugins/src/registry-tools/src/index.ts:443`) — and both declare it `services?: HostServices`,
 optional. Withholding it from anything not first-party was behaviour-preserving, and needed no cell,
 no refusal and no memory.
 

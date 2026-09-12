@@ -171,6 +171,19 @@ async function gateCapability(
   }
 }
 
+/**
+ * The operator's opt-in for changing the trust store over MCP, read by BOTH add_signing_key and
+ * revoke_signing_key. One function rather than two copies of the regex, so "revoke is gated exactly
+ * like add" holds by construction instead of by two lines that happen to agree today.
+ *
+ * Exactly 'true' or '1', case-insensitive, and nothing looser: 'false' is the value
+ * scripts/server.env.template ships, so a check that only asked whether the variable was set would
+ * read an operator's explicit "off" as on.
+ */
+function runtimeTrustAnchorAllowed(): boolean {
+  return /^(1|true)$/i.test(process.env.MCP_ALLOW_RUNTIME_TRUST_ANCHOR || '');
+}
+
 const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_registry_list_plugins',
@@ -325,7 +338,7 @@ const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_registry_add_signing_key',
     description:
-      'Add an enterprise signing key to trust for plugin signature verification. ' +
+      'Add a signing key to trust for plugin signature verification. ' +
       'Disabled by default: this is a trust-anchor operation and is only permitted when the ' +
       'operator sets MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true. Prefer provisioning trust anchors ' +
       'out of band (env/CLI/file).',
@@ -334,16 +347,19 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ algorithm, enterprise_id, key_id, key_type, owner, public_key_pem }) => {
       // A caller who can add a trusted key can sign a malicious plugin and defeat signature
       // enforcement. Refuse unless an operator has explicitly opted in out of band.
-      if (!/^(1|true)$/i.test(process.env.MCP_ALLOW_RUNTIME_TRUST_ANCHOR || '')) {
+      if (!runtimeTrustAnchorAllowed()) {
         return buildErrorResponse(
           'Adding a trusted signing key at runtime is disabled. Set MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true ' +
             'to permit it, or provision trust anchors out of band.',
         );
       }
       try {
+        // No `?? 'enterprise'` here: the SDK hands this handler PARSED arguments, so the schema's
+        // default has already applied. A fallback could only run if that default were lost, and then
+        // it would hide the loss rather than surface it.
         getPluginDb().insertTrustedKey({
           id: key_id,
-          key_type: key_type ?? 'enterprise',
+          key_type,
           algorithm,
           public_key_pem,
           owner,
@@ -353,7 +369,7 @@ const toolDefinitions: ToolRegistration[] = [
         });
         return buildJsonResponse({
           key_id,
-          key_type: key_type ?? 'enterprise',
+          key_type,
           owner,
           message: `Trusted signing key added: ${key_id}`,
         });
@@ -365,17 +381,22 @@ const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_registry_revoke_signing_key',
     description:
-      'Withdraw trust from a signing key: signatures from it stop verifying for every future install. ' +
+      'Withdraw trust from a signing key id: signatures naming that id stop verifying for every future install. ' +
+      'The same public key trusted under another id still verifies, so revoke every id it is held under. ' +
       'Does NOT uninstall or deactivate plugins already installed under the key — assess those separately. ' +
+      'Cannot be undone over MCP: nothing reinstates a revoked key, and re-adding the same id is refused. ' +
+      'That includes vibeforge-primary-v1, which a restart does not restore either, because the startup ' +
+      'seed skips an id that already exists. ' +
       'A trust-anchor operation, disabled unless the operator sets MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true, ' +
       'because a caller who can revoke the marketplace key can refuse every marketplace install.',
     inputSchema: RevokeSigningKeyInputShape,
     annotations: RemoveAnnotations,
     handler: async ({ key_id, reason }) => {
-      // Gated exactly like add_signing_key. Revoking reduces trust, which sounds safe, but a caller who
-      // can withdraw the key the marketplace signs with can make every marketplace install fail — a
-      // denial of service through the trust store. Same operator opt-in, same out-of-band preference.
-      if (!/^(1|true)$/i.test(process.env.MCP_ALLOW_RUNTIME_TRUST_ANCHOR || '')) {
+      // Gated by the same runtimeTrustAnchorAllowed() as add_signing_key. Revoking reduces trust, which
+      // sounds safe, but a caller who can withdraw the key the marketplace signs with can make every
+      // marketplace install fail — a denial of service through the trust store. Same operator opt-in,
+      // same out-of-band preference.
+      if (!runtimeTrustAnchorAllowed()) {
         return buildErrorResponse(
           'Revoking a trusted signing key at runtime is disabled. Set MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true ' +
             'to permit it, or run scripts/revoke-signing-key.js on the host.',
@@ -403,7 +424,8 @@ const toolDefinitions: ToolRegistration[] = [
           revoked_at: after?.revoked_at ?? null,
           revoke_reason: after?.revoke_reason ?? null,
           message:
-            `Revoked ${key_id}. Signatures from it no longer verify. ` +
+            `Revoked ${key_id}. Signatures naming this key id no longer verify; if the same public key is ` +
+            'trusted under another id, signatures naming that id still do. ' +
             'Plugins already installed under it are untouched and still running — assess them separately.',
         });
       } catch (error) {
