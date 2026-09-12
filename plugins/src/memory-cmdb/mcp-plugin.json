@@ -12,8 +12,7 @@
   },
   "dependenciesPolicy": "bundled-only",
   "permissions": {
-    "fsRead": true,
-    "fsWrite": true
+    "fsRead": true
   },
   "capabilities": {
     "tools": [

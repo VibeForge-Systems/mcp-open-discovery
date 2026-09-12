@@ -42,14 +42,15 @@
 // DOCUMENTED-OPEN cases, asserted in the direction the documentation states.
 //
 // SYNTHETIC ONLY. Every bundle, manifest and byte is generated here in a temp directory. Nothing is
-// read from a real plugin except the compatibility floor in group 5, which reads the committed
-// manifests' permission blocks and no other field. Binds nothing, spawns nothing, writes nothing
+// read from a real plugin except group 5, which reads the permission blocks of the committed
+// manifests and archives and no other field. Binds nothing, spawns nothing, writes nothing
 // outside its own temp directory.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const AdmZip = require('adm-zip');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const { loadAndRegisterPlugin } = require(path.join(REPO_ROOT, 'dist-ts', 'src', 'plugins', 'plugin-loader.js'));
@@ -326,13 +327,16 @@ async function main() {
     );
   });
 
-  // === GROUP 5 — THE COMPATIBILITY FLOOR ===================================================
+  // === GROUP 5 — NO SHIPPED MANIFEST OR ARCHIVE CARRIES THE RETIRED KEY ====================
   //
-  // The measurement that made deleting `fsWrite` behaviour-preserving: every shipped manifest that
-  // declares it ALSO declares `fsRead`, so no builtin loses an allowlist entry. This is the only
-  // mechanism that would notice a future manifest declaring `fsWrite` alone — deleting the field
-  // from the TypeScript type produces no compile error for a manifest, because manifests are
-  // JSON.parse'd and cast.
+  // fsWrite was deleted from PluginPermissions and the loader first, then from the four first-party
+  // manifests that still carried it. All four also declared fsRead, so dropping it cost none of them
+  // an allowlist entry. What is pinned now is ABSENCE, `false` included: `fsWrite: false` beside
+  // `fsRead: true` is exactly the reading that told a reviewer the plugin could not write.
+  //
+  // Checked with hasOwnProperty, not truthiness. Deleting the field from the TypeScript type
+  // produced no compile error for any manifest — manifests are JSON.parse'd and cast — so nothing
+  // else in the tree would notice the key coming back.
   //
   // FLOORED AGAINST A HAND-WRITTEN LITERAL, never against the length of the array just built: a
   // glob that silently matched nothing would otherwise satisfy every assertion below.
@@ -343,6 +347,7 @@ async function main() {
     .filter((entry) => entry.isDirectory())
     .map((entry) => path.join(pluginSrc, entry.name, 'mcp-plugin.json'))
     .filter((file) => fs.existsSync(file));
+  const declaresFsWrite = (manifest) => Object.prototype.hasOwnProperty.call(manifest.permissions ?? {}, 'fsWrite');
 
   check(`CONTROL: ${EXPECTED_MANIFEST_COUNT} committed manifests were found to check`, () => {
     assert.equal(
@@ -354,21 +359,45 @@ async function main() {
     );
   });
 
-  check('every shipped manifest declaring fsWrite also declares fsRead, so the deletion grants nothing away', () => {
-    const orphaned = manifestFiles
-      .map((file) => ({ file, manifest: JSON.parse(fs.readFileSync(file, 'utf8')) }))
-      .filter(({ manifest }) => {
-        const permissions = manifest.permissions ?? {};
-        return permissions.fsWrite === true && permissions.fsRead !== true;
-      })
-      .map(({ file }) => path.relative(REPO_ROOT, file));
+  check('no committed manifest declares the retired fsWrite, true or false', () => {
+    const carrying = manifestFiles
+      .filter((file) => declaresFsWrite(JSON.parse(fs.readFileSync(file, 'utf8'))))
+      .map((file) => path.relative(REPO_ROOT, file));
 
     assert.deepEqual(
-      orphaned,
+      carrying,
       [],
-      `these manifests declare fsWrite WITHOUT fsRead: ${orphaned.join(', ')}. ` +
-        'fsWrite is ignored, so each of them silently lost its `fs` allowlist entry and will be ' +
-        'refused at load. Add fsRead to them, or say why they no longer need fs.',
+      `these manifests declare fsWrite: ${carrying.join(', ')}. It grants nothing — fsRead is the one ` +
+        'filesystem permission — and `fsWrite: false` beside `fsRead: true` tells a reviewer the ' +
+        'plugin cannot write when it can. Delete the key, and declare fsRead if the plugin needs fs.',
+    );
+  });
+
+  // The archives are what an install unpacks, and a grep of the tree cannot see inside them. A zip
+  // left over from before the manifest edit would carry the key straight back out.
+  const builtinDir = path.join(REPO_ROOT, 'plugins', 'builtin');
+  const archives = fs.readdirSync(builtinDir).filter((file) => file.endsWith('.zip'));
+
+  check(`CONTROL: ${EXPECTED_MANIFEST_COUNT} committed archives were found to check`, () => {
+    assert.equal(
+      archives.length,
+      EXPECTED_MANIFEST_COUNT,
+      `expected ${EXPECTED_MANIFEST_COUNT} archives under plugins/builtin, found ${archives.length}`,
+    );
+  });
+
+  check('no committed archive embeds a manifest declaring fsWrite', () => {
+    const carrying = archives.filter((file) => {
+      const entry = new AdmZip(path.join(builtinDir, file)).getEntry('mcp-plugin.json');
+      assert.ok(entry, `${file} carries no mcp-plugin.json, so it cannot be checked`);
+      return declaresFsWrite(JSON.parse(entry.getData().toString('utf8')));
+    });
+
+    assert.deepEqual(
+      carrying,
+      [],
+      `these archives still embed fsWrite: ${carrying.join(', ')}. ` +
+        'Rebuild them: npm run build:plugins && npm run build:plugins:blessed.',
     );
   });
 

@@ -13,8 +13,7 @@
   "dependenciesPolicy": "bundled-only",
   "permissions": {
     "network": true,
-    "fsRead": true,
-    "fsWrite": true
+    "fsRead": true
   },
   "capabilities": {
     "tools": [

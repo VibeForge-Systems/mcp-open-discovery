@@ -354,7 +354,7 @@ Presence of either of these (set automatically by the runtime environment) makes
 - `MCP_OD_SNMP_DOCKER_SERVICE` / `COMPOSE_PROJECT_NAME` — Used by the SNMP plugin to resolve the SNMP agent Docker service in the local lab.
 - `SANDBOX_AVAILABLE` — Operator assertion that a sandbox exists, consumed only by the
   `sandbox-required` dependency policy. It enforces nothing on its own.
-- `SCHEMA_PATH` — Override path for the plugin manifest v2 JSON schema.
+- `SCHEMA_PATH` — Path to the vendored plugin manifest v2 JSON schema. Nothing in OD validates a manifest against it; the marketplace plugin's status output only echoes the value.
 
 > Reserved (declared historically but not read by the current runtime): `DEBUG_REGISTRY`, `PLUGIN_TRUSTED_KEY_IDS`. These have no effect and may be removed in a future release.
 

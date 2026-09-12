@@ -220,9 +220,9 @@ running as the server's own user, and there is no read-only `fs` to hand it inst
 allowlist entry, so either one alone admitted the whole module and `{ fsRead: true, fsWrite: false }`
 told a reviewer something false. It was deleted rather than made real — `fs` is one module, the
 guard is torn down before any handler runs, and a fourth advisory flag that looked like a write
-boundary would have been worse than none. The key is still accepted by the schema, marked deprecated
-and ignored, only so the four shipped manifests that still carry it validate; it grants nothing. If
-you are writing a new manifest, do not declare it.
+boundary would have been worse than none. The manifest schema now refuses the key
+(`additionalProperties: false`), no shipped manifest declares it, and one that reaches the loader
+anyway grants nothing. Do not declare it.
 
 **`network` gates those five imports and nothing else.** It constrains no egress, because Node has
 no network permission — and in particular it does not touch global `fetch`, which is not a module

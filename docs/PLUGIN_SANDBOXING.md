@@ -173,25 +173,25 @@ child-process grants everything the service account can do.
 Measured against the **shipped bundles** — `plugins/src/<name>/dist`, the tree that actually gets
 loaded — not against the TypeScript sources.
 
-These are what each manifest DECLARES. `fsWrite` still appears in several of them and is now
-**ignored** — there is one filesystem permission, and `fsRead` is it; see `SECURITY.md` and
-`docs/PLUGIN_AUTHORING.md`. The column is left as-shipped rather than edited, because what a
-manifest says and what the runtime does are exactly the two things this table exists to let you
-compare.
+These are what each manifest DECLARES. There is one filesystem permission and `fsRead` is it: it
+admits the whole `fs` module, writes included — see `SECURITY.md` and `docs/PLUGIN_AUTHORING.md`.
+The retired `fsWrite` appears in no shipped manifest. The declared column is kept beside the
+measured one because what a manifest says and what the runtime does are exactly the two things
+this table exists to let you compare.
 
-| Plugin           | Declared `permissions`         | Tier              | Flags its bundle needs                  |
-| ---------------- | ------------------------------ | ----------------- | --------------------------------------- |
-| `credentials`    | `fsRead`, `fsWrite`            | self-contained    | read of its own directory               |
-| `marketplace`    | `fsRead`                       | self-contained    | read of its own directory               |
-| `openapi-bridge` | `network`, `fsRead`            | self-contained    | read of its own directory               |
-| `prompts`        | none                           | self-contained    | read of its own directory               |
-| `proxmox`        | `network`, `fsRead`, `fsWrite` | self-contained    | read of its own directory               |
-| `registry-tools` | `fsRead`, `fsWrite`, `network` | self-contained    | read of its own directory               |
-| `zabbix`         | `network`                      | self-contained    | read of its own directory               |
-| `memory-cmdb`    | `fsRead`, `fsWrite`            | native addon      | the above **+ `--allow-addons`**        |
-| `net-utils`      | `network`, `exec`              | external binaries | the above **+ `--allow-child-process`** |
-| `nmap`           | `network`, `exec`              | external binaries | the above **+ `--allow-child-process`** |
-| `snmp`           | `network`, `exec`, `fsRead`    | external binaries | the above **+ `--allow-child-process`** |
+| Plugin           | Declared `permissions`      | Tier              | Flags its bundle needs                  |
+| ---------------- | --------------------------- | ----------------- | --------------------------------------- |
+| `credentials`    | `fsRead`                    | self-contained    | read of its own directory               |
+| `marketplace`    | `fsRead`                    | self-contained    | read of its own directory               |
+| `openapi-bridge` | `network`, `fsRead`         | self-contained    | read of its own directory               |
+| `prompts`        | none                        | self-contained    | read of its own directory               |
+| `proxmox`        | `network`, `fsRead`         | self-contained    | read of its own directory               |
+| `registry-tools` | `fsRead`, `network`         | self-contained    | read of its own directory               |
+| `zabbix`         | `network`                   | self-contained    | read of its own directory               |
+| `memory-cmdb`    | `fsRead`                    | native addon      | the above **+ `--allow-addons`**        |
+| `net-utils`      | `network`, `exec`           | external binaries | the above **+ `--allow-child-process`** |
+| `nmap`           | `network`, `exec`           | external binaries | the above **+ `--allow-child-process`** |
+| `snmp`           | `network`, `exec`, `fsRead` | external binaries | the above **+ `--allow-child-process`** |
 
 The declared column and the measured column answer different questions. Declared is what the author
 said the plugin intends to do; measured is what the bundle actually required in order to load and

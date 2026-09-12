@@ -8,7 +8,6 @@
   "license": "MPL-2.0",
   "permissions": {
     "fsRead": true,
-    "fsWrite": true,
     "network": true
   },
   "capabilities": {
