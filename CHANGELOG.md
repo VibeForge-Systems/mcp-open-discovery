@@ -37,6 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.github/workflows/ci.yml` is left in place but no longer runs; `.vibeforge/gate.sh`
   is the only bar that checks this code. The NOT COVERED block at the top of
   `.vibeforge/gates.yaml` says what that leaves open.
+- The retired `fsWrite` permission is gone from the four first-party manifests that still
+  declared it (credentials, memory-cmdb, proxmox, registry-tools), from their committed
+  archives, and from the vendored manifest schema, which now refuses it. `fsRead` is the
+  single filesystem permission and admits writes; no plugin lost an allowlist entry.
 
 ### Added
 

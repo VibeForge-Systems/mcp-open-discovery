@@ -12,7 +12,7 @@
 // outside the signature, and can be rewritten on a genuinely signed, genuinely trusted plugin
 // without invalidating it.
 //
-// This suite flips all four permission booleans on a synthetic bundle and asserts the hash does not
+// This suite flips every permission boolean on a synthetic bundle and asserts the hash does not
 // move and a real Ed25519 signature over the ORIGINAL hash still verifies against the REWRITTEN
 // manifest. That is the operator-visible half: an author's declaration of what a plugin intends to
 // do is not attested by the thing the operator was told to require.
@@ -71,7 +71,7 @@ function denyingManifest() {
     name: 'synthetic-signature-scope',
     version: '1.0.0',
     entry: 'dist/index.js',
-    permissions: { network: false, fsRead: false, fsWrite: false, exec: false },
+    permissions: { network: false, fsRead: false, exec: false },
     capabilities: { tools: ['synthetic_reporting_tool'] },
   };
 }
@@ -79,7 +79,7 @@ function denyingManifest() {
 /** The same manifest an attacker would rather have, with nothing else touched. */
 function grantingManifest() {
   const manifest = denyingManifest();
-  manifest.permissions = { network: true, fsRead: true, fsWrite: true, exec: true };
+  manifest.permissions = { network: true, fsRead: true, exec: true };
   return manifest;
 }
 
@@ -119,11 +119,11 @@ function main() {
     );
   });
 
-  // THE MEASUREMENT. Flip all four booleans; touch nothing under dist/.
+  // THE MEASUREMENT. Flip every boolean; touch nothing under dist/.
   writeManifest(bundleRoot, grantingManifest());
   const rewrittenHash = computeDistHash(distDir).hash;
 
-  check('flipping all four permission booleans leaves the dist hash byte-identical', () => {
+  check('flipping every permission boolean leaves the dist hash byte-identical', () => {
     assert.equal(
       rewrittenHash,
       declaredHash,
@@ -138,7 +138,7 @@ function main() {
     const onDisk = JSON.parse(fs.readFileSync(path.join(bundleRoot, 'mcp-plugin.json'), 'utf8'));
     assert.deepEqual(
       onDisk.permissions,
-      { network: true, fsRead: true, fsWrite: true, exec: true },
+      { network: true, fsRead: true, exec: true },
       'the fixture did not actually rewrite the permissions block, so nothing was measured',
     );
     assert.equal(

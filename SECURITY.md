@@ -89,11 +89,11 @@ own process running as the server's own user, and there is no read-only `fs` to 
 A fourth boolean, `fsWrite`, used to sit beside it; both were ORed into the same single
 `fs` allowlist entry, so either one alone admitted the whole module and a manifest reading
 `{ fsRead: true, fsWrite: false }` told a reviewer something false. It has been removed
-rather than made real, because nothing on this path could make it real. The key is still
-accepted by the schema — deprecated, ignored, granting nothing — so that the four shipped
-manifests still carrying it validate; a follow-up drops it from those manifests and from
-the schema in one merge. `testing/test_plugin_fs_permission_semantics.js` pins both
-directions.
+rather than made real, because nothing on this path could make it real — from the loader,
+`PluginPermissions`, every shipped manifest and archive, and the manifest schema, which now
+refuses it. A manifest that carries it anyway grants nothing: no runtime code reads the key.
+`testing/test_plugin_fs_permission_semantics.js` pins both directions, and that no shipped
+manifest or archive still declares it.
 
 **`network` is not egress, and nothing in the block grants `dgram`.** `network` gates the
 import of five modules — `net`, `dns`, `http`, `https`, `tls` — while the plugin registers,

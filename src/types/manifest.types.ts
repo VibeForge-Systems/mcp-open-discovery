@@ -50,8 +50,8 @@ export interface PluginCapabilities {
  *   `allowedModules.add('fs')`, so either one alone admitted the whole module and
  *   `{ fsRead: true, fsWrite: false }` told a reviewer something false. MEASURED, both sites, in
  *   testing/test_plugin_fs_permission_semantics.js. The honest name for the surviving field is
- *   `fs`; renaming it needs the four shipped manifests that still carry `fsWrite` to move in the
- *   same merge, and is named debt rather than a thing quietly left.
+ *   `fs`; renaming it changes the manifest format (every manifest declaring `fsRead`, the schema in
+ *   both repositories, and a compatible read for manifests already installed) and is named debt.
  *
  *   `network` is not egress. It gates those five IMPORTS. Global `fetch` is not a module, never
  *   reaches the guard, and is reachable with `network` unset — the shipped `zabbix` plugin declares

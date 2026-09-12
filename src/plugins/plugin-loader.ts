@@ -96,8 +96,8 @@ function restrictedCoreModuleOf(request: string): (typeof RESTRICTED_MODULES)[nu
  * argument and testing/test_plugin_fs_permission_semantics.js for what is pinned.
  *
  * THERE IS ONE FILESYSTEM PERMISSION AND ITS NAME IS NARROWER THAN WHAT IT GRANTS: `fsRead` admits
- * the whole `fs` module, writes included. Renaming it to `fs` is named debt — it needs the four
- * shipped manifests that still carry `fsWrite` to move in the same merge.
+ * the whole `fs` module, writes included. Renaming it to `fs` is named debt, because it changes
+ * the manifest format; the PluginPermissions header in manifest.types.ts says what has to move.
  *
  * NOT A BOUNDARY, at either call site. Both callers document their own gaps, and neither runs in a
  * routed tier at all.
