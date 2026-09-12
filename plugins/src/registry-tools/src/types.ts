@@ -101,6 +101,23 @@ export const SigningKeyInputShape = {
   algorithm: z.enum(['Ed25519', 'RSA-SHA256']).default('Ed25519').describe('Key algorithm'),
   owner: z.string().describe('Organization or team that owns this key'),
   enterprise_id: z.string().optional().describe('Enterprise identifier'),
+  // Recorded as given. This used to be hardcoded to 'enterprise' whatever the source published, so
+  // a marketplace key added from its own GET /api/keys (key_type 'vibeforge') landed in the trust
+  // store as a different type than its publisher said it was.
+  key_type: z
+    .enum(['vibeforge', 'enterprise'])
+    .default('enterprise')
+    .describe(
+      "A label, copied to an installed plugin's signer_type; it grants no extra trust. " +
+        "'vibeforge' for the marketplace publishing key, 'enterprise' for an organisation's own",
+    ),
+} satisfies z.ZodRawShape;
+
+export const RevokeSigningKeyInputShape = {
+  key_id: z.string().describe('Id of the trusted key to withdraw'),
+  // Trimmed BEFORE the length check, so whitespace alone is refused rather than stored as an empty
+  // reason. scripts/revoke-signing-key.js refuses the same input on the host.
+  reason: z.string().trim().min(1).describe('Stored trimmed as revoke_reason; write it for whoever reads it next'),
 } satisfies z.ZodRawShape;
 
 export interface PluginSummaryRecord {

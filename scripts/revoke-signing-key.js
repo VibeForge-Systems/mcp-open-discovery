@@ -28,7 +28,7 @@ function usage(message) {
   console.error('usage: node scripts/revoke-signing-key.js <key-id> "<reason>"');
   console.error('');
   console.error('  key-id   the id shown by mcp_od_registry_list_plugins / the trust store');
-  console.error('  reason   recorded verbatim in revoke_reason; write it for whoever reads it next');
+  console.error('  reason   stored trimmed in revoke_reason; write it for whoever reads it next');
   console.error('');
   console.error('Uses DATA_DIR / PLUGIN_DB_PATH from the environment — point them at the');
   console.error("server's database, not a scratch one.");
@@ -73,5 +73,7 @@ console.log(`  algorithm: ${after.algorithm}`);
 console.log(`  revoked  : ${after.revoked_at}`);
 console.log(`  reason   : ${after.revoke_reason}`);
 console.log('');
-console.log('Signatures from this key no longer verify. Plugins already installed under it are');
-console.log('untouched and still running — assess them separately.');
+console.log('Signatures naming this key id no longer verify. If the same public key is trusted under');
+console.log('another id, signatures naming that id still do — revoke each id it is held under.');
+console.log('Plugins already installed under it are untouched and still running — assess them');
+console.log('separately.');

@@ -176,7 +176,7 @@ async function main() {
     });
 
     await check('a listed tool is genuinely reachable, and its result carries resultType', async () => {
-      // Deliberately ONE read-only tool rather than all 79: this server's tools run nmap scans,
+      // Deliberately ONE read-only tool rather than all of them: this server's tools run nmap scans,
       // SNMP walks and hypervisor calls, so invoking every one would be a side-effecting sweep of
       // whatever network the test happens to sit on. Registration is already proven by tools/list;
       // what this adds is that the path from wire to handler to response actually completes.

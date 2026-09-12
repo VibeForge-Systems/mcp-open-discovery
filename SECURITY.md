@@ -45,8 +45,10 @@ deployment security is a shared responsibility. Operators should:
   it in an exposed or production environment.
 - Keep real secrets out of version control. `.env` and `data/` are gitignored; the
   committed `.env.example` and `docker/` files contain placeholders only.
-- Provision plugin signing trust anchors out of band. Runtime trust-anchor insertion is
-  not exposed as an MCP tool unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true` is set.
+- Provision plugin signing trust anchors out of band. The MCP tools that add and revoke trust
+  anchors, `mcp_od_registry_add_signing_key` and `mcp_od_registry_revoke_signing_key`, are
+  always listed but refuse to act unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` is `true` or `1`;
+  `scripts/revoke-signing-key.js` withdraws a key on the host without it.
 - Treat that trust-anchor store as a security boundary in its own right, because **every
   non-builtin install is verified against it** and whoever can add a key to it decides what
   installs. A store holding no active key refuses every third-party install rather than
@@ -147,7 +149,7 @@ against an in-process plugin**:
 
 **Whether an MCP client can reach any of this turns on where the bundle came from.**
 `mcp_od_registry_install` is an ordinary MCP tool, and its `source` is documented as "a
-marketplace URL or local file path" (`plugins/src/registry-tools/src/index.ts:225`), where "local
+marketplace URL or local file path" (`plugins/src/registry-tools/src/index.ts:239`), where "local
 path" means any bundle this process can read — the argument is an unvalidated string. Both source
 types run through the same signature check, and there is exactly one way to install a bundle that
 does not verify. `performInstall` computes it in two lines
