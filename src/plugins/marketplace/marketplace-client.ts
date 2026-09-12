@@ -1,6 +1,39 @@
 import axios, { type AxiosInstance } from 'axios';
 
-import type { MarketplaceListResponse, MarketplacePlugin, PluginUpdateAvailability } from '../../types';
+import type {
+  MarketplaceListing,
+  MarketplaceListingsResponse,
+  MarketplacePlugin,
+  PluginUpdateAvailability,
+} from '../../types';
+import { createLogger } from '../../utils';
+
+const logger = createLogger('MARKETPLACE_CLIENT');
+
+/**
+ * THE CATALOGUE IS GET /api/listings, AND OD READS ALL OF IT.
+ *
+ * This client used to call GET /api/plugins/available — a route mcp-od-marketplace has never
+ * served. Discovery against a real marketplace got a 404 and an empty catalogue, and because the
+ * path appeared in exactly one place and no test pinned it, nobody noticed. The package-first
+ * listing route is the canonical one; OD moves to it rather than the marketplace growing a legacy
+ * alias beside it.
+ *
+ * Three properties of that route decide how this file reads it:
+ *
+ *   - It PAGINATES, and clamps limit to 100. Reading only the first page would make every package
+ *     past it invisible, and checkForUpdates would answer "no update available" for all of them —
+ *     the worst failure available, because nothing errors. So every page is read, at the maximum.
+ *   - Its default sort is {updatedAt: -1}: mutable and not unique, so a family touched between two
+ *     page requests is skipped or seen twice. sort=package is a total order on a unique index.
+ *   - A family's latestVersion and its capability rollup both count DRAFTS. Only the latest
+ *     PUBLISHED release describes something installable, so that is all this maps.
+ */
+
+/** The server's own clamp. Asking for less multiplies requests against its rate limiter. */
+const PAGE_SIZE = 100;
+/** A hard stop on a runaway or dishonest page count: 100 pages of 100 is 10,000 families. */
+const MAX_PAGES = 100;
 
 export interface MarketplaceClientConfig {
   baseUrl: string;
@@ -24,19 +57,136 @@ function compareSemver(left: string, right: string): number {
   return 0;
 }
 
+/** OD's TrustedKeyType. Anything else a catalogue sends is reported as null, not passed through. */
+function normalizeSignedBy(value: unknown): MarketplacePlugin['signedBy'] {
+  return value === 'vibeforge' || value === 'enterprise' ? value : null;
+}
+
+function count(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
 export class MarketplaceClient {
   private readonly http: AxiosInstance;
+  private readonly baseUrl: string;
 
   constructor(config: MarketplaceClientConfig) {
+    this.baseUrl = normalizeBaseUrl(config.baseUrl);
     this.http = axios.create({
-      baseURL: normalizeBaseUrl(config.baseUrl),
+      baseURL: this.baseUrl,
       ...(config.token ? { headers: { Authorization: `Bearer ${config.token}` } } : {}),
     });
   }
 
   async listAvailable(): Promise<MarketplacePlugin[]> {
-    const response = await this.http.get<MarketplaceListResponse | MarketplacePlugin[]>('/api/plugins/available');
-    return Array.isArray(response.data) ? response.data : response.data.plugins;
+    const plugins: MarketplacePlugin[] = [];
+    // Explicit exits rather than a do/while: the page count is only known after each response, so
+    // it lives inside the loop, and the two ways to stop — last page read, or the cap reached with
+    // more still reported — are separate, visible branches.
+    for (let page = 1; ; page += 1) {
+      const response = await this.http.get<Partial<MarketplaceListingsResponse>>('/api/listings', {
+        params: { page, limit: PAGE_SIZE, sort: 'package' },
+      });
+      const body = response.data;
+      for (const listing of body.listings ?? []) {
+        const mapped = this.mapListing(listing);
+        if (mapped) {
+          plugins.push(mapped);
+        }
+      }
+      const pages = Math.max(1, Number(body.pagination?.pages) || 1);
+      if (page >= pages) {
+        break;
+      }
+      if (page >= MAX_PAGES) {
+        // Said out loud, because a silent stop here is indistinguishable from a small catalogue.
+        logger.warn('Stopped reading the marketplace catalogue at the page cap; later packages were not listed', {
+          pagesRead: MAX_PAGES,
+          pagesReported: pages,
+        });
+        break;
+      }
+    }
+    return plugins;
+  }
+
+  /**
+   * One catalogue entry as an installable plugin, or null when nothing about it is installable.
+   *
+   * version and latestVersion both come from latestPublishedVersion. latestVersion on the family is
+   * the highest semver across every release regardless of status, so a 2.0.0 draft beside a 1.4.0
+   * published release would make checkForUpdates advertise a version with no artifact behind it.
+   * capabilities come from the published release for the same reason: the family rollup reduces over
+   * drafts and deleted releases too.
+   *
+   * name is the author's manifest name. packageName is the marketplace's sanitized key, which is not
+   * an identity on every valid name ('foo--bar' becomes 'foo-bar'), and OD stores manifest.name
+   * verbatim — matching on packageName would silently never find the update. packageName is used
+   * only when a marketplace sends no pluginName at all. Do NOT reimplement the marketplace's
+   * sanitizer here to bridge the gap: it is lossy, and two names can collide on one key.
+   */
+  mapListing(listing: MarketplaceListing): MarketplacePlugin | null {
+    const release = listing.latestPublishedRelease;
+    const version = listing.latestPublishedVersion;
+    if (!release || !version) {
+      return null;
+    }
+    const capabilities = release.capabilities ?? null;
+    return {
+      id: String(listing.id),
+      name: listing.pluginName || listing.packageName,
+      version,
+      latestVersion: version,
+      description: listing.description ?? '',
+      author: listing.ownerUsername ?? null,
+      category: listing.category ?? '',
+      tags: Array.isArray(listing.tags) ? listing.tags : [],
+      downloads: count(listing.stats?.downloads),
+      stars: count(listing.stats?.stars),
+      isPublic: listing.isPublic !== false,
+      capabilities: {
+        tools: count(capabilities?.tools),
+        resources: count(capabilities?.resources),
+        prompts: count(capabilities?.prompts),
+      },
+      downloadUrl: this.absolutize(listing.downloadUrl),
+      signedBy: normalizeSignedBy(listing.signedBy),
+      publishedAt: release.publishedAt ?? null,
+      updatedAt: listing.updatedAt ?? '',
+    };
+  }
+
+  /**
+   * A catalogue-supplied download path resolved against the configured base — path prefix KEPT —
+   * or null when it would leave that base.
+   *
+   * The marketplace emits root-relative paths. Resolving "/api/…" against the base's origin would
+   * drop a mount prefix like /store, while axios's own baseURL join keeps it for the list request:
+   * a path-mounted marketplace would enumerate its whole catalogue and then 404 on every download.
+   * So the leading slash is stripped and the path resolved RELATIVE to the base.
+   *
+   * The same-prefix gate is what makes that safe to hand to install(), which fetches whatever URL it
+   * is given. An absolute URL, a protocol-relative one, or a ../ that climbs out of the base all
+   * resolve outside it and are refused — a catalogue response cannot point an install at another host.
+   */
+  absolutize(downloadPath: string | null | undefined): string | null {
+    if (typeof downloadPath !== 'string' || downloadPath.length === 0) {
+      return null;
+    }
+    try {
+      const base = new URL(`${this.baseUrl}/`);
+      const resolved = new URL(downloadPath.replace(/^\/+/, ''), base);
+      if (!resolved.href.startsWith(base.href)) {
+        logger.warn('Refusing a marketplace download URL outside the configured base', {
+          downloadPath,
+          base: base.href,
+        });
+        return null;
+      }
+      return resolved.href;
+    } catch {
+      return null;
+    }
   }
 
   async downloadPlugin(downloadUrl: string): Promise<Buffer> {
