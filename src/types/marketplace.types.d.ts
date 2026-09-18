@@ -40,6 +40,7 @@ export interface MarketplaceListing {
     };
     latestPublishedRelease: {
         version?: string;
+        status?: string;
         publishedAt?: string | null;
         capabilities?: {
             tools?: number;

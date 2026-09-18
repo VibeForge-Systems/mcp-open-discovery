@@ -88,7 +88,16 @@ export class MarketplaceClient {
         params: { page, limit: PAGE_SIZE, sort: 'package' },
       });
       const body = response.data;
-      for (const listing of body.listings ?? []) {
+      // A 200 is not proof of a catalogue. An SPA fallback answers every unmatched path with
+      // index.html and status 200, so `body.listings ?? []` would read a whole website as "no
+      // packages" — the same silence that made the /api/plugins/available 404 survive for months.
+      // Anything that is not a listings object is refused out loud, on every page.
+      if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.listings)) {
+        throw new Error(
+          `Marketplace at ${this.baseUrl} did not return a listings catalogue from /api/listings (page ${page})`,
+        );
+      }
+      for (const listing of body.listings) {
         const mapped = this.mapListing(listing);
         if (mapped) {
           plugins.push(mapped);
@@ -111,7 +120,11 @@ export class MarketplaceClient {
   }
 
   /**
-   * One catalogue entry as an installable plugin, or null when nothing about it is installable.
+   * One catalogue entry as an installable plugin, or null when it has no published release to install.
+   *
+   * Not the same as "nothing about it is installable": an entry whose downloadUrl is absent or refused
+   * is still returned, with downloadUrl null, because it remains visible in the catalogue and
+   * checkForUpdates still reports it.
    *
    * version and latestVersion both come from latestPublishedVersion. latestVersion on the family is
    * the highest semver across every release regardless of status, so a 2.0.0 draft beside a 1.4.0
@@ -129,6 +142,13 @@ export class MarketplaceClient {
     const release = listing.latestPublishedRelease;
     const version = listing.latestPublishedVersion;
     if (!release || !version) {
+      return null;
+    }
+    // The pointer is not self-updating: archiving a release leaves latestPublishedRelease naming it,
+    // now with a status that is no longer 'published'. Trusting the pointer alone offers an install
+    // whose artifact the marketplace has withdrawn. A catalogue that sends no status at all is older
+    // than the field and is taken at its word.
+    if (typeof release.status === 'string' && release.status !== 'published') {
       return null;
     }
     const capabilities = release.capabilities ?? null;

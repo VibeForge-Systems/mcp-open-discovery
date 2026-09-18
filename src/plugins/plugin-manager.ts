@@ -2211,7 +2211,13 @@ export function list(filter?: { state?: string }): PluginSummary[] {
 export async function listAvailableFromMarketplace(): Promise<MarketplacePlugin[]> {
   const baseUrl = process.env.MARKETPLACE_URL;
   if (!baseUrl) {
-    return [];
+    // Returning [] here rendered as "Available from Marketplace (0)" — indistinguishable from a
+    // marketplace that is reachable and empty, and from one whose token has expired. An operator who
+    // never set the variable got the same answer as one whose catalogue really is empty.
+    throw new Error(
+      'MARKETPLACE_URL is not set, so there is no marketplace to list. Set it to the marketplace ' +
+        'origin plus any mount prefix, NOT including /api (for example https://marketplace.example.com).',
+    );
   }
 
   const client = new MarketplaceClient({
