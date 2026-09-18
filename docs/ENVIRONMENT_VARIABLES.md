@@ -242,6 +242,11 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
 - `MARKETPLACE_URL`
   - Default: unset
   - Used by marketplace-related plugin manager operations.
+  - Shape: the marketplace origin plus any mount prefix, NOT including /api. The client appends `/api/listings` itself, and resolves download paths
+    relative to this value, so a mount prefix such as `/store` must be included and a trailing
+    `/api` must not.
+  - Unset is not "no packages": `mcp_od_registry_list_available` reports the misconfiguration
+    rather than answering with an empty catalogue.
 
 - `MARKETPLACE_TOKEN`
   - Default: unset
@@ -350,7 +355,7 @@ Presence of either of these (set automatically by the runtime environment) makes
 
 ## Plugin Integration Vars
 
-- `MARKETPLACE_URL` / `MARKETPLACE_TOKEN` — Optional marketplace endpoint + token for plugin-manager marketplace operations.
+- `MARKETPLACE_URL` / `MARKETPLACE_TOKEN` — Optional marketplace endpoint + token for plugin-manager marketplace operations. `MARKETPLACE_URL` is the marketplace origin plus any mount prefix, NOT including /api.
 - `MCP_OD_SNMP_DOCKER_SERVICE` / `COMPOSE_PROJECT_NAME` — Used by the SNMP plugin to resolve the SNMP agent Docker service in the local lab.
 - `SANDBOX_AVAILABLE` — Operator assertion that a sandbox exists, consumed only by the
   `sandbox-required` dependency policy. It enforces nothing on its own.

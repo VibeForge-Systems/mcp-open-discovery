@@ -57,6 +57,7 @@ const PAGE_1 = [
     capabilities: { tools: 15, prompts: 3, resources: 0 }, // family rollup, inflated by drafts
     latestPublishedRelease: {
       version: '1.4.0',
+      status: 'published', // the CONTROL for the archived case below
       publishedAt: '2026-09-01T00:00:00.000Z',
       capabilities: { tools: 5, prompts: 1, resources: 0, hasMixedCapabilities: true },
     },
@@ -105,6 +106,22 @@ const PAGE_2 = [
     signedBy: 'enterprise',
   },
   {
+    // Archiving a release does not clear latestPublishedRelease; it leaves the pointer naming a
+    // release whose status is no longer 'published', with the artifact withdrawn.
+    id: 'fam-zeta',
+    packageName: 'zeta',
+    pluginName: 'zeta',
+    latestPublishedVersion: '2.1.0',
+    latestPublishedRelease: {
+      version: '2.1.0',
+      status: 'archived',
+      capabilities: { tools: 2, prompts: 0, resources: 0 },
+    },
+    ownerUsername: 'zoe',
+    downloadUrl: null,
+    signedBy: 'vibeforge',
+  },
+  {
     id: 'fam-epsilon',
     packageName: 'epsilon',
     pluginName: 'epsilon',
@@ -132,6 +149,14 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/store/api/listings') {
     const page = Number(url.searchParams.get('page') || 1);
+    if (mode === 'html' || (mode === 'page2html' && page === 2)) {
+      // An SPA fallback: every unmatched path answers 200 text/html with the app shell.
+      res.writeHead(200, { 'content-type': 'text/html' });
+      return res.end('<!doctype html><html><body><div id="root"></div></body></html>');
+    }
+    if (mode === 'array') {
+      return send(200, [{ packageName: 'looks-like-data' }]);
+    }
     if (mode === 'runaway') {
       return send(200, { listings: [], pagination: { current: page, pages: 1000, total: 100000, limit: 100 } });
     }
@@ -231,6 +256,63 @@ const server = http.createServer((req, res) => {
     assert.equal(update.download_url, `${base}/api/listings/alpha-one/versions/1.4.0/download`);
     assert.equal(missing.update_available, false);
     assert.equal(missing.download_url, null);
+  });
+
+  await check('an archived release is not offered, while a published one still is', () => {
+    assert.ok(!byName.has('zeta'), 'a release the marketplace archived was offered for install');
+    assert.ok(byName.has('alpha--one'), 'the published CONTROL stopped being offered');
+  });
+
+  await check('a 200 that is not a catalogue is an error, not an empty catalogue', async () => {
+    for (const bodyMode of ['html', 'array']) {
+      mode = bodyMode;
+      await assert.rejects(
+        () => client.listAvailable(),
+        (error) => {
+          assert.match(error.message, /did not return a listings catalogue/);
+          assert.ok(error.message.includes(base), 'the error does not name the marketplace it asked');
+          return true;
+        },
+        `mode ${bodyMode} was read as a catalogue`,
+      );
+    }
+    mode = 'normal';
+  });
+
+  await check('a catalogue that turns to HTML mid-walk fails instead of truncating', async () => {
+    mode = 'page2html';
+    requests.length = 0;
+    await assert.rejects(() => client.listAvailable(), /\(page 2\)/);
+    assert.deepEqual(
+      listingCalls().map((call) => call.params.page),
+      ['1', '2'],
+      'it should have read page 1 before failing on page 2',
+    );
+    mode = 'normal';
+  });
+
+  await check('absolutize refuses what leaves the base, and keeps what does not', () => {
+    // The gate compares against a base whose trailing slash matters: without it,
+    // 'https://marketplace.test.evil.example/x.zip' starts with 'https://marketplace.test'.
+    const pinned = new MarketplaceClient({ baseUrl: 'https://marketplace.test', token: null });
+    assert.equal(pinned.absolutize('https://marketplace.test.evil.example/x.zip'), null, 'prefix confusion survived');
+    assert.equal(client.absolutize('/../storefront/x.zip'), null, 'a ../ climb out of /store survived');
+    assert.equal(client.absolutize(`${base.replace('/store', '')}/storefront/x.zip`), null, 'an off-prefix absolute URL survived');
+    // CONTROLS: in-base paths still resolve, or the three assertions above prove nothing.
+    assert.equal(client.absolutize('/api/x.zip'), `${base}/api/x.zip`);
+    assert.equal(pinned.absolutize('/api/x.zip'), 'https://marketplace.test/api/x.zip');
+  });
+
+  await check('an unset MARKETPLACE_URL is reported, not rendered as an empty catalogue', async () => {
+    const pluginManager = require('../dist-ts/src/plugins/plugin-manager');
+    const saved = process.env.MARKETPLACE_URL;
+    delete process.env.MARKETPLACE_URL;
+    try {
+      await assert.rejects(() => pluginManager.listAvailableFromMarketplace(), /MARKETPLACE_URL is not set/);
+    } finally {
+      if (saved === undefined) delete process.env.MARKETPLACE_URL;
+      else process.env.MARKETPLACE_URL = saved;
+    }
   });
 
   await check('a runaway page count stops at the cap instead of looping for ever', async () => {

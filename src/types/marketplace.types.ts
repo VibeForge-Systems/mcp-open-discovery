@@ -44,6 +44,8 @@ export interface MarketplaceListing {
   stats?: { downloads?: number; stars?: number };
   latestPublishedRelease: {
     version?: string;
+    /** The marketplace's release status. Absent on older catalogues; only 'published' is installable. */
+    status?: string;
     publishedAt?: string | null;
     capabilities?: { tools?: number; prompts?: number; resources?: number } | null;
   } | null;
