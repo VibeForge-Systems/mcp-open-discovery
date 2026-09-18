@@ -297,7 +297,11 @@ const server = http.createServer((req, res) => {
     const pinned = new MarketplaceClient({ baseUrl: 'https://marketplace.test', token: null });
     assert.equal(pinned.absolutize('https://marketplace.test.evil.example/x.zip'), null, 'prefix confusion survived');
     assert.equal(client.absolutize('/../storefront/x.zip'), null, 'a ../ climb out of /store survived');
-    assert.equal(client.absolutize(`${base.replace('/store', '')}/storefront/x.zip`), null, 'an off-prefix absolute URL survived');
+    assert.equal(
+      client.absolutize(`${base.replace('/store', '')}/storefront/x.zip`),
+      null,
+      'an off-prefix absolute URL survived',
+    );
     // CONTROLS: in-base paths still resolve, or the three assertions above prove nothing.
     assert.equal(client.absolutize('/api/x.zip'), `${base}/api/x.zip`);
     assert.equal(pinned.absolutize('/api/x.zip'), 'https://marketplace.test/api/x.zip');
