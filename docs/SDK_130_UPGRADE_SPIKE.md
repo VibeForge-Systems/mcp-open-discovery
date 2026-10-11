@@ -207,3 +207,40 @@ schema validation at `registerTool`.
   no such plugin exists in this repo to test against.
 - Windows: GHSA-frvp-7c67-39w9 is Windows-only `serve-static` behavior; this
   repo neither uses `serve-static` nor runs the audit gate on Windows.
+
+## 8. Follow-up: 1.30.0 → 1.32.1, and the hono 2.x open item closed
+
+**Date: 2026-10-10.** The pin moved again, this time for an advisory rather
+than for a feature: **GHSA-6qxp-vccf-f47h** (high) — "OAuth client could send
+credentials to an authorization server chosen by the MCP server" — covers
+`1.12.0 - 1.30.1`, so the exact pin at 1.30.0 was inside it and the
+`vuln-scan` gate was blocking every push. 1.32.1 clears it. The pin stays
+EXACT, for the reason §5 gives.
+
+**What 1.32.1 widens, and what it does not.** Its declared ranges are
+`zod: ^3.25 || ^4.0` and `@hono/node-server: ^1.19.9 || ^2.0.5` — the same
+shape 1.30.0 carried, so the bump does **not** force zod 4. That matters here:
+the discovery-claims seam injects flags into `config.inputSchema` and depends
+on zod 3 object schemas STRIPPING unknown keys rather than refusing them, so a
+forced zod 4 would have been a separate project.
+
+**The §7 open item is now closed by measurement, not by reasoning.** §7 said:
+"If the lockfile is regenerated to hono 2.x, rerun the transport suites." The
+lockfile was regenerated in the same round and resolved
+`@hono/node-server` **1.19.17 → 2.1.4** with `hono` **4.12.34 → 4.13.13**
+(the latter also clearing a moderate advisory on `hono <= 4.13.6`). All
+thirteen smoke suites were then run — `test_transport_manager`,
+`test_transport_integration`, `test_transport_shutdown_releases_port`,
+`test_per_session_servers`, the four OAuth suites and the three AMQP suites
+among them — and all pass. The stateless-path repair §3 describes holds on
+hono 2.x in the shipped tree, which is what §7 was waiting for.
+
+**Validated on 1.32.1 in the worktree** (not an isolated clone this time,
+because the advisory made the bump the shipping path rather than a spike):
+the full `.vibeforge/gate.sh --stage push` — all sixteen checks, 109 suites —
+green, including `typecheck`, `typecheck-strict`, `lint`, `ci-suite`,
+`vuln-scan` (0 vulnerabilities) and `format`.
+
+**Still not verified**, carried forward from §7: SSE keep-alive frames against
+real long-lived clients, and third-party marketplace plugins with non-zod
+inputSchemas (section 4) — no such plugin exists here to test against.
