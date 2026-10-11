@@ -46,8 +46,15 @@ const otlp = require(path.join(REPO, 'dist-ts', 'src', 'discovery-claims', 'otlp
 const validation = require(path.join(REPO, 'dist-ts', 'src', 'discovery-claims', 'validate.js'));
 
 const { ALIAS_KEYS, CLAIM_CONFIDENCE, aliasKey, buildClaimBatch } = claims;
-const { decodeExportResponse, encodeClaimBatch, exportClaimBatch, redactEndpointForDisplay, resolveLogsEndpoint } =
-  otlp;
+const {
+  decodeExportResponse,
+  encodeClaimBatch,
+  endpointCarriesCredentials,
+  exportClaimBatch,
+  redactEndpointForDisplay,
+  resolveLogsEndpoint,
+  scrubCredentials,
+} = otlp;
 
 // The tool the fixtures below are produced BY. batchOf() stamps its claims with
 // mcp-open-discovery/mcp_od_zabbix_host_discover, and the host validator now requires the asserter
@@ -348,10 +355,57 @@ async function main() {
     const result = validateClaimBatch(spoofed, ASSERTING_TOOL);
     assert.equal(result.batch.claims.length, 0, 'a spoofed asserter must not reach the batch');
     assert.equal(result.rejections.length, 1);
-    assert.match(result.rejections[0].reason, /does not name the tool that produced this batch/);
+    assert.match(
+      result.rejections[0].reason,
+      /is not mcp_od_zabbix_host_discover or mcp-open-discovery\/mcp_od_zabbix_host_discover/,
+    );
     // Refused, not rewritten: the claim id is a content hash over the asserter, so correcting the
     // field in place would leave an id that no longer describes its own claim.
     assert.equal(result.batch.dropped, 1);
+  });
+
+  await check('an asserter naming a DIFFERENT PRODUCT is refused, not just a different tool', () => {
+    // The first version of this check used endsWith, which accepted any prefix — so a plugin could
+    // not claim another tool but could still claim another SERVER. Half a check reads like a whole
+    // one. Both halves of the asserter are now checked against values the host holds.
+    const batch = batchOf([draft()]);
+    for (const spoofed of [
+      `some-other-product/${ASSERTING_TOOL}`,
+      `evil/${ASSERTING_TOOL}`,
+      `mcp-open-discovery-evil/${ASSERTING_TOOL}`,
+      `a/b/${ASSERTING_TOOL}`,
+    ]) {
+      const tampered = JSON.parse(JSON.stringify(batch));
+      tampered.claims[0].asserter = spoofed;
+      const result = validateClaimBatch(tampered, ASSERTING_TOOL);
+      assert.equal(result.batch.claims.length, 0, `${spoofed} must not reach the batch`);
+      assert.match(result.rejections[0].reason, /is not/);
+    }
+  });
+
+  await check('credentials cannot reach a failure message', () => {
+    // Redacting the endpoint FIELD was not enough. Node refuses to construct a request from a URL
+    // carrying credentials and quotes the whole URL back in the TypeError, which becomes the
+    // failure outcome returned to the caller and written to the log.
+    const leaky =
+      'Request cannot be constructed from a URL that includes credentials: http://probe:s3cr3t@collector.internal/v1/logs';
+    const scrubbed = scrubCredentials(leaky);
+    assert.equal(scrubbed.includes('s3cr3t'), false, scrubbed);
+    assert.match(scrubbed, /\/\/\*\*\*@collector\.internal/);
+    // Globally, not once.
+    const twice = scrubCredentials('a http://u:p1@h1/x and b https://v:p2@h2/y');
+    assert.equal(twice.includes('p1'), false);
+    assert.equal(twice.includes('p2'), false);
+    // An ordinary at-sign in prose is left alone.
+    assert.equal(scrubCredentials('contact a@b.example for access'), 'contact a@b.example for access');
+  });
+
+  await check('a credentialed endpoint is detected so it can be refused before a request', () => {
+    assert.equal(endpointCarriesCredentials('https://probe:s3cr3t@collector.internal/v1/logs'), true);
+    assert.equal(endpointCarriesCredentials('https://tokenonly@collector.internal/v1/logs'), true);
+    assert.equal(endpointCarriesCredentials('http://collector.internal:4318/v1/logs'), false);
+    assert.equal(endpointCarriesCredentials('not a url//user:pw@host/x'), true);
+    assert.equal(endpointCarriesCredentials('not a url at all'), false);
   });
 
   await check('both the bare and the namespaced asserter spelling are accepted', () => {
@@ -360,7 +414,7 @@ async function main() {
     bare.claims[0].asserter = ASSERTING_TOOL;
     assert.equal(validateClaimBatch(bare, ASSERTING_TOOL).batch.claims.length, 1);
     assert.equal(validateClaimBatch(batch, ASSERTING_TOOL).batch.claims.length, 1);
-    // And a tool whose name merely CONTAINS the asserting tool's name is not a match.
+    // A tool whose name merely CONTAINS the asserting tool's name is not a match either.
     const sneaky = JSON.parse(JSON.stringify(batch));
     sneaky.claims[0].asserter = `mcp-open-discovery/${ASSERTING_TOOL}_extra`;
     assert.equal(validateClaimBatch(sneaky, ASSERTING_TOOL).batch.claims.length, 0);

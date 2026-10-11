@@ -5,7 +5,13 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { DiscoveryClaimsConfig } from '../config';
 import { buildErrorResponse, buildTextResponse, ResponseFormatSchema, type ResponseFormat } from '../types/tool.types';
 import { claimBatchSummary, type DiscoveryClaimBatch } from './claims';
-import { encodeClaimBatch, exportClaimBatch, redactEndpointForDisplay, resolveLogsEndpoint } from './otlp';
+import {
+  encodeClaimBatch,
+  endpointCarriesCredentials,
+  exportClaimBatch,
+  redactEndpointForDisplay,
+  resolveLogsEndpoint,
+} from './otlp';
 import { DEFAULT_BATCH_ID, type DiscoveryClaimStore, type StagedBatch } from './sink';
 
 /**
@@ -193,6 +199,14 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
       if (!endpoint) {
         return buildErrorResponse(
           'No collector endpoint is configured. Set CLAIMS_OTLP_ENDPOINT to the collector base URL (v1/logs is appended), or CLAIMS_OTLP_LOGS_ENDPOINT to the logs endpoint itself.',
+        );
+      }
+      if (endpointCarriesCredentials(endpoint)) {
+        // Refused without echoing the value. Node cannot build a request from a URL carrying
+        // credentials, so this would fail anyway — the only question is whether it fails with a
+        // clear message or with a TypeError that quotes the secret back.
+        return buildErrorResponse(
+          'The configured collector endpoint carries credentials in the URL, which cannot be used to build a request. Remove the user and password from CLAIMS_OTLP_ENDPOINT or CLAIMS_OTLP_LOGS_ENDPOINT and put the credential in a collector-side header or a proxy instead.',
         );
       }
       const shownEndpoint = redactEndpointForDisplay(endpoint);

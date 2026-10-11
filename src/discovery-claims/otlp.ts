@@ -357,7 +357,40 @@ export function redactEndpointForDisplay(endpoint: string): string {
     url.password = '';
     return url.toString();
   } catch {
-    return endpoint.replace(/\/\/[^/@]*@/, '//***@');
+    return scrubCredentials(endpoint);
+  }
+}
+
+/**
+ * Remove any URL userinfo from arbitrary text, for anything that might carry an endpoint.
+ *
+ * Redacting the endpoint FIELD was not enough, which is the finding this exists for. Node refuses
+ * to construct a request from a URL carrying credentials and the TypeError it throws quotes the
+ * whole URL back:
+ *
+ *   Request cannot be constructed from a URL that includes credentials: http://u:s3cr3t@host/v1/logs
+ *
+ * That message becomes the failure outcome, which is returned to the caller and logged. So any
+ * message leaving this module is scrubbed, globally rather than once, and the pattern is anchored
+ * on the scheme separator so an ordinary at-sign in prose is left alone.
+ */
+export function scrubCredentials(text: string): string {
+  return text.replace(/\/\/[^\s/@]*@/g, '//***@');
+}
+
+/**
+ * Userinfo in the configured endpoint, refused BEFORE a request is attempted.
+ *
+ * Failing early is the honest behaviour for a value that cannot work anyway: Node will not build a
+ * request from it, so the only thing letting it through buys is a leaky TypeError. The refusal
+ * names the variable and never echoes the value.
+ */
+export function endpointCarriesCredentials(endpoint: string): boolean {
+  try {
+    const url = new URL(endpoint);
+    return Boolean(url.username || url.password);
+  } catch {
+    return /\/\/[^\s/@]*@/.test(endpoint);
   }
 }
 
@@ -404,7 +437,9 @@ export function decodeExportResponse(status: number, body: unknown, recordCount:
   }
   const detail = partial as { rejectedLogRecords?: unknown; errorMessage?: unknown };
   const rejected = Number(detail.rejectedLogRecords ?? 0);
-  const message = typeof detail.errorMessage === 'string' ? detail.errorMessage : '';
+  // Scrubbed too: this string comes from the collector, so it is remote input being placed into
+  // this server's own tool output, and it is free to quote back whatever it likes.
+  const message = typeof detail.errorMessage === 'string' ? scrubCredentials(detail.errorMessage) : '';
   if (Number.isFinite(rejected) && rejected > 0) {
     return { kind: 'partial', recordCount, rejected, message };
   }
@@ -459,7 +494,7 @@ export async function exportClaimBatch(request: ExportRequest): Promise<ExportOu
     }
     return decodeExportResponse(response.status, body, request.recordCount);
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'export failed';
+    const message = scrubCredentials(error instanceof Error ? error.message : 'export failed');
     return { kind: 'failed', status: null, message };
   }
 }

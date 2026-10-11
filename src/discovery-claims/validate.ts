@@ -70,6 +70,15 @@ const BatchSchema = z
   })
   .passthrough();
 
+/**
+ * The product name an asserter may carry as its prefix.
+ *
+ * Kept beside the check rather than threaded from configuration, because it is this server's
+ * identity and not a deployment choice: a deployment that could rename it could also mint an
+ * asserter that passes the check, which is the opposite of what the check is for.
+ */
+export const DEFAULT_PRODUCER = 'mcp-open-discovery';
+
 export interface ClaimBatchRejection {
   /** Index of the offending claim in the incoming array, or -1 for an envelope-level problem. */
   index: number;
@@ -146,15 +155,25 @@ function copyBounded(value: unknown, depth: number, budget: { nodes: number }): 
  * its findings to another tool, or to a different server entirely, and nothing downstream could
  * tell. The seam knows the real tool name, so the host checks rather than trusts.
  *
- * Both the bare tool name and the documented namespaced form are accepted, because the house
- * convention is <product>/<tool> and pinning the product prefix here would couple this check to a
- * string the extractors own.
+ * THE PRODUCER PREFIX IS PINNED, not merely required to end with the tool name. An endsWith check
+ * was the first version of this and it was a validator differential: it accepted any prefix, so
+ * `some-other-product/mcp_od_zabbix_host_discover` passed and a plugin could still attribute its
+ * findings to a different SERVER while being unable to attribute them to a different tool. Half a
+ * check reads like a whole one, which is worse than none. The host knows its own name, so both
+ * halves of the asserter are now checked against values the host holds.
+ *
+ * The bare tool name is still accepted: an extractor that omits the product prefix is not lying
+ * about anything, and requiring the prefix would be a wire break for no safety gain.
  */
-function asserterNamesTool(asserter: string, assertingTool: string): boolean {
-  return asserter === assertingTool || asserter.endsWith(`/${assertingTool}`);
+function asserterNamesTool(asserter: string, assertingTool: string, producer: string): boolean {
+  return asserter === assertingTool || asserter === `${producer}/${assertingTool}`;
 }
 
-export function validateClaimBatch(payload: unknown, assertingTool: string): ValidatedClaimBatch | null {
+export function validateClaimBatch(
+  payload: unknown,
+  assertingTool: string,
+  producer: string = DEFAULT_PRODUCER,
+): ValidatedClaimBatch | null {
   const envelope = BatchSchema.safeParse(payload);
   if (!envelope.success) {
     return null;
@@ -204,11 +223,11 @@ export function validateClaimBatch(payload: unknown, assertingTool: string): Val
     // observation by. Refused rather than rewritten: rewriting would invalidate the claim id,
     // which is a content hash over the asserter among other things, and a producer that misstates
     // its own provenance should be told rather than quietly corrected.
-    if (!asserterNamesTool(claim.asserter, assertingTool)) {
+    if (!asserterNamesTool(claim.asserter, assertingTool, producer)) {
       dropped += 1;
       rejections.push({
         index,
-        reason: `asserter ${claim.asserter} does not name the tool that produced this batch (${assertingTool})`,
+        reason: `asserter ${claim.asserter} is not ${assertingTool} or ${producer}/${assertingTool}`,
       });
       continue;
     }
