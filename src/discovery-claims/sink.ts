@@ -80,7 +80,7 @@ export function createDiscoveryClaimStore(): DiscoveryClaimStore {
 
   return {
     stage(batchId, toolName, payload) {
-      const validated = validateClaimBatch(payload);
+      const validated = validateClaimBatch(payload, toolName);
       if (!validated) {
         return null;
       }
@@ -173,7 +173,9 @@ export const CLAIM_FLAG_SHAPE = {
     .min(1)
     .max(128)
     .optional()
-    .describe('Stage this call claims into a named batch, so several probes accumulate into one set.'),
+    .describe(
+      'Stage this call claims into a named batch, so several probes accumulate into one set. Batches are process-wide and shared by every client of this server; a batch id is not a privacy boundary.',
+    ),
   action_id: z
     .string()
     .min(1)

@@ -5,7 +5,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { DiscoveryClaimsConfig } from '../config';
 import { buildErrorResponse, buildTextResponse, ResponseFormatSchema, type ResponseFormat } from '../types/tool.types';
 import { claimBatchSummary, type DiscoveryClaimBatch } from './claims';
-import { encodeClaimBatch, exportClaimBatch, resolveLogsEndpoint } from './otlp';
+import { encodeClaimBatch, exportClaimBatch, redactEndpointForDisplay, resolveLogsEndpoint } from './otlp';
 import { DEFAULT_BATCH_ID, type DiscoveryClaimStore, type StagedBatch } from './sink';
 
 /**
@@ -116,7 +116,7 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
     'mcp_od_claims_pending',
     {
       description:
-        'Review the discovery claims staged by earlier probe calls. With no batch_id, lists every open batch; with one, returns that batch in full. Nothing is sent anywhere.',
+        'Review the discovery claims staged by earlier probe calls. With no batch_id, lists every open batch; with one, returns that batch in full. Nothing is sent anywhere. The staging area is process-wide and shared by every client of this server, so a batch id selects a batch, it does not isolate one.',
       inputSchema: {
         batch_id: z
           .string()
@@ -166,7 +166,7 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
     'mcp_od_claims_assert',
     {
       description:
-        'Export the discovery claims staged in a batch to the configured OpenTelemetry collector, as claim-asserted events. Awaits the collector and reports whether it accepted them. Requires CLAIMS_ENABLED.',
+        'Export the discovery claims staged in a batch to the configured OpenTelemetry collector, as claim-asserted events. Awaits the collector and reports whether it accepted them. Requires CLAIMS_ENABLED. The staging area is process-wide and shared by every client of this server, so name a batch id deliberately: exporting a batch exports whatever has been staged into it, including claims another client staged.',
       inputSchema: {
         batch_id: z.string().min(1).max(128).optional().describe('The batch to export. Defaults to the default batch.'),
         keep: z
@@ -195,6 +195,7 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
           'No collector endpoint is configured. Set CLAIMS_OTLP_ENDPOINT to the collector base URL (v1/logs is appended), or CLAIMS_OTLP_LOGS_ENDPOINT to the logs endpoint itself.',
         );
       }
+      const shownEndpoint = redactEndpointForDisplay(endpoint);
       const batchId = typeof batch_id === 'string' ? batch_id : DEFAULT_BATCH_ID;
       const staged = deps.store.get(batchId);
       if (!staged || staged.claims.length === 0) {
@@ -232,7 +233,9 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
       const cleared = fullyAccepted && keep !== true ? deps.store.discard(batchId) : false;
       const report = {
         batch_id: batchId,
-        endpoint,
+        // REDACTED, not the value the request used: an operator-supplied collector URL may carry
+        // basic-auth userinfo, and this field is returned to the caller.
+        endpoint: shownEndpoint,
         outcome: outcome.kind,
         claim_count: staged.claims.length,
         ...(outcome.kind === 'partial' ? { rejected: outcome.rejected, message: outcome.message } : {}),
@@ -247,7 +250,7 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
 
       if (outcome.kind === 'failed') {
         return buildErrorResponse(
-          `Claim export to ${endpoint} failed: ${outcome.message}. The batch is still staged; asserting again is safe.`,
+          `Claim export to ${shownEndpoint} failed: ${outcome.message}. The batch is still staged; asserting again is safe.`,
         );
       }
       const summary =

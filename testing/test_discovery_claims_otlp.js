@@ -46,7 +46,13 @@ const otlp = require(path.join(REPO, 'dist-ts', 'src', 'discovery-claims', 'otlp
 const validation = require(path.join(REPO, 'dist-ts', 'src', 'discovery-claims', 'validate.js'));
 
 const { ALIAS_KEYS, CLAIM_CONFIDENCE, aliasKey, buildClaimBatch } = claims;
-const { decodeExportResponse, encodeClaimBatch, exportClaimBatch, resolveLogsEndpoint } = otlp;
+const { decodeExportResponse, encodeClaimBatch, exportClaimBatch, redactEndpointForDisplay, resolveLogsEndpoint } =
+  otlp;
+
+// The tool the fixtures below are produced BY. batchOf() stamps its claims with
+// mcp-open-discovery/mcp_od_zabbix_host_discover, and the host validator now requires the asserter
+// to name the tool the seam actually observed.
+const ASSERTING_TOOL = 'mcp_od_zabbix_host_discover';
 const { validateClaimBatch } = validation;
 
 let failures = 0;
@@ -329,6 +335,60 @@ async function main() {
     assert.deepEqual(attributes['vendor:zabbix.hostid.scope'], { stringValue: 'zbx1' });
     // The convention spelling is NOT mangled to carry the scope.
     assert.deepEqual(attributes['host.name'], { stringValue: 'sw1.lab.example' });
+  });
+
+  await check('a claim may not attribute itself to a tool that did not produce it', () => {
+    // The asserter rides INSIDE the payload, so for a sandboxed plugin it is a string chosen by
+    // code the host does not trust with its own egress — and it is the field a consumer weighs the
+    // observation by. A plugin attributing its findings to another tool, or to another server,
+    // would be invisible downstream.
+    const batch = batchOf([draft()]);
+    const spoofed = JSON.parse(JSON.stringify(batch));
+    spoofed.claims[0].asserter = 'mcp-open-discovery/mcp_od_proxmox_list_nodes';
+    const result = validateClaimBatch(spoofed, ASSERTING_TOOL);
+    assert.equal(result.batch.claims.length, 0, 'a spoofed asserter must not reach the batch');
+    assert.equal(result.rejections.length, 1);
+    assert.match(result.rejections[0].reason, /does not name the tool that produced this batch/);
+    // Refused, not rewritten: the claim id is a content hash over the asserter, so correcting the
+    // field in place would leave an id that no longer describes its own claim.
+    assert.equal(result.batch.dropped, 1);
+  });
+
+  await check('both the bare and the namespaced asserter spelling are accepted', () => {
+    const batch = batchOf([draft()]);
+    const bare = JSON.parse(JSON.stringify(batch));
+    bare.claims[0].asserter = ASSERTING_TOOL;
+    assert.equal(validateClaimBatch(bare, ASSERTING_TOOL).batch.claims.length, 1);
+    assert.equal(validateClaimBatch(batch, ASSERTING_TOOL).batch.claims.length, 1);
+    // And a tool whose name merely CONTAINS the asserting tool's name is not a match.
+    const sneaky = JSON.parse(JSON.stringify(batch));
+    sneaky.claims[0].asserter = `mcp-open-discovery/${ASSERTING_TOOL}_extra`;
+    assert.equal(validateClaimBatch(sneaky, ASSERTING_TOOL).batch.claims.length, 0);
+  });
+
+  await check('the endpoint is redacted before anything echoes it', () => {
+    // An operator-supplied collector URL may legitimately carry basic-auth userinfo, and this
+    // server reports the endpoint back on both the success report and the failure message.
+    assert.equal(
+      redactEndpointForDisplay('https://probe:s3cr3t@collector.internal:4318/v1/logs'),
+      'https://***@collector.internal:4318/v1/logs',
+    );
+    assert.equal(
+      redactEndpointForDisplay('https://tokenonly@collector.internal/v1/logs'),
+      'https://***@collector.internal/v1/logs',
+    );
+    // No credentials: returned untouched, so the ordinary diagnostic stays readable.
+    assert.equal(
+      redactEndpointForDisplay('http://collector.internal:4318/v1/logs'),
+      'http://collector.internal:4318/v1/logs',
+    );
+    // Unparseable AND carrying credentials is redacted by shape rather than returned, because the
+    // error path of a malformed URL is exactly where a token would otherwise be printed.
+    assert.equal(redactEndpointForDisplay('not a url//user:pw@host/x'), 'not a url//***@host/x');
+    for (const spelling of ['https://probe:s3cr3t@collector.internal:4318/v1/logs', 'not a url//user:pw@host/x']) {
+      assert.equal(redactEndpointForDisplay(spelling).includes('s3cr3t'), false);
+      assert.equal(redactEndpointForDisplay(spelling).includes('pw@'), false);
+    }
   });
 
   await check('a multi-valued alias key is ONE attribute carrying an array, not two attributes', () => {
@@ -659,7 +719,7 @@ async function main() {
   await check('the validator does not mutate the batch it was given', () => {
     const incoming = JSON.parse(JSON.stringify(batchOf([draft(), draft({ value: false })])));
     const before = JSON.stringify(incoming);
-    validateClaimBatch(incoming);
+    validateClaimBatch(incoming, ASSERTING_TOOL);
     // The host and the MCP client SHARE the result object by reference — nothing clones a tool
     // result between the handler and the wire — and the suite guarding the universal wrapper
     // asserts reference identity of the RESULT, which is blind to a nested write. Normalising in
@@ -670,7 +730,7 @@ async function main() {
   await check('an unregistered alias key is refused and the refusal is reported', () => {
     const tampered = JSON.parse(JSON.stringify(batchOf([draft(), draft({ value: false })])));
     tampered.claims[0].subject[0].name = 'vendor:made.up';
-    const result = validateClaimBatch(tampered);
+    const result = validateClaimBatch(tampered, ASSERTING_TOOL);
     assert.equal(result.batch.claims.length, 1);
     assert.equal(
       result.rejections.some((entry) => /registry/.test(entry.reason)),
@@ -681,19 +741,19 @@ async function main() {
   await check('an identity claim from a stale producer is refused', () => {
     const tampered = JSON.parse(JSON.stringify(batchOf([draft(), draft({ value: false })])));
     tampered.claims[0].type = 'same_as';
-    const result = validateClaimBatch(tampered);
+    const result = validateClaimBatch(tampered, ASSERTING_TOOL);
     assert.equal(result.batch.claims.length, 1, 'a contained process may vendor an older copy of the union');
     assert.equal(result.rejections.length, 1);
   });
 
   await check('a payload that is not a claim batch yields null rather than throwing', () => {
-    assert.equal(validateClaimBatch({ unrelated: true }), null);
-    assert.equal(validateClaimBatch(null), null);
-    assert.equal(validateClaimBatch('a string'), null);
+    assert.equal(validateClaimBatch({ unrelated: true }, ASSERTING_TOOL), null);
+    assert.equal(validateClaimBatch(null, ASSERTING_TOOL), null);
+    assert.equal(validateClaimBatch('a string', ASSERTING_TOOL), null);
   });
 
   await check('an unreadable envelope version is refused whole, not partially interpreted', () => {
-    const result = validateClaimBatch({ v: 99, claims: [{}, {}] });
+    const result = validateClaimBatch({ v: 99, claims: [{}, {}] }, ASSERTING_TOOL);
     assert.equal(result.batch.claims.length, 0);
     assert.match(result.rejections[0].reason, /unsupported claim batch version/);
   });
@@ -707,7 +767,7 @@ async function main() {
       node = node.child;
     }
     tampered.claims[0].value = root;
-    const result = validateClaimBatch(tampered);
+    const result = validateClaimBatch(tampered, ASSERTING_TOOL);
     // There is no IPC size cap to appeal to, and a kilobyte-sized child structure has already
     // aborted this process once. Degradation is permissive and reported.
     assert.equal(result.batch.claims.length, 1);
@@ -716,7 +776,7 @@ async function main() {
 
   await check('a validated batch still satisfies the wire schema', () => {
     const incoming = JSON.parse(JSON.stringify(batchOf([draft(), draft({ type: 'has_property', value: 'enabled' })])));
-    const result = validateClaimBatch(incoming);
+    const result = validateClaimBatch(incoming, ASSERTING_TOOL);
     assertWireValid(encodeClaimBatch(result.batch, ENCODE_OPTIONS), 'a round-tripped batch');
   });
 

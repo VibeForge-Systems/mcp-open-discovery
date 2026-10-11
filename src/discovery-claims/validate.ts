@@ -136,7 +136,25 @@ function copyBounded(value: unknown, depth: number, budget: { nodes: number }): 
  * wrapper, and a throw there converts a SUCCESSFUL probe into a bare error response. The claims
  * lane is a side channel; it must never be able to fail a tool call.
  */
-export function validateClaimBatch(payload: unknown): ValidatedClaimBatch | null {
+/**
+ * Does this asserter name the tool that actually produced the batch?
+ *
+ * The asserter crosses the plugin boundary INSIDE the payload, so without this it is whatever the
+ * producer chose to write — and for a sandboxed plugin that is code the host does not trust with
+ * its own egress. A claim whose provenance string is a lie is worse than a dropped claim: the
+ * asserter is what a downstream consumer weighs the observation BY, so one plugin could attribute
+ * its findings to another tool, or to a different server entirely, and nothing downstream could
+ * tell. The seam knows the real tool name, so the host checks rather than trusts.
+ *
+ * Both the bare tool name and the documented namespaced form are accepted, because the house
+ * convention is <product>/<tool> and pinning the product prefix here would couple this check to a
+ * string the extractors own.
+ */
+function asserterNamesTool(asserter: string, assertingTool: string): boolean {
+  return asserter === assertingTool || asserter.endsWith(`/${assertingTool}`);
+}
+
+export function validateClaimBatch(payload: unknown, assertingTool: string): ValidatedClaimBatch | null {
   const envelope = BatchSchema.safeParse(payload);
   if (!envelope.success) {
     return null;
@@ -177,6 +195,21 @@ export function validateClaimBatch(payload: unknown): ValidatedClaimBatch | null
     if (unregistered) {
       dropped += 1;
       rejections.push({ index, reason: `alias key not in the registry: ${unregistered.name}` });
+      continue;
+    }
+
+    // A claim may not attribute itself to a tool other than the one that produced it. The
+    // asserter arrives inside the payload, so for a sandboxed plugin it is a string chosen by code
+    // the host does not trust with its own egress, and it is the field a consumer weighs the
+    // observation by. Refused rather than rewritten: rewriting would invalidate the claim id,
+    // which is a content hash over the asserter among other things, and a producer that misstates
+    // its own provenance should be told rather than quietly corrected.
+    if (!asserterNamesTool(claim.asserter, assertingTool)) {
+      dropped += 1;
+      rejections.push({
+        index,
+        reason: `asserter ${claim.asserter} does not name the tool that produced this batch (${assertingTool})`,
+      });
       continue;
     }
 

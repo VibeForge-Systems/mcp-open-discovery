@@ -65,9 +65,11 @@ function stubServer() {
   };
 }
 
-function batchFor(hostId) {
+function batchFor(hostId, toolName = 'mcp_od_probe') {
   return buildClaimBatch({
-    asserter: 'mcp-open-discovery/mcp_od_zabbix_host_discover',
+    // The asserter must name the tool this batch will be staged under: the host validator refuses
+    // a claim that attributes itself to anything else, so a fixture cannot hardcode one spelling.
+    asserter: `mcp-open-discovery/${toolName}`,
     asserted_at: '2026-10-10T12:00:00.000Z',
     drafts: [
       {
@@ -139,8 +141,8 @@ async function main() {
 
   await check('pending lists open batches with their contributors', async () => {
     const { server, store } = setup({ enabled: false, endpoint: null, logsEndpoint: null, exportTimeoutMs: 1000 });
-    store.stage('sweep', 'mcp_od_zabbix_host_discover', batchFor('10084'));
-    store.stage('sweep', 'mcp_od_snmp_discover', batchFor('10085'));
+    store.stage('sweep', 'mcp_od_zabbix_host_discover', batchFor('10084', 'mcp_od_zabbix_host_discover'));
+    store.stage('sweep', 'mcp_od_snmp_discover', batchFor('10085', 'mcp_od_snmp_discover'));
     const response = await server.call('mcp_od_claims_pending', { response_format: 'json' });
     assert.equal(response.structuredContent.batches.length, 1);
     assert.deepEqual(response.structuredContent.batches[0].contributors, [
@@ -152,7 +154,7 @@ async function main() {
 
   await check('pending with a batch id returns the claims in full', async () => {
     const { server, store } = setup({ enabled: false, endpoint: null, logsEndpoint: null, exportTimeoutMs: 1000 });
-    store.stage('sweep', 'mcp_od_zabbix_host_discover', batchFor('10084'));
+    store.stage('sweep', 'mcp_od_zabbix_host_discover', batchFor('10084', 'mcp_od_zabbix_host_discover'));
     const response = await server.call('mcp_od_claims_pending', { batch_id: 'sweep', response_format: 'json' });
     assert.equal(response.structuredContent.claim_count, 1);
     assert.equal(response.structuredContent.entity_count, 1);
@@ -161,7 +163,7 @@ async function main() {
 
   await check('pending for an unknown batch is an error naming what IS open', async () => {
     const { server, store } = setup({ enabled: false, endpoint: null, logsEndpoint: null, exportTimeoutMs: 1000 });
-    store.stage('real-batch', 'mcp_od_probe', batchFor('1'));
+    store.stage('real-batch', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
     const response = await server.call('mcp_od_claims_pending', { batch_id: 'typo', response_format: 'markdown' });
     // An empty success here would read as "that probe found nothing", which is a different and
     // much more misleading statement than "there is no such batch".
@@ -180,7 +182,7 @@ async function main() {
       logsEndpoint: null,
       exportTimeoutMs: 1000,
     });
-    store.stage('default', 'mcp_od_probe', batchFor('1'));
+    store.stage('default', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
     const response = await server.call('mcp_od_claims_assert', { response_format: 'markdown' });
     assert.equal(response.isError, true);
     assert.match(textOf(response), /CLAIMS_ENABLED/);
@@ -190,7 +192,7 @@ async function main() {
 
   await check('assert with no endpoint refuses and names both variables', async () => {
     const { server, store } = setup({ enabled: true, endpoint: null, logsEndpoint: null, exportTimeoutMs: 1000 });
-    store.stage('default', 'mcp_od_probe', batchFor('1'));
+    store.stage('default', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
     const response = await server.call('mcp_od_claims_assert', { response_format: 'markdown' });
     assert.equal(response.isError, true);
     assert.match(textOf(response), /CLAIMS_OTLP_ENDPOINT/);
@@ -231,8 +233,8 @@ async function main() {
       received.length = 0;
       nextResponse = { status: 200, body: {} };
       const { server, store } = setup({ enabled: true, endpoint: base, logsEndpoint: null, exportTimeoutMs: 5000 });
-      store.stage('sweep', 'mcp_od_probe', batchFor('10084'));
-      store.stage('sweep', 'mcp_od_probe_two', batchFor('10085'));
+      store.stage('sweep', 'mcp_od_probe', batchFor('10084', 'mcp_od_probe'));
+      store.stage('sweep', 'mcp_od_probe_two', batchFor('10085', 'mcp_od_probe_two'));
       const response = await server.call('mcp_od_claims_assert', { batch_id: 'sweep', response_format: 'json' });
       assert.equal(response.isError, undefined);
       assert.equal(response.structuredContent.outcome, 'success');
@@ -248,7 +250,7 @@ async function main() {
       received.length = 0;
       nextResponse = { status: 200, body: {} };
       const { server, store } = setup({ enabled: true, endpoint: base, logsEndpoint: null, exportTimeoutMs: 5000 });
-      store.stage('default', 'mcp_od_probe', batchFor('10084'));
+      store.stage('default', 'mcp_od_probe', batchFor('10084', 'mcp_od_probe'));
       await server.call('mcp_od_claims_assert', { response_format: 'json' });
       const payload = JSON.parse(received[0].body);
       const resourceLogs = payload.resourceLogs[0];
@@ -265,7 +267,7 @@ async function main() {
     await check('keep:true leaves the batch staged after success', async () => {
       nextResponse = { status: 200, body: {} };
       const { server, store } = setup({ enabled: true, endpoint: base, logsEndpoint: null, exportTimeoutMs: 5000 });
-      store.stage('keepme', 'mcp_od_probe', batchFor('1'));
+      store.stage('keepme', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
       const response = await server.call('mcp_od_claims_assert', {
         batch_id: 'keepme',
         keep: true,
@@ -281,8 +283,8 @@ async function main() {
         body: { partialSuccess: { rejectedLogRecords: '1', errorMessage: 'one bad record' } },
       };
       const { server, store } = setup({ enabled: true, endpoint: base, logsEndpoint: null, exportTimeoutMs: 5000 });
-      store.stage('partial', 'mcp_od_probe', batchFor('1'));
-      store.stage('partial', 'mcp_od_probe', batchFor('2'));
+      store.stage('partial', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
+      store.stage('partial', 'mcp_od_probe', batchFor('2', 'mcp_od_probe'));
       const response = await server.call('mcp_od_claims_assert', { batch_id: 'partial', response_format: 'json' });
       assert.equal(response.structuredContent.outcome, 'partial');
       // A partial leaves the batch staged: the rejected records are not retryable, but the batch is
@@ -303,7 +305,7 @@ async function main() {
         body: { partialSuccess: { rejectedLogRecords: '0', errorMessage: 'deprecated attribute' } },
       };
       const { server, store } = setup({ enabled: true, endpoint: base, logsEndpoint: null, exportTimeoutMs: 5000 });
-      store.stage('warned', 'mcp_od_probe', batchFor('1'));
+      store.stage('warned', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
       const response = await server.call('mcp_od_claims_assert', { batch_id: 'warned', response_format: 'json' });
       assert.equal(response.structuredContent.outcome, 'accepted-with-warning');
       assert.match(response.structuredContent.message, /deprecated attribute/);
@@ -312,7 +314,7 @@ async function main() {
     await check('a failed export KEEPS the batch and says retrying is safe', async () => {
       nextResponse = { status: 503, body: {} };
       const { server, store } = setup({ enabled: true, endpoint: base, logsEndpoint: null, exportTimeoutMs: 5000 });
-      store.stage('failing', 'mcp_od_probe', batchFor('1'));
+      store.stage('failing', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
       const response = await server.call('mcp_od_claims_assert', { batch_id: 'failing', response_format: 'markdown' });
       assert.equal(response.isError, true);
       assert.match(textOf(response), /still staged/);
@@ -328,7 +330,7 @@ async function main() {
       received.length = 0;
       nextResponse = { status: 200, body: {} };
       const { server, store } = setup({ enabled: true, endpoint: base, logsEndpoint: null, exportTimeoutMs: 5000 });
-      store.stage('twice', 'mcp_od_probe', batchFor('10084'));
+      store.stage('twice', 'mcp_od_probe', batchFor('10084', 'mcp_od_probe'));
       await server.call('mcp_od_claims_assert', { batch_id: 'twice', keep: true, response_format: 'json' });
       await server.call('mcp_od_claims_assert', { batch_id: 'twice', keep: true, response_format: 'json' });
       const idsOf = (body) =>
@@ -349,7 +351,7 @@ async function main() {
         logsEndpoint: `${base}/custom/logs`,
         exportTimeoutMs: 5000,
       });
-      store.stage('default', 'mcp_od_probe', batchFor('1'));
+      store.stage('default', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
       await server.call('mcp_od_claims_assert', { response_format: 'json' });
       assert.equal(received[0].url, '/custom/logs');
     });
@@ -357,7 +359,7 @@ async function main() {
     await check("a caller's cancellation is forwarded to the export", async () => {
       nextResponse = { status: 200, body: {} };
       const { server, store } = setup({ enabled: true, endpoint: base, logsEndpoint: null, exportTimeoutMs: 5000 });
-      store.stage('cancel', 'mcp_od_probe', batchFor('1'));
+      store.stage('cancel', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
       const controller = new AbortController();
       controller.abort();
       const response = await server.call(
@@ -372,7 +374,7 @@ async function main() {
     await check('an extra without a signal is handled rather than crashing', async () => {
       nextResponse = { status: 200, body: {} };
       const { server, store } = setup({ enabled: true, endpoint: base, logsEndpoint: null, exportTimeoutMs: 5000 });
-      store.stage('nosignal', 'mcp_od_probe', batchFor('1'));
+      store.stage('nosignal', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
       const response = await server.call('mcp_od_claims_assert', { batch_id: 'nosignal', response_format: 'json' }, {});
       assert.equal(response.structuredContent.outcome, 'success');
     });

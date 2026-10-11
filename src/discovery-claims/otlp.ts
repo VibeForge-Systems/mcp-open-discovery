@@ -332,6 +332,35 @@ export function encodeClaimBatch(batch: DiscoveryClaimBatch, options: OtlpEncode
  * a path onto whichever one happens to be set breaks the standard operator configuration, which
  * matters because the whole promise of this feature is that it can be pointed at any collector.
  */
+/**
+ * The endpoint with any credentials removed, for anything a caller or a log will see.
+ *
+ * A collector URL is operator-supplied and may legitimately carry basic-auth userinfo —
+ * https://user:token@collector.internal/ — and this server echoes the endpoint back on both the
+ * success report and the failure message. Echoing it verbatim would put that token in the tool
+ * result, in the transcript of whatever client called it, and in any log that captured the error.
+ * The repo already guards this shape elsewhere: the Zabbix extractor builds its instance scope
+ * from the hostname specifically so it cannot carry userinfo.
+ *
+ * The REQUEST still uses the real endpoint. This is display only.
+ *
+ * An unparseable value is redacted by shape rather than returned, because the one thing worse than
+ * an ugly diagnostic is a credential printed by the error path of a URL too malformed to parse.
+ */
+export function redactEndpointForDisplay(endpoint: string): string {
+  try {
+    const url = new URL(endpoint);
+    if (!url.username && !url.password) {
+      return endpoint;
+    }
+    url.username = '***';
+    url.password = '';
+    return url.toString();
+  } catch {
+    return endpoint.replace(/\/\/[^/@]*@/, '//***@');
+  }
+}
+
 export function resolveLogsEndpoint(input: { endpoint?: string | null; logsEndpoint?: string | null }): string | null {
   if (typeof input.logsEndpoint === 'string' && input.logsEndpoint.length > 0) {
     return input.logsEndpoint;

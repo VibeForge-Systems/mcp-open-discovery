@@ -59,9 +59,11 @@ function stubServer() {
   };
 }
 
-function batchFor(hostId) {
+function batchFor(hostId, toolName = 'mcp_od_probe') {
   return buildClaimBatch({
-    asserter: 'mcp-open-discovery/probe',
+    // The asserter must name the tool this batch will be staged under: the host validator refuses
+    // a claim that attributes itself to anything else, so a fixture cannot hardcode one spelling.
+    asserter: `mcp-open-discovery/${toolName}`,
     asserted_at: '2026-10-10T12:00:00.000Z',
     drafts: [
       {
@@ -79,13 +81,14 @@ function batchFor(hostId) {
 /** A captured tool whose handler returns a fixed result and records what it was called with. */
 function capturedTool(options = {}) {
   const seen = [];
+  const name = options.name ?? 'mcp_od_probe';
   const result = options.result ?? {
     resultType: 'complete',
     content: [{ type: 'text', text: 'probe output' }],
-    _meta: claimBatchMeta(batchFor('10084')),
+    _meta: claimBatchMeta(batchFor('10084', name)),
   };
   const tool = {
-    name: options.name ?? 'mcp_od_probe',
+    name,
     config: options.config ?? { description: 'a probe', inputSchema: { target: { parse: () => undefined } } },
     handler: async (...args) => {
       seen.push(args);
@@ -252,7 +255,7 @@ async function main() {
       tool.handler = async () => ({
         resultType: 'complete',
         content: [{ type: 'text', text: 'out' }],
-        _meta: claimBatchMeta(batchFor(`1000${index}`)),
+        _meta: claimBatchMeta(batchFor(`1000${index}`, tool.name)),
       });
       tools.push(tool);
     }
@@ -420,7 +423,7 @@ async function main() {
   await check('the store evicts oldest-first rather than growing without limit', async () => {
     const store = createDiscoveryClaimStore();
     for (let index = 0; index < 200; index += 1) {
-      store.stage(`batch-${index}`, 'mcp_od_probe', batchFor(`${index}`));
+      store.stage(`batch-${index}`, 'mcp_od_probe', batchFor(`${index}`, 'mcp_od_probe'));
     }
     assert.ok(store.list().length <= 64, `expected eviction, retained ${store.list().length} batches`);
     assert.equal(store.get('batch-0'), null, 'the oldest batch is the one evicted');
@@ -429,7 +432,7 @@ async function main() {
 
   await check('discarding a batch frees its claims', async () => {
     const store = createDiscoveryClaimStore();
-    store.stage('b', 'mcp_od_probe', batchFor('1'));
+    store.stage('b', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
     assert.equal(store.size(), 1);
     assert.equal(store.discard('b'), true);
     assert.equal(store.size(), 0);
