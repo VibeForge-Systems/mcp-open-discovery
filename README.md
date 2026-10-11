@@ -2,6 +2,8 @@
 
 **A Model Context Protocol server for infrastructure discovery — 80 tools across 11 typed plugins, three transports, and a merge bar that runs on your machine instead of someone else's.**
 
+Plus two host-registered tools, `mcp_od_claims_pending` and `mcp_od_claims_assert`, which belong to the server rather than to any plugin.
+
 [![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-brightgreen.svg)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%5E22.15%20%7C%7C%20%3E%3D24-339933.svg)](package.json)
 [![Version](https://img.shields.io/badge/version-3.0.0--alpha.1-orange.svg)](CHANGELOG.md)
@@ -84,6 +86,17 @@ so what one discovery run learns is there for the next one — and for a differe
 need, sealed with a key the server never logs and never hands to a sandboxed child.
 
 **OpenAPI to MCP.** Point `openapi-bridge` at a spec and its operations become MCP tools.
+
+**Findings as OpenTelemetry events.** Probe tools extract what they found as _discovery claims_ —
+provisional, timestamped assertions about an entity, keyed by registry-named alias keys — and
+return a preview on every call. `mcp_od_claims_assert` exports a staged batch to any OTLP
+collector, so the switch SNMP just found arrives carrying the same keys its syslog lines carry.
+
+Three things this layer deliberately does NOT do. It never resolves identity: no merging, no alias
+table, no `same_as`. Claims about what is probably one host stay separate claims, each with its own
+asserter and confidence, and a downstream reconciler decides. It never claims what it did not
+observe: an unknown availability produces no claim rather than a confident wrong one. And it sends
+nothing until `CLAIMS_ENABLED` is set — extraction and the preview are always local.
 
 The 11 built-in plugins are `credentials`, `marketplace`, `memory-cmdb`, `net-utils`, `nmap`,
 `openapi-bridge`, `prompts`, `proxmox`, `registry-tools`, `snmp` and `zabbix`.

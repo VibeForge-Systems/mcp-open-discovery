@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { SetLevelRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 import type { AppConfig } from './config';
 import { bootstrapBuiltinPlugins, getStats, initialize } from './plugins/plugin-registry';
+import { configureDiscoveryClaims } from './discovery-claims/runtime';
 import { attachSessionServer, detachSessionServer } from './plugins/plugin-manager';
 import { stopPluginSandbox, type SandboxStopOutcome } from './plugins/plugin-tier-runtime';
 import { APP_DESCRIPTION, APP_PACKAGE_NAME, APP_VERSION } from './runtime/metadata';
@@ -180,6 +182,12 @@ export function createAppConfig(): AppConfig {
         300000,
       ),
     },
+    discoveryClaims: {
+      enabled: /^(1|true)$/i.test(process.env.CLAIMS_ENABLED || ''),
+      endpoint: process.env.CLAIMS_OTLP_ENDPOINT || null,
+      logsEndpoint: process.env.CLAIMS_OTLP_LOGS_ENDPOINT || null,
+      exportTimeoutMs: parseIntEnv(process.env.CLAIMS_EXPORT_TIMEOUT_MS, 10000),
+    },
   };
 }
 
@@ -265,6 +273,21 @@ export async function startServer(config: AppConfig = createAppConfig()): Promis
   // Which token checks are actually in force, stated once. A gap nobody can see is one nobody
   // closes, and "audience is not validated" is exactly that kind of gap.
   logTokenValidationPosture(config.oauth);
+
+  // BEFORE plugins bootstrap, so the very first activation fan-out already carries the sink. Wired
+  // unconditionally: extraction and the per-call preview are always available, and the enabled
+  // flag governs only whether an assert may send anything off this host.
+  configureDiscoveryClaims({
+    config: config.discoveryClaims,
+    identity: {
+      name: 'mcp-open-discovery',
+      version: APP_VERSION,
+      // Distinguishes two instances of this server reporting on the same estate. Minted per
+      // process rather than persisted: it identifies a run, not an installation.
+      instanceId: randomUUID(),
+    },
+    onProblem: (message) => serverLog('warn', 'Discovery-claim staging problem', { detail: message }),
+  });
 
   // EVERYTHING FROM createMcpServer() ON IS GUARDED, because createMcpServer() is where the sandbox
   // child is spawned. Without this guard a failed boot leaves that child alive, and main.ts only

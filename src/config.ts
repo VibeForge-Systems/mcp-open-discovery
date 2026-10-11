@@ -38,6 +38,29 @@ export interface AmqpRuntimeConfig {
   recoveryMaxRetryInterval: number;
 }
 
+/**
+ * Discovery-claim export.
+ *
+ * DEFAULT OFF, and that is not timidity. Enabling this ships what the probes found to a collector
+ * off this host, so it grants a capability rather than tuning one, and a feature that starts
+ * sending inventory somewhere the moment it is installed is the wrong default for a tool an
+ * operator points at their own estate.
+ *
+ * The semantic-convention version is NOT here. It is pinned in code as CLAIM_SEMCONV_VERSION,
+ * because a pin is exactly what the design calls for: if two deployments ran different
+ * conventions, one attribute rename would split a single entity into two across them. Making it
+ * per-deployment would hand an operator a knob whose only use is to break identity joins.
+ */
+export interface DiscoveryClaimsConfig {
+  enabled: boolean;
+  /** OTLP base endpoint. `v1/logs` is resolved RELATIVE to it, so a mount prefix survives. */
+  endpoint: string | null;
+  /** A per-signal logs endpoint, used verbatim when set. Wins over `endpoint`. */
+  logsEndpoint: string | null;
+  /** Bounds an awaited export. The default for fetch is none at all, which leaks the request. */
+  exportTimeoutMs: number;
+}
+
 export interface AppConfig {
   nodeEnv: string;
   transportModes: TransportMode[];
@@ -52,4 +75,5 @@ export interface AppConfig {
   strictIntegrity: boolean;
   oauth: OAuthConfig;
   amqp: AmqpRuntimeConfig;
+  discoveryClaims: DiscoveryClaimsConfig;
 }

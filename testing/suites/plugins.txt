@@ -25,3 +25,5 @@ test_openapi_bridge_dispatch.js
 test_openapi_bridge_activation.js
 test_host_services_withholding.js
 test_plugin_fs_permission_semantics.js
+test_discovery_claims_zabbix_extractor.js
+test_discovery_claims_seam.js

@@ -346,6 +346,45 @@ Notes an operator tuning these needs:
 - `MEMORY_DB_PATH` — Override path for the memory-cmdb SQLite database (read at `plugins/src/memory-cmdb/src/store.ts`).
 - `MEMORY_AUTO_SAVE` / `MEMORY_AUTO_SAVE_INTERVAL` — Control automatic persistence of the memory-cmdb store.
 
+## Discovery Claim Export
+
+Probe tools extract their findings as discovery claims and return a preview on every call. These
+variables control whether those claims are also EXPORTED, as OpenTelemetry events, to a collector
+off this host.
+
+- `CLAIMS_ENABLED` — Allow `mcp_od_claims_assert` to export staged claims.
+  - Default: unset (off). Extraction and the per-call preview happen regardless; this flag governs
+    only whether anything leaves the host. It is off by default because enabling it grants a
+    capability rather than tuning one.
+- `CLAIMS_OTLP_ENDPOINT` — OTLP/HTTP base endpoint of the collector, for example
+  `http://collector.internal:4318`.
+  - Default: unset. `v1/logs` is resolved RELATIVE to this value, so a mount prefix such as
+    `http://host:4318/otlp` is preserved rather than discarded.
+- `CLAIMS_OTLP_LOGS_ENDPOINT` — A per-signal logs endpoint, used VERBATIM.
+  - Default: unset. Takes precedence over `CLAIMS_OTLP_ENDPOINT`. Set this when your collector
+    exposes the logs signal somewhere other than `<base>/v1/logs`.
+- `CLAIMS_EXPORT_TIMEOUT_MS` — Bound on one awaited export.
+  - Default: `10000`. There is no implicit timeout for an outbound request, so against an
+    unresponsive collector an unbounded export would never settle and would leak its socket.
+
+The semantic-convention version is deliberately NOT an environment variable. It is pinned in code,
+because two deployments running different conventions would split one entity across them on any
+attribute rename — a knob whose only effect is to break identity joins is not worth exposing. The
+current pin is the version constant in `src/discovery-claims/tools.ts`, and it is emitted as
+`schemaUrl` on every exported `ResourceLogs` and `ScopeLogs` so a consumer can tell which
+conventions a batch was written against.
+
+Note what that pin does and does not promise. The `host.*` alias keys the identity join depends on
+(`host.id`, `host.name`, `host.mac`) are **development**-status attributes upstream, not stable
+ones, so a future conventions release may rename them. The pin does not prevent that; it makes it
+visible, because the `schemaUrl` a batch declares is the version its attribute names were chosen
+for. MAC addresses are normalised to the IEEE RA form the registry requires for `host.mac` —
+hyphen-separated octets in upper-case hex — since two spellings of one address are two entities to
+anything joining on it.
+
+Claims carry no tenant field. Tenancy belongs to the credential the collector accepts, so a claim
+cannot assert which tenant it belongs to and cannot be replayed into another one.
+
 ## Container Auto-Detection
 
 Presence of either of these (set automatically by the runtime environment) makes the server default to `http,amqp` transports when `TRANSPORT_MODE` is unset:

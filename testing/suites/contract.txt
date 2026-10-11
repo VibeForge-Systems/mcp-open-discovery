@@ -37,3 +37,6 @@ test_sandbox_memory_figures_cited_once.js
 test_prepare_arms_git_hooks.js
 test_gate_mirrors_name_real_ci_jobs.js
 test_marketplace_listings_contract.js
+test_discovery_claims_envelope.js
+test_discovery_claims_otlp.js
+test_discovery_claims_tools.js
