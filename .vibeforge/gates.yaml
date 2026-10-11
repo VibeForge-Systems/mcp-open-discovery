@@ -589,6 +589,40 @@ checks:
       high-or-above one goes red and forces the dependency decision to be made
       deliberately rather than by way of an audit fix.
 
+      AND IT DID GO RED. Measured 2026-10-10: 10 advisories — 1 critical, 6
+      high, 3 moderate — so this check was blocking a push on dependencies
+      alone, with nothing wrong in the tree. The 2026-08-16 reading above was
+      true when taken; what moved was the advisory database and a lockfile that
+      had drifted behind its own declared ranges. Worth stating because the
+      shape of the fix was not "upgrade everything":
+
+        * SIX direct dependencies were declared and imported NOWHERE —
+          chokidar, node-fetch, mcp-types, dotenv, ws, glob. Each sat at the
+          top level with nothing depending on it. chokidar was the only path to
+          the `braces` high advisory, so that one was cleared by DELETING a
+          dependency, not by bumping one. 276 -> 256 packages.
+        * SEVEN advisories were already fixed INSIDE the declared ranges and
+          needed only a lockfile refresh: proxy-addr (the critical, via express
+          5.3.0), adm-zip, axios, brace-expansion, fast-uri (via ajv), hono and
+          ip-address (both via ranges the SDK already allowed).
+        * ONE needed the pin moved: @modelcontextprotocol/sdk 1.30.0 ->
+          1.32.1 for GHSA-6qxp-vccf-f47h. See docs/SDK_130_UPGRADE_SPIKE.md §8.
+
+      Two suites held measurements that legitimately moved with it, and both
+      are pins that exist so the move is a visible decision rather than a
+      silent one: test_archive_path_shape.js (the bundled better-sqlite3 grew,
+      so builtin prefix-building work moved 207812 -> 207996, still 161x inside
+      its limit) and test_archive_bomb_bounds.js (adm-zip 0.6.1 now refuses a
+      deflate entry that declares size 0 while carrying bytes — its own
+      decompression-bomb fix — which this repo's readEntryBounded is unaffected
+      by, and that divergence is now pinned by name).
+
+      What did NOT move, deliberately: typescript (~5.5.4 against a 7.0.2
+      latest), zod (^3.25 against 4.x — the claims seam depends on zod 3
+      stripping unknown keys), and the majors with no advisory behind them
+      (amqplib, better-sqlite3 13, eslint-config-prettier 10). None carries an
+      advisory, so none is this check's business.
+
       What this does NOT cover: vendored or non-npm code, and anything nobody
       has reported yet. npm audit only knows the advisory database.
     run: npm audit --audit-level=high --no-offline

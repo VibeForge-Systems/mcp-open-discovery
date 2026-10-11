@@ -187,6 +187,22 @@ function testReaderIsByteIdenticalToAdmZip() {
       }
     }
   }
+  // ADM-ZIP REFUSES ONE OF THESE TWELVE SHAPES SINCE 0.6.1, BY DESIGN, AND IT IS PINNED BY NAME
+  // RATHER THAN SKIPPED.
+  //
+  // 0.6.1 carries the fix for a bypass of adm-zip's own decompression-bomb guard
+  // (GHSA-rcw4-f5rp-g42v: the guard could be evaded by declaring the uncompressed size as 0), so it
+  // now caps the inflate output buffer at the DECLARED size. A deflate entry declaring 0 while
+  // carrying real bytes therefore throws ERR_BUFFER_TOO_LARGE out of getData(), where 0.6.0
+  // returned the payload. The clamp is downward only — over-declaring (12345) is still read — and a
+  // STORED entry never reaches the inflate path, so exactly one shape moved.
+  //
+  // readEntryBounded is UNAFFECTED and still returns the true payload for all twelve, which is the
+  // entire reason it exists: it reads the entry instead of trusting the header. So the property that
+  // matters is asserted unconditionally for every shape, byte-identity with getData() is asserted
+  // wherever getData() still answers, and the single divergence is pinned WITH its error code — if a
+  // later adm-zip widens or narrows that refusal, this goes red and names the shape.
+  const refusedByAdmZip = [];
   for (const shape of shapes) {
     const zip = new AdmZip(
       buildRawZip([
@@ -195,12 +211,32 @@ function testReaderIsByteIdenticalToAdmZip() {
     );
     const entry = zip.getEntries()[0];
     const mine = readEntryBounded(entry, LARGE, 'sweep');
-    assert.ok(mine.equals(entry.getData()), `${shape.label}: readEntryBounded diverged from getData()`);
+    // Unconditional: our reader decodes the real bytes whatever the header declared.
     assert.ok(mine.equals(shape.content), `${shape.label}: decoded bytes are not the real payload`);
+    let theirs = null;
+    try {
+      theirs = entry.getData();
+    } catch (error) {
+      refusedByAdmZip.push(shape.label);
+      assert.equal(
+        error.code,
+        'ERR_BUFFER_TOO_LARGE',
+        `${shape.label}: adm-zip refused the entry for an unexpected reason: ${error.code ?? error.message}`,
+      );
+      continue;
+    }
+    assert.ok(mine.equals(theirs), `${shape.label}: readEntryBounded diverged from getData()`);
   }
+  assert.deepEqual(
+    refusedByAdmZip,
+    ['deflate/nonempty/declared=0'],
+    'the set of shapes adm-zip refuses has moved — re-read its decompression-bomb guard before touching this',
+  );
 
   console.log(
-    `  ok readEntryBounded == getData() over ${comparisons} builtin entry reads + ${shapes.length} branch-matrix fixtures`,
+    `  ok readEntryBounded == getData() over ${comparisons} builtin entry reads + ${shapes.length - refusedByAdmZip.length} ` +
+      `branch-matrix fixtures, and decodes the true payload for all ${shapes.length} including the ` +
+      `${refusedByAdmZip.length} adm-zip now refuses`,
   );
 }
 
