@@ -18,6 +18,7 @@ const NUMERIC_CASES = [
   { env: 'AMQP_RECOVERY_RETRY_INTERVAL', path: (c) => c.amqp.recoveryRetryInterval, def: 30000 },
   { env: 'AMQP_RECOVERY_BACKOFF_MULTIPLIER', path: (c) => c.amqp.recoveryBackoffMultiplier, def: 1.5 },
   { env: 'AMQP_RECOVERY_MAX_RETRY_INTERVAL', path: (c) => c.amqp.recoveryMaxRetryInterval, def: 300000 },
+  { env: 'CLAIMS_EXPORT_TIMEOUT_MS', path: (c) => c.discoveryClaims.exportTimeoutMs, def: 10000 },
 ];
 
 function clearEnv() {

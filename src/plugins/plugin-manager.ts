@@ -53,6 +53,7 @@ import {
   releaseDirectoryClaim,
   withDirectoryClaim,
 } from './directory-claims';
+import { getDiscoveryClaimSink, registerDiscoveryClaimToolsOn } from '../discovery-claims/runtime';
 import { primeCapabilityHandlers } from './capability-priming';
 import { assertContainedIn, pluginId } from './manifest-identity';
 import type { SandboxRestartResult } from '../sandbox/supervisor';
@@ -408,7 +409,13 @@ async function applyTracked(server: McpServer, pluginIdValue: string, captured: 
     return;
   }
   try {
-    await applyCapturedRegistrations(server, captured, applied);
+    // THE ONE SITE THAT WIRES THE CLAIMS SINK. applyTracked is reached by both routes to a
+    // client-serving server — the activation fan-out and a session attaching later — while the
+    // other two callers of applyCapturedRegistrations register onto the TEMPLATE server, which is
+    // never connected to a transport and therefore could never emit anything. The sandbox child
+    // calls that function with three arguments and so is handed no sink at all, which is what
+    // makes observing a routed tool call happen exactly once, in this process.
+    await applyCapturedRegistrations(server, captured, applied, getDiscoveryClaimSink());
     // Before this server can serve anyone: these registrations are brand new and default to
     // enabled, so a capability the operator gated off would otherwise be live here.
     applyCapabilityGates(server, pluginIdValue);
@@ -991,6 +998,21 @@ export async function attachSessionServer(server: McpServer): Promise<void> {
     logger.debug('Could not prime capability handlers on a new session server', {
       target: describeTarget(server),
       kinds: unprimed,
+    });
+  }
+
+  // The claims verbs are HOST capabilities: they read a store that lives in this process and they
+  // open an outbound connection, neither of which is a plugin's business. Registered per session
+  // for the same reason the priming above is, and a no-op until claims are configured.
+  const claimTools = registerDiscoveryClaimToolsOn(server, (message) =>
+    logger.warn('Could not register the discovery-claim tools on a new session server', {
+      target: describeTarget(server),
+      error: message,
+    }),
+  );
+  if (claimTools === 'registered') {
+    logger.debug('Registered the discovery-claim tools on a new session server', {
+      target: describeTarget(server),
     });
   }
 

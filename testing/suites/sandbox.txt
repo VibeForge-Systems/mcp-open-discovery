@@ -29,3 +29,4 @@ test_sandbox_schema_profiles.js
 test_sandbox_runtime_packages.js
 test_sandbox_write_grant.js
 test_sandbox_child_env.js
+test_discovery_claims_sandbox_ipc.js

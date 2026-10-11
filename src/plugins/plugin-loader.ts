@@ -927,6 +927,121 @@ function describeErrorResult(result: unknown): string | null {
  * error. One bounded line each, no stack, no arguments — enough to correlate with the response the
  * caller saw, not enough to bury it.
  */
+/**
+ * HOW THE HOST OBSERVES A TOOL CALL'S DISCOVERY CLAIMS, without this module knowing anything about
+ * claims, OpenTelemetry or HTTP.
+ *
+ * THE SINK IS A PARAMETER, AND THAT IS THE WHOLE DESIGN. This module is imported by
+ * src/sandbox/child-host.ts, so everything reachable from here is reachable inside the
+ * `node --permission` child, whose node_modules grant is a measured nine-name list asserted in two
+ * independent places and whose environment is a four-name allowlist hashed into a grant
+ * fingerprint. An emitter wired in directly would therefore have to be granted to the child, and
+ * the child would have to be restarted whenever its configuration changed — for a capability the
+ * child has no business performing.
+ *
+ * Passing it in solves two problems at once, both structurally rather than by convention:
+ *
+ *   1. NO DOUBLE EMISSION. applyCapturedRegistrations runs in BOTH processes for a routed plugin —
+ *      once in the child around the plugin's real handler, once in the host around the
+ *      supervisor's proxy closure. The child never receives a sink, so it cannot emit. This is the
+ *      same hazard the file documents for classification, answered by construction instead of by
+ *      a rule someone has to remember.
+ *   2. NOTHING CLAIM-SHAPED ENTERS THE CHILD'S IMPORT GRAPH. The interface is a TYPE, and the
+ *      schema fragment arrives as plain data, so this file gains no new import of any kind — not
+ *      zod, not an encoder, not an HTTP client.
+ */
+export interface DiscoveryClaimSink {
+  /**
+   * Input fields to advertise on every captured tool that declares an input schema, as a raw shape
+   * fragment. Supplied as DATA so this module needs no schema library of its own.
+   */
+  readonly flagShape: Readonly<Record<string, unknown>>;
+  /** The names to remove from the arguments before the plugin's handler sees them. */
+  readonly flagNames: readonly string[];
+  /**
+   * Called after every tool call that this host wrapped. MUST NOT throw, MUST NOT write to stderr
+   * on a successful call, and MUST NOT mutate `result`: a successful call is asserted to be
+   * silent, and the result object is asserted to come back by identity.
+   */
+  observe(event: { toolName: string; result: unknown; flags: Readonly<Record<string, unknown>> }): void;
+}
+
+/** Whether a captured tool declared an input schema. Decides the handler's ARITY — see below. */
+function toolDeclaresInputSchema(config: unknown): boolean {
+  return Boolean(config && typeof config === 'object' && (config as { inputSchema?: unknown }).inputSchema);
+}
+
+/**
+ * A captured config with the sink's flag fields merged into its input schema.
+ *
+ * One edit at one chokepoint, rather than a field added to every plugin's own shape: this function
+ * holds every registered tool's schema already, so the flags reach all of them uniformly and no
+ * plugin can decline them. Spread, never mutated — the captured config is replayed onto every
+ * session server, so writing to it would compound across sessions.
+ */
+function withClaimFlags(config: unknown, sink: DiscoveryClaimSink): unknown {
+  if (!config || typeof config !== 'object') {
+    return config;
+  }
+  const typed = config as { inputSchema?: Record<string, unknown> };
+  return { ...typed, inputSchema: { ...typed.inputSchema, ...sink.flagShape } };
+}
+
+/**
+ * Wrap a handler so the host can observe the claims it produced.
+ *
+ * Composed OUTSIDE classifyRuntimeRefusals rather than folded into it. That function's contract is
+ * pinned by a suite — the result returns by identity and a successful call writes nothing — and
+ * growing a second responsibility inside it would put both guarantees at the mercy of one edit.
+ * Outside, the claims concern can be removed entirely by passing no sink.
+ *
+ * ARITY IS DECIDED BY THE SCHEMA, NOT BY THE HANDLER. The SDK calls a handler as (args, extra) when
+ * a tool declared an input schema and as (extra) when it did not. So for a schema-less tool the
+ * first argument is the request context, and destructuring it would both lose its methods and
+ * never find a flag. Flags are therefore only ever read from a tool that declared a schema.
+ */
+function observeDiscoveryClaims(
+  toolName: string,
+  handler: unknown,
+  sink: DiscoveryClaimSink,
+  readsFlagsFromFirstArgument: boolean,
+): unknown {
+  if (typeof handler !== 'function') {
+    return handler;
+  }
+  const original = handler as (...args: unknown[]) => unknown;
+  return async function claimObservingHandler(this: unknown, ...args: unknown[]): Promise<unknown> {
+    const flags: Record<string, unknown> = {};
+    let forwarded = args;
+    const first = args[0];
+    if (readsFlagsFromFirstArgument && first && typeof first === 'object' && !Array.isArray(first)) {
+      const remaining: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(first as Record<string, unknown>)) {
+        if (sink.flagNames.includes(key)) {
+          flags[key] = value;
+        } else {
+          remaining[key] = value;
+        }
+      }
+      // A COPY is forwarded, so the plugin never sees a field it did not declare and the object the
+      // SDK validated is left exactly as it was.
+      forwarded = [remaining, ...args.slice(1)];
+    }
+    const result = await original.apply(this, forwarded);
+    try {
+      sink.observe({ toolName, result, flags });
+    } catch (error) {
+      // A side channel may never fail a probe that already succeeded. Reported on stderr because
+      // silent is worse, and only on the failing path so the asserted success-path silence holds.
+      console.error(
+        `[Plugin Loader] Discovery-claim observation for ${toolName} failed: ` +
+          summariseToolError(error instanceof Error ? error.message : String(error)),
+      );
+    }
+    return result;
+  };
+}
+
 function classifyRuntimeRefusals(toolName: string, handler: unknown): unknown {
   if (typeof handler !== 'function') {
     return handler;
@@ -979,6 +1094,13 @@ export async function applyCapturedRegistrations(
   server: McpServer,
   captured: CapturedRegistrations,
   into: AppliedRegistrations = createAppliedRegistrations(),
+  /**
+   * OMITTED BY THE SANDBOX CHILD, and by every existing caller. That is what makes double emission
+   * impossible rather than merely discouraged: src/sandbox/child-host.ts calls this function to
+   * register the plugin's real handlers and passes three arguments, so a routed tool call is
+   * observed exactly once, in the host, around the supervisor's proxy closure.
+   */
+  sink?: DiscoveryClaimSink,
 ): Promise<AppliedRegistrations> {
   const extendedServer = server as ExtendedMcpServer;
 
@@ -998,6 +1120,13 @@ export async function applyCapturedRegistrations(
   // sandboxed ones are classified in the child and logged here.
 
   for (const tool of captured.tools) {
+    // Both derived once per tool, because the arity rule and the schema extension have to agree:
+    // flags are only advertised on a tool that declared a schema, and only read back from one.
+    const declaresInputSchema = toolDeclaresInputSchema(tool.config);
+    const config = sink && declaresInputSchema ? withClaimFlags(tool.config, sink) : tool.config;
+    const handler = sink
+      ? observeDiscoveryClaims(tool.name, classifyRuntimeRefusals(tool.name, tool.handler), sink, declaresInputSchema)
+      : classifyRuntimeRefusals(tool.name, tool.handler);
     if (typeof server.registerTool === 'function') {
       // The plugin tool-definition shapes are structurally compatible with the SDK's
       // registerTool at runtime but don't line up with its generic overloads. Use the
@@ -1007,16 +1136,12 @@ export async function applyCapturedRegistrations(
       type RegisterToolHandler = Parameters<McpServer['registerTool']>[2];
       const handle = server.registerTool(
         tool.name,
-        tool.config as unknown as RegisterToolConfig,
-        classifyRuntimeRefusals(tool.name, tool.handler) as unknown as RegisterToolHandler,
+        config as unknown as RegisterToolConfig,
+        handler as unknown as RegisterToolHandler,
       );
       recordHandle(into.tools, tool.name, handle);
     } else if (typeof extendedServer.tool === 'function') {
-      recordHandle(
-        into.tools,
-        tool.name,
-        extendedServer.tool(tool.name, tool.config, classifyRuntimeRefusals(tool.name, tool.handler)),
-      );
+      recordHandle(into.tools, tool.name, extendedServer.tool(tool.name, config, handler));
     }
   }
 

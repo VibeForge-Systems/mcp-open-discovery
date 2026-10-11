@@ -2,6 +2,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
 import { getZabbixClient, parseTimeString, resolveZabbixConfig } from './client';
+import { extractHostDiscoveryClaims } from './claims';
+import { claimBatchMeta, claimBatchSummary } from './discovery-claims';
 import { buildErrorResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
   AlertsInputShape,
@@ -15,12 +17,23 @@ import {
   ZabbixReadAnnotations,
 } from './types';
 
+/**
+ * A tool result that also carries a discovery-claim batch on the MCP result _meta.
+ *
+ * Widened HERE rather than in the canonical response type on purpose. Adding _meta to
+ * plugins/scripts/shared-canonical.ts would re-vendor that module into all ten plugins that hold
+ * it, moving ten dist hashes, ten manifests and ten committed archives for the benefit of the one
+ * plugin that currently extracts claims. The local widening keeps the blast radius at this bundle;
+ * the PAYLOAD is still typed by the vendored claims module, so the contract itself is not local.
+ */
+type ToolResponseWithClaims = ToolResponse & { _meta: Record<string, unknown> };
+
 type ToolRegistration = {
   name: string;
   description: string;
   inputSchema: ZodRawShape;
   annotations: Record<string, unknown>;
-  handler: (...args: any[]) => Promise<ToolResponse>;
+  handler: (...args: any[]) => Promise<ToolResponse | ToolResponseWithClaims>;
 };
 
 type UnknownRecord = Record<string, unknown>;
@@ -113,7 +126,8 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ZabbixReadAnnotations,
     handler: async ({ response_format, ...args }) => {
       try {
-        const client = getZabbixClient(resolveZabbixConfig(args));
+        const config = resolveZabbixConfig(args);
+        const client = getZabbixClient(config);
         const options: UnknownRecord = {
           output: ['hostid', 'host', 'name', 'status', 'available', 'error'],
           selectGroups: ['name'],
@@ -201,11 +215,28 @@ const toolDefinitions: ToolRegistration[] = [
           })),
           tags: asArray(host.tags).map((tag) => ({ tag: tag.tag, value: tag.value })),
         }));
-        return buildTextResponse(
+        // CLAIMS ARE EXTRACTED FROM THE RAW RECORDS, NOT FROM `result`.
+        //
+        // `result` has already collapsed Zabbix's tri-state `available` into available-or-
+        // unavailable, so a host Zabbix has never checked reads as unavailable. Asserting that as
+        // a claim would publish a fact about the device manufactured out of our own missing data,
+        // at high confidence, into a ledger that keeps it. ./claims reads the raw value and emits
+        // no availability claim at all when Zabbix reported none.
+        const claimBatch = extractHostDiscoveryClaims({
+          hosts,
+          baseUrl: config.baseUrl,
+          asserter: 'mcp-open-discovery/mcp_od_zabbix_host_discover',
+          assertedAt: new Date().toISOString(),
+        });
+        const response = buildTextResponse(
           result,
-          `Successfully discovered ${result.length} hosts from Zabbix:\n\n${JSON.stringify(result, null, 2)}`,
+          `Successfully discovered ${result.length} hosts from Zabbix:\n\n${JSON.stringify(result, null, 2)}\n\n${claimBatchSummary(claimBatch)}.`,
           response_format,
         );
+        // The batch travels on the result _meta, which is a sibling of `content` and therefore
+        // survives the markdown branch where structuredContent is deliberately withheld. Written
+        // through the canonical wrapper so nothing can land beside the keys the SDK validates.
+        return { ...response, _meta: claimBatchMeta(claimBatch) };
       } catch (error) {
         return buildErrorResponse(error);
       }
