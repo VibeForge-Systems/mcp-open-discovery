@@ -31,6 +31,7 @@ const path = require('node:path');
 const DIST_HASH = 'sha256:' + 'b'.repeat(64);
 const DEFAULT_ID = 'vibeforge-primary-v1';
 const MARKETPLACE_ID = 'vibeforge-2026-09';
+const RETIRED_ID = 'vibeforge-2026-01';
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trust-seed-'));
 const dbPath = path.join(dataDir, 'plugin_store.db');
@@ -198,12 +199,12 @@ check('a key that parses but is not Ed25519 is refused, since the row would reco
 check('rotating to a new id keeps the old anchor trusted beside it — the overlap window, out of band', () => {
   const outgoing = keypair();
   const incoming = keypair();
-  fresh({ pem: outgoing.pem, id: 'vibeforge-2026-01' });
+  fresh({ pem: outgoing.pem, id: RETIRED_ID });
   reopen({ pem: incoming.pem, id: MARKETPLACE_ID });
-  assert.equal(verifySignatures(manifest(signature(outgoing.privateKey, 'vibeforge-2026-01'))).verified, true);
+  assert.equal(verifySignatures(manifest(signature(outgoing.privateKey, RETIRED_ID))).verified, true);
   assert.equal(verifySignatures(manifest(signature(incoming.privateKey, MARKETPLACE_ID))).verified, true);
   // CONTROL: each key verifies only under its own id.
-  assert.equal(verifySignatures(manifest(signature(incoming.privateKey, 'vibeforge-2026-01'))).verified, false);
+  assert.equal(verifySignatures(manifest(signature(incoming.privateKey, RETIRED_ID))).verified, false);
 });
 
 check('an id already in the store is never overwritten by a different PEM', () => {
