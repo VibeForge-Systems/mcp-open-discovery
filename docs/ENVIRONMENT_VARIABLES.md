@@ -231,7 +231,18 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
   - Optional list of trusted signing-key identifiers.
 
 - `VIBEFORGE_PUBLIC_KEY_PEM`
-  - Optional public key used by plugin DB verification paths.
+  - Optional Ed25519 public key seeded into the trusted-key store at startup, under
+    `VIBEFORGE_PUBLIC_KEY_ID`. Literal `\n` escapes are decoded. A key that does not parse, or is not
+    Ed25519, is logged and not stored.
+
+- `VIBEFORGE_PUBLIC_KEY_ID`
+  - Default: `vibeforge-primary-v1`
+  - The id the key above is trusted under. A signature is checked only against the key whose id it
+    names, so this must equal the publisher's key id — for the marketplace, the `id` served at
+    `GET /api/keys` (for example `vibeforge-2026-09`). The right key under the wrong id verifies
+    nothing.
+  - An id already in the trust store is never overwritten. Rotate by setting a new id: the old key
+    stays trusted alongside it until `scripts/revoke-signing-key.js` withdraws it.
 
 ## Plugin Database And Marketplace
 
@@ -337,7 +348,7 @@ Notes an operator tuning these needs:
   directory. Defaults to `<DATA_DIR>/plugin-staging`. It is deliberately **not** under `/tmp`: the
   systemd unit sets `PrivateTmp=yes`, so `/tmp` is a per-unit tmpfs and staging there consumes RAM
   invisible to `df`. Orphans left by a crash are swept at startup.
-- `VIBEFORGE_PUBLIC_KEY_PEM` — Optional PEM public key seeded into the trusted-key store at startup.
+- `VIBEFORGE_PUBLIC_KEY_PEM` / `VIBEFORGE_PUBLIC_KEY_ID` — The out-of-band trust anchor: an Ed25519 public key seeded into the trusted-key store at startup, and the id it is trusted under (default `vibeforge-primary-v1`). Documented in full under "Plugin Policy And Packaging" above. Together they decide which publisher's signatures this server accepts, which is why they are listed here; this is the provisioning path to prefer over `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`.
 
 ## Credential & Persistence Paths
 

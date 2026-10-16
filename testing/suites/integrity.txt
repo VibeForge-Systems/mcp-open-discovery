@@ -32,3 +32,4 @@ test_signature_covers_dist_hash_only.js
 test_local_install_requires_signature.js
 test_trusted_key_revocation.js
 test_registry_revoke_signing_key.js
+test_trusted_key_seed.js
