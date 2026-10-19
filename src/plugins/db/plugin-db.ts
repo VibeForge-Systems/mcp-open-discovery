@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
@@ -65,17 +66,63 @@ function resolveSchemaPath(): string {
   return schemaPath;
 }
 
+const DEFAULT_VIBEFORGE_KEY_ID = 'vibeforge-primary-v1';
+
+/**
+ * THE OUT-OF-BAND TRUST ANCHOR: the key an operator provisions through the environment, seeded on
+ * every open of the plugin database.
+ *
+ * The id is configurable because the signature names it. verifySignatures looks a key up by the
+ * `keyId` the manifest carries, exactly, so a key stored under any other id is never consulted. While
+ * this was hardcoded to 'vibeforge-primary-v1', the right public key could sit in the trust store and
+ * verify nothing: the marketplace signs as `vibeforge-<year>-<nn>`, so every install failed with "No
+ * valid signature", and no second id could ever be seeded, which left rotation no out-of-band path.
+ * Unset, it is still 'vibeforge-primary-v1', so a deployment that never sets it is unchanged.
+ *
+ * Literal `\n` escapes are decoded because scripts/server.env.template tells operators to write the
+ * PEM that way, and systemd's EnvironmentFile hands a double-quoted `\n` through as a backslash and an
+ * `n`. Node cannot parse that — measured: `DECODER routines::unsupported` on every verification. A PEM
+ * is base64 between header lines and never contains a backslash, so the decode cannot alter a key
+ * written with real newlines.
+ *
+ * A key that still will not parse, or is not Ed25519 (the algorithm the row below records), is NOT
+ * inserted. An id that already exists is skipped, so a broken row would be permanent: correcting the
+ * environment would never repair it. Refusing it here leaves the id free for the corrected value on
+ * the next start. It does not throw either — this runs inside getDb(), and one bad trust anchor must
+ * not take the whole plugin subsystem down with it.
+ *
+ * An existing id is left alone whatever the PEM now says. Rotation is a NEW id: the old row stays
+ * trusted until it is revoked (scripts/revoke-signing-key.js), which is the overlap a rotation needs.
+ */
 function seedBuiltinSigningKeys(database: Database.Database): void {
-  const vibeforgeKeyId = 'vibeforge-primary-v1';
-  const publicKeyPem = process.env.VIBEFORGE_PUBLIC_KEY_PEM;
-  if (!publicKeyPem) {
+  const rawPem = process.env.VIBEFORGE_PUBLIC_KEY_PEM;
+  if (!rawPem) {
     return;
   }
+  const keyId = process.env.VIBEFORGE_PUBLIC_KEY_ID?.trim() || DEFAULT_VIBEFORGE_KEY_ID;
+  const publicKeyPem = rawPem.replace(/\\n/g, '\n');
 
-  const existing = database.prepare('SELECT id FROM trusted_signing_keys WHERE id = ?').get(vibeforgeKeyId) as
+  const existing = database.prepare('SELECT id FROM trusted_signing_keys WHERE id = ?').get(keyId) as
     { id: string } | undefined;
 
   if (existing) {
+    return;
+  }
+
+  let problem: string | null = null;
+  try {
+    const keyType = crypto.createPublicKey(publicKeyPem).asymmetricKeyType;
+    if (keyType !== 'ed25519') {
+      problem = `it is a ${keyType ?? 'unknown'} key, and this anchor is recorded as Ed25519`;
+    }
+  } catch (error) {
+    problem = error instanceof Error ? error.message : String(error);
+  }
+  if (problem) {
+    console.error(
+      `[Plugin DB] VIBEFORGE_PUBLIC_KEY_PEM is not a usable public key, so trust anchor "${keyId}" was NOT ` +
+        `seeded and signatures naming it will not verify: ${problem}`,
+    );
     return;
   }
 
@@ -87,7 +134,7 @@ function seedBuiltinSigningKeys(database: Database.Database): void {
       VALUES (?, 'vibeforge', 'Ed25519', ?, 'VibeForge Systems', ?, 'system', 1)
       `,
     )
-    .run(vibeforgeKeyId, publicKeyPem, new Date().toISOString());
+    .run(keyId, publicKeyPem, new Date().toISOString());
 }
 
 /**

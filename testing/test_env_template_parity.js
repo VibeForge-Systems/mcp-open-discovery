@@ -36,6 +36,10 @@ const SECURITY_RELEVANT = [
   'MCP_CREDS_KEY',
   'REQUIRE_SIGNATURES',
   'MCP_ALLOW_RUNTIME_TRUST_ANCHOR',
+  // The out-of-band trust anchor and the id it is trusted under. The id is what a signature must name,
+  // so a deployment that can find the PEM but not the id provisions a key that verifies nothing.
+  'VIBEFORGE_PUBLIC_KEY_PEM',
+  'VIBEFORGE_PUBLIC_KEY_ID',
   'PLUGIN_ALLOW_UNSIGNED_NETWORK',
   'PLUGIN_ALLOW_NETWORK_AUTOACTIVATE',
   'PLUGIN_ALLOW_RUNTIME_DEPS',
