@@ -125,7 +125,7 @@ const EXPECTED_PACKAGES = [
  * source to check the reading has not rotted.
  */
 const KNOWN_UNLOADED_NEIGHBOURS = {
-  amqplib: path.join('dist-ts', 'src', 'transports', 'amqp', 'amqp-server-transport.js'),
+  'amqp-mcp-transport': path.join('dist-ts', 'src', 'transports', 'amqp', 'amqp-transport.js'),
   axios: path.join('dist-ts', 'src', 'plugins', 'plugin-manager.js'),
   'better-sqlite3': path.join('dist-ts', 'src', 'plugins', 'db', 'plugin-db.js'),
   express: path.join('dist-ts', 'src', 'transports', 'core', 'streamable-http-transport.js'),

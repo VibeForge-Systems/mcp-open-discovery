@@ -47,35 +47,32 @@ const path = require('node:path');
 const REPO = path.resolve(__dirname, '..');
 const DIST_AMQP = path.join(REPO, 'dist-ts', 'src', 'transports', 'amqp');
 const SRC_AMQP = path.join(REPO, 'src', 'transports', 'amqp');
-const TRANSPORT_DTS = path.join(DIST_AMQP, 'amqp-server-transport.d.ts');
-const TRANSPORT_SRC = path.join(SRC_AMQP, 'amqp-server-transport.ts');
+// The transport itself is the amqp-mcp-transport package (github.com/nagual69/AMQPConnectorforMCP),
+// installed by `npm ci`. Its compiled declarations are what the §6.5 pin reads.
+const PACKAGE_DIST = path.dirname(require.resolve('amqp-mcp-transport'));
+const RUNTIME_DTS = path.join(PACKAGE_DIST, 'transports', 'amqp-server-runtime.d.ts');
 const CONTRACT_DOC = path.join(REPO, 'docs', 'AMQP_SESSION_MODEL.md');
 const LEAK_GUARD_SUITE = path.join(REPO, 'testing', 'test_amqp_transport.js');
 
-if (!fs.existsSync(TRANSPORT_DTS)) {
-  console.error(`FAIL test_amqp_extension_contract: ${TRANSPORT_DTS} is missing. Run \`npm run build:ts\` first.`);
+if (!fs.existsSync(RUNTIME_DTS)) {
+  console.error(
+    `FAIL test_amqp_extension_contract: ${RUNTIME_DTS} is missing. The amqp-mcp-transport package is not ` +
+      `installed, or no longer ships its runtime declarations there. Run \`npm ci\`.`,
+  );
+  process.exit(1);
+}
+if (!fs.existsSync(path.join(DIST_AMQP, 'amqp-transport.d.ts'))) {
+  console.error(`FAIL test_amqp_extension_contract: ${DIST_AMQP} is not built. Run \`npm run build:ts\` first.`);
   process.exit(1);
 }
 
 // PRESENCE IS NOT FRESHNESS, and the difference is not cosmetic. tsc never cleans its outDir —
 // tsconfig.json sets no `incremental`, and neither package.json nor .vibeforge/gates.yaml has a
-// clean step — so renaming the transport module leaves the OLD dist-ts output behind forever.
-// Every pin in this file, and testing/test_amqp_transport.js beside it, would then keep reading a
-// build artefact that no source emits: all twelve cases go green over a live §6 violation, even
-// after a full `npm run build:ts`, which is exactly what the bar's ci-suite runs. So refuse to
-// test dead code. First the module this file is about, by name...
-if (!fs.existsSync(TRANSPORT_SRC)) {
-  console.error(
-    `FAIL test_amqp_extension_contract: ${TRANSPORT_DTS} exists but ${TRANSPORT_SRC} does not. The compiled ` +
-      `declarations this file pins are a stale orphan of a renamed or deleted module, so every assertion below ` +
-      `would be testing dead code. Run \`rm -rf dist-ts && npm run build:ts\`, and repoint this suite at the ` +
-      `module's new name.`,
-  );
-  process.exit(1);
-}
-
-// ...then the same rule for the rest of the AMQP output, so a sibling module cannot rot silently
-// either.
+// clean step — so a module removed from src/transports/amqp leaves its OLD dist-ts output behind
+// forever. That is not hypothetical here: the transport this file pins used to be compiled into
+// dist-ts/src/transports/amqp/amqp-server-transport.js and now ships in the amqp-mcp-transport
+// package, so a tree built before that move still holds a stale copy that nothing emits. Refuse to
+// run beside dead code: every compiled AMQP module must still have its source.
 const orphans = fs
   .readdirSync(DIST_AMQP)
   .filter((entry) => entry.endsWith('.js'))
@@ -89,7 +86,7 @@ if (orphans.length > 0) {
   process.exit(1);
 }
 
-const { AmqpServerTransport } = require('../dist-ts/src/transports/amqp/amqp-server-transport.js');
+const { AmqpServerTransport } = require('amqp-mcp-transport');
 
 let failures = 0;
 async function check(label, fn) {
@@ -202,19 +199,6 @@ function outboundSurface(channel) {
     surface.push({ what: `sendToQueue(${entry.queue}) properties`, text: JSON.stringify(entry.options ?? {}) });
   }
   return surface;
-}
-
-// AMQP topic pattern -> RegExp. '*' is exactly one word, '#' is zero or more words, '.' separates.
-// '#' matching zero words has to swallow the separator in front of it, so 'mcp.request.#' matches
-// 'mcp.request' as well as 'mcp.request.tools.list'.
-function topicPatternToRegExp(pattern) {
-  const body = pattern
-    .split('.')
-    .map((word) => (word === '#' ? '#' : word === '*' ? '[^.]+' : word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
-    .join('\\.')
-    .replace(/\\\.#/g, '(?:\\..*)?')
-    .replace(/^#/, '.*');
-  return new RegExp(`^${body}$`);
 }
 
 // Read the WHOLE declared type of a .d.ts parameter, from the colon to the top-level comma or
@@ -503,35 +487,40 @@ async function testNotificationsAreBroadcastNotAddressed() {
 // --- §6.5 no server-initiated requests ----------------------------------------------------------
 
 // Two independent statements of "sampling and elicitation are not available over this transport":
-// the adapter's send signature admits only notifications, and a request-shaped outbound message
-// has no namespace of its own — it routes straight back onto the endpoint's own queue. Adding
-// sampling means adding an outbound request namespace, which fails the second assertion and sends
-// the author to §6.5 to amend it, which is the entire mechanism this file is.
+// the adapter's send signature admits only notifications, and the transport refuses a request-shaped
+// outbound message outright instead of publishing it anywhere. Before the transport moved into the
+// amqp-mcp-transport package the second statement was weaker — such a message was published and
+// looped back onto the endpoint's own queue. Refusal is the same clause held more strictly. Adding
+// sampling means giving requests an outbound path, which fails the second assertion and sends the
+// author to §6.5 to amend it, which is the entire mechanism this file is.
 async function testNoServerInitiatedRequestPath() {
-  const declarations = fs.readFileSync(TRANSPORT_DTS, 'utf8');
-  const adapterIndex = declarations.indexOf('declare class NativeAmqpRuntimeAdapter');
-  assert.notEqual(adapterIndex, -1, 'NativeAmqpRuntimeAdapter must exist in the compiled declarations');
+  const declarations = fs.readFileSync(RUNTIME_DTS, 'utf8');
+  const adapterIndex = declarations.indexOf('declare class AmqpServerRuntime');
+  assert.notEqual(adapterIndex, -1, 'AmqpServerRuntime (exported as NativeAmqpRuntimeAdapter) must be declared');
   const sendParameterType = readParameterType(declarations, adapterIndex, 'send(message:');
-  assert.notEqual(sendParameterType, null, 'NativeAmqpRuntimeAdapter must declare a send(message: ...) method');
+  assert.notEqual(sendParameterType, null, 'the AMQP runtime must declare a send(message: ...) method');
   // The whole declared type, not its first identifier: widening this to
-  // `JsonRpcNotification | { jsonrpc: '2.0'; id: ...; method: string }` is a smaller edit than
+  // `JSONRPCNotification | { jsonrpc: '2.0'; id: ...; method: string }` is a smaller edit than
   // introducing a named alias, and it is exactly the edit §6.5 exists to stop.
   assert.equal(
     sendParameterType,
-    'JsonRpcNotification',
+    'JSONRPCNotification',
     'the AMQP adapter must accept only notifications, never server-initiated requests (§6.5)',
   );
 
   const { transport, channel } = await startTransport();
   try {
-    await transport.send({ jsonrpc: '2.0', id: 'srv-1', method: 'sampling/createMessage', params: {} });
-    assert.equal(channel.published.length, 1, 'the outbound message should have been published somewhere');
-    const routingKey = channel.published[0].routingKey;
-    const ownBindings = channel.bindings.map((binding) => binding.pattern);
-    assert.ok(
-      ownBindings.some((pattern) => topicPatternToRegExp(pattern).test(routingKey)),
-      `a server-initiated request has no outbound namespace: '${routingKey}' must still land on the endpoint's own ` +
-        `queue, so sampling/elicitation stay structurally absent (§6.5)`,
+    let refusal = null;
+    try {
+      await transport.send({ jsonrpc: '2.0', id: 'srv-1', method: 'sampling/createMessage', params: {} });
+    } catch (error) {
+      refusal = error;
+    }
+    assert.ok(refusal, 'a server-initiated request must be refused by the transport (§6.5)');
+    assert.equal(
+      channel.published.length + channel.sentToQueue.length,
+      0,
+      'a refused server-initiated request must not reach the broker by any path (§6.5)',
     );
   } finally {
     await transport.close();

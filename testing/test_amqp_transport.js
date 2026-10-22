@@ -13,10 +13,9 @@
 
 const assert = require('node:assert/strict');
 
-const {
-  AmqpServerTransport,
-  NativeAmqpRuntimeAdapter,
-} = require('../dist-ts/src/transports/amqp/amqp-server-transport.js');
+// The transport is the amqp-mcp-transport package (github.com/nagual69/AMQPConnectorforMCP), not a
+// file in this tree. These suites pin the behaviour this server relies on, against the installed copy.
+const { AmqpServerTransport, NativeAmqpRuntimeAdapter } = require('amqp-mcp-transport');
 
 function createMockChannel() {
   const consumers = new Map();

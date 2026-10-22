@@ -25,11 +25,9 @@
 // injection point with a fake broker — no network, no container, no ports.
 
 const assert = require('node:assert/strict');
-const path = require('node:path');
 
-const { AmqpServerTransport } = require(
-  path.resolve(__dirname, '..', 'dist-ts', 'src', 'transports', 'amqp', 'amqp-server-transport.js'),
-);
+// The transport is the amqp-mcp-transport package, installed by `npm ci`.
+const { AmqpServerTransport } = require('amqp-mcp-transport');
 
 let failures = 0;
 async function check(label, fn) {

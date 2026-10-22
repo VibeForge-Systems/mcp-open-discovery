@@ -9,7 +9,9 @@ The source of truth is:
 - `src/transports/core/transport-manager.ts`
 - `src/transports/core/streamable-http-transport.ts`
 - `src/transports/amqp/amqp-transport.ts`
-- `src/transports/amqp/amqp-server-transport.ts`
+- the `amqp-mcp-transport` package ([nagual69/AMQPConnectorforMCP](https://github.com/nagual69/AMQPConnectorforMCP)),
+  pinned in `package.json` and installed by `npm ci`: `src/transports/amqp-server-transport.ts` and
+  `src/transports/amqp-server-runtime.ts` in that repository
 
 Every claim below is cited to a line of that source. Line numbers move; the named symbol is the durable
 part of each citation, and a claim you cannot re-derive from the cited symbol should be treated as stale
@@ -74,7 +76,8 @@ three session servers yields three independent handle sets.
    transport calls `create()` to obtain its own server:
    - stdio: one server for the transport (`transport-manager.ts:161`);
    - HTTP: one server per session, in `createSessionTransport()` (`streamable-http-transport.ts:97`);
-   - AMQP: one server per transport attach (`amqp-server-transport.ts:580`).
+   - AMQP: one server per transport attach (`AmqpServerRuntime.attachTransport()` in the `amqp-mcp-transport`
+     package, exported as `NativeAmqpRuntimeAdapter`).
 5. Process handlers manage graceful shutdown for `SIGINT`, `SIGTERM`, uncaught exceptions, and unhandled
    rejections (`server.ts:313-332`). The stop is time-bounded so a hung transport cannot block `SIGTERM`
    shutdown forever (`server.ts:284`).
@@ -115,32 +118,34 @@ Anything else is answered `400` (`streamable-http-transport.ts:196-203`).
 
 ### AMQP
 
-Uses the typed AMQP runtime adapter (`startAmqpTransport()`, `amqp-transport.ts:12`) and participates in
-the same server lifecycle as the other transports. It is configured from the same app config object built
-in `src/server.ts`.
+Uses the typed AMQP runtime adapter (`startAmqpTransport()` and `createAmqpRuntime()` in `amqp-transport.ts`)
+and participates in the same server lifecycle as the other transports. It is configured from the same app
+config object built in `src/server.ts`.
+
+The transport and its recovery adapter are not in this tree. They are the `amqp-mcp-transport` package
+(github.com/nagual69/AMQPConnectorforMCP), pinned to an exact commit in `package.json` and installed by
+`npm ci` — so the installer, the Docker build and a developer checkout all get it with no extra step.
+`amqp-transport.ts` only adapts it to this server's config and logger. Symbol citations in this section
+are to that package's source.
 
 **AMQP's session model differs from HTTP's, and the difference matters.** Over HTTP a session is one per
 client connection. Over AMQP a "session" is **one per server endpoint and zero per client**: `sessionId` is
-a server-minted `randomUUID()` (`amqp-server-transport.ts:83`) used only to name the exclusive request
-queue (`amqp-server-transport.ts:232`) and to namespace internal correlation ids
-(`amqp-server-transport.ts:326`). No client ever sees it. All AMQP clients publish to one topic exchange
-and are served by a single queue bound to `mcp.request.#` and `mcp.client-notification.#`
-(`amqp-server-transport.ts:243-247`), backed by **one** `McpServer` per transport attach
-(`amqp-server-transport.ts:580`).
+a server-minted `randomUUID()` (`AMQPServerTransport` constructor) used only to name the exclusive request
+queue (`setupInfrastructure()`) and to namespace internal correlation ids (`handleIncomingMessage()`). No
+client ever sees it. All AMQP clients publish to one topic exchange and are served by a single queue bound to
+`mcp.request.#` and `mcp.client-notification.#` (`setupInfrastructure()`), backed by **one** `McpServer` per
+transport attach (`AmqpServerRuntime.attachTransport()`).
 
 The normative statements of what the AMQP transport promises are the **extension contract** in
-[AMQP_SESSION_MODEL.md §6](./AMQP_SESSION_MODEL.md#6-the-extension-contract-draft--ratification-of-this-section-is-the-decision).
+[AMQP_SESSION_MODEL.md §6](./AMQP_SESSION_MODEL.md#6-the-extension-contract-ratified-2026-08-19).
 Treat that section, not this one, as authoritative for AMQP semantics — including per-request correlation
 requirements, the absence of a protocol session, notification broadcast behaviour, the unavailability of
 server-initiated requests (sampling and elicitation), and delivery bounds. The endpoint-vs-session
 distinction summarised above is developed in full in that document's §1.1.
 
-> Open question, raised here rather than asserted: §6 was described to this document's author as
-> **ratified**, but the heading in `AMQP_SESSION_MODEL.md` still reads "(draft — ratification of this
-> section is the decision)", and its §7 item 1 still lists maintainer ratification as an open
-> precondition. Nothing in the tree records the ratification. If §6 is in fact ratified, that heading
-> and §7 item 1 need updating, and this note should be deleted; that file is outside this document's
-> change scope.
+§6 is ratified (2026-08-19; `AMQP_SESSION_MODEL.md` §7 item 1). The pins in
+`testing/test_amqp_extension_contract.js` run against the installed package, so a package upgrade that
+breaks a clause fails this repository's merge bar, not just the package's own tests.
 
 ## Transport Auto-Selection
 
@@ -209,7 +214,7 @@ Current 3.0 docs should assume:
 
 - typed HTTP transport is the source of truth for HTTP behavior
 - typed AMQP transport is the source of truth for AMQP behavior, with
-  [AMQP_SESSION_MODEL.md §6](./AMQP_SESSION_MODEL.md#6-the-extension-contract-draft--ratification-of-this-section-is-the-decision)
+  [AMQP_SESSION_MODEL.md §6](./AMQP_SESSION_MODEL.md#6-the-extension-contract-ratified-2026-08-19)
   as its extension contract
 - `src/plugins/plugin-manager.ts` is the source of truth for how capabilities reach a connection
 - repo-local package scripts and Docker files are the deployment contract
