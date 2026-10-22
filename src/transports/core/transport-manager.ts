@@ -18,8 +18,12 @@ import type { AppConfig } from '../../config';
 import { createLogger } from '../../utils';
 import { getStats } from '../../plugins/plugin-registry';
 import { sandboxStatus } from '../../plugins/plugin-tier-runtime';
-import { getAmqpTransportStatus, startAmqpTransport, type AmqpTransportRuntime } from '../amqp/amqp-transport';
-import { NativeAmqpRuntimeAdapter } from '../amqp/amqp-server-transport';
+import {
+  createAmqpRuntime,
+  getAmqpTransportStatus,
+  startAmqpTransport,
+  type AmqpTransportRuntime,
+} from '../amqp/amqp-transport';
 import {
   startStreamableHttpTransport,
   stopStreamableHttpTransport,
@@ -148,7 +152,7 @@ export async function startConfiguredTransports(
   const enabled = determineEnabledTransports(config);
   const results: TransportStartResult[] = [];
   const managed: ManagedTransports = {
-    amqpRuntime: options.amqpRuntime ?? new NativeAmqpRuntimeAdapter(),
+    amqpRuntime: options.amqpRuntime ?? createAmqpRuntime(),
     startedModes: [],
     serverFactory,
   };
