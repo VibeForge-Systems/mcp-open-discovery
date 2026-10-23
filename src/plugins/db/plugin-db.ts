@@ -693,9 +693,19 @@ export function insertTrustedKey(keyData: AddTrustedKeyInput): void {
     .run(keyData);
 }
 
+/**
+ * Record `extractionPath` as a plugin's current extraction, keeping the one it supersedes.
+ *
+ * ONE SUPERSEDED ROW, NOT A HISTORY. The table's UNIQUE(plugin_id, is_current) admits a single
+ * is_current = 0 row per plugin, so demoting the current row while an older superseded row still
+ * exists violates it. The older one is retired first. Install never records twice for one id; the
+ * builtin refresh does on every upgrade that changes a manifest, and before this the SECOND such
+ * upgrade threw `UNIQUE constraint failed` inside bootstrap and crash-looped the server on boot.
+ */
 export function saveExtractionRecord(pluginId: string, extractionPath: string, extractedHash: string): void {
   const database = getDb();
   const transaction = database.transaction(() => {
+    database.prepare('DELETE FROM plugin_extractions WHERE plugin_id = ? AND is_current = 0').run(pluginId);
     database.prepare('UPDATE plugin_extractions SET is_current = 0 WHERE plugin_id = ?').run(pluginId);
     database
       .prepare(
@@ -764,7 +774,8 @@ export function getCurrentExtraction(pluginId: string): PluginExtractionRecord |
 }
 
 /**
- * Every extraction path any plugin has ever recorded, current or superseded.
+ * Every extraction path a plugin still records: its current one, and the one it superseded
+ * (saveExtractionRecord keeps one).
  *
  * For the install-root sweep, which has to answer "does this directory belong to something that is
  * still installed?" before it deletes anything. Deliberately NOT filtered to is_current = 1: a

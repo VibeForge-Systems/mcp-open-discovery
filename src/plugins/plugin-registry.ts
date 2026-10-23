@@ -196,11 +196,22 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
     // An upgraded deployment keeps the row its first boot wrote, version and all, so the manifest
     // it records is the one shipped back then. Bring it up to date with what is on disk now; see
     // refreshBuiltinRecord for what is rewritten and why a non-builtin row never is.
-    if (refreshBuiltinRecord(pluginId, manifest, pluginRoot)) {
-      logger.info('Refreshed the stored manifest of an upgraded builtin', {
+    //
+    // A failed refresh is logged, not thrown. The row is bookkeeping: activation reads a builtin's
+    // manifest from disk either way, and mcp_od_store_verify reports a row left stale as a
+    // dist.hash mismatch. Throwing here once crash-looped a live server on boot over that row.
+    try {
+      if (refreshBuiltinRecord(pluginId, manifest, pluginRoot)) {
+        logger.info('Refreshed the stored manifest of an upgraded builtin', {
+          pluginId,
+          previousDistHash: existing.dist_hash,
+          distHash: manifest.dist.hash,
+        });
+      }
+    } catch (error) {
+      logger.error('Could not refresh the stored manifest of an upgraded builtin; its row is left stale', {
         pluginId,
-        previousDistHash: existing.dist_hash,
-        distHash: manifest.dist.hash,
+        error: error instanceof Error ? error.message : String(error),
       });
     }
 

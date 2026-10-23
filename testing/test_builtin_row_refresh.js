@@ -189,6 +189,87 @@ async function testBootstrapRefreshesAStaleBuiltinRow() {
   });
 }
 
+/**
+ * THE SECOND UPGRADE. The first refresh shipped green, and the next deploy to change a builtin's
+ * manifest crash-looped the live server on boot:
+ *
+ *     SqliteError: UNIQUE constraint failed: plugin_extractions.plugin_id, plugin_extractions.is_current
+ *       at saveExtractionRecord ... at refreshBuiltinRecord ... at bootstrapBuiltinPlugins
+ *
+ * The table admits ONE superseded extraction per plugin. Install leaves one current row; the first
+ * refresh demotes it, filling that slot; the second demoted another into the same slot. The case
+ * above refreshes once, so it could not see this. This one replays that server's history.
+ */
+async function testRepeatedUpgradesKeepRefreshing() {
+  await withFreshStore(async ({ db }) => {
+    const seeded = seedBuiltins(db, { target: 'nmap', targetIsBuiltin: true });
+    const id = 'nmap@1.0.0';
+    const { root, onDisk } = seeded.get(id);
+    const release = (digit) => ({ ...onDisk, dist: { ...onDisk.dist, hash: `sha256:${digit.repeat(64)}` } });
+
+    // The upgrade before this one: one superseded row and one current, as that server held them.
+    assert.equal(db.refreshBuiltinRecord(id, release('b'), root), true, 'fixture problem: the first refresh');
+
+    await runBootstrap();
+
+    await check('the boot of a second upgrade refreshes the builtin row instead of failing', () => {
+      const row = db.getPlugin(id);
+      assert.equal(row.dist_hash, onDisk.dist.hash, 'the row was left at the previous release');
+      assert.equal(db.getCurrentExtraction(id).extracted_hash, onDisk.dist.hash);
+      assert.equal(refreshEvents(db, id).length, 2);
+    });
+
+    await check('any number of later upgrades refresh too', () => {
+      for (const digit of ['c', 'd', 'e']) {
+        assert.equal(db.refreshBuiltinRecord(id, release(digit), root), true, `the refresh to ${digit} did nothing`);
+        assert.equal(db.getCurrentExtraction(id).extracted_hash, release(digit).dist.hash);
+      }
+    });
+
+    await check('a plugin keeps exactly its current extraction and the one it superseded', () => {
+      const rows = db.getAllExtractionPaths().filter((row) => row.plugin_id === id);
+      assert.equal(rows.length, 2, `expected 2 extraction rows, got ${rows.length}`);
+    });
+  });
+}
+
+/**
+ * A refresh is bookkeeping, so one that fails must not take the server down with it. The failure
+ * is planted with a trigger, which aborts the refresh exactly where the real defect did.
+ */
+async function testAFailedRefreshDoesNotStopBoot() {
+  await withFreshStore(async ({ db }) => {
+    seedBuiltins(db, { target: 'nmap', targetIsBuiltin: true });
+    const id = 'nmap@1.0.0';
+    db.getDb().exec(`
+      CREATE TRIGGER planted_refresh_failure BEFORE INSERT ON plugin_extractions
+      BEGIN SELECT RAISE(ABORT, 'planted refresh failure'); END;
+    `);
+
+    let bootError = null;
+    await runBootstrap().catch((error) => {
+      bootError = error;
+    });
+
+    await check('a refresh that throws is logged and boot completes', () => {
+      assert.equal(bootError, null, `bootstrap rejected: ${bootError?.message}`);
+    });
+
+    await check('and the row it could not refresh is left as it was, not half-written', () => {
+      assert.equal(db.getPlugin(id).dist_hash, STALE_HASH);
+      assert.equal(db.getCurrentExtraction(id).extracted_hash, STALE_HASH);
+      assert.equal(refreshEvents(db, id).length, 0);
+    });
+
+    db.getDb().exec('DROP TRIGGER planted_refresh_failure');
+    await runBootstrap();
+    await check('CONTROL: without the planted failure the same boot refreshes it', () => {
+      assert.notEqual(db.getPlugin(id).dist_hash, STALE_HASH);
+      assert.equal(refreshEvents(db, id).length, 1);
+    });
+  });
+}
+
 async function testBootstrapNeverRewritesAnInstalledBundle() {
   await withFreshStore(async ({ db }) => {
     const seeded = seedBuiltins(db, { target: 'nmap', targetIsBuiltin: false });
@@ -266,6 +347,8 @@ async function testStoreVerifyCountsAHashMismatchAsAnIssue() {
 async function main() {
   console.log('test_builtin_row_refresh');
   await testBootstrapRefreshesAStaleBuiltinRow();
+  await testRepeatedUpgradesKeepRefreshing();
+  await testAFailedRefreshDoesNotStopBoot();
   await testBootstrapNeverRewritesAnInstalledBundle();
   await testStoreVerifyCountsAHashMismatchAsAnIssue();
 }
