@@ -683,6 +683,55 @@ export function saveExtractionRecord(pluginId: string, extractionPath: string, e
   transaction();
 }
 
+/**
+ * Bring a builtin's stored row back in line with the manifest shipped beside its code, and say
+ * whether anything changed.
+ *
+ * WHY A BUILTIN ROW GOES STALE. Bootstrap installs a builtin only when no row exists, and builtins
+ * keep their version across releases, so after the first boot an upgraded deployment never rewrote
+ * the row. Activation never noticed — it reads a builtin's manifest from disk — but every reader of
+ * the ROW did: mcp_od_store_verify compared today's dist/ against the dist.hash recorded at first
+ * install and reported a mismatch on all eleven builtins of a deployment upgraded since.
+ *
+ * WHAT IS REWRITTEN. manifest_json, dist_hash, and the current extraction record. Builtins store no
+ * bundle (bundle_blob is empty), so there are no bytes to replace. The manifest is recorded as
+ * shipped, NOT recomputed from dist/: store_verify still checks the one against the other, so a
+ * build that does not match its own manifest is still reported rather than papered over.
+ *
+ * NEVER A NON-BUILTIN ROW. An installed bundle's row is what its signature was verified against;
+ * rewriting it from a directory on disk would launder whatever that directory holds. The guard is
+ * in the WHERE clause as well as the check, so no future caller can widen it by accident.
+ */
+export function refreshBuiltinRecord(pluginId: string, manifest: PluginManifestV2, builtinRoot: string): boolean {
+  const database = getDb();
+  const transaction = database.transaction((): boolean => {
+    const row = getPlugin(pluginId);
+    if (!row || !row.is_builtin) {
+      return false;
+    }
+
+    const manifestJson = JSON.stringify(manifest);
+    const extraction = getCurrentExtraction(pluginId);
+    const rowCurrent = row.manifest_json === manifestJson && row.dist_hash === manifest.dist.hash;
+    const extractionCurrent =
+      extraction?.extraction_path === builtinRoot && extraction.extracted_hash === manifest.dist.hash;
+    if (rowCurrent && extractionCurrent) {
+      return false;
+    }
+
+    database
+      .prepare('UPDATE plugins SET manifest_json = ?, dist_hash = ? WHERE id = ? AND is_builtin = 1')
+      .run(manifestJson, manifest.dist.hash, pluginId);
+    saveExtractionRecord(pluginId, builtinRoot, manifest.dist.hash);
+    auditLog(pluginId, row.name, row.version, 'builtin_refreshed', 'system_bootstrap', {
+      previousDistHash: row.dist_hash,
+      distHash: manifest.dist.hash,
+    });
+    return true;
+  });
+  return transaction();
+}
+
 export function getCurrentExtraction(pluginId: string): PluginExtractionRecord | undefined {
   return getDb().prepare('SELECT * FROM plugin_extractions WHERE plugin_id = ? AND is_current = 1').get(pluginId) as
     PluginExtractionRecord | undefined;

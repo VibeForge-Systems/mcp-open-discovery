@@ -231,7 +231,13 @@ const toolDefinitions: ToolRegistration[] = [
         const { fileCount, files, hashHex, totalBytes } = computeDistHashDetailed(distDir);
         const declared = String(plugin.manifest.dist.hash).replace(/^sha256:/, '');
         const issues = report.issues as string[];
-        report.hash = { declared, recomputed: hashHex, match: hashHex.toLowerCase() === declared.toLowerCase() };
+        const hashMatches = hashHex.toLowerCase() === declared.toLowerCase();
+        report.hash = { declared, recomputed: hashHex, match: hashMatches };
+        // A mismatch IS an issue. It was only ever a field, so `match: false` sat beside
+        // `issues: []` and the empty list is the half an operator believes.
+        if (!hashMatches) {
+          issues.push(`dist.hash mismatch: the manifest declares ${declared}, dist/ hashes to ${hashHex}`);
+        }
         report.counts = {
           fileCountDeclared: plugin.manifest.dist.fileCount ?? null,
           totalBytesDeclared: plugin.manifest.dist.totalBytes ?? null,
