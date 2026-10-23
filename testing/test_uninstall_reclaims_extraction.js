@@ -236,6 +236,10 @@ function installThenUninstall(source, env, poisonPath) {
         .getAuditLog(installed.pluginId, 20)
         .map((entry) => entry.detail)
         .filter((detail) => detail && detail.includes('extractionReclaimed'));
+      const uninstalledActors = db
+        .getAuditLog(installed.pluginId, 20)
+        .filter((entry) => entry.event === 'uninstalled')
+        .map((entry) => entry.actor);
       console.log(JSON.stringify({
         pluginId: installed.pluginId,
         installedPath: before,
@@ -244,6 +248,7 @@ function installThenUninstall(source, env, poisonPath) {
         extractionRows: rows,
         pluginRows: plugins,
         audit,
+        uninstalledActors,
       }));
     })().catch((error) => {
       console.log(JSON.stringify({ threw: error.message }));
@@ -255,6 +260,8 @@ function installThenUninstall(source, env, poisonPath) {
 function reclaimOutcome(result) {
   assert.equal(result.threw, undefined, `uninstall must not throw: ${result.threw}`);
   assert.equal(result.audit.length, 1, `exactly one uninstall audit entry expected, got ${result.audit.length}`);
+  // deletePlugin used to add a second 'uninstalled' entry with the constant actor 'operator'.
+  assert.deepEqual(result.uninstalledActors, ['uninstall_regression'], 'one uninstall entry, by the caller');
   return JSON.parse(result.audit[0]).extractionReclaimed;
 }
 

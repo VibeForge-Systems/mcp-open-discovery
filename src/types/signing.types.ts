@@ -12,6 +12,7 @@ export interface TrustedSigningKey {
   is_active: 0 | 1;
   revoked_at: string | null;
   revoke_reason: string | null;
+  revoked_by: string | null;
 }
 
 export interface TrustedKeySummary {

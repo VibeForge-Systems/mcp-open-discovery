@@ -163,6 +163,19 @@ function ensureCapabilityGateColumns(database: Database.Database): void {
   }
 }
 
+/**
+ * Add trusted_signing_keys.revoked_by to databases created before it existed. The same upgrade gap
+ * as ensureCapabilityGateColumns: schema.sql's CREATE TABLE IF NOT EXISTS leaves an existing table
+ * as it was. No default, so a key revoked before the column existed reads as NULL — not recorded —
+ * rather than as a made-up actor.
+ */
+function ensureTrustedKeyRevokedByColumn(database: Database.Database): void {
+  const columns = database.prepare('PRAGMA table_info(trusted_signing_keys)').all() as Array<{ name: string }>;
+  if (!columns.some((column) => column.name === 'revoked_by')) {
+    database.exec('ALTER TABLE trusted_signing_keys ADD COLUMN revoked_by TEXT');
+  }
+}
+
 export function getDb(): Database.Database {
   if (db) {
     return db;
@@ -172,6 +185,7 @@ export function getDb(): Database.Database {
   db = new Database(DB_PATH);
   db.exec(fs.readFileSync(resolveSchemaPath(), 'utf8'));
   ensureCapabilityGateColumns(db);
+  ensureTrustedKeyRevokedByColumn(db);
   seedBuiltinSigningKeys(db);
   return db;
 }
@@ -654,17 +668,43 @@ export function normalizeRevokeReason(reason: string): string {
   return trimmed;
 }
 
-export function revokeTrustedKey(keyId: string, reason: string): boolean {
+/** An actor names a caller; the MCP side builds it with actorFrom, the host script from its user. */
+export const MAX_REVOKED_BY_LENGTH = 256;
+
+/**
+ * Who revoked, as it will be stored. Bounded and free of control characters for the same reason
+ * as the reason: it is echoed to the next operator. Checked at the sink, not trusted from callers.
+ */
+export function normalizeRevokedBy(revokedBy: string): string {
+  const trimmed = revokedBy.trim();
+  if (!trimmed) {
+    throw new Error('revoked_by is required: a revocation must record who made it');
+  }
+  if (trimmed.length > MAX_REVOKED_BY_LENGTH) {
+    throw new Error(`revoked_by is limited to ${MAX_REVOKED_BY_LENGTH} characters (got ${trimmed.length})`);
+  }
+  if (/\p{Cc}/u.test(trimmed)) {
+    throw new Error('revoked_by may not contain control characters; it is echoed into terminals and tool output');
+  }
+  return trimmed;
+}
+
+/**
+ * `revokedBy` defaults to 'unknown' so a caller built before the column existed still revokes;
+ * both revocation paths in this tree pass one.
+ */
+export function revokeTrustedKey(keyId: string, reason: string, revokedBy = 'unknown'): boolean {
   const revokeReason = normalizeRevokeReason(reason);
+  const revoker = normalizeRevokedBy(revokedBy);
   const result = getDb()
     .prepare(
       `
       UPDATE trusted_signing_keys
-      SET is_active = 0, revoked_at = @revoked_at, revoke_reason = @revoke_reason
+      SET is_active = 0, revoked_at = @revoked_at, revoke_reason = @revoke_reason, revoked_by = @revoked_by
       WHERE id = @id AND is_active = 1
       `,
     )
-    .run({ id: keyId, revoked_at: new Date().toISOString(), revoke_reason: revokeReason });
+    .run({ id: keyId, revoked_at: new Date().toISOString(), revoke_reason: revokeReason, revoked_by: revoker });
   return result.changes > 0;
 }
 
@@ -846,7 +886,8 @@ export function deletePlugin(pluginId: string): void {
     deleteExtractionRecords(pluginId);
     database.prepare('DELETE FROM plugins WHERE id = ?').run(pluginId);
   })();
-  auditLog(pluginId, plugin.name, plugin.version, 'uninstalled', 'operator');
+  // No audit entry here: uninstall() writes the one 'uninstalled' entry, with the caller's actor
+  // and what the removal did. This used to add a second, with the constant actor 'operator'.
 }
 
 // is_enabled = 1 for the same reason getActiveToolNames applies it: this is a count of what is

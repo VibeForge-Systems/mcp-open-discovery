@@ -21,6 +21,7 @@
  * database nothing reads.
  */
 
+const os = require('node:os');
 const path = require('node:path');
 
 function usage(message) {
@@ -59,7 +60,8 @@ if (!before) {
 }
 if (!before.is_active) {
   console.error(
-    `Key ${JSON.stringify(keyId)} was already revoked at ${before.revoked_at}: ${JSON.stringify(before.revoke_reason)}`,
+    `Key ${JSON.stringify(keyId)} was already revoked at ${before.revoked_at} by ${JSON.stringify(before.revoked_by ?? null)}: ` +
+      JSON.stringify(before.revoke_reason),
   );
   console.error('Nothing was changed — the original reason is kept.');
   process.exit(1);
@@ -73,7 +75,18 @@ try {
   usage(error.message);
 }
 
-const changed = db.revokeTrustedKey(keyId, reason);
+// Recorded as revoked_by. The OS account is what this path can vouch for: whoever ran it had a
+// shell on the host, which is the whole basis of trusting the out-of-band route.
+function hostActor() {
+  try {
+    return `host-script:${os.userInfo().username}`;
+  } catch {
+    // userInfo throws for a uid with no passwd entry (some containers).
+    return `host-script:uid-${typeof process.getuid === 'function' ? process.getuid() : 'unknown'}`;
+  }
+}
+
+const changed = db.revokeTrustedKey(keyId, reason, hostActor());
 if (!changed) {
   console.error(`Revocation of "${keyId}" reported no change. Nothing was written.`);
   process.exit(1);
@@ -85,6 +98,7 @@ console.log(`  key type : ${after.key_type}`);
 console.log(`  algorithm: ${after.algorithm}`);
 console.log(`  revoked  : ${after.revoked_at}`);
 console.log(`  reason   : ${JSON.stringify(after.revoke_reason)}`);
+console.log(`  by       : ${JSON.stringify(after.revoked_by)}`);
 console.log('');
 console.log('Signatures naming this key id no longer verify. If the same public key is trusted under');
 console.log('another id, signatures naming that id still do — revoke each id it is held under.');

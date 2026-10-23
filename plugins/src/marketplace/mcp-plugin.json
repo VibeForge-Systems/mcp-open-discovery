@@ -11,9 +11,9 @@
     "fsRead": true
   },
   "dist": {
-    "hash": "sha256:597da3daebc48784c780e27f0ea85eca9ed2a134dba642c578af906b3e9c4893",
-    "fileCount": 21,
-    "totalBytes": 103243
+    "hash": "sha256:1827e07293e3c4f2c6c582d33832b504a29d9cdb7bc3fa0edcfa071962f93902",
+    "fileCount": 24,
+    "totalBytes": 108381
   },
   "capabilities": {
     "tools": [
