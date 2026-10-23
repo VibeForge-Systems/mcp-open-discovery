@@ -311,9 +311,10 @@ are security controls and may be tuned, not removed.
 | `PLUGIN_MAX_ARCHIVE_PATH_WORK`     | segment-bytes | `33554432` (2^25)     | `268435456` (2^28)    | Sum of depth × entry-name length. Bounds the CPU spent building those prefixes, which is paid per entry even when the prefixes are shared.                                                   |
 
 Headroom against real content, measured across the 11 committed built-ins: largest single entry
-9,391,389 B (7x under the per-entry default), largest archive total 16,777,296 B, largest entry
-count 969 (20x under the entry-count default), deepest path 8 segments (8x under), most distinct
-prefixes 105 (156x under), most prefix-building work 207,812 (161x under).
+9,507,980 B (7x under the per-entry default), largest archive total 16,173,196 B, largest entry
+count 671 (29x under the entry-count default), deepest path 8 segments (8x under), most distinct
+prefixes 42 (390x under), most prefix-building work 162,778 (206x under). Every maximum is
+memory-cmdb's, which vendors better-sqlite3; the largest entry is its `deps/sqlite3/sqlite3.c`.
 
 Notes an operator tuning these needs:
 
