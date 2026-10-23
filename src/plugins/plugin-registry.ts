@@ -3,7 +3,14 @@ import fs from 'fs';
 import path from 'path';
 
 import type { PluginLoaderResult, PluginManifestV2, PluginRegistryStats } from '../types';
-import { getActivePlugins, getActiveToolNames, getDb, getPlugin, getPromptCounts } from './db/plugin-db';
+import {
+  getActivePlugins,
+  getActiveToolNames,
+  getDb,
+  getPlugin,
+  getPromptCounts,
+  refreshBuiltinRecord,
+} from './db/plugin-db';
 import { pluginId as buildPluginId } from './manifest-identity';
 import { activate, install, setMcpServer, sweepExtractionRoot } from './plugin-manager';
 import { sweepStagingRoot } from './marketplace/staging';
@@ -184,6 +191,17 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
     if (!existing) {
       await install(pluginRoot, { actor: 'system', isBuiltin: true, autoActivate: true });
       continue;
+    }
+
+    // An upgraded deployment keeps the row its first boot wrote, version and all, so the manifest
+    // it records is the one shipped back then. Bring it up to date with what is on disk now; see
+    // refreshBuiltinRecord for what is rewritten and why a non-builtin row never is.
+    if (refreshBuiltinRecord(pluginId, manifest, pluginRoot)) {
+      logger.info('Refreshed the stored manifest of an upgraded builtin', {
+        pluginId,
+        previousDistHash: existing.dist_hash,
+        distHash: manifest.dist.hash,
+      });
     }
 
     if (existing.lifecycle_state !== 'active') {

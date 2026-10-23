@@ -20,6 +20,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `testing/test_amqp_*.js` now run against the installed package, including the cross-client
     leak guard and the §6 contract pins.
 
+### Fixed
+
+- On an upgraded deployment, `mcp_od_store_verify` reported `hash.match: false` for every builtin.
+  - Cause: boot only installed a builtin when it had no database row, and builtins keep their version
+    across releases. So the row kept the manifest and `dist_hash` from the first boot, while `dist/`
+    on disk moved on.
+  - Boot now refreshes a builtin's row when its manifest differs from the one shipped beside the code,
+    and records a `builtin_refreshed` audit event with the old and new hash.
+  - A non-builtin row is never rewritten.
+  - The running code was never affected, because activation already reads a builtin's manifest from
+    disk.
+- `mcp_od_store_verify` now lists a `dist.hash` mismatch in `issues`, for any plugin. Before, it set
+  `hash.match: false` and left `issues` empty.
+
 ### Security
 
 - OAuth HTTP enforcement fixes: the middleware is no longer bypassed on `/mcp`, the

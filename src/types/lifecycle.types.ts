@@ -168,7 +168,10 @@ export type PluginAuditEvent =
   // named capability while the rest of it keeps serving. Collapsing them would make the audit log
   // unable to answer why a single tool stopped answering.
   | 'capability_enabled'
-  | 'capability_disabled';
+  | 'capability_disabled'
+  // A builtin's stored row rewritten at boot to match the manifest shipped beside its code. Not
+  // 'updated': nothing was installed, and the version did not change.
+  | 'builtin_refreshed';
 
 export interface PluginAuditEntry {
   id: number;
