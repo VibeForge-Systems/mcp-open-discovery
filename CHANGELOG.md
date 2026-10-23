@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the endpoint's own queue (§6.5).
   - `testing/test_amqp_*.js` now run against the installed package, including the cross-client
     leak guard and the §6 contract pins.
+  - The dependency is pinned to the v1.2.0 GitHub Release tarball, not a git commit. npm records and
+    checks its sha512, which it skips for git dependencies, and installing it runs no build. The
+    tarball's hash is identical to the commit-pinned build it replaces.
 
 ### Security
 

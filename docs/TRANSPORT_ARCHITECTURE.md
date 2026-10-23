@@ -123,8 +123,11 @@ and participates in the same server lifecycle as the other transports. It is con
 config object built in `src/server.ts`.
 
 The transport and its recovery adapter are not in this tree. They are the `amqp-mcp-transport` package
-(github.com/nagual69/AMQPConnectorforMCP), pinned to an exact commit in `package.json` and installed by
-`npm ci` — so the installer, the Docker build and a developer checkout all get it with no extra step.
+(github.com/nagual69/AMQPConnectorforMCP), pinned in `package.json` to the tarball attached to that
+repository's GitHub Release and installed by `npm ci` — so the installer, the Docker build and a developer
+checkout all get it with no extra step. The lockfile records the tarball's sha512 and `npm ci` refuses a
+mismatch (`EINTEGRITY`); nothing is built at install time. Upgrading is a one-line `package.json` change
+plus `npm install`.
 `amqp-transport.ts` only adapts it to this server's config and logger. Symbol citations in this section
 are to that package's source.
 

@@ -101,7 +101,7 @@
     "@modelcontextprotocol/sdk": "1.32.1",
     "adm-zip": "^0.6.0",
     "ajv": "^8.17.1",
-    "amqp-mcp-transport": "github:nagual69/AMQPConnectorforMCP#82ec658d93d608b0dab86db3cea5e472e1c39ec1",
+    "amqp-mcp-transport": "https://github.com/nagual69/AMQPConnectorforMCP/releases/download/v1.2.0/amqp-mcp-transport-1.2.0.tgz",
     "amqplib": "^0.10.8",
     "axios": "^1.11.0",
     "better-sqlite3": "^12.8.0",
