@@ -26,6 +26,25 @@ const BUILTIN_DIR = path.join(ROOT, 'plugins', 'builtin');
 const HOST_PROVIDED_PACKAGES = new Set(['@modelcontextprotocol/sdk']);
 const BUILTIN_MODULES = new Set(Module.builtinModules.map((name) => name.replace(/^node:/, '')));
 
+// DEPENDENCY EDGES A BUNDLE NEVER FOLLOWS: packages a dependency declares under `dependencies` but
+// uses only while it is being INSTALLED. Keyed by the package that declares them, so each entry
+// prunes one edge rather than banning a package everywhere — the same package reached through a
+// runtime edge is still vendored.
+//
+// The closure below follows `dependencies`, and npm has no field for "needed by my install script
+// only", so packages that ship a native binary routinely list their downloader there. Vendoring it
+// put code that spawns processes and opens sockets into a bundle that can never run it, and failed
+// the loader's static scan on exactly that code (memory-cmdb: detect-libc, simple-get, tunnel-agent).
+// An entry is a CLAIM, and assertInstallTimeOnly checks it at build time against the declaring
+// package's own source, so the day a package starts requiring what it lists here the build fails
+// instead of shipping a bundle that cannot load.
+const INSTALL_TIME_ONLY_DEPENDENCIES = new Map([
+  // "install": "prebuild-install || node-gyp rebuild --release". At runtime better-sqlite3 requires
+  // fs, path, util and bindings (lib/database.js); the binary prebuild-install would fetch is already
+  // in the vendored build/Release/.
+  ['better-sqlite3', new Set(['prebuild-install'])],
+]);
+
 // Checked in main() rather than at load, because this file is also REQUIRED as a module (see the
 // exports at the bottom): the hashing half needs no zip reader, and a freshness check must not die
 // on a dependency it never touches.
@@ -129,6 +148,35 @@ function resolvePackageRoot(packageName) {
   return path.dirname(manifestPath);
 }
 
+/**
+ * Refuse an INSTALL_TIME_ONLY_DEPENDENCIES entry the declaring package's own code contradicts.
+ *
+ * Walks the declaring package's JavaScript — not its nested node_modules, which are other packages
+ * — for a require(), import or dynamic import() of the pruned name. Text matching, like the loader's
+ * scan, so it errs towards refusing: a false hit fails a build, a false pass would ship a bundle
+ * that throws MODULE_NOT_FOUND on first use.
+ */
+function assertInstallTimeOnly(declaringRoot, declaringName, dependencyName) {
+  const escaped = dependencyName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const reference = new RegExp(
+    `(?:require|import)\\s*\\(\\s*['"]${escaped}(?:/[^'"]*)?['"]|from\\s+['"]${escaped}(?:/[^'"]*)?['"]`,
+  );
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules') walk(full);
+      } else if (entry.isFile() && /\.(?:c|m)?js$/.test(entry.name) && reference.test(fs.readFileSync(full, 'utf8'))) {
+        throw new Error(
+          `${declaringName} is listed as using ${dependencyName} only at install time, but ` +
+            `${path.relative(declaringRoot, full)} loads it. Remove the entry from INSTALL_TIME_ONLY_DEPENDENCIES.`,
+        );
+      }
+    }
+  };
+  walk(declaringRoot);
+}
+
 function collectRecursiveRuntimePackages(initialPackages) {
   const queue = [...initialPackages];
   const resolved = new Map();
@@ -143,10 +191,15 @@ function collectRecursiveRuntimePackages(initialPackages) {
     const packageManifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
     resolved.set(packageName, packageRoot);
 
+    const installTimeOnly = INSTALL_TIME_ONLY_DEPENDENCIES.get(packageName) ?? new Set();
     for (const dependencyName of Object.keys({
       ...(packageManifest.dependencies || {}),
       ...(packageManifest.optionalDependencies || {}),
     })) {
+      if (installTimeOnly.has(dependencyName)) {
+        assertInstallTimeOnly(packageRoot, packageName, dependencyName);
+        continue;
+      }
       if (!resolved.has(dependencyName) && !HOST_PROVIDED_PACKAGES.has(dependencyName)) {
         queue.push(dependencyName);
       }
@@ -404,4 +457,12 @@ if (require.main === module) {
 //
 // Exporting is why the build lives in main() behind `require.main === module` rather than at top
 // level: requiring this file must hash, not build.
-module.exports = { collectFiles, computeDistHash, computeDistHashDetailed };
+module.exports = {
+  collectFiles,
+  computeDistHash,
+  computeDistHashDetailed,
+  // For testing/test_builtin_bundles_verify.js, which checks the edge list and its build-time guard.
+  INSTALL_TIME_ONLY_DEPENDENCIES,
+  assertInstallTimeOnly,
+  collectRecursiveRuntimePackages,
+};

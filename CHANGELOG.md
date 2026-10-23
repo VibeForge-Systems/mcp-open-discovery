@@ -25,6 +25,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **memory-cmdb's packaged bundle now passes the loader's checks.**
+  - `npm run validate:typed-plugin:memory-cmdb` used to fail the static scan on `detect-libc`, `simple-get`
+    and `tunnel-agent`.
+  - Those came from `prebuild-install`, which `better-sqlite3` lists under `dependencies` but runs only
+    from its install script. The blessed build followed every `dependencies` edge, so it vendored the
+    whole install-time toolchain.
+  - `build-blessed-plugins.js` now skips named install-time-only edges (`INSTALL_TIME_ONLY_DEPENDENCIES`).
+    The build fails if the declaring package's own code ever loads a skipped package.
+  - The bundle shrinks from 970 files to 671.
+  - `testing/test_builtin_bundles_verify.js` now runs every shipped bundle through the loader's
+    `verifyPluginBundle`, as an installed bundle is checked.
 - On an upgraded deployment, `mcp_od_store_verify` reported `hash.match: false` for every builtin.
   - Cause: boot only installed a builtin when it had no database row, and builtins keep their version
     across releases. So the row kept the manifest and `dist_hash` from the first boot, while `dist/`
