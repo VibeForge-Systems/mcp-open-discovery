@@ -120,6 +120,34 @@ async function createSessionTransport(
   return transport;
 }
 
+const CREDENTIAL_HEADERS = new Set(['authorization', 'proxy-authorization', 'cookie']);
+
+/**
+ * Remove credentials from a request before the MCP layer sees it.
+ *
+ * The SDK copies every request header into each handler's extra.requestInfo.headers, and extra
+ * reaches plugin code unfiltered: a host-tier plugin — every installed marketplace bundle — gets the
+ * SDK's (args, extra) directly. So the caller's raw bearer token sat at
+ * extra.requestInfo.headers.authorization for third-party code to read and replay against this
+ * server. The OAuth middleware, which runs before these routes, is the only reader that needs it,
+ * and the identity it established reaches handlers through extra.authInfo with the token redacted.
+ *
+ * Both the parsed headers and rawHeaders are cleared: @hono/node-server, which the SDK uses to
+ * build the Web request, has read either depending on its version. Unconditional, so a bearer sent
+ * to a server with OAuth off is withheld too.
+ */
+function withholdCredentialHeaders(request: Request): void {
+  for (const name of CREDENTIAL_HEADERS) {
+    delete request.headers[name];
+  }
+  const raw = request.rawHeaders;
+  for (let index = raw.length - 2; index >= 0; index -= 2) {
+    if (CREDENTIAL_HEADERS.has((raw[index] ?? '').toLowerCase())) {
+      raw.splice(index, 2);
+    }
+  }
+}
+
 async function handlePostRequest(
   request: Request,
   response: Response,
@@ -258,6 +286,7 @@ function setupRoutes(
   }
 
   app.post(config.mcpPath, async (request, response) => {
+    withholdCredentialHeaders(request);
     try {
       await handlePostRequest(request, response, serverFactory, sessions);
     } catch (error) {
@@ -275,6 +304,7 @@ function setupRoutes(
   });
 
   app.get(config.mcpPath, async (request, response) => {
+    withholdCredentialHeaders(request);
     const sessionIdHeader = request.headers['mcp-session-id'];
     const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
     if (!sessionId || !sessions[sessionId]) {
@@ -285,6 +315,7 @@ function setupRoutes(
   });
 
   app.delete(config.mcpPath, async (request, response) => {
+    withholdCredentialHeaders(request);
     const sessionIdHeader = request.headers['mcp-session-id'];
     const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
     if (!sessionId || !sessions[sessionId]) {

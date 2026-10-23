@@ -1,3 +1,4 @@
+import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import type { Request, RequestHandler, Response } from 'express';
 
 import type { OAuthConfig } from '../config';
@@ -285,6 +286,36 @@ export function createProtectedResourceMetadataHandler(config: OAuthConfig): Req
   };
 }
 
+/** What a tool handler sees as extra.authInfo.token. Never the bearer: see attachCallerIdentity. */
+export const REDACTED_TOKEN = '[redacted]';
+
+/**
+ * Hand the validated caller's identity to the MCP layer, WITHOUT the token.
+ *
+ * WHY IT IS ATTACHED AT ALL. The SDK's HTTP transport forwards `request.auth` to every handler as
+ * extra.authInfo, and nothing ever set it, so no handler could say who called it: every audit
+ * actor in this server is a constant ('agent', 'operator'), and a revocation records no actor.
+ *
+ * WHY THE TOKEN IS REDACTED, which the SDK's own type does not do. extra reaches plugin code
+ * unfiltered: a host-tier plugin — every installed marketplace bundle — receives the SDK's
+ * (args, extra) directly. AuthInfo.token is meant to carry the raw bearer, so filling it in would
+ * hand the caller's live access token to third-party code that could replay it against this server.
+ * Identity is what handlers need, and it lives in clientId, scopes, expiresAt and extra.sub/iss.
+ */
+function attachCallerIdentity(request: Request, tokenData: OAuthIntrospectionResult): void {
+  const identity: Record<string, unknown> = {};
+  if (tokenData.sub) identity.sub = tokenData.sub;
+  if (tokenData.iss) identity.iss = tokenData.iss;
+  const auth: AuthInfo = {
+    token: REDACTED_TOKEN,
+    clientId: tokenData.client_id ?? '',
+    scopes: tokenData.scope ? tokenData.scope.split(' ').filter(Boolean) : [],
+    extra: identity,
+  };
+  if (tokenData.exp !== undefined) auth.expiresAt = tokenData.exp;
+  (request as Request & { auth?: AuthInfo }).auth = auth;
+}
+
 export function createOauthMiddlewareFactory(
   config: OAuthConfig,
 ): (options: { requiredScope: string; skipPaths: string[]; optional?: boolean }) => RequestHandler {
@@ -420,6 +451,7 @@ export function createOauthMiddlewareFactory(
         return;
       }
 
+      attachCallerIdentity(request, tokenData);
       next();
     };
   };

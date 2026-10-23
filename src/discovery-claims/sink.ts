@@ -14,8 +14,8 @@ import { validateClaimBatch, type ClaimBatchRejection } from './validate';
  * against the template server and replayed onto every session server, so a handler cannot know
  * which session called it. And no usable caller identity exists on any transport: extra.sessionId
  * is undefined on stdio, undefined on the stateless HTTP path, and ONE SHARED CONSTANT for all
- * concurrent AMQP clients, while extra.authInfo is permanently undefined because the OAuth
- * middleware validates the token and then calls next() without assigning request.auth.
+ * concurrent AMQP clients, while extra.authInfo exists only on authenticated HTTP — it names a
+ * principal, not a session, and is absent on stdio, on AMQP and wherever OAuth is off.
  *
  * Worse, the two transports a container enables by default are exactly the two that break it. On
  * stateless HTTP a fresh McpServer is created per request and closed in a finally, so ten probe
