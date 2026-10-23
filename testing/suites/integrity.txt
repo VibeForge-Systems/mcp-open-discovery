@@ -35,3 +35,4 @@ test_registry_revoke_signing_key.js
 test_trusted_key_seed.js
 test_builtin_row_refresh.js
 test_trust_anchor_hardening.js
+test_tsc_build_prunes_orphans.js

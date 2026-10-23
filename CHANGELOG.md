@@ -36,9 +36,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     disk.
 - `mcp_od_store_verify` now lists a `dist.hash` mismatch in `issues`, for any plugin. Before, it set
   `hash.match: false` and left `issues` empty.
+- Builds now remove the compiled files of deleted modules.
+  - `tsc` never cleans its output directory. A renamed or deleted module's `.js`, `.d.ts` and maps
+    stayed in `dist-ts/` and in each builtin's `dist/` indefinitely.
+  - `scripts/install_ubuntu.sh` builds in place over the deployed tree, so a host kept every one of
+    them.
+  - `build:ts` and every `build:plugin:*` script now run through `scripts/tsc-build.js`. It deletes
+    only tsc-type files inside the project's `outDir` that the compile no longer emits.
+  - It deletes nothing after a failed compile, and it refuses an `outDir` it cannot trust.
+  - Copied assets such as `schema.sql` and symlinks are never touched. Pruning happens after the
+    compile, so a server still running from the tree never loses a file it uses.
 
 ### Security
 
+- **Tool handlers could read the caller's OAuth bearer token.**
+  - The MCP SDK copies every request header into each handler's `extra.requestInfo.headers`.
+  - Host-tier plugins receive `extra` directly, and every installed marketplace bundle is host-tier.
+    So a third-party plugin could read `authorization` and replay the token against this server.
+  - The HTTP transport now withholds `Authorization`, `Proxy-Authorization` and `Cookie` from the
+    MCP layer once the OAuth middleware has used them. It does this whether or not OAuth is enabled.
+- **Tool handlers can now tell who called them, without the token.**
+  - The OAuth middleware sets `request.auth`, which the SDK passes to handlers as `extra.authInfo`.
+  - It carries `clientId`, `scopes`, `expiresAt` and `extra.sub` / `extra.iss` from introspection.
+  - Its `token` is always the fixed marker `[redacted]`, never the bearer.
+  - Until now `extra.authInfo` was always undefined.
 - OAuth HTTP enforcement fixes: the middleware is no longer bypassed on `/mcp`, the
   unauthenticated `/health` endpoint no longer exposes OAuth client credentials, and the
   `mcp_` development-token shortcut is disabled unless `OAUTH_ALLOW_DEV_TOKENS=true`.
