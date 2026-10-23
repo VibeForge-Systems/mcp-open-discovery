@@ -70,6 +70,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed committed secrets and weak defaults from the Docker realm/compose files and
   `.env.example`; the privileged Zabbix lab agent no longer mounts the Docker socket or runs
   with `privileged`/`pid: host`.
+- Trust-anchor tool hardening:
+  - **Revoke reasons are bounded.** A revoke reason must be at most 1024 characters, with no
+    control characters. This is enforced at the database sink that both
+    `mcp_od_registry_revoke_signing_key` and `scripts/revoke-signing-key.js` write through.
+  - **Stored values are escaped when echoed.** A stored reason is echoed JSON-escaped, never raw,
+    so an ESC sequence in an old reason cannot rewrite an operator's terminal.
+  - **`key_id` is bounded.** Both trust-anchor tools accept 1–200 characters, with no control
+    characters.
+  - **Readouts show the signer key's current state.** `mcp_od_store_verify`, `mcp_od_store_show` and
+    `mcp_od_store_security_report` report where a plugin's signer key stands now: `active`,
+    `revoked`, `absent` or `unknown`. `store_verify` lists a revoked or unprovable signer as an
+    issue. Before, they said `verified: true` for a plugin whose key had been withdrawn.
+  - **`mcp_od_registry_add_signing_key` is annotated `openWorldHint: false`.** It writes one local
+    row.
 
 ### Fixed
 

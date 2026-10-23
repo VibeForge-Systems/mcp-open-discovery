@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { PluginExtractionRecord, PluginInstallResult, PluginRecord, PluginSummaryRecord } from './types';
+import type {
+  PluginExtractionRecord,
+  PluginInstallResult,
+  PluginRecord,
+  PluginSummaryRecord,
+  SignerKeyStatus,
+} from './types';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -14,6 +20,8 @@ type TypedPluginDb = {
   getPlugin(pluginId: string): UnknownRecord | undefined;
   getAllPlugins(filter?: { state?: string }): PluginSummaryRecord[];
   getCurrentExtraction(pluginId: string): PluginExtractionRecord | undefined;
+  /** The raw trust-store row, revoked or not. Optional: a host that predates it answers `unknown`. */
+  getTrustedKeyRecord?(keyId: string): UnknownRecord | undefined;
 };
 
 type TypedPluginManager = {
@@ -123,6 +131,7 @@ export function getPluginDb(): {
   getPlugin(pluginId: string): PluginRecord | undefined;
   getAllPlugins(filter?: { state?: string }): PluginSummaryRecord[];
   getCurrentExtraction(pluginId: string): PluginExtractionRecord | undefined;
+  getSignerKeyStatus(keyId: string): SignerKeyStatus;
 } {
   const typedPath = path.join(process.cwd(), 'dist-ts', 'src', 'plugins', 'db', 'plugin-db.js');
   const module = resolveTypedModule<TypedPluginDb>(injectedServices?.pluginDb, typedPath);
@@ -140,6 +149,21 @@ export function getPluginDb(): {
     },
     getCurrentExtraction(pluginId: string): PluginExtractionRecord | undefined {
       return module.getCurrentExtraction(pluginId);
+    },
+    // `unknown`, never `active`, when the host cannot be asked: "we could not check" must not read as
+    // "still trusted", for the same reason signature_verified fails closed above.
+    getSignerKeyStatus(keyId: string): SignerKeyStatus {
+      if (typeof module.getTrustedKeyRecord !== 'function') {
+        return { state: 'unknown', revokedAt: null };
+      }
+      const record = module.getTrustedKeyRecord(keyId);
+      if (!record) {
+        return { state: 'absent', revokedAt: null };
+      }
+      if (normalizeBoolean(record.is_active)) {
+        return { state: 'active', revokedAt: null };
+      }
+      return { state: 'revoked', revokedAt: typeof record.revoked_at === 'string' ? record.revoked_at : null };
     },
   };
 }

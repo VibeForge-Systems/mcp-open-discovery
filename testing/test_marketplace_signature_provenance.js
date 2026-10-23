@@ -39,6 +39,7 @@
 // hostname, address or real path appears anywhere in this file.
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -135,6 +136,22 @@ async function withInstalledPlugin({ dbSignature, lockFile }, fn) {
       dist: { hash: `sha256:${hashHex}` },
       capabilities: { tools: ['sample_tool'], resources: [], prompts: [] },
     };
+
+    // A verified install happened against a key in the trust store, so the fixture puts it there.
+    // The readouts now report where the signer key stands today, and a verified row whose key was
+    // never trusted is a state no install path can produce.
+    if (dbSignature.verified && dbSignature.signerKeyId) {
+      db.insertTrustedKey({
+        id: dbSignature.signerKeyId,
+        key_type: 'vibeforge',
+        algorithm: 'Ed25519',
+        public_key_pem: crypto.generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' }),
+        owner: 'fixture',
+        enterprise_id: null,
+        added_at: '2026-01-01T00:00:00.000Z',
+        added_by: 'test',
+      });
+    }
 
     db.insertPlugin({
       id: pluginId,

@@ -34,6 +34,16 @@ export const WriteAnnotations: ToolAnnotationHints = {
   openWorldHint: true,
 };
 
+// A write that stays on this host. add_signing_key writes one trust-store row and reaches nothing
+// outside the server, so it does not share WriteAnnotations' openWorldHint with install and update,
+// which fetch from wherever `source` points.
+export const TrustStoreWriteAnnotations: ToolAnnotationHints = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+
 export const RemoveAnnotations: ToolAnnotationHints = {
   readOnlyHint: false,
   destructiveHint: true,
@@ -95,8 +105,20 @@ export const AuditLogInputShape = {
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
+// Trust-store text is echoed back into tool output and terminals, so it carries no control
+// characters: an ESC sequence in a stored value rewrites what the next operator sees.
+const NO_CONTROL_CHARACTERS = /^\P{Cc}*$/u;
+
+// 200 is the manifest schema's own cap on a signature's keyId, so a longer id could never be named by
+// a signature and would only ever be noise in the trust store.
+const TrustedKeyIdSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .regex(NO_CONTROL_CHARACTERS, 'key_id may not contain control characters');
+
 export const SigningKeyInputShape = {
-  key_id: z.string().describe('Unique identifier for this key'),
+  key_id: TrustedKeyIdSchema.describe('Unique identifier for this key'),
   public_key_pem: z.string().describe('PEM-encoded public key'),
   algorithm: z.enum(['Ed25519', 'RSA-SHA256']).default('Ed25519').describe('Key algorithm'),
   owner: z.string().describe('Organization or team that owns this key'),
@@ -114,10 +136,17 @@ export const SigningKeyInputShape = {
 } satisfies z.ZodRawShape;
 
 export const RevokeSigningKeyInputShape = {
-  key_id: z.string().describe('Id of the trusted key to withdraw'),
+  key_id: TrustedKeyIdSchema.describe('Id of the trusted key to withdraw'),
   // Trimmed BEFORE the length check, so whitespace alone is refused rather than stored as an empty
-  // reason. scripts/revoke-signing-key.js refuses the same input on the host.
-  reason: z.string().trim().min(1).describe('Stored trimmed as revoke_reason; write it for whoever reads it next'),
+  // reason. The same limits are enforced again at the database sink (normalizeRevokeReason), which
+  // scripts/revoke-signing-key.js writes through too; this copy exists so a caller is told here.
+  reason: z
+    .string()
+    .trim()
+    .min(1)
+    .max(1024)
+    .regex(NO_CONTROL_CHARACTERS, 'reason may not contain control characters')
+    .describe('Stored trimmed as revoke_reason, at most 1024 characters; write it for whoever reads it next'),
 } satisfies z.ZodRawShape;
 
 export interface PluginSummaryRecord {
