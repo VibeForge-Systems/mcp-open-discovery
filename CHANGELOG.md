@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The second upgrade that changed a builtin crash-looped the server on boot.**
+  - Boot failed in the builtin refresh in `bootstrapBuiltinPlugins` with
+    `SqliteError: UNIQUE constraint failed: plugin_extractions.plugin_id, plugin_extractions.is_current`.
+  - Cause: the table admits one superseded extraction per plugin. The first refresh of a builtin
+    filled that slot, and the next one tried to demote a second row into it.
+  - `saveExtractionRecord` now retires the older superseded row first, so a plugin keeps its current
+    extraction and the one it replaced.
+  - A refresh that fails for any other reason is now logged and left for `mcp_od_store_verify` to
+    report, instead of stopping the server. The row is bookkeeping; activation reads the manifest
+    from disk.
 - **memory-cmdb's packaged bundle now passes the loader's checks.**
   - `npm run validate:typed-plugin:memory-cmdb` used to fail the static scan on `detect-libc`, `simple-get`
     and `tunnel-agent`.
