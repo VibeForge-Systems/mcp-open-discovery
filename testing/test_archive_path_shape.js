@@ -173,12 +173,16 @@ function testBuiltinsPassWithHeadroom() {
   // Pinned, not merely bounded. These are the numbers the three defaults were sized against; if a
   // builtin's layout changes the margin changes with it, and that should be a visible decision.
   assert.equal(worst.depth, 8, `builtin max path depth moved: ${worst.depth}`);
-  assert.equal(worst.prefixes, 105, `builtin max distinct prefixes moved: ${worst.prefixes}`);
-  // 207812 -> 207996 when better-sqlite3 went 12.8.0 -> 12.11.1 inside the memory-cmdb bundle,
-  // which vendors it. A bundled dependency gaining files moves this; the headroom assertion below
-  // is what decides whether that matters, and at 161x it does not.
-  assert.equal(worst.work, 207996, `builtin max prefix-building work moved: ${worst.work}`);
-  assert.equal(worst.nameLength, 72, `builtin max entry-name length moved: ${worst.nameLength}`);
+  // memory-cmdb sets every maximum below. It stopped vendoring better-sqlite3's install-time
+  // toolchain (prebuild-install and its closure; INSTALL_TIME_ONLY_DEPENDENCIES in
+  // build-blessed-plugins.js), so its tree shrank: prefixes 105 -> 42, work 207996 -> 162778,
+  // longest name 72 -> 71. Every bound below gained headroom.
+  assert.equal(worst.prefixes, 42, `builtin max distinct prefixes moved: ${worst.prefixes}`);
+  // Before that, 207812 -> 207996 when better-sqlite3 went 12.8.0 -> 12.11.1 inside the same bundle.
+  // A bundled dependency gaining files moves this; the headroom assertion below is what decides
+  // whether that matters.
+  assert.equal(worst.work, 162778, `builtin max prefix-building work moved: ${worst.work}`);
+  assert.equal(worst.nameLength, 71, `builtin max entry-name length moved: ${worst.nameLength}`);
 
   assert.ok(maxArchivePathDepth() / worst.depth >= 8, 'depth default must keep at least 8x headroom over builtins');
   assert.ok(maxArchivePathPrefixes() / worst.prefixes >= 100, 'prefix default must keep 100x headroom');
@@ -409,7 +413,7 @@ function testEachLimitIsLoadBearing() {
 
 function testHonestlyLargeArchivesAreAccepted() {
   // These exist because the failure mode a limit introduces is symmetrical with the one it
-  // closes: a bound tuned to the builtins alone (105 prefixes) would refuse any real-world plugin
+  // closes: a bound tuned to the builtins alone (42 prefixes) would refuse any real-world plugin
   // with a few thousand files. Both fixtures below are ordinary source trees.
   const cases = [
     { label: '5,000 files, 10 per directory', spec: { files: 5000, perDirectory: 10, treeDepth: 3 } },
