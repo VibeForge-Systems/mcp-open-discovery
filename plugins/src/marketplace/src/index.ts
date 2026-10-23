@@ -22,6 +22,7 @@ import {
   RescanInputShape,
   SearchInputShape,
   ShowInputShape,
+  SignerKeyStatus,
   VerifyInputShape,
 } from './types';
 
@@ -85,16 +86,27 @@ function getExtractionPath(pluginId: string, pluginName: string, pluginVersion: 
  * so there is a single place to audit, and so `source: 'database'` travels with the answer —
  * the previous readout came from a file inside the archive being audited and looked identical.
  */
+//
+// `verified` is what install found and stays what install found. `signerKey` is where that key stands
+// NOW: a verdict that read `verified: true` for a plugin whose signer had since been revoked told the
+// operator the one thing they most needed to hear the opposite of.
 function databaseSignatureVerdict(plugin: HostPluginRecord): {
   source: 'database';
   verified: boolean;
   signerKeyId: string | null;
+  signerKey: SignerKeyStatus | null;
 } {
   return {
     source: 'database',
     verified: plugin.signature_verified,
     signerKeyId: plugin.signer_key_id,
+    signerKey: plugin.signer_key_id ? getPluginDb().getSignerKeyStatus(plugin.signer_key_id) : null,
   };
+}
+
+/** True when install verified a signature whose key is no longer trusted, or cannot be shown to be. */
+function signerNoLongerTrusted(verdict: ReturnType<typeof databaseSignatureVerdict>): boolean {
+  return verdict.verified && verdict.signerKey !== null && verdict.signerKey.state !== 'active';
 }
 
 function toMarkdownTable(headers: string[], rows: string[][]): string {
@@ -315,6 +327,13 @@ const toolDefinitions: ToolRegistration[] = [
             `Unexpected install.lock.json in the extraction root (${describeInstallLock(installLockFile)}). Nothing in this server writes that file; it came from the archive and is not a verification result.`,
           );
         }
+        if (signerNoLongerTrusted(verdict) && verdict.signerKey) {
+          const when = verdict.signerKey.revokedAt ? ` at ${verdict.signerKey.revokedAt}` : '';
+          issues.push(
+            `Installed under signing key ${JSON.stringify(verdict.signerKeyId)}, which is ${verdict.signerKey.state}${when}. ` +
+              'The install-time verification no longer stands for a key the trust store has withdrawn; reassess this plugin.',
+          );
+        }
         return buildJsonResponse(report);
       } catch (error) {
         return buildErrorResponse(error);
@@ -472,6 +491,8 @@ const toolDefinitions: ToolRegistration[] = [
             signatureSource: signature.source,
             signatureVerified: signature.verified,
             signerKeyId: signature.signerKeyId,
+            signerKey: signature.signerKey,
+            signerNoLongerTrusted: signerNoLongerTrusted(signature),
             installLockFile,
             manifestVersion: plugin.manifest.manifestVersion || 'unknown',
           };
@@ -489,6 +510,9 @@ const toolDefinitions: ToolRegistration[] = [
           summary: {
             signatureSource: 'database' as const,
             unsignedPlugins: details.filter((detail) => !detail.signatureVerified).length,
+            // Verified at install against a key since revoked (or no longer provably trusted). Counted
+            // apart from unsignedPlugins: these were signed, and that is exactly why they need a look.
+            pluginsWithUntrustedSigner: details.filter((detail) => detail.signerNoLongerTrusted).length,
             nonV2Plugins: details.filter((detail) => detail.manifestVersion !== '2').length,
             // The forgery count is a first-class line in this report. An operator scanning the
             // summary should see "three archives are claiming signatures the database never

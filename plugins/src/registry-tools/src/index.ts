@@ -24,6 +24,7 @@ import {
   RemoveAnnotations,
   RevokeSigningKeyInputShape,
   SigningKeyInputShape,
+  TrustStoreWriteAnnotations,
   UpdateInputShape,
   WriteAnnotations,
 } from './types';
@@ -343,7 +344,7 @@ const toolDefinitions: ToolRegistration[] = [
       'operator sets MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true. Prefer provisioning trust anchors ' +
       'out of band (env/CLI/file).',
     inputSchema: SigningKeyInputShape,
-    annotations: WriteAnnotations,
+    annotations: TrustStoreWriteAnnotations,
     handler: async ({ algorithm, enterprise_id, key_id, key_type, owner, public_key_pem }) => {
       // A caller who can add a trusted key can sign a malicious plugin and defeat signature
       // enforcement. Refuse unless an operator has explicitly opted in out of band.
@@ -406,16 +407,18 @@ const toolDefinitions: ToolRegistration[] = [
         const db = getPluginDb();
         const before = db.getTrustedKeyRecord(key_id);
         if (!before) {
-          return buildErrorResponse(`No trusted key with id "${key_id}". Nothing was changed.`);
+          return buildErrorResponse(`No trusted key with id ${JSON.stringify(key_id)}. Nothing was changed.`);
         }
         if (!before.is_active) {
+          // JSON.stringify, not interpolation: the stored reason may predate the bounds on it, or have
+          // been written by the host script before it shared them, and is echoed to whoever asks.
           return buildErrorResponse(
-            `Key "${key_id}" was already revoked at ${String(before.revoked_at)}: ${String(before.revoke_reason)}. ` +
-              'Nothing was changed — the original reason is kept.',
+            `Key ${JSON.stringify(key_id)} was already revoked at ${JSON.stringify(before.revoked_at)}: ` +
+              `${JSON.stringify(before.revoke_reason)}. Nothing was changed — the original reason is kept.`,
           );
         }
-        if (!db.revokeTrustedKey(key_id, reason.trim())) {
-          return buildErrorResponse(`Revocation of "${key_id}" reported no change. Nothing was written.`);
+        if (!db.revokeTrustedKey(key_id, reason)) {
+          return buildErrorResponse(`Revocation of ${JSON.stringify(key_id)} reported no change. Nothing was written.`);
         }
         const after = db.getTrustedKeyRecord(key_id);
         return buildJsonResponse({

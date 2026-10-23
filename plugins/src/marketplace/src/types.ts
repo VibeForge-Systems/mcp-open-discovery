@@ -127,6 +127,18 @@ export interface PluginExtractionRecord {
   extraction_path: string;
 }
 
+/**
+ * Where the key a plugin was verified against stands NOW, which the install-time verdict cannot say:
+ * `active` still trusted, `revoked` withdrawn since, `absent` no longer in the trust store at all,
+ * `unknown` the host could not be asked. Null when there is no signer to ask about.
+ */
+export type SignerKeyState = 'active' | 'revoked' | 'absent' | 'unknown';
+
+export interface SignerKeyStatus {
+  state: SignerKeyState;
+  revokedAt: string | null;
+}
+
 export interface PluginInstallResult {
   pluginId: string;
   manifest?: PluginManifest;
