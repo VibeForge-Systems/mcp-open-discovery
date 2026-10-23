@@ -36,6 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     disk.
 - `mcp_od_store_verify` now lists a `dist.hash` mismatch in `issues`, for any plugin. Before, it set
   `hash.match: false` and left `issues` empty.
+- Builds now remove the compiled files of deleted modules.
+  - `tsc` never cleans its output directory. A renamed or deleted module's `.js`, `.d.ts` and maps
+    stayed in `dist-ts/` and in each builtin's `dist/` indefinitely.
+  - `scripts/install_ubuntu.sh` builds in place over the deployed tree, so a host kept every one of
+    them.
+  - `build:ts` and every `build:plugin:*` script now run through `scripts/tsc-build.js`. It deletes
+    only tsc-type files inside the project's `outDir` that the compile no longer emits.
+  - It deletes nothing after a failed compile, and it refuses an `outDir` it cannot trust.
+  - Copied assets such as `schema.sql` and symlinks are never touched. Pruning happens after the
+    compile, so a server still running from the tree never loses a file it uses.
 
 ### Security
 
