@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS trusted_signing_keys (
   added_by       TEXT,
   is_active      INTEGER NOT NULL DEFAULT 1,
   revoked_at     TEXT,
-  revoke_reason  TEXT
+  revoke_reason  TEXT,
+  revoked_by     TEXT
 );
 
 CREATE TABLE IF NOT EXISTS plugin_audit_log (

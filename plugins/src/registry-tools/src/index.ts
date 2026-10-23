@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
+import { actorFrom, type CallerExtra } from './caller';
 import { getPluginDb, getPluginManager, type CapabilityKind, setHostServices } from './host-adapter';
 import type { HostServices } from './host-adapter';
 import type { CapabilityStateRecord } from './types';
@@ -139,9 +140,10 @@ async function gateCapability(
   name: string,
   isEnabled: boolean,
   responseFormat: ResponseFormat,
+  actor: string,
 ): Promise<ToolResponse> {
   try {
-    const result = await getPluginManager().setCapabilityEnabled(pluginId, kind, name, isEnabled, { actor: 'agent' });
+    const result = await getPluginManager().setCapabilityEnabled(pluginId, kind, name, isEnabled, { actor });
     const verb = isEnabled ? 'Enabled' : 'Disabled';
     const failureLines = result.gateFailures.length
       ? [
@@ -240,9 +242,12 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Install a plugin from a marketplace URL or local file path.',
     inputSchema: InstallInputShape,
     annotations: WriteAnnotations,
-    handler: async ({ auto_activate, source }) => {
+    handler: async ({ auto_activate, source }, extra?: CallerExtra) => {
       try {
-        const result = await getPluginManager().install(source, { actor: 'agent', autoActivate: auto_activate });
+        const result = await getPluginManager().install(source, {
+          actor: actorFrom(extra),
+          autoActivate: auto_activate,
+        });
         return buildJsonResponse({
           message: `Installed ${String((result as Record<string, unknown>).pluginId ?? '')}${auto_activate ? ' and activated' : ''}`,
           ...result,
@@ -257,9 +262,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Activate an installed plugin.',
     inputSchema: PluginIdInputShape,
     annotations: WriteAnnotations,
-    handler: async ({ plugin_id }) => {
+    handler: async ({ plugin_id }, extra?: CallerExtra) => {
       try {
-        const result = await getPluginManager().activate(plugin_id, { actor: 'agent' });
+        const result = await getPluginManager().activate(plugin_id, { actor: actorFrom(extra) });
         return buildJsonResponse({ message: `Activated ${plugin_id}`, ...result });
       } catch (error) {
         return buildErrorResponse(error);
@@ -271,9 +276,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Deactivate an active plugin while keeping it installed.',
     inputSchema: PluginIdInputShape,
     annotations: RemoveAnnotations,
-    handler: async ({ plugin_id }) => {
+    handler: async ({ plugin_id }, extra?: CallerExtra) => {
       try {
-        const result = await getPluginManager().deactivate(plugin_id, { actor: 'agent' });
+        const result = await getPluginManager().deactivate(plugin_id, { actor: actorFrom(extra) });
         return buildJsonResponse({ message: `Deactivated ${plugin_id}`, ...result });
       } catch (error) {
         return buildErrorResponse(error);
@@ -288,8 +293,8 @@ const toolDefinitions: ToolRegistration[] = [
       'session and on sessions that connect later. Persisted, so it survives a restart.',
     inputSchema: CapabilityGateInputShape,
     annotations: RemoveAnnotations,
-    handler: async ({ kind, name, plugin_id, response_format }) =>
-      gateCapability(plugin_id, kind, name, false, response_format),
+    handler: async ({ kind, name, plugin_id, response_format }, extra?: CallerExtra) =>
+      gateCapability(plugin_id, kind, name, false, response_format, actorFrom(extra)),
   },
   {
     name: 'mcp_od_registry_enable_capability',
@@ -297,17 +302,17 @@ const toolDefinitions: ToolRegistration[] = [
       'Serve a tool, resource or prompt that was previously disabled with mcp_od_registry_disable_capability.',
     inputSchema: CapabilityGateInputShape,
     annotations: WriteAnnotations,
-    handler: async ({ kind, name, plugin_id, response_format }) =>
-      gateCapability(plugin_id, kind, name, true, response_format),
+    handler: async ({ kind, name, plugin_id, response_format }, extra?: CallerExtra) =>
+      gateCapability(plugin_id, kind, name, true, response_format, actorFrom(extra)),
   },
   {
     name: 'mcp_od_registry_update',
     description: 'Install a new plugin version and hot-swap it for the running version.',
     inputSchema: UpdateInputShape,
     annotations: WriteAnnotations,
-    handler: async ({ plugin_name, source }) => {
+    handler: async ({ plugin_name, source }, extra?: CallerExtra) => {
       try {
-        const result = await getPluginManager().update(plugin_name, source, { actor: 'agent' });
+        const result = await getPluginManager().update(plugin_name, source, { actor: actorFrom(extra) });
         return buildJsonResponse({ message: `Hot-swapped ${plugin_name}`, ...result });
       } catch (error) {
         return buildErrorResponse(error);
@@ -345,7 +350,7 @@ const toolDefinitions: ToolRegistration[] = [
       'out of band (env/CLI/file).',
     inputSchema: SigningKeyInputShape,
     annotations: TrustStoreWriteAnnotations,
-    handler: async ({ algorithm, enterprise_id, key_id, key_type, owner, public_key_pem }) => {
+    handler: async ({ algorithm, enterprise_id, key_id, key_type, owner, public_key_pem }, extra?: CallerExtra) => {
       // A caller who can add a trusted key can sign a malicious plugin and defeat signature
       // enforcement. Refuse unless an operator has explicitly opted in out of band.
       if (!runtimeTrustAnchorAllowed()) {
@@ -366,7 +371,7 @@ const toolDefinitions: ToolRegistration[] = [
           owner,
           enterprise_id: enterprise_id || null,
           added_at: new Date().toISOString(),
-          added_by: 'operator',
+          added_by: actorFrom(extra),
         });
         return buildJsonResponse({
           key_id,
@@ -392,7 +397,7 @@ const toolDefinitions: ToolRegistration[] = [
       'because a caller who can revoke the marketplace key can refuse every marketplace install.',
     inputSchema: RevokeSigningKeyInputShape,
     annotations: RemoveAnnotations,
-    handler: async ({ key_id, reason }) => {
+    handler: async ({ key_id, reason }, extra?: CallerExtra) => {
       // Gated by the same runtimeTrustAnchorAllowed() as add_signing_key. Revoking reduces trust, which
       // sounds safe, but a caller who can withdraw the key the marketplace signs with can make every
       // marketplace install fail — a denial of service through the trust store. Same operator opt-in,
@@ -413,11 +418,12 @@ const toolDefinitions: ToolRegistration[] = [
           // JSON.stringify, not interpolation: the stored reason may predate the bounds on it, or have
           // been written by the host script before it shared them, and is echoed to whoever asks.
           return buildErrorResponse(
-            `Key ${JSON.stringify(key_id)} was already revoked at ${JSON.stringify(before.revoked_at)}: ` +
+            `Key ${JSON.stringify(key_id)} was already revoked at ${JSON.stringify(before.revoked_at)} ` +
+              `by ${JSON.stringify(before.revoked_by ?? null)}: ` +
               `${JSON.stringify(before.revoke_reason)}. Nothing was changed — the original reason is kept.`,
           );
         }
-        if (!db.revokeTrustedKey(key_id, reason)) {
+        if (!db.revokeTrustedKey(key_id, reason, actorFrom(extra))) {
           return buildErrorResponse(`Revocation of ${JSON.stringify(key_id)} reported no change. Nothing was written.`);
         }
         const after = db.getTrustedKeyRecord(key_id);
@@ -426,6 +432,7 @@ const toolDefinitions: ToolRegistration[] = [
           key_type: after?.key_type ?? null,
           revoked_at: after?.revoked_at ?? null,
           revoke_reason: after?.revoke_reason ?? null,
+          revoked_by: after?.revoked_by ?? null,
           message:
             `Revoked ${key_id}. Signatures naming this key id no longer verify; if the same public key is ` +
             'trusted under another id, signatures naming that id still do. ' +

@@ -81,6 +81,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - It carries `clientId`, `scopes`, `expiresAt` and `extra.sub` / `extra.iss` from introspection.
   - Its `token` is always the fixed marker `[redacted]`, never the bearer.
   - Until now `extra.authInfo` was always undefined.
+- **The audit log now records who made each change.**
+  - The registry and marketplace tools used to audit every install, activation, deactivation, update,
+    capability gate and uninstall under the constant actor `agent`, and every added signing key under
+    `operator`. They now record the caller:
+    - `oauth:<sub>` for an OAuth caller with a subject;
+    - `oauth-client:<clientId>` for one without;
+    - `unauthenticated` over stdio, AMQP, or HTTP with OAuth off;
+    - `unknown` when a handler is given no request context.
+  - A key revocation now records who made it, in the new `trusted_signing_keys.revoked_by` column.
+    `mcp_od_registry_revoke_signing_key` writes the caller. `scripts/revoke-signing-key.js` writes
+    `host-script:<OS user>`. Both print it. An existing database gains the column on first start;
+    keys revoked before then read as `null`.
+  - Uninstall wrote two audit entries, the second always with the actor `operator`. It now writes one.
 - OAuth HTTP enforcement fixes: the middleware is no longer bypassed on `/mcp`, the
   unauthenticated `/health` endpoint no longer exposes OAuth client credentials, and the
   `mcp_` development-token shortcut is disabled unless `OAUTH_ALLOW_DEV_TOKENS=true`.

@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
+import { actorFrom, type CallerExtra } from './caller';
 import { computeDistHashDetailed } from './hash-utils';
 import { getPluginDb, getPluginManager, setHostServices } from './host-adapter';
 import type { HostServices } from './host-adapter';
@@ -345,7 +346,7 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Install a plugin from an HTTP(S) URL or local file path.',
     inputSchema: InstallInputShape,
     annotations: InstallAnnotations,
-    handler: async (args) => {
+    handler: async (args, extra?: CallerExtra) => {
       try {
         const source =
           typeof args.url === 'string' && args.url
@@ -357,7 +358,7 @@ const toolDefinitions: ToolRegistration[] = [
           return buildErrorResponse('Either url or filePath is required');
         }
         const result = await getPluginManager().install(source, {
-          actor: 'agent',
+          actor: actorFrom(extra),
           autoActivate: args.autoLoad === true,
           pluginId: typeof args.pluginId === 'string' ? args.pluginId : undefined,
           checksum: typeof args.checksum === 'string' ? args.checksum : undefined,
@@ -380,9 +381,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Uninstall a plugin by ID.',
     inputSchema: RemoveInputShape,
     annotations: RemoveAnnotations,
-    handler: async ({ pluginId }) => {
+    handler: async ({ pluginId }, extra?: CallerExtra) => {
       try {
-        return buildJsonResponse(await getPluginManager().uninstall(pluginId, { actor: 'agent' }));
+        return buildJsonResponse(await getPluginManager().uninstall(pluginId, { actor: actorFrom(extra) }));
       } catch (error) {
         return buildErrorResponse(error);
       }
