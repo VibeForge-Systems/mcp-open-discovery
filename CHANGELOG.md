@@ -39,6 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Tool handlers could read the caller's OAuth bearer token.**
+  - The MCP SDK copies every request header into each handler's `extra.requestInfo.headers`.
+  - Host-tier plugins receive `extra` directly, and every installed marketplace bundle is host-tier.
+    So a third-party plugin could read `authorization` and replay the token against this server.
+  - The HTTP transport now withholds `Authorization`, `Proxy-Authorization` and `Cookie` from the
+    MCP layer once the OAuth middleware has used them. It does this whether or not OAuth is enabled.
+- **Tool handlers can now tell who called them, without the token.**
+  - The OAuth middleware sets `request.auth`, which the SDK passes to handlers as `extra.authInfo`.
+  - It carries `clientId`, `scopes`, `expiresAt` and `extra.sub` / `extra.iss` from introspection.
+  - Its `token` is always the fixed marker `[redacted]`, never the bearer.
+  - Until now `extra.authInfo` was always undefined.
 - OAuth HTTP enforcement fixes: the middleware is no longer bypassed on `/mcp`, the
   unauthenticated `/health` endpoint no longer exposes OAuth client credentials, and the
   `mcp_` development-token shortcut is disabled unless `OAUTH_ALLOW_DEV_TOKENS=true`.
