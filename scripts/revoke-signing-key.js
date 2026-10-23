@@ -28,7 +28,8 @@ function usage(message) {
   console.error('usage: node scripts/revoke-signing-key.js <key-id> "<reason>"');
   console.error('');
   console.error('  key-id   the id shown by mcp_od_registry_list_plugins / the trust store');
-  console.error('  reason   stored trimmed in revoke_reason; write it for whoever reads it next');
+  console.error('  reason   stored trimmed in revoke_reason, at most 1024 characters and no control');
+  console.error('           characters; write it for whoever reads it next');
   console.error('');
   console.error('Uses DATA_DIR / PLUGIN_DB_PATH from the environment — point them at the');
   console.error("server's database, not a scratch one.");
@@ -49,29 +50,41 @@ try {
   process.exit(1);
 }
 
+// Stored values are printed through JSON.stringify: a reason written before the bounds existed can
+// still carry an escape sequence, and this output lands in an operator's terminal.
 const before = db.getTrustedKeyRecord(keyId);
 if (!before) {
-  console.error(`No trusted key with id "${keyId}". Nothing was changed.`);
+  console.error(`No trusted key with id ${JSON.stringify(keyId)}. Nothing was changed.`);
   process.exit(1);
 }
 if (!before.is_active) {
-  console.error(`Key "${keyId}" was already revoked at ${before.revoked_at}: ${before.revoke_reason}`);
+  console.error(
+    `Key ${JSON.stringify(keyId)} was already revoked at ${before.revoked_at}: ${JSON.stringify(before.revoke_reason)}`,
+  );
   console.error('Nothing was changed — the original reason is kept.');
   process.exit(1);
 }
 
-const changed = db.revokeTrustedKey(keyId, reason.trim());
+// The reason's bounds live in the database module, shared with the MCP tool, so a reason one path
+// refuses the other cannot store. Checked first so a refusal reads as one, not as a database error.
+try {
+  db.normalizeRevokeReason(reason);
+} catch (error) {
+  usage(error.message);
+}
+
+const changed = db.revokeTrustedKey(keyId, reason);
 if (!changed) {
   console.error(`Revocation of "${keyId}" reported no change. Nothing was written.`);
   process.exit(1);
 }
 
 const after = db.getTrustedKeyRecord(keyId);
-console.log(`Revoked "${after.id}".`);
+console.log(`Revoked ${JSON.stringify(after.id)}.`);
 console.log(`  key type : ${after.key_type}`);
 console.log(`  algorithm: ${after.algorithm}`);
 console.log(`  revoked  : ${after.revoked_at}`);
-console.log(`  reason   : ${after.revoke_reason}`);
+console.log(`  reason   : ${JSON.stringify(after.revoke_reason)}`);
 console.log('');
 console.log('Signatures naming this key id no longer verify. If the same public key is trusted under');
 console.log('another id, signatures naming that id still do — revoke each id it is held under.');

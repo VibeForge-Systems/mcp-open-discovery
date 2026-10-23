@@ -629,7 +629,33 @@ export function getAllTrustedKeys(): TrustedKeySummary[] {
  * revoked. Both are states an operator can act on and neither is exceptional, so the caller gets to
  * say which it was rather than catching to find out.
  */
+/** A revoke_reason is a sentence for the next operator, not a document. */
+export const MAX_REVOKE_REASON_LENGTH = 1024;
+
+/**
+ * The reason as it will be stored: trimmed, non-empty, bounded, and free of control characters.
+ *
+ * Enforced HERE, at the one sink both revocation paths write through — mcp_od_registry_revoke_signing_key
+ * and scripts/revoke-signing-key.js — so neither can store what the other refuses. A stored reason is
+ * echoed back into tool output and into the terminal of whoever next tries to revoke the same key, so
+ * an ESC sequence in it rewrites what that operator sees, and an unbounded one is a 9 MiB message.
+ */
+export function normalizeRevokeReason(reason: string): string {
+  const trimmed = reason.trim();
+  if (!trimmed) {
+    throw new Error('A revoke reason is required: an unexplained revocation is a mystery to the next operator');
+  }
+  if (trimmed.length > MAX_REVOKE_REASON_LENGTH) {
+    throw new Error(`A revoke reason is limited to ${MAX_REVOKE_REASON_LENGTH} characters (got ${trimmed.length})`);
+  }
+  if (/\p{Cc}/u.test(trimmed)) {
+    throw new Error('A revoke reason may not contain control characters; it is echoed into terminals and tool output');
+  }
+  return trimmed;
+}
+
 export function revokeTrustedKey(keyId: string, reason: string): boolean {
+  const revokeReason = normalizeRevokeReason(reason);
   const result = getDb()
     .prepare(
       `
@@ -638,7 +664,7 @@ export function revokeTrustedKey(keyId: string, reason: string): boolean {
       WHERE id = @id AND is_active = 1
       `,
     )
-    .run({ id: keyId, revoked_at: new Date().toISOString(), revoke_reason: reason });
+    .run({ id: keyId, revoked_at: new Date().toISOString(), revoke_reason: revokeReason });
   return result.changes > 0;
 }
 
