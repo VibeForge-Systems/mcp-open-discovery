@@ -39,6 +39,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- OAuth HTTP enforcement fixes: the middleware is no longer bypassed on `/mcp`, the
+  unauthenticated `/health` endpoint no longer exposes OAuth client credentials, and the
+  `mcp_` development-token shortcut is disabled unless `OAUTH_ALLOW_DEV_TOKENS=true`.
+- Plugin integrity hardening: `manifest.entry` must resolve inside the hash-verified
+  `dist/` directory, runtime signing-key insertion is no longer exposed as an MCP tool by
+  default (gated behind `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`), and zip dist-hash computation is
+  prefix-aware and rejects an empty file set instead of returning the empty-set hash.
+- Removed committed secrets and weak defaults from the Docker realm/compose files and
+  `.env.example`; the privileged Zabbix lab agent no longer mounts the Docker socket or runs
+  with `privileged`/`pid: host`.
 - Trust-anchor tool hardening:
   - **Revoke reasons are bounded.** A revoke reason must be at most 1024 characters, with no
     control characters. This is enforced at the database sink that both
@@ -53,16 +63,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     issue. Before, they said `verified: true` for a plugin whose key had been withdrawn.
   - **`mcp_od_registry_add_signing_key` is annotated `openWorldHint: false`.** It writes one local
     row.
-- OAuth HTTP enforcement fixes: the middleware is no longer bypassed on `/mcp`, the
-  unauthenticated `/health` endpoint no longer exposes OAuth client credentials, and the
-  `mcp_` development-token shortcut is disabled unless `OAUTH_ALLOW_DEV_TOKENS=true`.
-- Plugin integrity hardening: `manifest.entry` must resolve inside the hash-verified
-  `dist/` directory, runtime signing-key insertion is no longer exposed as an MCP tool by
-  default (gated behind `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`), and zip dist-hash computation is
-  prefix-aware and rejects an empty file set instead of returning the empty-set hash.
-- Removed committed secrets and weak defaults from the Docker realm/compose files and
-  `.env.example`; the privileged Zabbix lab agent no longer mounts the Docker socket or runs
-  with `privileged`/`pid: host`.
 
 ### Fixed
 
