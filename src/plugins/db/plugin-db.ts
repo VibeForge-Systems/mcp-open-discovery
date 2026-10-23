@@ -721,6 +721,19 @@ export function getTrustedKeyRecord(keyId: string): TrustedSigningKey | undefine
   return getDb().prepare('SELECT * FROM trusted_signing_keys WHERE id = ?').get(keyId) as TrustedSigningKey | undefined;
 }
 
+/**
+ * Every row in the trust store, revoked ones included: the permissive read of getTrustedKeyRecord,
+ * for a whole-store listing. getAllTrustedKeys answers "what verifies now" and drops revoked rows;
+ * an operator asking what happened to the old key needs exactly those.
+ *
+ * Active keys first, because they decide what installs, then in the order they were added.
+ */
+export function listTrustedKeyRecords(): TrustedSigningKey[] {
+  return getDb()
+    .prepare('SELECT * FROM trusted_signing_keys ORDER BY is_active DESC, added_at ASC, id ASC')
+    .all() as TrustedSigningKey[];
+}
+
 export function insertTrustedKey(keyData: AddTrustedKeyInput): void {
   getDb()
     .prepare(

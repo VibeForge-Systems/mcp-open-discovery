@@ -39,6 +39,7 @@ type TypedPluginDb = {
   insertTrustedKey(keyData: UnknownRecord): void;
   revokeTrustedKey(keyId: string, reason: string, revokedBy?: string): boolean;
   getTrustedKeyRecord(keyId: string): UnknownRecord | undefined;
+  listTrustedKeyRecords(): UnknownRecord[];
 };
 
 /**

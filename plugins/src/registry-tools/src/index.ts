@@ -1,10 +1,12 @@
+import { createHash, createPublicKey } from 'node:crypto';
+
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
 import { actorFrom, type CallerExtra } from './caller';
 import { getPluginDb, getPluginManager, type CapabilityKind, setHostServices } from './host-adapter';
 import type { HostServices } from './host-adapter';
-import type { CapabilityStateRecord } from './types';
+import type { CapabilityStateRecord, TrustedKeyListing } from './types';
 import {
   buildErrorResponse,
   buildJsonResponse,
@@ -18,6 +20,7 @@ import {
   CapabilityGateInputShape,
   InstallInputShape,
   ListPluginsInputShape,
+  ListSigningKeysInputShape,
   OpenReadAnnotations,
   PluginIdInputShape,
   ReadAnnotations,
@@ -187,6 +190,66 @@ function runtimeTrustAnchorAllowed(): boolean {
   return /^(1|true)$/i.test(process.env.MCP_ALLOW_RUNTIME_TRUST_ANCHOR || '');
 }
 
+/**
+ * sha256 over the key's SubjectPublicKeyInfo DER, which is what
+ * `openssl pkey -pubin -outform DER | sha256sum` prints, so a row can be matched against the
+ * publisher's key without comparing PEM by eye.
+ *
+ * Null when the stored PEM does not parse. A row provisioned out of band was never checked by a
+ * schema, and one bad row must not hide the rest of the store from the operator looking for it.
+ */
+function spkiFingerprint(publicKeyPem: unknown): string | null {
+  if (typeof publicKeyPem !== 'string') {
+    return null;
+  }
+  try {
+    const der = createPublicKey(publicKeyPem).export({ type: 'spki', format: 'der' });
+    return `sha256:${createHash('sha256').update(der).digest('hex')}`;
+  } catch {
+    return null;
+  }
+}
+
+function nullableString(value: unknown): string | null {
+  return value === null || value === undefined ? null : String(value);
+}
+
+function toKeyListing(row: Record<string, unknown>): TrustedKeyListing {
+  return {
+    key_id: String(row.id ?? ''),
+    key_type: nullableString(row.key_type),
+    algorithm: nullableString(row.algorithm),
+    owner: nullableString(row.owner),
+    enterprise_id: nullableString(row.enterprise_id),
+    added_at: nullableString(row.added_at),
+    added_by: nullableString(row.added_by),
+    state: row.is_active === 1 || row.is_active === true ? 'active' : 'revoked',
+    revoked_at: nullableString(row.revoked_at),
+    revoked_by: nullableString(row.revoked_by),
+    revoke_reason: nullableString(row.revoke_reason),
+    fingerprint: spkiFingerprint(row.public_key_pem),
+  };
+}
+
+/**
+ * Every stored string goes through JSON.stringify. Rows written by the tools are bounded and free of
+ * control characters, but the seed and anything inserted on the host never passed those schemas, and
+ * an ESC sequence in an owner would rewrite the terminal of whoever lists the store.
+ */
+function renderKeyListing(key: TrustedKeyListing): string {
+  const q = (value: string | null) => JSON.stringify(value);
+  const lines = [
+    `- **${q(key.key_id)}** ${key.state} · ${q(key.key_type)} · ${q(key.algorithm)} · owner ${q(key.owner)}` +
+      (key.enterprise_id === null ? '' : ` · enterprise ${q(key.enterprise_id)}`),
+    `  - fingerprint: ${key.fingerprint ?? 'none: the stored public key does not parse, so no signature verifies against it'}`,
+    `  - added ${q(key.added_at)} by ${q(key.added_by)}`,
+  ];
+  if (key.state === 'revoked') {
+    lines.push(`  - revoked ${q(key.revoked_at)} by ${q(key.revoked_by)}: ${q(key.revoke_reason)}`);
+  }
+  return lines.join('\n');
+}
+
 const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_registry_list_plugins',
@@ -334,6 +397,42 @@ const toolDefinitions: ToolRegistration[] = [
         return buildTextResponse(
           { plugin_id, count: entries.length, entries },
           `## Audit Log: ${plugin_id}\n${markdownLines.join('\n') || 'No entries'}`,
+          response_format,
+        );
+      } catch (error) {
+        return buildErrorResponse(error);
+      }
+    },
+  },
+  {
+    name: 'mcp_od_registry_list_signing_keys',
+    description:
+      'List the signing keys this server trusts for plugin signature verification, and the ones it ' +
+      'has stopped trusting: who added each key, and when, by whom and why a key was revoked. ' +
+      "Each key's fingerprint is sha256 over its SPKI DER, comparable with " +
+      '`openssl pkey -pubin -outform DER | sha256sum`. Read-only; not gated by ' +
+      'MCP_ALLOW_RUNTIME_TRUST_ANCHOR, because it changes nothing.',
+    inputSchema: ListSigningKeysInputShape,
+    annotations: ReadAnnotations,
+    handler: async ({ include_revoked, response_format }) => {
+      try {
+        const all = getPluginDb().listTrustedKeyRecords().map(toKeyListing);
+        const activeCount = all.filter((key) => key.state === 'active').length;
+        const revokedCount = all.length - activeCount;
+        const keys = include_revoked ? all : all.filter((key) => key.state === 'active');
+
+        // The counts cover the whole store even when revoked rows are hidden, so hiding them never
+        // reads as there being none.
+        const hidden = include_revoked || revokedCount === 0 ? '' : ` (${revokedCount} revoked not shown)`;
+        const markdown = [
+          `## Trusted Signing Keys: ${activeCount} active, ${revokedCount} revoked${hidden}`,
+          ...(activeCount === 0 ? ['⚠ No active key: every install that is not a builtin will be refused.'] : []),
+          ...keys.map(renderKeyListing),
+        ].join('\n');
+
+        return buildTextResponse(
+          { count: keys.length, active_count: activeCount, revoked_count: revokedCount, keys },
+          markdown,
           response_format,
         );
       } catch (error) {

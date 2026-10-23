@@ -48,7 +48,9 @@ deployment security is a shared responsibility. Operators should:
 - Provision plugin signing trust anchors out of band. The MCP tools that add and revoke trust
   anchors, `mcp_od_registry_add_signing_key` and `mcp_od_registry_revoke_signing_key`, are
   always listed but refuse to act unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` is `true` or `1`;
-  `scripts/revoke-signing-key.js` withdraws a key on the host without it.
+  `scripts/revoke-signing-key.js` withdraws a key on the host without it. The read-only
+  `mcp_od_registry_list_signing_keys` shows what the store holds, revoked keys included. It
+  needs no opt-in.
 - Treat that trust-anchor store as a security boundary in its own right, because **every
   non-builtin install is verified against it** and whoever can add a key to it decides what
   installs. A store holding no active key refuses every third-party install rather than
