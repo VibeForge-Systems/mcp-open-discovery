@@ -21,6 +21,7 @@
       "mcp_od_registry_enable_capability",
       "mcp_od_registry_update",
       "mcp_od_registry_audit_log",
+      "mcp_od_registry_list_signing_keys",
       "mcp_od_registry_add_signing_key",
       "mcp_od_registry_revoke_signing_key"
     ],
@@ -30,8 +31,8 @@
   "dependencies": [],
   "dependenciesPolicy": "bundled-only",
   "dist": {
-    "hash": "sha256:6495687ae3e83326c945c0e2793a497b66fe51192f273cff9931c75145dda387",
+    "hash": "sha256:1003abbcf43f4a11bc36df4a03b874ffa93f598ebbbd22352a92d0fa4810e672",
     "fileCount": 15,
-    "totalBytes": 73163
+    "totalBytes": 82544
   }
 }

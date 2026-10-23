@@ -98,6 +98,12 @@ const CONTRACTS = [
     contract: 'ranked',
     why: 'Newest entry first. Alphabetical would be meaningless.',
   },
+  {
+    clause: 'ORDER BY is_active DESC, added_at ASC, id ASC',
+    surface: 'listTrustedKeyRecords',
+    contract: 'ranked',
+    why: 'The trust-store listing. Keys that verify now come first, because they decide what installs; revoked keys follow; each group is oldest-added first, with the id as the tiebreak. Not alphabetical.',
+  },
 ];
 
 /**
@@ -275,6 +281,34 @@ function main() {
       const entries = db.getAuditLog('p@1.0.0', 10);
       assert.ok(entries.length >= 2, 'need at least two entries to have an order at all');
       assertRankedBy(entries, (a, b) => (a.occurred_at < b.occurred_at ? 1 : -1), 'getAuditLog');
+    });
+  });
+
+  check('listTrustedKeyRecords is RANKED: active keys first, then oldest-added, and is NOT alphabetical', () => {
+    withDb((db) => {
+      const key = (id, addedAt) =>
+        db.insertTrustedKey({
+          id,
+          key_type: 'enterprise',
+          algorithm: 'Ed25519',
+          public_key_pem: 'unused by the ordering',
+          owner: null,
+          enterprise_id: null,
+          added_at: addedAt,
+          added_by: 'test',
+        });
+      key('aaa-revoked', '2026-01-01T00:00:00.000Z');
+      key('mmm-newer', '2026-03-01T00:00:00.000Z');
+      key('zzz-older', '2026-02-01T00:00:00.000Z');
+      db.revokeTrustedKey('aaa-revoked', 'ordering fixture', 'test');
+      const ids = assertDeterministic(() => db.listTrustedKeyRecords().map((row) => row.id), 'listTrustedKeyRecords');
+
+      assert.deepEqual(ids, ['zzz-older', 'mmm-newer', 'aaa-revoked']);
+      assert.throws(
+        () => assertSortedBy(ids, (id) => id, 'wrong-contract'),
+        /contract is sortedness/,
+        'a ranked surface must fail a sortedness assertion — otherwise the distinction is fiction',
+      );
     });
   });
 

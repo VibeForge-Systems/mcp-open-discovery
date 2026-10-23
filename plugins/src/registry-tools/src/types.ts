@@ -149,6 +149,33 @@ export const RevokeSigningKeyInputShape = {
     .describe('Stored trimmed as revoke_reason, at most 1024 characters; write it for whoever reads it next'),
 } satisfies z.ZodRawShape;
 
+// Revoked keys are listed by default: "what happened to the old key, and who withdrew it" is the
+// question nothing else over MCP can answer. Hiding them is the opt-in.
+export const ListSigningKeysInputShape = {
+  include_revoked: z
+    .boolean()
+    .default(true)
+    .describe('List revoked keys too, with when, by whom and why. False shows only the keys that verify now'),
+  response_format: ResponseFormatSchema,
+} satisfies z.ZodRawShape;
+
+/** One trust-store row as listed: everything but the PEM, which the fingerprint stands in for. */
+export interface TrustedKeyListing {
+  key_id: string;
+  key_type: string | null;
+  algorithm: string | null;
+  owner: string | null;
+  enterprise_id: string | null;
+  added_at: string | null;
+  added_by: string | null;
+  state: 'active' | 'revoked';
+  revoked_at: string | null;
+  revoked_by: string | null;
+  revoke_reason: string | null;
+  /** sha256 over the SubjectPublicKeyInfo DER; null when the stored PEM does not parse. */
+  fingerprint: string | null;
+}
+
 export interface PluginSummaryRecord {
   id: string;
   name: string;

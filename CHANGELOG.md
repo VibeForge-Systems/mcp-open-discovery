@@ -94,6 +94,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `host-script:<OS user>`. Both print it. An existing database gains the column on first start;
     keys revoked before then read as `null`.
   - Uninstall wrote two audit entries, the second always with the actor `operator`. It now writes one.
+- **The trust store can now be read over MCP.** `mcp_od_registry_list_signing_keys` lists every
+  trusted signing key.
+  - Each entry has its type, algorithm, owner, and who added it and when. It also has its state.
+  - A revoked key also shows when it was revoked, by whom and why.
+  - The tool reports each key's fingerprint: sha256 over the key's SPKI DER, the same value
+    `openssl pkey -pubin -outform DER | sha256sum` prints. The PEM itself is not returned.
+  - Revoked keys are listed by default; `include_revoked: false` hides them, and the counts still
+    include them.
+  - The tool is read-only and is not gated by `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`. Until now the only
+    way to see the store was to open the SQLite file on the host.
+  - Every stored string is shown JSON-escaped, so a control character in a row provisioned out of
+    band cannot rewrite the reader's terminal.
 - OAuth HTTP enforcement fixes: the middleware is no longer bypassed on `/mcp`, the
   unauthenticated `/health` endpoint no longer exposes OAuth client credentials, and the
   `mcp_` development-token shortcut is disabled unless `OAUTH_ALLOW_DEV_TOKENS=true`.
