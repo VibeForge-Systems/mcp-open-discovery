@@ -13,6 +13,10 @@
   the evidence record; and §6.5 is now held more strictly — the transport refuses an outbound request
   instead of publishing it onto its own queue. The pins in `testing/test_amqp_extension_contract.js`
   run against the installed package.
+- **Supersession proposed, 2026-10-25:** [ADR-amqp-2026-07-28-contract.md](./adr/ADR-amqp-2026-07-28-contract.md)
+  proposes superseding §6.1, §6.4 and §6.6 **for MCP 2026-07-28 clients only**. If it is ratified, §6
+  stays the contract for 2025-era clients, unedited. Until it is ratified and implemented, §6 is the
+  whole contract and nothing here changes.
 - **Deciders:** maintainer
 - **Related:** `3734ed6` (per-connection servers, SDK advisory), `7ba522f`
   (`amqp-routing-store-id-collision` fix, see
