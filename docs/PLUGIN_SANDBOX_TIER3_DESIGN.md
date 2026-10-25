@@ -1208,6 +1208,10 @@ Each names the measurement or the maintainer call it needs.
    change, or something prevents it that I did not find. **Measurement:** hot-swap a host-tier plugin
    whose tool names are unchanged, on a live server. Must be settled before the cold-swap comment at
    `:1687-1698` is rewritten.
+   **Settled 2026-10-25: yes, the collision is real, and nothing prevented it.** On the live server,
+   updating prometheus 1.0.0 to 1.0.1 (host tier, same names) failed with `Tool prometheus_query is
+already registered`. `update()` now uses one order on every tier: install without activating,
+   withdraw the old version, then activate the new one. The cold-swap comment is rewritten to match.
 2. **The failed-respawn `'deactivated'` misreport (§5.14).** I believe it is a **prerequisite** for
    Stage 3, not a follow-up, because N cells give N chances to hit it. **Maintainer call:** fix inside
    this work or as its own change first. It is a change inside `restart()` this work does not
