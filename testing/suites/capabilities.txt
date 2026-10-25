@@ -14,3 +14,4 @@ test_capability_enable_disable.js
 test_capability_visibility.js
 test_ordering_contract.js
 test_plugin_deactivate_unregisters.js
+test_plugin_update_same_names.js

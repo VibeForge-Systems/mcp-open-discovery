@@ -25,6 +25,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`mcp_od_registry_update` failed for every plugin whose new version kept its tool names.**
+  - Measured on the live server, updating prometheus 1.0.0 to 1.0.1: `Tool prometheus_query is
+already registered`. `update()` activated the new version while the old one was still
+    registered, and a server holds each name once.
+  - The failure left a half-swapped plugin: the old version `updating` but still serving, the new one
+    `active` with nothing registered, and nothing reclaimed.
+  - `update()` now installs the new version without activating it, withdraws the old version, then
+    activates the new one. This order is the same on every tier. The capabilities are absent only
+    between the withdrawal and the activation.
+  - A failed update now changes nothing:
+    - if the install fails, the old version goes back to its previous state;
+    - if the new version fails to activate, the old version is re-activated and the new one is
+      removed.
+    - Both cases are audited as `hot_swap_failed`.
+  - An unsigned network version that waits for review (`PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` unset) is
+    left installed for review, and the old version keeps serving. Before, the old version was
+    withdrawn and nothing was activated.
+  - `update()` now replaces the version that is serving, not the newest row of the name.
+  - `install()` with auto-activation no longer leaves a row `active` when activation throws, or when
+    the install waits for review. The row is recorded `installed`, and the failure is audited as
+    `activation_failed`.
+  - `testing/test_plugin_update_same_names.js` covers each case, against real MCP clients. It fails
+    on the old `updateInner`, and eight mutants of the fix are each caught.
 - **The second upgrade that changed a builtin crash-looped the server on boot.**
   - Boot failed in the builtin refresh in `bootstrapBuiltinPlugins` with
     `SqliteError: UNIQUE constraint failed: plugin_extractions.plugin_id, plugin_extractions.is_current`.

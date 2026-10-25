@@ -27,6 +27,7 @@ import {
   deleteExtractionRecords,
   deletePlugin,
   getAllExtractionPaths,
+  getActivePlugins,
   getAllPlugins,
   getCurrentExtraction,
   getDisabledCapabilities,
@@ -57,13 +58,8 @@ import { getDiscoveryClaimSink, registerDiscoveryClaimToolsOn } from '../discove
 import { primeCapabilityHandlers } from './capability-priming';
 import { assertContainedIn, pluginId } from './manifest-identity';
 import type { SandboxRestartResult } from '../sandbox/supervisor';
-import { resolvePluginTier, routedPluginNames } from './plugin-tier';
-import {
-  isRoutedPluginId,
-  setSandboxRestartReconciler,
-  tierRuntimeFor,
-  tierRuntimeForActive,
-} from './plugin-tier-runtime';
+import { resolvePluginTier } from './plugin-tier';
+import { setSandboxRestartReconciler, tierRuntimeFor, tierRuntimeForActive } from './plugin-tier-runtime';
 import { verifySignatures } from './integrity/signature-verifier';
 import { MarketplaceClient } from './marketplace/marketplace-client';
 import { importPluginFromFile } from './marketplace/local-import';
@@ -919,7 +915,7 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
  * unhandled rejection cannot be manufactured by nobody awaiting a queued failure.
  *
  * RE-ENTRANCY IS EXPLICIT, via AsyncLocalStorage rather than a module-scoped flag. update() holds
- * the claim for a name and then calls install(), which auto-activates the new version under that
+ * the claim for a name and then activates (or, on failure, uninstalls) the new version under that
  * SAME name; a queue with no re-entrancy check deadlocks there — the inner activate waits on the
  * outer update's own promise. A plain boolean would be wrong for the opposite reason: it cannot
  * distinguish "this call is nested inside the holder" from "this call arrived from elsewhere while
@@ -1044,6 +1040,16 @@ export function getSessionServerCount(): number {
   return sessionServers.size;
 }
 
+/**
+ * Whether a plugin must wait for an operator before it runs: an unsigned bundle from the network,
+ * on a deployment that did not opt in with PLUGIN_ALLOW_NETWORK_AUTOACTIVATE.
+ */
+function awaitsNetworkReview(isNetwork: boolean, signatureVerified: boolean): boolean {
+  return (
+    isNetwork && !signatureVerified && !/^(1|true|yes|on)$/i.test(process.env.PLUGIN_ALLOW_NETWORK_AUTOACTIVATE ?? '')
+  );
+}
+
 export async function install(source: string, options: PluginInstallOptions = {}): Promise<PluginInstallResult> {
   const artifact = await loadInstallArtifact(source, options);
   try {
@@ -1112,6 +1118,15 @@ async function performInstall(
     );
   }
 
+  // Do not silently auto-activate remote code. For an unsigned network install (only reachable
+  // when the operator opted out of signature enforcement), require an explicit opt-in before
+  // activation; otherwise the plugin is installed but left inactive for manual review.
+  //
+  // Decided BEFORE the row is written, because the row records the outcome. It was decided after,
+  // so a blocked install was written 'active' and then never activated: a row claiming to serve
+  // capabilities nothing had registered.
+  const autoActivate = Boolean(options.autoActivate) && !awaitsNetworkReview(isNetwork, signatureStatus.verified);
+
   // Belt and braces. assertValidPluginIdentity in local-import already makes an escaping id
   // unreachable, but this is the sink, and a future change to how the id is built must not be
   // able to silently reopen the hole. Asserted HERE — before ensureDirectory and before
@@ -1153,7 +1168,7 @@ async function performInstall(
       signature_verified: signatureStatus.verified ? 1 : 0,
       signer_key_id: signatureStatus.keyId,
       signer_type: signatureStatus.keyType,
-      lifecycle_state: options.autoActivate ? 'active' : 'installed',
+      lifecycle_state: autoActivate ? 'active' : 'installed',
       is_builtin: options.isBuiltin ? 1 : 0,
       installed_at: new Date().toISOString(),
       installed_by: options.actor ?? 'system',
@@ -1169,15 +1184,21 @@ async function performInstall(
     }
   });
 
-  // Do not silently auto-activate remote code. For an unsigned network install (only reachable
-  // when the operator opted out of signature enforcement), require an explicit opt-in before
-  // activation; otherwise the plugin is installed but left inactive for manual review.
-  const activationBlockedForNetwork =
-    isNetwork &&
-    !signatureStatus.verified &&
-    !/^(1|true|yes|on)$/i.test(process.env.PLUGIN_ALLOW_NETWORK_AUTOACTIVATE ?? '');
-  if (options.autoActivate && !activationBlockedForNetwork) {
-    await activate(id, { actor: options.actor });
+  if (autoActivate) {
+    try {
+      await activate(id, { actor: options.actor });
+    } catch (error) {
+      // The row was written 'active' above, so activate() took its already-active branch, and that
+      // branch has no state of its own to undo: activatePluginCapabilities has already removed
+      // whatever the plugin registered before it threw. Left 'active', the row claimed capabilities
+      // nothing served, and the next boot would try to activate it again. Measured on the live
+      // server: an update left exactly that row behind.
+      setPluginLifecycleState(id, 'installed');
+      auditLog(id, manifest.name, manifest.version, 'activation_failed', options.actor ?? 'system', {
+        reason: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
   }
 
   return {
@@ -1818,43 +1839,110 @@ async function updateInner(
   newSource: string,
   options: PluginActivateOptions = {},
 ): Promise<PluginHotSwapResult> {
-  const previous = getPluginByName(pluginName);
+  // The version being replaced is the one SERVING, not merely the newest row of the name. A version
+  // left installed for review is newer and serves nothing; treating it as the previous version would
+  // leave the serving one registered for the new one to collide with.
+  const servingId = getActivePlugins().find((row) => row.name === pluginName)?.id;
+  const previous = (servingId ? getPlugin(servingId) : undefined) ?? getPluginByName(pluginName);
   if (!previous) {
     throw new Error(`Plugin not found: ${pluginName}`);
   }
+  const actor = options.actor ?? 'system';
+  const previousState = previous.lifecycle_state;
 
   setPluginLifecycleState(previous.id, 'updating');
-  auditLog(previous.id, previous.name, previous.version, 'hot_swap_started', options.actor ?? 'system');
+  auditLog(previous.id, previous.name, previous.version, 'hot_swap_started', actor);
 
-  // COLD SWAP FOR A ROUTED PLUGIN, hot swap for every other one — and the ordering below is not a
-  // preference, it is the only order that works.
+  // INSTALL, THEN WITHDRAW THE OLD VERSION, THEN ACTIVATE THE NEW ONE, on every tier. The order is
+  // not a preference: it is the only one that works.
   //
-  // install(autoActivate) activates the NEW version before the old one is deactivated. Both are the
-  // same manifest.name with the same tool names, and the child has ONE McpServer for the entire
-  // tier, so the second sandbox/activate throws 'Tool X is already registered' — and worse, the
-  // child has already claimed the new plugin id by then, so the failure strands that claim and
-  // every later attempt is refused with 'already active in this sandbox'.
+  // Both versions register the same names, and a server holds each name once. install(autoActivate)
+  // used to activate the new version while the old one was still registered, which cannot succeed.
+  // - The routed tier hit it first: its child has one McpServer for the whole tier.
+  // - The host tier hit it on the live server on 2026-10-25 ('Tool prometheus_query is already
+  //   registered'), in a branch whose comment said it was unaffected.
+  // So every update of a plugin that kept its names failed part way, leaving the old version
+  // 'updating' but still serving, and the new one 'active' with nothing registered.
   //
-  // Host-tier ordering is byte-identical to before: this branch is not taken. The cost for a routed
-  // plugin is that its tools are absent for the duration of the install rather than hot-swapped,
-  // which is the honest price of one shared server per tier.
-  const coldSwap = isRoutedPluginId(previous.id) || routedPluginNames().includes(pluginName);
-  if (coldSwap) {
-    await deactivateInner(previous.id, options);
+  // The install comes first and activates nothing. Everything that can fail without touching what
+  // is serving (the download, signature, hash and extraction) has therefore already failed or
+  // passed before the old version is withdrawn. The capabilities are absent only between the
+  // withdrawal and the activation.
+  let installed: PluginInstallResult;
+  try {
+    installed = await install(newSource, { actor: options.actor });
+  } catch (error) {
+    setPluginLifecycleState(previous.id, previousState);
+    auditLog(previous.id, previous.name, previous.version, 'hot_swap_failed', actor, {
+      stage: 'install',
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
   }
-
-  const installed = await install(newSource, { actor: options.actor, autoActivate: true });
   const current = getPlugin(installed.pluginId);
   if (!current) {
     throw new Error(`Installed plugin not found after update: ${installed.pluginId}`);
   }
 
-  // Skipped only when the cold swap above already did it — running it twice would work (the sweep
-  // finds nothing left and withdraw early-returns) but would write a second 'deactivated' audit row
-  // and publish a second list_changed for a withdrawal that happened once. The host path is
-  // byte-identical: `coldSwap` is false for every plugin this deployment does not route.
-  if (!coldSwap) {
-    await deactivateInner(previous.id, options);
+  // An install that completed without a verified signature can only have come from the network (see
+  // performInstall), and it waits for an operator. Swapping it in would run unreviewed code. The old
+  // order withdrew the previous version anyway, which left nothing serving. Instead, the previous
+  // version keeps serving and the new one stays installed for review.
+  if (awaitsNetworkReview(true, installed.signatureVerified)) {
+    setPluginLifecycleState(previous.id, previousState);
+    auditLog(previous.id, previous.name, previous.version, 'hot_swap_failed', actor, {
+      stage: 'review',
+      newVersion: current.id,
+    });
+    throw new Error(
+      `${current.id} is installed but was not activated: it is unsigned and came from the network, so it ` +
+        `waits for review (PLUGIN_ALLOW_NETWORK_AUTOACTIVATE allows it). ${previous.id} is still ${previousState}.`,
+    );
+  }
+
+  await deactivateInner(previous.id, options);
+  try {
+    await activate(current.id, options);
+  } catch (error) {
+    // PUT BACK WHAT WAS SERVING, THEN REMOVE WHAT FAILED. activatePluginCapabilities has already
+    // withdrawn whatever the new version registered before it threw. Removing the new version, rather
+    // than leaving it installed, keeps a failed update from changing anything. It also keeps the next
+    // update from finding the failed version as the newest row, and the same source from being
+    // refused as already installed.
+    const reason = error instanceof Error ? error.message : String(error);
+    let previousOutcome: string = previousState;
+    if (previousState === 'active') {
+      try {
+        await activate(previous.id, options);
+        previousOutcome = 'active again';
+      } catch (restoreError) {
+        previousOutcome = `inactive: re-activating it failed: ${
+          restoreError instanceof Error ? restoreError.message : String(restoreError)
+        }`;
+      }
+    } else {
+      setPluginLifecycleState(previous.id, previousState);
+    }
+    let newVersionOutcome = 'was removed';
+    try {
+      await uninstall(current.id, options);
+    } catch (removeError) {
+      newVersionOutcome = `is still installed: removing it failed: ${
+        removeError instanceof Error ? removeError.message : String(removeError)
+      }`;
+    }
+    auditLog(previous.id, previous.name, previous.version, 'hot_swap_failed', actor, {
+      stage: 'activate',
+      newVersion: current.id,
+      reason,
+      previous: previousOutcome,
+      newVersionRemoved: newVersionOutcome === 'was removed',
+    });
+    throw new Error(
+      `Update of ${pluginName} to ${current.id} failed: ${reason}. ${previous.id} is ${previousOutcome}, and ` +
+        `${current.id} ${newVersionOutcome}.`,
+      { cause: error },
+    );
   }
 
   // GIVE THE SUPERSEDED VERSION'S BYTES BACK. Every update used to leak exactly one extraction
