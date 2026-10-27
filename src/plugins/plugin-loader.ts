@@ -956,6 +956,11 @@ export interface DiscoveryClaimSink {
    * fragment. Supplied as DATA so this module needs no schema library of its own.
    */
   readonly flagShape: Readonly<Record<string, unknown>>;
+  /**
+   * The same fields built with zod 3, merged instead into a tool whose own shape is zod 3, because
+   * the SDK refuses a shape that mixes the two. Every marketplace-built plugin bundles zod 3.
+   */
+  readonly flagShapeZod3: Readonly<Record<string, unknown>>;
   /** The names to remove from the arguments before the plugin's handler sees them. */
   readonly flagNames: readonly string[];
   /**
@@ -984,7 +989,18 @@ function withClaimFlags(config: unknown, sink: DiscoveryClaimSink): unknown {
     return config;
   }
   const typed = config as { inputSchema?: Record<string, unknown> };
-  return { ...typed, inputSchema: { ...typed.inputSchema, ...sink.flagShape } };
+  const flags = isZod3Shape(typed.inputSchema) ? sink.flagShapeZod3 : sink.flagShape;
+  return { ...typed, inputSchema: { ...typed.inputSchema, ...flags } };
+}
+
+/**
+ * Whether a raw shape is zod 3, by the SDK's own test: a zod 4 schema carries `_zod` and a zod 3
+ * one does not. Read by duck typing because this module imports no schema library. An empty shape
+ * counts as zod 4, which is what the SDK defaults it to.
+ */
+function isZod3Shape(shape: Record<string, unknown> | undefined): boolean {
+  const values = shape && typeof shape === 'object' ? Object.values(shape) : [];
+  return values.length > 0 && values.every((value) => !(value && typeof value === 'object' && '_zod' in value));
 }
 
 /**

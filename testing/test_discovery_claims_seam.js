@@ -386,6 +386,7 @@ async function main() {
     const server = stubServer();
     const exploding = {
       flagShape: {},
+      flagShapeZod3: {},
       flagNames: [],
       observe() {
         throw new Error('synthetic sink failure');
@@ -437,6 +438,108 @@ async function main() {
     assert.equal(store.discard('b'), true);
     assert.equal(store.size(), 0);
     assert.equal(store.discard('b'), false);
+  });
+
+  // -----------------------------------------------------------------------------------------------
+  // 6. A plugin that bundles zod 3, on a REAL server.
+  //
+  // Every marketplace-built plugin vendors its own zod 3, while the host is on zod 4. The SDK
+  // accepts a raw shape that is all zod 3 or all zod 4 and throws "Mixed Zod versions detected in
+  // object shape" on anything else, so merging the host's zod 4 flag fields into a zod 3 shape made
+  // every such plugin fail to register on every session server. The stub above cannot see that:
+  // the refusal is the SDK's, so these cases use the real McpServer and a real client.
+  //
+  // zod/v3 stands in for the plugin's bundled copy. The SDK tells the two versions apart by the
+  // presence of `_zod`, which zod/v3 schemas lack exactly as a separate zod 3 install's do.
+  // -----------------------------------------------------------------------------------------------
+
+  const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
+  const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+  const { z: z3 } = require('zod/v3');
+  const { z: z4 } = require('zod');
+
+  /** A real server with one captured tool applied through the sink, and a client connected to it. */
+  async function realServerWith(inputSchema) {
+    const seen = [];
+    const tool = {
+      name: 'mcp_od_echo',
+      config: { description: 'echo', inputSchema },
+      handler: async (args) => {
+        seen.push(args);
+        return { content: [{ type: 'text', text: String(args.text) }] };
+      },
+    };
+    const server = new McpServer({ name: 'claims-seam', version: '1.0.0' });
+    await applyCapturedRegistrations(
+      server,
+      { tools: [tool], resources: [], prompts: [] },
+      undefined,
+      createDiscoveryClaimSink({ store: createDiscoveryClaimStore() }),
+    );
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'claims-seam-client', version: '1.0.0' }, { capabilities: {} });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    const [listed] = (await client.listTools()).tools;
+    return { client, listed, seen, close: () => client.close() };
+  }
+
+  const zod3Shape = () => ({ text: z3.string().describe('The text to echo back.') });
+  const zod4Shape = () => ({ text: z4.string().describe('The text to echo back.') });
+
+  await check('CONTROL: zod/v3 schemas are what the SDK calls zod 3', async () => {
+    assert.equal('_zod' in zod3Shape().text, false);
+    assert.equal('_zod' in zod4Shape().text, true);
+  });
+
+  await check('a zod 3 plugin registers with the flags on a real server', async () => {
+    const { listed, close } = await realServerWith(zod3Shape());
+    try {
+      assert.deepEqual(Object.keys(listed.inputSchema.properties).sort(), ['action_id', 'batch_id', 'dry_run', 'text']);
+      assert.deepEqual(listed.inputSchema.required, ['text']);
+    } finally {
+      await close();
+    }
+  });
+
+  await check('a zod 3 plugin is advertised the same flags as a zod 4 plugin', async () => {
+    const three = await realServerWith(zod3Shape());
+    const four = await realServerWith(zod4Shape());
+    try {
+      for (const flag of CLAIM_FLAG_NAMES) {
+        assert.deepEqual(three.listed.inputSchema.properties[flag], four.listed.inputSchema.properties[flag], flag);
+      }
+    } finally {
+      await three.close();
+      await four.close();
+    }
+  });
+
+  await check('a zod 3 plugin is called without the flags, and the flags are still validated', async () => {
+    const { client, seen, close } = await realServerWith(zod3Shape());
+    try {
+      const ok = await client.callTool({
+        name: 'mcp_od_echo',
+        arguments: { text: 'hi', dry_run: true, batch_id: 'b1' },
+      });
+      assert.equal(ok.isError ?? false, false, JSON.stringify(ok));
+      assert.deepEqual(seen, [{ text: 'hi' }], 'the plugin sees only the field it declared');
+      const refused = await client.callTool({ name: 'mcp_od_echo', arguments: { text: 'hi', batch_id: '' } });
+      assert.equal(refused.isError, true, 'an empty batch_id must fail the flag bounds');
+      assert.equal(seen.length, 1, 'a refused call never reaches the plugin');
+    } finally {
+      await close();
+    }
+  });
+
+  await check('CONTROL: a zod 4 plugin registers with the flags on a real server', async () => {
+    const { listed, close } = await realServerWith(zod4Shape());
+    try {
+      assert.deepEqual(Object.keys(listed.inputSchema.properties).sort(), ['action_id', 'batch_id', 'dry_run', 'text']);
+    } finally {
+      await close();
+    }
   });
 
   if (failures > 0) {
