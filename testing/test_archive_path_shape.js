@@ -172,17 +172,24 @@ function testBuiltinsPassWithHeadroom() {
 
   // Pinned, not merely bounded. These are the numbers the three defaults were sized against; if a
   // builtin's layout changes the margin changes with it, and that should be a visible decision.
-  assert.equal(worst.depth, 8, `builtin max path depth moved: ${worst.depth}`);
-  // memory-cmdb sets every maximum below. It stopped vendoring better-sqlite3's install-time
+  //
+  // Depth was 8, set by zod's own test suite (zod/src/v4/core/tests/locales/*.test.ts), which every
+  // bundle vendored until VENDORED_NON_RUNTIME_PATHS in build-blessed-plugins.js stopped copying
+  // zod's src/ when zod went 3.25.76 -> 4.6.7. It is now 5, set by zod/v4/mini/*.js, in every bundle.
+  assert.equal(worst.depth, 5, `builtin max path depth moved: ${worst.depth}`);
+  // memory-cmdb sets every other maximum below. It stopped vendoring better-sqlite3's install-time
   // toolchain (prebuild-install and its closure; INSTALL_TIME_ONLY_DEPENDENCIES in
   // build-blessed-plugins.js), so its tree shrank: prefixes 105 -> 42, work 207996 -> 162778,
   // longest name 72 -> 71. Every bound below gained headroom.
-  assert.equal(worst.prefixes, 42, `builtin max distinct prefixes moved: ${worst.prefixes}`);
+  //
+  // zod 4.6.7 without its src/ then shrank it again: prefixes 42 -> 28, work 162778 -> 115605,
+  // longest name 71 -> 67 (better-sqlite3/src/objects/statement-iterator.{cpp,hpp}).
+  assert.equal(worst.prefixes, 28, `builtin max distinct prefixes moved: ${worst.prefixes}`);
   // Before that, 207812 -> 207996 when better-sqlite3 went 12.8.0 -> 12.11.1 inside the same bundle.
   // A bundled dependency gaining files moves this; the headroom assertion below is what decides
   // whether that matters.
-  assert.equal(worst.work, 162778, `builtin max prefix-building work moved: ${worst.work}`);
-  assert.equal(worst.nameLength, 71, `builtin max entry-name length moved: ${worst.nameLength}`);
+  assert.equal(worst.work, 115605, `builtin max prefix-building work moved: ${worst.work}`);
+  assert.equal(worst.nameLength, 67, `builtin max entry-name length moved: ${worst.nameLength}`);
 
   assert.ok(maxArchivePathDepth() / worst.depth >= 8, 'depth default must keep at least 8x headroom over builtins');
   assert.ok(maxArchivePathPrefixes() / worst.prefixes >= 100, 'prefix default must keep 100x headroom');

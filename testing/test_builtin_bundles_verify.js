@@ -25,6 +25,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { createRequire } = require('node:module');
 
 const REPO = path.resolve(__dirname, '..');
 const BUILTIN_ZIPS = path.join(REPO, 'plugins', 'builtin');
@@ -40,6 +41,8 @@ const { verifyPluginBundle } = require(path.join(REPO, 'dist-ts', 'src', 'plugin
 const {
   INSTALL_TIME_ONLY_DEPENDENCIES,
   assertInstallTimeOnly,
+  VENDORED_NON_RUNTIME_PATHS,
+  assertNotRuntimePath,
   collectRecursiveRuntimePackages,
   computeDistHashDetailed,
 } = require(path.join(REPO, 'plugins', 'scripts', 'build-blessed-plugins.js'));
@@ -130,6 +133,62 @@ function main() {
   check('CONTROL: the real better-sqlite3 satisfies its own entry', () => {
     const root = path.dirname(require.resolve('better-sqlite3/package.json', { paths: [REPO] }));
     assertInstallTimeOnly(root, 'better-sqlite3', 'prebuild-install');
+  });
+
+  // The second prune list: directories inside a vendored package that Node never loads. zod 4 ships
+  // its TypeScript sources and test suite under src/, and with them memory-cmdb's bundle crossed the
+  // 5 MiB per-file bar.
+  check('the path list prunes only zod/src', () => {
+    assert.deepEqual([...VENDORED_NON_RUNTIME_PATHS], [['zod', ['src']]]);
+  });
+
+  for (const [zip, { root }] of unpacked) {
+    check(`${zip} carries no zod/src, and its zod still loads the way the plugin loads it`, () => {
+      assert.ok(!fs.existsSync(path.join(root, 'dist', 'node_modules', 'zod', 'src')), 'zod/src is still vendored');
+      // Resolved from inside the bundle, through zod's exports map, as the plugin's own require does.
+      const bundleRequire = createRequire(path.join(root, 'dist', 'index.js'));
+      assert.equal(bundleRequire.resolve('zod'), path.join(root, 'dist', 'node_modules', 'zod', 'index.cjs'));
+      assert.equal(bundleRequire('zod').z.string().max(3).safeParse('abcd').success, false);
+      assert.equal(typeof bundleRequire('zod/v3').z.object, 'function');
+    });
+  }
+
+  const fakePackage = (name, packageJson, files = {}) => {
+    const root = path.join(scratch, name);
+    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify(packageJson));
+    for (const [file, text] of Object.entries(files)) fs.writeFileSync(path.join(root, file), text);
+    return root;
+  };
+
+  check('the build refuses a pruned path the package exports to Node', () => {
+    const root = fakePackage('fake-exports', {
+      exports: { '.': { '@fake/source': './src/index.ts', require: './src/index.cjs' } },
+    });
+    assert.throws(
+      () => assertNotRuntimePath(root, 'fake-exports', 'src'),
+      /exports map can resolve to \.\/src\/index\.cjs/,
+    );
+  });
+
+  check('the build refuses a pruned path the package code loads', () => {
+    const root = fakePackage(
+      'fake-loads',
+      { exports: { '.': { require: './lib/index.cjs' } } },
+      { 'lib/index.cjs': "module.exports = require('../src/impl.cjs');\n" },
+    );
+    assert.throws(() => assertNotRuntimePath(root, 'fake-loads', 'src'), /lib\/index\.cjs loads \.\.\/src\/impl\.cjs/);
+  });
+
+  check('the build refuses a pruned path that holds the package main', () => {
+    const root = fakePackage('fake-main', { main: 'src/index.js' });
+    assert.throws(() => assertNotRuntimePath(root, 'fake-main', 'src'), /"main" is src\/index\.js/);
+  });
+
+  check('CONTROL: the real zod satisfies its own entry', () => {
+    const root = path.dirname(require.resolve('zod/package.json', { paths: [REPO] }));
+    assertNotRuntimePath(root, 'zod', 'src');
   });
 }
 

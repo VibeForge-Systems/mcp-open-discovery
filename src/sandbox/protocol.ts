@@ -55,7 +55,7 @@ export const SANDBOX_DEACTIVATE_METHOD = 'sandbox/deactivate';
  */
 export type JsonSchema = Record<string, unknown>;
 
-const jsonSchema = z.record(z.unknown());
+const jsonSchema = z.record(z.string(), z.unknown());
 
 // --- host -> child: sandbox/activate ---------------------------------------------------------
 
@@ -82,7 +82,7 @@ export const SandboxToolAdvertisementSchema = z.object({
   /** Absent when the plugin registered the tool without one. */
   inputSchema: jsonSchema.optional(),
   outputSchema: jsonSchema.optional(),
-  annotations: z.record(z.unknown()).optional(),
+  annotations: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const SandboxResourceAdvertisementSchema = z.object({
@@ -94,7 +94,7 @@ export const SandboxResourceAdvertisementSchema = z.object({
    * only its uriTemplate string crosses; the host rebuilds a template around its proxy reader.
    */
   uriTemplate: z.string().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const SandboxPromptAdvertisementSchema = z.object({
