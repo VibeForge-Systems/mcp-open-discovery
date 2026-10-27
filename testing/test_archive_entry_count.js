@@ -100,6 +100,10 @@ const FLOOD_CHILD = `
     if (mode === 'preflight') {
       const zip = openArchiveBounded(buffer, 'Plugin archive');
       outcome = 'OPENED ' + zip.getEntries().length;
+    } else if (mode === 'open-only') {
+      // The pre-flight alone, for an archive it accepts: nothing after it may materialise.
+      openArchiveBounded(buffer, 'Plugin archive');
+      outcome = 'OPENED';
     } else {
       // The pre-fix shape, reproduced verbatim: construct, then materialise as the old
       // assertArchiveWithinLimits did on its first statement.
@@ -365,7 +369,6 @@ function testCountIsReadBeforeMaterialisation() {
 
   let opened;
   const big = floodEntries(20000);
-  const before = process.memoryUsage().rss;
   try {
     opened = openArchiveBounded(big, 'Plugin archive');
   } finally {
@@ -373,7 +376,6 @@ function testCountIsReadBeforeMaterialisation() {
       AdmZip.prototype[name] = fn;
     }
   }
-  const afterPreflight = process.memoryUsage().rss;
 
   assert.deepEqual(
     materialising,
@@ -382,10 +384,19 @@ function testCountIsReadBeforeMaterialisation() {
   );
   // One-sided cost check to back the spy up: a 20,000-entry central directory costs hundreds of
   // MB to materialise, so a flat RSS across the pre-flight independently confirms it did not.
-  assert.ok(
-    afterPreflight - before < 8 * MIB,
-    `openArchiveBounded must not materialise: RSS grew ${Math.round((afterPreflight - before) / 1024)} KB`,
-  );
+  //
+  // MEASURED IN A FRESH CHILD, like every other memory figure in this suite. In this process the heap
+  // already carries every earlier check, and RSS across the same pre-flight read 9-11 MB on
+  // 2026-10-27, over the 8 MiB line in 6 of 10 runs, on main's tree as much as on a branch. In a
+  // fresh process it reads 1.2-1.7 MB, and materialising the same 20,000 entries costs ~188 MB.
+  const dir = tempDir('mcpod-preflight-rss-');
+  const archivePath = path.join(dir, 'twenty-thousand.zip');
+  fs.writeFileSync(archivePath, big);
+  const child = runFloodChild(archivePath, 'open-only');
+  assert.equal(child.status, 0, `open-only child exited ${child.status}: ${child.stderr}`);
+  const measured = JSON.parse(String(child.stdout).trim().split('\n').pop());
+  assert.equal(measured.outcome, 'OPENED');
+  assert.ok(measured.deltaKb < 8 * 1024, `openArchiveBounded must not materialise: RSS grew ${measured.deltaKb} KB`);
 
   // ...and the archive really was parseable, so the pre-flight is not passing by being broken.
   assert.equal(opened.getEntries().length, 20000);
