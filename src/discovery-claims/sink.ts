@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { z as z3 } from 'zod/v3';
 
 import { CLAIM_BATCH_META_KEY, CLAIM_BOUNDS, type DiscoveryClaim } from './claims';
 import { validateClaimBatch, type ClaimBatchRejection } from './validate';
@@ -192,6 +193,34 @@ export const CLAIM_FLAG_SHAPE = {
     ),
 } as const;
 
+/**
+ * The same fields built with zod 3, for a tool whose own input shape is zod 3.
+ *
+ * Every marketplace-built plugin vendors its own zod 3, and the SDK refuses a raw shape that mixes
+ * zod 3 and zod 4 ("Mixed Zod versions detected in object shape"). Merging the zod 4 fields above
+ * into such a shape therefore failed that plugin's registration on every session server, so its
+ * tools reached no client at all. The descriptions are read from the zod 4 fields, so there is one
+ * source for the text; test_discovery_claims_seam asserts that both render to the same JSON.
+ */
+export const CLAIM_FLAG_SHAPE_ZOD3 = {
+  dry_run: z3
+    .boolean()
+    .optional()
+    .describe(CLAIM_FLAG_SHAPE.dry_run.description ?? ''),
+  batch_id: z3
+    .string()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe(CLAIM_FLAG_SHAPE.batch_id.description ?? ''),
+  action_id: z3
+    .string()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe(CLAIM_FLAG_SHAPE.action_id.description ?? ''),
+} as const;
+
 export const CLAIM_FLAG_NAMES: readonly string[] = Object.freeze(Object.keys(CLAIM_FLAG_SHAPE));
 
 /** The default batch a call stages into when the caller named none. */
@@ -214,6 +243,7 @@ export interface DiscoveryClaimSinkDeps {
 export function createDiscoveryClaimSink(deps: DiscoveryClaimSinkDeps) {
   return {
     flagShape: CLAIM_FLAG_SHAPE as unknown as Readonly<Record<string, unknown>>,
+    flagShapeZod3: CLAIM_FLAG_SHAPE_ZOD3 as unknown as Readonly<Record<string, unknown>>,
     flagNames: CLAIM_FLAG_NAMES,
     observe(event: { toolName: string; result: unknown; flags: Readonly<Record<string, unknown>> }): void {
       const meta =
