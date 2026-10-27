@@ -30,15 +30,15 @@ export const ToolSpecSchema = z.object({
   name: z.string().min(1),
   title: z.string().optional(),
   description: z.string().optional(),
-  inputSchema: z.record(z.unknown()).optional(),
-  outputSchema: z.record(z.unknown()).optional(),
+  inputSchema: z.record(z.string(), z.unknown()).optional(),
+  outputSchema: z.record(z.string(), z.unknown()).optional(),
   annotations: ToolAnnotationsSchema.optional(),
 });
 
 export const ResourceSpecSchema = z.object({
   name: z.string().min(1),
   title: z.string().optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
   uriTemplate: z.string().min(1),
 });
 
@@ -46,7 +46,7 @@ export const PromptSpecSchema = z.object({
   name: z.string().min(1),
   title: z.string().optional(),
   description: z.string().optional(),
-  argsSchema: z.record(z.unknown()).optional(),
+  argsSchema: z.record(z.string(), z.unknown()).optional(),
 });
 
 export type ResponseFormat = z.infer<typeof ResponseFormatSchema>;

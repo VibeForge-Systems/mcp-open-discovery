@@ -104,6 +104,30 @@ function main() {
     assert.equal(JSON.stringify(render(jsonSchemaToZodShape(advertised))), JSON.stringify(advertised));
   });
 
+  check("a format's own pattern is the format's: one pattern back, and nothing reported, under either profile", () => {
+    // zod 4 renders .email(), .uuid() and .datetime() as `format` PLUS a `pattern` holding zod's own
+    // regex for it; zod 3 rendered the format alone. Read as an author's regex as well, that pattern
+    // came back under `trusted` as allOf:[{pattern},{pattern}] beside the format, and under
+    // `untrusted` was reported as a dropped constraint the format still enforces.
+    const advertised = render({
+      mail: z.string().email(),
+      id: z.string().uuid(),
+      when: z.string().datetime(),
+      link: z.string().url(),
+    });
+    assert.equal(typeof advertised.properties.mail.pattern, 'string', 'the fixture no longer renders a format pattern');
+    for (const profile of ['trusted', 'untrusted']) {
+      const notes = [];
+      const rebuilt = render(jsonSchemaToZodShape(advertised, { profile, report: (note) => notes.push(note) }));
+      assert.equal(
+        JSON.stringify(rebuilt),
+        JSON.stringify(advertised),
+        `${profile}: the copy describes itself differently`,
+      );
+      assert.deepEqual(notes, [], `${profile}: nothing was dropped, but: ${notes.join('; ')}`);
+    }
+  });
+
   check('the host APPLIES a declared default before forwarding, rather than dropping the key', () => {
     // A property carrying `default` is already absent from `required`, so it LOOKS like an ordinary
     // optional one — and treating it as one is invisible in the rendered schema. `.default(x)` and

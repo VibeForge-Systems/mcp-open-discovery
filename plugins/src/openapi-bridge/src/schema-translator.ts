@@ -35,7 +35,7 @@ export function jsonSchemaToZod(schema: JsonSchema): z.ZodTypeAny {
     if (values.every((v) => typeof v === 'string')) {
       return described(z.enum(values as [string, ...string[]]), desc);
     }
-    const literals = values.map((v) => z.literal(v as z.Primitive));
+    const literals = values.map((v) => z.literal(v as string | number | boolean | null));
     if (literals.length === 1) {
       return described(literals[0]!, desc);
     }
@@ -85,9 +85,19 @@ export function jsonSchemaToZod(schema: JsonSchema): z.ZodTypeAny {
     case 'boolean':
       base = z.boolean();
       break;
-    case 'array':
-      base = z.array(jsonSchemaToZod(schema.items ?? {}));
+    case 'array': {
+      // The declared bounds, so zod refuses an oversized array before parsing any element
+      // (GHSA-mrhx-c7xc-m3w5: without a .max(), every failing element adds an issue).
+      let array = z.array(jsonSchemaToZod(schema.items ?? {}));
+      if (typeof schema.minItems === 'number') {
+        array = array.min(schema.minItems);
+      }
+      if (typeof schema.maxItems === 'number') {
+        array = array.max(schema.maxItems);
+      }
+      base = array;
       break;
+    }
     case 'object':
       base = objectToZod(schema);
       break;
@@ -110,7 +120,7 @@ function objectToZod(schema: JsonSchema): z.ZodTypeAny {
     return z.object({});
   }
   const required = new Set(schema.required ?? []);
-  const shape: z.ZodRawShape = {};
+  const shape: Record<string, z.ZodTypeAny> = {};
   for (const [key, propSchema] of Object.entries(properties)) {
     const mapped = jsonSchemaToZod(propSchema);
     shape[key] = required.has(key) ? mapped : mapped.optional();
@@ -124,7 +134,7 @@ function objectToZod(schema: JsonSchema): z.ZodTypeAny {
  * (if any) is keyed under `_body`. Returns a ZodRawShape — NOT wrapped in z.object().
  */
 export function buildInputShape(op: ParsedOperation): z.ZodRawShape {
-  const shape: z.ZodRawShape = {};
+  const shape: Record<string, z.ZodTypeAny> = {};
 
   for (const param of op.parameters) {
     let field = jsonSchemaToZod(param.schema);

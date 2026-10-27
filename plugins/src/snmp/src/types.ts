@@ -65,7 +65,7 @@ export const CloseSessionInputShape = {
 
 export const SessionOidArrayInputShape = {
   sessionId: z.string(),
-  oids: z.array(z.string()).describe('Array of OIDs to retrieve'),
+  oids: z.array(z.string()).max(1000).describe('Array of OIDs to retrieve (at most 1000)'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 

@@ -254,7 +254,7 @@ function buildString(node: Record<string, unknown>, pointer: string, ctx: Conver
   if (maxLength !== null) {
     schema = schema.max(maxLength);
   }
-  if (typeof node.pattern === 'string') {
+  if (typeof node.pattern === 'string' && !isFormatOwnPattern(node)) {
     // THE REGEX IS THE SCHEMA AUTHOR'S, AND IT RUNS ON THE HOST'S ONLY THREAD.
     //
     // The argument that used to stand here was: "that is not a NEW exposure — on the in-process
@@ -284,7 +284,11 @@ function buildString(node: Record<string, unknown>, pointer: string, ctx: Conver
       ctx.report(`${pointer}: pattern not compiled under the untrusted profile; the host copy does not constrain it`);
     }
   }
-  switch (node.format) {
+  return applyFormat(schema, node.format);
+}
+
+function applyFormat(schema: z.ZodString, format: unknown): z.ZodString {
+  switch (format) {
     case 'email':
       return schema.email();
     case 'uri':
@@ -297,6 +301,31 @@ function buildString(node: Record<string, unknown>, pointer: string, ctx: Conver
     default:
       return schema;
   }
+}
+
+/**
+ * THE PATTERN A FORMAT RENDERS FOR ITSELF IS THE FORMAT'S, NOT THE AUTHOR'S.
+ *
+ * zod 4 renders `.email()`, `.uuid()` and `.datetime()` as `format` PLUS a `pattern` holding zod's
+ * own regex for that format; zod 3 rendered the format alone. `applyFormat` rebuilds that check from
+ * the host's zod, so also treating the pattern as an author regex is wrong under both profiles:
+ * `trusted` compiles the same check twice and the copy renders `allOf: [{pattern}, {pattern}]`
+ * where the plugin advertised one `pattern`, and `untrusted` reports a constraint dropped that the
+ * format still enforces.
+ *
+ * Recognised by exact text against what the host's own zod renders for each format, computed once
+ * here for the formats `applyFormat` knows. Nothing child-supplied is compiled to decide it, and a
+ * pattern that differs by one character is the author's and takes the path above.
+ */
+const FORMAT_OWN_PATTERNS: ReadonlyMap<string, string> = new Map(
+  ['email', 'uri', 'url', 'uuid', 'date-time'].flatMap((format): [string, string][] => {
+    const { pattern } = z.toJSONSchema(applyFormat(z.string(), format), { io: 'input' }) as { pattern?: unknown };
+    return typeof pattern === 'string' ? [[format, pattern]] : [];
+  }),
+);
+
+function isFormatOwnPattern(node: Record<string, unknown>): boolean {
+  return typeof node.format === 'string' && FORMAT_OWN_PATTERNS.get(node.format) === node.pattern;
 }
 
 function buildNumber(node: Record<string, unknown>, integer: boolean): z.ZodTypeAny {
@@ -514,7 +543,7 @@ function convertNode(node: unknown, pointer: string, ctx: ConversionContext, dep
       // would add `properties:{}` and put the two tiers one key apart in tools/list.
       if (isRecord(node.additionalProperties)) {
         const values = convertNode(node.additionalProperties, `${pointer}/additionalProperties`, ctx, depth + 1);
-        return decorate(shape === null ? z.record(values) : object.catchall(values), node);
+        return decorate(shape === null ? z.record(z.string(), values) : object.catchall(values), node);
       }
       return decorate(node.additionalProperties === true ? object.passthrough() : object, node);
     }

@@ -45,6 +45,81 @@ const INSTALL_TIME_ONLY_DEPENDENCIES = new Map([
   ['better-sqlite3', new Set(['prebuild-install'])],
 ]);
 
+// DIRECTORIES A VENDORED PACKAGE SHIPS THAT NODE NEVER LOADS, left out of the bundle's copy. Keyed by
+// package; each entry is a directory relative to the package root.
+//
+// The edge list above prunes whole packages; this prunes inside one that IS needed. Same discipline:
+// an entry is a CLAIM, and assertNotRuntimePath checks it at build time against the package's own
+// exports map and code, so the day a runtime file reaches into a pruned directory the build fails
+// instead of shipping a bundle that throws MODULE_NOT_FOUND.
+const VENDORED_NON_RUNTIME_PATHS = new Map([
+  // zod's TypeScript sources and its own test suite: 332 of the 840 files zod 4.6.7 ships, ~3 MB.
+  // Reached only through the "@zod/source" export condition, which source-aware TypeScript tooling
+  // sets and Node never does; every require/import target is a .cjs/.js beside it. Shipping it put
+  // memory-cmdb's bundle past the 5 MiB per-file bar (gates.yaml no-large-files) when zod went 3 -> 4.
+  ['zod', ['src']],
+]);
+
+/** The export conditions Node itself matches when it resolves a package. */
+const NODE_EXPORT_CONDITIONS = new Set(['require', 'import', 'node', 'default', 'module-sync']);
+
+/**
+ * Refuse a VENDORED_NON_RUNTIME_PATHS entry the package itself contradicts: a `main`, or an exports
+ * target Node can select, inside the directory; or a relative require()/import in the package's
+ * JavaScript outside it that resolves into it. Text matching like assertInstallTimeOnly, so it errs
+ * towards refusing.
+ */
+function assertNotRuntimePath(packageRoot, packageName, relativeDir) {
+  const pruned = path.join(packageRoot, relativeDir);
+  const inside = (target) => {
+    const relative = path.relative(pruned, path.resolve(packageRoot, target));
+    return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  };
+  const refuse = (what) => {
+    throw new Error(
+      `${packageName}/${relativeDir} is listed as never loaded at runtime, but ${what}. ` +
+        'Remove the entry from VENDORED_NON_RUNTIME_PATHS.',
+    );
+  };
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
+  if (typeof manifest.main === 'string' && inside(manifest.main)) {
+    refuse(`package.json "main" is ${manifest.main}`);
+  }
+  // A string reached through subpath keys and Node conditions only is a target Node can select.
+  const walkExports = (value, conditions) => {
+    if (typeof value === 'string') {
+      if (conditions.every((condition) => NODE_EXPORT_CONDITIONS.has(condition)) && inside(value)) {
+        refuse(`its exports map can resolve to ${value}${conditions.length ? ` under ${conditions.join('/')}` : ''}`);
+      }
+    } else if (Array.isArray(value)) {
+      value.forEach((entry) => walkExports(entry, conditions));
+    } else if (value && typeof value === 'object') {
+      for (const [key, entry] of Object.entries(value)) {
+        walkExports(entry, key.startsWith('.') ? conditions : [...conditions, key]);
+      }
+    }
+  };
+  walkExports(manifest.exports, []);
+
+  const specifier = /(?:require\s*\(|import\s*\(|\bfrom)\s*['"](\.{1,2}\/[^'"]*)['"]/g;
+  const walk = (directory) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== 'node_modules' && full !== pruned) walk(full);
+      } else if (entry.isFile() && /\.(?:c|m)?js$/.test(entry.name)) {
+        for (const [, target] of fs.readFileSync(full, 'utf8').matchAll(specifier)) {
+          if (inside(path.relative(packageRoot, path.resolve(directory, target)))) {
+            refuse(`${path.relative(packageRoot, full)} loads ${target}`);
+          }
+        }
+      }
+    }
+  };
+  walk(packageRoot);
+}
+
 // Checked in main() rather than at load, because this file is also REQUIRED as a module (see the
 // exports at the bottom): the hashing half needs no zip reader, and a freshness check must not die
 // on a dependency it never touches.
@@ -220,6 +295,10 @@ function vendorRuntimeDependencies(distDir, packageMap) {
   for (const [packageName, packageRoot] of packageMap.entries()) {
     const destination = path.join(stagedNodeModules, ...packageName.split('/'));
     copyDirectory(packageRoot, destination);
+    for (const relativeDir of VENDORED_NON_RUNTIME_PATHS.get(packageName) ?? []) {
+      assertNotRuntimePath(packageRoot, packageName, relativeDir);
+      fs.rmSync(path.join(destination, relativeDir), { recursive: true, force: true });
+    }
   }
 
   return Array.from(packageMap.keys()).sort();
@@ -461,8 +540,10 @@ module.exports = {
   collectFiles,
   computeDistHash,
   computeDistHashDetailed,
-  // For testing/test_builtin_bundles_verify.js, which checks the edge list and its build-time guard.
+  // For testing/test_builtin_bundles_verify.js, which checks both prune lists and their build-time guards.
   INSTALL_TIME_ONLY_DEPENDENCIES,
   assertInstallTimeOnly,
+  VENDORED_NON_RUNTIME_PATHS,
+  assertNotRuntimePath,
   collectRecursiveRuntimePackages,
 };
