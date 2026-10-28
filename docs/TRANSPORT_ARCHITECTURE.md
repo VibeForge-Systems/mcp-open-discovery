@@ -9,7 +9,7 @@ The source of truth is:
 - `src/transports/core/transport-manager.ts`
 - `src/transports/core/streamable-http-transport.ts`
 - `src/transports/amqp/amqp-transport.ts`
-- the `amqp-mcp-transport` package ([nagual69/AMQPConnectorforMCP](https://github.com/nagual69/AMQPConnectorforMCP)),
+- the `amqp-mcp-transport` package ([VibeForge-Systems/amqp-mcp-transport](https://github.com/VibeForge-Systems/amqp-mcp-transport)),
   pinned in `package.json` and installed by `npm ci`: `src/transports/amqp-server-transport.ts` and
   `src/transports/amqp-server-runtime.ts` in that repository
 
@@ -123,7 +123,7 @@ and participates in the same server lifecycle as the other transports. It is con
 config object built in `src/server.ts`.
 
 The transport and its recovery adapter are not in this tree. They are the `amqp-mcp-transport` package
-(github.com/nagual69/AMQPConnectorforMCP), pinned in `package.json` to the tarball attached to that
+(github.com/VibeForge-Systems/amqp-mcp-transport), pinned in `package.json` to the tarball attached to that
 repository's GitHub Release and installed by `npm ci` — so the installer, the Docker build and a developer
 checkout all get it with no extra step. The lockfile records the tarball's sha512 and `npm ci` refuses a
 mismatch (`EINTEGRITY`); nothing is built at install time. Upgrading is a one-line `package.json` change

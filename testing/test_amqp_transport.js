@@ -13,7 +13,7 @@
 
 const assert = require('node:assert/strict');
 
-// The transport is the amqp-mcp-transport package (github.com/nagual69/AMQPConnectorforMCP), not a
+// The transport is the amqp-mcp-transport package (github.com/VibeForge-Systems/amqp-mcp-transport), not a
 // file in this tree. These suites pin the behaviour this server relies on, against the installed copy.
 const { AmqpServerTransport, NativeAmqpRuntimeAdapter } = require('amqp-mcp-transport');
 

@@ -79,7 +79,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/vibeforgesystems/mcp-open-discovery-3.0.git"
+    "url": "git+https://github.com/VibeForge-Systems/mcp_open_discovery.git"
   },
   "keywords": [
     "mcp",
@@ -91,9 +91,9 @@
   "author": "VibeForge Systems",
   "license": "MPL-2.0",
   "bugs": {
-    "url": "https://github.com/vibeforgesystems/mcp-open-discovery-3.0/issues"
+    "url": "https://github.com/VibeForge-Systems/mcp_open_discovery/issues"
   },
-  "homepage": "https://github.com/vibeforgesystems/mcp-open-discovery-3.0#readme",
+  "homepage": "https://github.com/VibeForge-Systems/mcp_open_discovery#readme",
   "engines": {
     "node": "^22.15.0 || >=24"
   },
@@ -101,7 +101,7 @@
     "@modelcontextprotocol/sdk": "1.32.1",
     "adm-zip": "^0.6.0",
     "ajv": "^8.17.1",
-    "amqp-mcp-transport": "https://github.com/nagual69/AMQPConnectorforMCP/releases/download/v1.2.0/amqp-mcp-transport-1.2.0.tgz",
+    "amqp-mcp-transport": "https://github.com/VibeForge-Systems/amqp-mcp-transport/releases/download/v1.2.0/amqp-mcp-transport-1.2.0.tgz",
     "amqplib": "^0.10.8",
     "axios": "^1.11.0",
     "better-sqlite3": "^12.8.0",

@@ -47,7 +47,7 @@ const path = require('node:path');
 const REPO = path.resolve(__dirname, '..');
 const DIST_AMQP = path.join(REPO, 'dist-ts', 'src', 'transports', 'amqp');
 const SRC_AMQP = path.join(REPO, 'src', 'transports', 'amqp');
-// The transport itself is the amqp-mcp-transport package (github.com/nagual69/AMQPConnectorforMCP),
+// The transport itself is the amqp-mcp-transport package (github.com/VibeForge-Systems/amqp-mcp-transport),
 // installed by `npm ci`. Its compiled declarations are what the §6.5 pin reads.
 const PACKAGE_DIST = path.dirname(require.resolve('amqp-mcp-transport'));
 const RUNTIME_DTS = path.join(PACKAGE_DIST, 'transports', 'amqp-server-runtime.d.ts');

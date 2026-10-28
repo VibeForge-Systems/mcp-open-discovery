@@ -14,9 +14,9 @@
   - [AMQP_SESSION_MODEL.md](../AMQP_SESSION_MODEL.md): the contract this supersedes in part,
     ratified 2026-08-19, Recall decision `01M0EDDDM9EN6S10WB8XC098Q2`.
   - `amqp-mcp-transport`:
-    [`docs/BINDING.md`](https://github.com/nagual69/AMQPConnectorforMCP/blob/main/docs/BINDING.md),
+    [`docs/BINDING.md`](https://github.com/VibeForge-Systems/amqp-mcp-transport/blob/main/docs/BINDING.md),
     the draft binding specification that holds the normative wire text this ADR adopts;
-    [`docs/REARCHITECTURE_PLAN_2026-07-28.md`](https://github.com/nagual69/AMQPConnectorforMCP/blob/main/docs/REARCHITECTURE_PLAN_2026-07-28.md),
+    [`docs/REARCHITECTURE_PLAN_2026-07-28.md`](https://github.com/VibeForge-Systems/amqp-mcp-transport/blob/main/docs/REARCHITECTURE_PLAN_2026-07-28.md),
     whose §7 is the clause-by-clause analysis and §10 the decision list.
   - [TRANSPORT_ARCHITECTURE.md](../TRANSPORT_ARCHITECTURE.md).
   - PR #133 (`802182d`, audit actor identity).
@@ -253,7 +253,7 @@ To ratify:
 
 1. The maintainer accepts §3 as the modern-era contract, and N = 1 (§4.2). **DONE 2026-10-28.**
 2. BINDING.md is merged as a draft in the connector repository. **DONE 2026-10-25**
-   (nagual69/AMQPConnectorforMCP#7).
+   (VibeForge-Systems/amqp-mcp-transport#7).
 
 To land, with Phase 3:
 

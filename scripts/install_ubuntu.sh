@@ -37,7 +37,7 @@ ENV_FILE="${ENV_DIR}/server.env"
 SERVICE_NAME="mcp-open-discovery"
 UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
-REPO_URL="https://github.com/nagual69/mcp_open_discovery_3_0.git"
+REPO_URL="https://github.com/VibeForge-Systems/mcp_open_discovery.git"
 REPO_REF="main"
 HTTP_PORT="6270"
 HTTP_BIND="0.0.0.0"
@@ -1078,7 +1078,7 @@ amqp_after=""
 cat > "$UNIT_FILE" <<EOF
 [Unit]
 Description=MCP Open Discovery 3.0 Server
-Documentation=https://github.com/nagual69/mcp_open_discovery_3_0
+Documentation=https://github.com/VibeForge-Systems/mcp_open_discovery
 After=network-online.target${amqp_after}
 Wants=network-online.target
 

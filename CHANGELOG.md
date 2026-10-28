@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The AMQP transport is now the `amqp-mcp-transport` package
-  ([nagual69/AMQPConnectorforMCP](https://github.com/nagual69/AMQPConnectorforMCP) 1.2.0), installed by
+  ([VibeForge-Systems/amqp-mcp-transport](https://github.com/VibeForge-Systems/amqp-mcp-transport) 1.2.0), installed by
   `npm ci` like any other dependency. That covers `scripts/install_ubuntu.sh`, the Docker build and a
   developer checkout, with no extra step. The embedded copy in `src/transports/amqp/` is removed.
   - The package is the same transport, ported out of this tree, so the wire format and every clause of
