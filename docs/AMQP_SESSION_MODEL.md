@@ -7,7 +7,7 @@
   `01KZ4YTT047P99SNM79HW2GHXD` (closed), spec-upgrade project.
 - **Date:** 2026-08-16 (evidence); ratified 2026-08-19; pins landed 2026-08-23
 - **Location update, 2026-10-22:** the transport this document describes moved out of this tree into
-  the `amqp-mcp-transport` package (github.com/nagual69/AMQPConnectorforMCP, 1.2.0), which this server
+  the `amqp-mcp-transport` package (github.com/VibeForge-Systems/amqp-mcp-transport, 1.2.0), which this server
   installs as an ordinary dependency. The code moved unchanged in every respect §6 covers. Two
   consequences: §1's `transport.ts:<line>` citations describe the tree at `f6d7067` and are kept as
   the evidence record; and §6.5 is now held more strictly — the transport refuses an outbound request

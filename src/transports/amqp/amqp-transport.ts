@@ -6,7 +6,7 @@ import type { JsonRpcNotification } from '../../runtime/notifications';
 import { createLogger } from '../../utils';
 
 // The AMQP transport itself lives in the amqp-mcp-transport package
-// (github.com/nagual69/AMQPConnectorforMCP), installed by `npm ci` like any other dependency.
+// (github.com/VibeForge-Systems/amqp-mcp-transport), installed by `npm ci` like any other dependency.
 // Its wire behaviour is the extension contract in docs/AMQP_SESSION_MODEL.md §6; this file only
 // adapts it to this server's config and logger.
 
