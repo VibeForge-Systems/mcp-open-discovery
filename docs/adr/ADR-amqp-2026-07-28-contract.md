@@ -1,13 +1,14 @@
 # ADR: The AMQP contract under MCP 2026-07-28 — superseding AMQP_SESSION_MODEL §6.1, §6.4 and §6.6
 
-- **Status:** Proposed. The decision belongs to the maintainer. It is decision D-1 of the
-  connector's re-architecture plan, and Ballast task `01M5JK7W5QYGTG03YTTR9X1CQH` tracks it.
-  - **Changes now:** nothing. Ratifying this ADR changes no code and no test.
+- **Status:** Ratified 2026-10-28 by the maintainer. It is decision D-1 of the connector's
+  re-architecture plan, and Ballast task `01M5JK7W5QYGTG03YTTR9X1CQH` tracks it. Proposed
+  2026-10-25, PR #135.
+  - **Changes now:** nothing. Ratifying this ADR changed no code and no test.
   - **Changes later:** the superseding clauses take effect for this server when it adopts
     `amqp-mcp-transport` 2.x on SDK v2 (plan Phase 3).
   - **Until then:** [AMQP_SESSION_MODEL.md](../AMQP_SESSION_MODEL.md) §6 stays the contract the code
     is held to, and its pins stay green.
-- **Date:** 2026-10-25
+- **Date:** 2026-10-25 (proposed); ratified 2026-10-28
 - **Deciders:** maintainer
 - **Related:**
   - [AMQP_SESSION_MODEL.md](../AMQP_SESSION_MODEL.md): the contract this supersedes in part,
@@ -250,8 +251,9 @@ plan's P1–P12. The ones that need this server rather than the package:
 
 To ratify:
 
-1. The maintainer accepts §3 as the modern-era contract, and N = 1 (§4.2).
-2. BINDING.md is merged as a draft in the connector repository.
+1. The maintainer accepts §3 as the modern-era contract, and N = 1 (§4.2). **DONE 2026-10-28.**
+2. BINDING.md is merged as a draft in the connector repository. **DONE 2026-10-25**
+   (nagual69/AMQPConnectorforMCP#7).
 
 To land, with Phase 3:
 
@@ -261,5 +263,6 @@ To land, with Phase 3:
    fixed, and this ADR records the exception.
 5. The replaced pins (§4.4), mutation-verified.
 6. AMQP_SESSION_MODEL's pointer line to this ADR, added as "proposed" with this ADR, changes to
-   "ratified". §6 itself is not edited: it stays the legacy-era contract, word for word, and its
+   "ratified". **DONE 2026-10-28**, with the ratification rather than with Phase 3. §6 itself is not
+   edited: it stays the legacy-era contract, word for word, and its
    pins keep citing it.
