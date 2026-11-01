@@ -1,0 +1,38 @@
+# Licensing for every file in this repository, in one place (REUSE 3.3).
+# `reuse lint` checks it. Later annotations take precedence over earlier ones
+# for the paths they match.
+version = 1
+
+# Everything authored for this project.
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "VibeForge Systems, Inc."
+SPDX-License-Identifier = "MPL-2.0"
+
+# The blessed built-in plugin bundles. Each archive holds this project's
+# compiled plugin under MPL-2.0 plus its runtime dependencies under their own
+# licenses; each dependency's LICENSE file travels inside the archive. All
+# eleven bundle zod (MIT).
+[[annotations]]
+path = "plugins/builtin/*.zip"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "VibeForge Systems, Inc.",
+  "2025 Colin McDonnell (zod)",
+]
+SPDX-License-Identifier = "MPL-2.0 AND MIT"
+
+# memory-cmdb additionally bundles better-sqlite3, which compiles in the SQLite
+# amalgamation (public domain, distributed under the SQLite blessing), and the
+# bindings / file-uri-to-path loaders.
+[[annotations]]
+path = "plugins/builtin/memory-cmdb@*.zip"
+precedence = "override"
+SPDX-FileCopyrightText = [
+  "VibeForge Systems, Inc.",
+  "2025 Colin McDonnell (zod)",
+  "2017 Joshua Wise (better-sqlite3)",
+  "2012-2014 Nathan Rajlich (bindings, file-uri-to-path)",
+]
+SPDX-License-Identifier = "MPL-2.0 AND MIT AND blessing"

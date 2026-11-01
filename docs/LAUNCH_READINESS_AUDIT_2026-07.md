@@ -924,7 +924,14 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Category:** licensing | **Launch-blocking:** no
 - **Location:** `src/server.ts:1`
 - **Impact:** MPL-2.0 is a file-level copyleft license; Exhibit A explicitly recommends attaching the notice to each source file so the license travels with individual files when copied out of the repo. Absent headers, a file extracted from the repo carries no license indication — a real risk for a plugin platform whose files are meant to be redistributed. LICENSE:154 permits the fallback of a directory LICENSE file, so this is polish rather than blocking.
+
+<!-- REUSE-IgnoreStart -->
+
 - **Fix:** Add a one-line SPDX header ('// SPDX-License-Identifier: MPL-2.0') or the Exhibit A notice to each TS source file (a codemod can do this), at minimum to the distributable plugin sources under plugins/src/.
+
+<!-- REUSE-IgnoreEnd -->
+
+- **Status:** **RESOLVED** by `REUSE.toml`, which declares MPL-2.0 for every file in one place (`reuse lint` is clean), with the license texts in `LICENSES/`. Per-file headers remain optional polish: MPL-2.0 §Exhibit A allows the notice to sit in a top-level file.
 
 #### `plugin-manifest-license-inconsistent` — 7 of 10 plugin manifests omit the license field
 
