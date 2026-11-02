@@ -58,12 +58,13 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Impact:** `npx tsc` resolves only because typescript is hoisted through unrelated packages. Any dedupe/version change to mcp-types or @duplojs/zod-to-typescript silently changes or removes the compiler; a future `npm i typescript@x` conflict or removal of json-schema-to-zod breaks all builds. The pinned 5.5.4 is dictated by a third party, not the project — the project cannot control its own compiler version. First-run `npm install && npm run typecheck` (README Quick Start) is at the mercy of hoisting.
 - **Fix:** Add `typescript` (pin the intended version, e.g. `"typescript": "5.5.4"` or a supported ^5.x) to devDependencies and regenerate the lockfile so it is a first-class, self-controlled dependency.
 
-#### `quickref-untracked-plan-links` — QUICK_REFERENCE.md links three untracked internal roadmap docs (uncommitted edit) that expose a personal GitHub account and unpublished packages
+#### `quickref-untracked-plan-links` — QUICK_REFERENCE.md links three untracked internal roadmap docs (uncommitted edit) that point at a personal GitHub account and unpublished packages
 
 - **Category:** docs-accuracy | **Launch-blocking:** yes
 - **Location:** `docs/QUICK_REFERENCE.md:74`
-- **Impact:** A public README-linked doc either ships broken links or leaks the org's private edge/control-plane roadmap tied to a personal `nagual69` GitHub identity and non-existent published packages — undermining the 'VibeForge Systems' branding and enterprise-quality claim at launch.
+- **Impact:** A public README-linked doc either ships broken links or sends readers to internal planning documents under a personal GitHub account and to packages that were never published — undermining the 'VibeForge Systems' branding and enterprise-quality claim at launch.
 - **Fix:** Do not commit the Architecture Plans section. Revert the uncommitted docs/QUICK_REFERENCE.md:74-78 edit, and keep EDGE_RUNTIME_PLAN.md / CONTROL_PLANE_PLAN.md / REUSABLE_MCP_EDGE_LIBRARY_PLAN.md out of the public tree (add to .gitignore or move to a private planning repo). If any public roadmap is desired, rewrite it under the vibeforgesystems org with no personal-account references.
+- **Status:** **RESOLVED.** The edit was never committed. None of the three planning documents is in this repository, and nothing in `docs/QUICK_REFERENCE.md` or `README.md` links to them.
 
 #### `security-md-stale-broken-refs` — SECURITY.md is a stale internal go-public checklist with broken file references and no working disclosure channel
 
@@ -227,6 +228,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Location:** `docker/keycloak-realm.json:30`
 - **Impact:** Anyone cloning the public repo obtains a working client secret for the shipped OAuth lab. Any deployment that imports this realm as-is (the compose `oauth` profile mounts it at docker/compose.yml:91) authenticates a confidential client with a publicly-known secret, defeating client authentication. It is also a real credential that will live forever in git history.
 - **Fix:** Replace the literal secret with a placeholder (e.g. `${CLIENT_SECRET}` substitution or `change_me`) and generate a real one at import/first-boot. Document that operators must rotate it. Since it is already committed, treat it as burned and never reuse this value.
+- **Status:** **RESOLVED.** `docker/keycloak-realm.json` takes the client secret from `${MCP_OAUTH_CLIENT_SECRET}` and the realm user's password from `${MCP_REALM_USER_PASSWORD}`; no literal credential remains in the realm files. The burned value was removed from the tree in May 2026 and from the repository's history before it was published, so it cannot be recovered from a clone. A Keycloak that imported the original realm keeps that secret in its own database until it is regenerated there: re-importing the corrected file does not replace it.
 
 #### `weak-default-creds-compose-keycloak` — Weak/default credentials as shipped defaults across compose and realm files
 
@@ -319,6 +321,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Location:** `docker/keycloak-realm.json:30`
 - **Impact:** These are lab/demo realm imports, but publishing them (a) bakes a fixed, publicly-known client secret into the default OAuth stack so any deployment reusing this realm has a guessable secret, and (b) exposes an internal ServiceNow tenant hostname. If this secret was ever used against a live auth server it is now burned.
 - **Fix:** Replace committed secret/password values with placeholders (e.g. ${OAUTH_CLIENT_SECRET}) resolved from env at import time, or clearly mark the realm as ephemeral-lab-only and generate the secret at container start. Remove the internal ServiceNow redirectUri. Rotate the secret if it was ever real.
+- **Status:** **RESOLVED** together with `keycloak-hardcoded-client-secret` and `keycloak-realm-realorg-redirect`: secret and passwords are env-substituted, and the ServiceNow redirect URI is gone. Both were removed from history as well as from the tree before publication.
 
 #### `credentials-aes-cbc-no-mac` — Credentials plugin uses AES-256-CBC without authentication (no MAC/GCM) and world-readable key file
 
@@ -719,8 +722,9 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 
 - **Category:** docker-deploy | **Launch-blocking:** yes
 - **Location:** `docker/keycloak-realm.json:35`
-- **Impact:** Publishing exposes an internal/customer integration endpoint (a named company's ServiceNow tenant) that has no place in a public lab realm. It reveals private integration relationships and is an accidental information disclosure. `webOrigins: ["*"]` (line 37-39) additionally makes the client CORS-open to any origin.
+- **Impact:** Publishing exposes a third party's ServiceNow tenant hostname (a temporary demo instance) that has no place in a public lab realm. It is an accidental information disclosure. `webOrigins: ["*"]` (line 37-39) additionally makes the client CORS-open to any origin.
 - **Fix:** Strip redirectUris down to the lab-local values (localhost:3000, localhost:6270) and remove `oauth.pstmn.io` and the ServiceNow entry before publishing. Replace `webOrigins: ["*"]` with the explicit lab origins.
+- **Status:** **RESOLVED.** The realm's only redirect URI is `http://localhost:6270/*` and its only web origin is `http://localhost:6270`. The ServiceNow hostname was removed from history as well as from the tree before publication.
 
 #### `buildtime-mib-download-unpinned` — MIB files downloaded at build from unpinned git master with silent empty-file fallback
 
@@ -920,7 +924,14 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Category:** licensing | **Launch-blocking:** no
 - **Location:** `src/server.ts:1`
 - **Impact:** MPL-2.0 is a file-level copyleft license; Exhibit A explicitly recommends attaching the notice to each source file so the license travels with individual files when copied out of the repo. Absent headers, a file extracted from the repo carries no license indication — a real risk for a plugin platform whose files are meant to be redistributed. LICENSE:154 permits the fallback of a directory LICENSE file, so this is polish rather than blocking.
+
+<!-- REUSE-IgnoreStart -->
+
 - **Fix:** Add a one-line SPDX header ('// SPDX-License-Identifier: MPL-2.0') or the Exhibit A notice to each TS source file (a codemod can do this), at minimum to the distributable plugin sources under plugins/src/.
+
+<!-- REUSE-IgnoreEnd -->
+
+- **Status:** **RESOLVED** by `REUSE.toml`, which declares MPL-2.0 for every file in one place (`reuse lint` is clean), with the license texts in `LICENSES/`. Per-file headers remain optional polish: MPL-2.0 §Exhibit A allows the notice to sit in a top-level file.
 
 #### `plugin-manifest-license-inconsistent` — 7 of 10 plugin manifests omit the license field
 

@@ -25,7 +25,7 @@
 //
 // THE FIRST THING IT CAUGHT. openapi-bridge declared five tools and registered two. The three
 // missing ones — petstore_listpets, petstore_createpets, petstore_showpetbyid — were copied out of
-// an ILLUSTRATIVE EXAMPLE in docs/openapi-plugin-design/openapi-to-mcp-enterprise-plan.md. They
+// an ILLUSTRATIVE EXAMPLE in an early openapi-bridge design document (not published). They
 // were never real. openapi-bridge derives tools from whatever OpenAPI spec is configured at
 // activation, so spec-derived names cannot be static manifest entries: with no spec configured the
 // plugin correctly registers only its two built-in tools, and the manifest claimed three more.

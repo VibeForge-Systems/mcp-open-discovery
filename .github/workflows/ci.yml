@@ -23,11 +23,23 @@ on:
     branches: [main, 'launch-**']
   pull_request:
 
+# Read-only token for every job: nothing here writes to the repository, so a
+# compromised step or dependency gets nothing it could push with.
+permissions:
+  contents: read
+
+# Actions are pinned to full commit SHAs, not tags, because a tag can be moved
+# to different code after review. The comment names the release each SHA was
+# taken from; bump the SHA and the comment together.
 jobs:
   merge-bar:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # No job pushes, so the checkout token is not left in .git/config
+          # where any later step could read it.
+          persist-credentials: false
 
       # The gate is deliberately NOT pinned to the same node the maintainers
       # run locally. package.json declares engines.node "^22.15.0 || >=24" and
@@ -42,7 +54,7 @@ jobs:
       # systemd unit runs `node --use-system-ca` and that flag did not reach the
       # 22.x line until 22.15.0. A host on 22.13 or 22.14 satisfied the old
       # range, built cleanly and then restart-looped at ExecStart.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -52,7 +64,7 @@ jobs:
       # Pinned external tools (gitleaks) are cached by the manifest's hash, so
       # a run only downloads when the pin changes. The gate fetches on a miss,
       # which is what keeps a cold runner from reporting SKIP.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/vibeforge-gate
           key: vibeforge-gate-${{ runner.os }}-${{ hashFiles('.vibeforge/gates.yaml') }}
@@ -66,7 +78,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: merge-bar
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       # Declared `stage: manual` in the manifest because it needs a docker
       # daemon and several minutes, which does not belong in a pre-push hook.

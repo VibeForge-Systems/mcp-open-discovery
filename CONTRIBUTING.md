@@ -56,7 +56,24 @@ the server will start.
 Do not report security vulnerabilities through public issues or pull requests. See
 [SECURITY.md](SECURITY.md) for the private disclosure process.
 
+## Developer Certificate of Origin
+
+Every commit in a pull request must be signed off under the
+[Developer Certificate of Origin 1.1](https://developercertificate.org/): a statement
+that you wrote the change, or otherwise have the right to submit it under this project's
+license. Sign off by adding a trailer to each commit message, which `git commit -s` does
+for you:
+
+```text
+Signed-off-by: Your Name <you@example.com>
+```
+
+Use your real name and an address you can be reached at. A pull request whose commits are
+not all signed off cannot be merged; amend them with `git rebase --signoff main` and
+force-push your branch.
+
 ## License
 
 By contributing, you agree that your contributions are licensed under the project's
-[MPL-2.0](LICENSE) license.
+[MPL-2.0](LICENSE) license. Licensing for every file is declared in
+[`REUSE.toml`](REUSE.toml); keep it accurate if you add third-party material.
