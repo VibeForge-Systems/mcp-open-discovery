@@ -84,11 +84,6 @@ Then, for day-to-day work:
 - `docs/TRANSPORT_ARCHITECTURE.md`
 - `docs/PLUGIN_AUTHORING.md`
 
-Extraction-era background, kept for history rather than for onboarding:
-
-- `docs/REPO_EXTRACTION_CHECKLIST.md`
-- `docs/LEGACY_ASSET_CURATION.md`
-
 ## Important Caveat
 
 The legacy repository contained broader HTTP compatibility documentation around session TTL and Origin controls. Those settings are not yet part of the extracted typed runtime contract, so use the 3.0 docs in this folder as the source of truth.
