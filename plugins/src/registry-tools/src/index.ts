@@ -4,6 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
 import { actorFrom, type CallerExtra } from './caller';
+import { parseEnvFlag } from './env-flag';
 import { getPluginDb, getPluginManager, type CapabilityKind, setHostServices } from './host-adapter';
 import type { HostServices } from './host-adapter';
 import type { CapabilityStateRecord, TrustedKeyListing } from './types';
@@ -179,15 +180,18 @@ async function gateCapability(
 
 /**
  * The operator's opt-in for changing the trust store over MCP, read by BOTH add_signing_key and
- * revoke_signing_key. One function rather than two copies of the regex, so "revoke is gated exactly
+ * revoke_signing_key. One function rather than two copies of the check, so "revoke is gated exactly
  * like add" holds by construction instead of by two lines that happen to agree today.
  *
- * Exactly 'true' or '1', case-insensitive, and nothing looser: 'false' is the value
- * scripts/server.env.template ships, so a check that only asked whether the variable was set would
- * read an operator's explicit "off" as on.
+ * The repository's one boolean rule (env-flag.ts): on for 1/true/yes/on, off for 0/false/no/off,
+ * case-insensitive and trimmed, default off. 'false' is the value scripts/server.env.template
+ * ships, so a check that only asked whether the variable was set would read an operator's explicit
+ * "off" as on. Anything else THROWS rather than reading as off: a mistyped opt-in is refused with a
+ * message naming the variable, never quietly treated as either answer. Both callers read this
+ * inside their try, so that refusal reaches the caller as an error and the store is untouched.
  */
 function runtimeTrustAnchorAllowed(): boolean {
-  return /^(1|true)$/i.test(process.env.MCP_ALLOW_RUNTIME_TRUST_ANCHOR || '');
+  return parseEnvFlag('MCP_ALLOW_RUNTIME_TRUST_ANCHOR', process.env.MCP_ALLOW_RUNTIME_TRUST_ANCHOR, false);
 }
 
 /**
@@ -450,15 +454,16 @@ const toolDefinitions: ToolRegistration[] = [
     inputSchema: SigningKeyInputShape,
     annotations: TrustStoreWriteAnnotations,
     handler: async ({ algorithm, enterprise_id, key_id, key_type, owner, public_key_pem }, extra?: CallerExtra) => {
-      // A caller who can add a trusted key can sign a malicious plugin and defeat signature
-      // enforcement. Refuse unless an operator has explicitly opted in out of band.
-      if (!runtimeTrustAnchorAllowed()) {
-        return buildErrorResponse(
-          'Adding a trusted signing key at runtime is disabled. Set MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true ' +
-            'to permit it, or provision trust anchors out of band.',
-        );
-      }
       try {
+        // A caller who can add a trusted key can sign a malicious plugin and defeat signature
+        // enforcement. Refuse unless an operator has explicitly opted in out of band. Inside the
+        // try: an unreadable opt-in throws, and that must come back as a refusal, not a crash.
+        if (!runtimeTrustAnchorAllowed()) {
+          return buildErrorResponse(
+            'Adding a trusted signing key at runtime is disabled. Set MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true ' +
+              'to permit it, or provision trust anchors out of band.',
+          );
+        }
         // No `?? 'enterprise'` here: the SDK hands this handler PARSED arguments, so the schema's
         // default has already applied. A fallback could only run if that default were lost, and then
         // it would hide the loss rather than surface it.
@@ -497,17 +502,17 @@ const toolDefinitions: ToolRegistration[] = [
     inputSchema: RevokeSigningKeyInputShape,
     annotations: RemoveAnnotations,
     handler: async ({ key_id, reason }, extra?: CallerExtra) => {
-      // Gated by the same runtimeTrustAnchorAllowed() as add_signing_key. Revoking reduces trust, which
-      // sounds safe, but a caller who can withdraw the key the marketplace signs with can make every
-      // marketplace install fail — a denial of service through the trust store. Same operator opt-in,
-      // same out-of-band preference.
-      if (!runtimeTrustAnchorAllowed()) {
-        return buildErrorResponse(
-          'Revoking a trusted signing key at runtime is disabled. Set MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true ' +
-            'to permit it, or run scripts/revoke-signing-key.js on the host.',
-        );
-      }
       try {
+        // Gated by the same runtimeTrustAnchorAllowed() as add_signing_key. Revoking reduces trust, which
+        // sounds safe, but a caller who can withdraw the key the marketplace signs with can make every
+        // marketplace install fail — a denial of service through the trust store. Same operator opt-in,
+        // same out-of-band preference, and inside the try for the same reason as add.
+        if (!runtimeTrustAnchorAllowed()) {
+          return buildErrorResponse(
+            'Revoking a trusted signing key at runtime is disabled. Set MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true ' +
+              'to permit it, or run scripts/revoke-signing-key.js on the host.',
+          );
+        }
         const db = getPluginDb();
         const before = db.getTrustedKeyRecord(key_id);
         if (!before) {

@@ -1,8 +1,9 @@
 'use strict';
 
 // Guards ENVIRONMENT_VARIABLES.md against drift with the actual code (launch-readiness audit):
-// (a) no var is documented that no code reads (minus an explicit reserved allowlist), and
-// (b) all security-sensitive vars are documented.
+// (a) no var is documented that no code reads (minus an explicit reserved allowlist),
+// (b) all security-sensitive vars are documented, and
+// (c) every boolean the boot gate checks is documented — any of them can now refuse a boot.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -54,6 +55,30 @@ function computedEnvReads(text) {
   return found;
 }
 
+/**
+ * Boolean variables are read through ONE TABLE, src/runtime/boolean-env.ts, and host code names a
+ * flag rather than spelling the read: `booleanEnv('OAUTH_ENABLED')`. Plugins call their vendored
+ * `parseEnvFlag('NAME', process.env.NAME, default)`.
+ *
+ * The table spells every read as a literal `process.env.NAME`, so the dotted-property scan already
+ * sees it; this is deliberate and testing/test_env_flag_parsing.js pins it. The helper's argument is
+ * counted here as well, so that if the table were ever rewritten to `process.env[name]` this file
+ * would not start reporting every documented boolean as a ghost. Losing the literal reads is then
+ * caught by the test that owns them, not mistaken here for a documentation problem.
+ */
+function helperEnvReads(text) {
+  return [...text.matchAll(/\b(?:booleanEnv|parseEnvFlag)\(\s*'([A-Z][A-Z0-9_]+)'/g)].map((m) => m[1]);
+}
+
+/** The rows of the boolean boot table, read from source so this test needs no build. */
+function bootGateFlags() {
+  const text = fs.readFileSync(path.join(REPO, 'src', 'runtime', 'boolean-env.ts'), 'utf8');
+  const table = text.slice(text.indexOf('export const BOOLEAN_ENV_FLAGS'), text.indexOf('} as const satisfies'));
+  const names = [...table.matchAll(/^\s+([A-Z][A-Z0-9_]+): \{/gm)].map((m) => m[1]);
+  assert.ok(names.length > 0, 'found no rows in BOOLEAN_ENV_FLAGS; the scan is broken');
+  return names;
+}
+
 function collectReadVars() {
   const vars = new Set();
   for (const dir of ['src', path.join('plugins', 'src')]) {
@@ -63,6 +88,9 @@ function collectReadVars() {
         vars.add(m[1]);
       }
       for (const name of computedEnvReads(text)) {
+        vars.add(name);
+      }
+      for (const name of helperEnvReads(text)) {
         vars.add(name);
       }
     }
@@ -127,8 +155,19 @@ function main() {
   );
   assert.equal(ghosts.length, 0, `documented vars that no code reads (ghosts): ${ghosts.join(', ')}`);
 
+  // (c) A boolean the boot gate checks can stop the server from starting. An operator whose boot
+  //     was refused over a variable must be able to find that variable in the reference.
+  const booleans = bootGateFlags();
+  const undocumentedBooleans = booleans.filter((v) => !documented.has(v));
+  assert.equal(
+    undocumentedBooleans.length,
+    0,
+    `boolean flags the boot gate checks but the docs never mention: ${undocumentedBooleans.join(', ')}`,
+  );
+
   console.log(
-    `PASS test_env_docs_parity (${read.size} read vars, ${SECURITY_SENSITIVE.length} security vars documented)`,
+    `PASS test_env_docs_parity (${read.size} read vars, ${SECURITY_SENSITIVE.length} security vars and ` +
+      `${booleans.length} boot-gated booleans documented)`,
   );
 }
 

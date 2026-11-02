@@ -21,10 +21,6 @@ function buildConfig(modes) {
     host: '127.0.0.1',
     pluginsRoot: './plugins',
     dataDir: './data',
-    requireSignatures: false,
-    allowRuntimeDependencies: true,
-    strictCapabilities: false,
-    strictIntegrity: false,
     oauth: {
       enabled: false,
       realm: 'test',

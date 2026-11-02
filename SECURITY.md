@@ -45,20 +45,20 @@ deployment security is a shared responsibility. Operators should:
   `/mcp` — every tool, plugin install and `mcp_od_credentials_get` with `reveal=true` included —
   is served to anyone who can reach the port. Before the server is reachable from a network you
   do not fully control, either bind it to loopback (`HTTP_HOST=127.0.0.1`) or enable OAuth
-  (`OAUTH_ENABLED=true`, spelled exactly that way: `1` or `yes` leave it off) with a real
-  `OAUTH_INTROSPECTION_ENDPOINT`, and set `OAUTH_AUDIENCE`, or tokens the same authorization
-  server minted for other resources are accepted. A token carrying `mcp:read` reaches every
-  tool. OAuth covers the HTTP `/mcp` route only: the AMQP transport has no token check, so
-  whoever can publish to its broker can call every tool. The `mcp_` development-token shortcut
-  is consulted only when no introspection endpoint is set, and is disabled unless
-  `OAUTH_ALLOW_DEV_TOKENS` is `true` or `1` — never set it in an exposed or production
-  environment.
+  (`OAUTH_ENABLED=true`; `1`, `yes` and `on` work too, and an unrecognised value stops the server
+  from starting rather than leaving OAuth off) with a real `OAUTH_INTROSPECTION_ENDPOINT`, and
+  set `OAUTH_AUDIENCE`, or tokens the same authorization server minted for other resources are
+  accepted. A token carrying `mcp:read` reaches every tool. OAuth covers the HTTP `/mcp` route
+  only: the AMQP transport has no token check, so whoever can publish to its broker can call
+  every tool. The `mcp_` development-token shortcut is consulted only when no introspection
+  endpoint is set, and is disabled unless `OAUTH_ALLOW_DEV_TOKENS` is on (`1`, `true`, `yes` or
+  `on`) — never set it in an exposed or production environment.
 - Keep real secrets out of version control. `.env` and `data/` are gitignored; the
   committed `.env.example` and `docker/` files contain placeholders only.
 - Provision plugin signing trust anchors out of band. The MCP tools that add and revoke trust
   anchors, `mcp_od_registry_add_signing_key` and `mcp_od_registry_revoke_signing_key`, are
-  always listed but refuse to act unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` is `true` or `1`;
-  `scripts/revoke-signing-key.js` withdraws a key on the host without it. The read-only
+  always listed but refuse to act unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` is on (`1`, `true`,
+  `yes` or `on`); `scripts/revoke-signing-key.js` withdraws a key on the host without it. The read-only
   `mcp_od_registry_list_signing_keys` shows what the store holds, revoked keys included. It
   needs no opt-in.
 - Treat that trust-anchor store as a security boundary in its own right, because **every

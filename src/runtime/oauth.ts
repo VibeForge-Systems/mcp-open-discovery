@@ -3,6 +3,7 @@ import type { Request, RequestHandler, Response } from 'express';
 
 import type { OAuthConfig } from '../config';
 import { createLogger } from '../utils';
+import { booleanEnv } from './boolean-env';
 
 const logger = createLogger('OAUTH');
 
@@ -240,8 +241,10 @@ async function introspectToken(config: OAuthConfig, token: string): Promise<OAut
     // OAUTH_ALLOW_DEV_TOKENS=true. It must never be keyed off NODE_ENV alone, since a
     // deployment that merely forgets to set NODE_ENV=production would otherwise expose
     // an unauthenticated admin path. With no introspection endpoint and the flag off,
-    // introspection fails closed (returns null -> 401).
-    if (/^(1|true)$/i.test(process.env.OAUTH_ALLOW_DEV_TOKENS || '') && token.startsWith('mcp_')) {
+    // introspection fails closed (returns null -> 401). An unrecognised value throws into the
+    // catch below and fails closed the same way. Boot has already refused one, so reaching that
+    // means the environment changed after start.
+    if (booleanEnv('OAUTH_ALLOW_DEV_TOKENS') && token.startsWith('mcp_')) {
       logger.warn(
         'OAUTH_ALLOW_DEV_TOKENS is enabled: accepting an unverified mcp_ development token as full-scope. ' +
           'This MUST NOT be set in any exposed or production environment.',

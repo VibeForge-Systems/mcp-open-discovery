@@ -4,20 +4,12 @@ import Module from 'module';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
+import { booleanEnv } from '../runtime/boolean-env';
 import type { PluginManifestV2, PluginPermissions } from '../types';
 import { verifyDistHash } from './integrity/hash-utils';
 import { describePermissionDenial } from '../types/tool.types';
 
 const RESTRICTED_MODULES = ['fs', 'child_process', 'net', 'dgram', 'tls', 'http', 'https', 'dns'] as const;
-
-function envFlag(name: string, defaultValue = false): boolean {
-  const value = process.env[name];
-  if (typeof value === 'undefined') {
-    return defaultValue;
-  }
-
-  return /^(1|true|yes|on)$/i.test(value);
-}
 
 function isRelativeRequest(request: string): boolean {
   return (
@@ -155,8 +147,8 @@ function getGlobalDependencyAllowlist(): Set<string> | null {
 
 function validateDependencyPolicy(manifest: PluginManifestV2): void {
   const policy = manifest.dependenciesPolicy ?? 'bundled-only';
-  const allowRuntimeDeps = envFlag('PLUGIN_ALLOW_RUNTIME_DEPS');
-  const strictIntegrity = envFlag('STRICT_INTEGRITY');
+  const allowRuntimeDeps = booleanEnv('PLUGIN_ALLOW_RUNTIME_DEPS');
+  const strictIntegrity = booleanEnv('STRICT_INTEGRITY');
 
   if (policy === 'external-allowed' && !allowRuntimeDeps) {
     throw new Error('Plugin expects external dependencies but runtime deps are disabled');
@@ -166,7 +158,7 @@ function validateDependencyPolicy(manifest: PluginManifestV2): void {
     throw new Error('external-allowlist policy requires PLUGIN_ALLOW_RUNTIME_DEPS=true');
   }
 
-  if (policy === 'sandbox-required' && !envFlag('SANDBOX_AVAILABLE')) {
+  if (policy === 'sandbox-required' && !booleanEnv('SANDBOX_AVAILABLE')) {
     throw new Error("dependenciesPolicy 'sandbox-required' but SANDBOX_AVAILABLE=false");
   }
 
@@ -214,7 +206,7 @@ function staticSecurityScan(distDir: string, manifest: PluginManifestV2): void {
   const policy = manifest.dependenciesPolicy ?? 'bundled-only';
 
   const violations: string[] = [];
-  const allowNative = envFlag('PLUGIN_ALLOW_NATIVE');
+  const allowNative = booleanEnv('PLUGIN_ALLOW_NATIVE');
 
   function walk(directory: string): void {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -273,7 +265,11 @@ function reconcileCapabilities(manifest: PluginManifestV2, captured: CapturedReg
     return;
   }
 
-  const strictCapabilities = envFlag('STRICT_CAPABILITIES') || envFlag('PLUGIN_STRICT_CAPABILITIES');
+  // Both names read before either is used, so an unrecognised alias is refused even when the other
+  // name is already on.
+  const strictCapabilitiesPrimary = booleanEnv('STRICT_CAPABILITIES');
+  const strictCapabilitiesAlias = booleanEnv('PLUGIN_STRICT_CAPABILITIES');
+  const strictCapabilities = strictCapabilitiesPrimary || strictCapabilitiesAlias;
   const declared = {
     tools: getCapabilityNames(manifest.capabilities.tools),
     resources: getCapabilityNames(manifest.capabilities.resources),
@@ -345,9 +341,9 @@ async function runCreatePluginWithRuntimeGuards(
   const proxy = createCaptureProxy(server, captured);
   const pluginRoot = path.resolve(rootDir);
   const policy = manifest.dependenciesPolicy ?? 'bundled-only';
-  const allowRuntimeDeps = envFlag('PLUGIN_ALLOW_RUNTIME_DEPS');
-  const strictIntegrity = envFlag('STRICT_INTEGRITY');
-  const allowNative = envFlag('PLUGIN_ALLOW_NATIVE');
+  const allowRuntimeDeps = booleanEnv('PLUGIN_ALLOW_RUNTIME_DEPS');
+  const strictIntegrity = booleanEnv('STRICT_INTEGRITY');
+  const allowNative = booleanEnv('PLUGIN_ALLOW_NATIVE');
   const permissions = manifest.permissions ?? {};
   // The SAME mapping the static scan uses, resolved through the same function. They were two
   // hand-written copies, and the copy is how `fsWrite` came to mean `fsRead` at both sites without

@@ -129,10 +129,6 @@ async function startServer(oauth, manager) {
     pluginsRoot: './plugins',
     dataDir,
     logLevel: 'error',
-    requireSignatures: false,
-    allowRuntimeDependencies: true,
-    strictCapabilities: false,
-    strictIntegrity: false,
     oauth,
   };
   const services = { pluginManager: manager, pluginDb };

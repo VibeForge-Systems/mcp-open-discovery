@@ -46,10 +46,6 @@ function makeConfig(introspectPort) {
     pluginsRoot: './plugins',
     dataDir: './data',
     logLevel: 'error',
-    requireSignatures: false,
-    allowRuntimeDependencies: true,
-    strictCapabilities: false,
-    strictIntegrity: false,
     oauth: {
       enabled: true,
       realm: 'scope-test-realm',

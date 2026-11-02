@@ -21,10 +21,6 @@ function buildConfig() {
     pluginsRoot: './plugins',
     dataDir: './data',
     logLevel: 'info',
-    requireSignatures: false,
-    allowRuntimeDependencies: true,
-    strictCapabilities: false,
-    strictIntegrity: false,
     oauth: {
       enabled: false,
       realm: 'test',

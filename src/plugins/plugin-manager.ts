@@ -47,6 +47,7 @@ import {
   type CapturedRegistrations,
   type TrackedRegistration,
 } from './plugin-loader';
+import { booleanEnv } from '../runtime/boolean-env';
 import { createLogger } from '../utils';
 import {
   acquireDirectoryClaim,
@@ -1045,9 +1046,7 @@ export function getSessionServerCount(): number {
  * on a deployment that did not opt in with PLUGIN_ALLOW_NETWORK_AUTOACTIVATE.
  */
 function awaitsNetworkReview(isNetwork: boolean, signatureVerified: boolean): boolean {
-  return (
-    isNetwork && !signatureVerified && !/^(1|true|yes|on)$/i.test(process.env.PLUGIN_ALLOW_NETWORK_AUTOACTIVATE ?? '')
-  );
+  return isNetwork && !signatureVerified && !booleanEnv('PLUGIN_ALLOW_NETWORK_AUTOACTIVATE');
 }
 
 export async function install(source: string, options: PluginInstallOptions = {}): Promise<PluginInstallResult> {
@@ -1088,11 +1087,13 @@ async function performInstall(
   }
 
   const signatureStatus = verifySignatures(manifest);
-  const envRequireSignatures =
-    /^(1|true|yes|on)$/i.test(process.env.REQUIRE_SIGNATURES ?? '') ||
-    /^(1|true|yes|on)$/i.test(process.env.PLUGIN_REQUIRE_SIGNED ?? '');
+  // Both names read before either is used, so an unrecognised alias is refused even when the other
+  // name is already on.
+  const requireSignaturesPrimary = booleanEnv('REQUIRE_SIGNATURES');
+  const requireSignaturesAlias = booleanEnv('PLUGIN_REQUIRE_SIGNED');
+  const envRequireSignatures = requireSignaturesPrimary || requireSignaturesAlias;
   const isNetwork = artifact.sourceType === 'marketplace' && artifact.sourceUrl !== null;
-  const allowUnsignedNetwork = /^(1|true|yes|on)$/i.test(process.env.PLUGIN_ALLOW_UNSIGNED_NETWORK ?? '');
+  const allowUnsignedNetwork = booleanEnv('PLUGIN_ALLOW_UNSIGNED_NETWORK');
   // EVERY NON-BUILTIN INSTALL IS SIGNATURE-CHECKED. There is exactly one way to install a bundle
   // that does not verify, and the next line is all of it: a NETWORK source, on a deployment that
   // explicitly set PLUGIN_ALLOW_UNSIGNED_NETWORK and did not set REQUIRE_SIGNATURES /

@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Every boolean environment variable is parsed by one rule, and a value it cannot read stops the
+  server from starting.** On is `1`, `true`, `yes` or `on`; off is `0`, `false`, `no` or `off`;
+  case-insensitive and trimmed; unset or empty is the flag's default. Anything else is refused at
+  boot with a message naming each bad variable and its value, before a port is bound or a plugin
+  loaded. That includes plugin-owned flags (`MCP_ALLOW_RUNTIME_TRUST_ANCHOR`, `MEMORY_AUTO_SAVE`).
+  See `docs/ENVIRONMENT_VARIABLES.md`, "Boolean values".
+  - Four dialects used to coexist. The one that failed open: `OAUTH_ENABLED` was on only for the
+    exact lowercase string `true`, so `1`, `yes`, `on` and `TRUE` left `/mcp` unauthenticated while
+    `scripts/server.env.template` told operators booleans accepted them. **They now turn OAuth on.**
+  - `yes` and `on` now also turn on `OAUTH_ALLOW_DEV_TOKENS`, `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` and
+    `CLAIMS_ENABLED`, which used to accept only `1`/`true`.
+  - `0`, `no` and `off` now turn off `AMQP_ENABLED`, `AMQP_AUTO_RECOVERY`, `AMQP_EXPONENTIAL_BACKOFF`
+    and `MEMORY_AUTO_SAVE`, which used to stay on for anything but the exact string `false`.
+  - **Upgrade check:** a deployment whose env file holds any other value for one of these variables
+    will not start until it is corrected. A hand-copied `server.env.template` with an unfilled
+    `{{OAUTH_ENABLED}}` used to boot with OAuth off; it now refuses.
+  - `mcp_od_store_security_report` reports `REQUIRE_SIGNATURES` as enforced: on when either it or
+    `PLUGIN_REQUIRE_SIGNED` is on. It used to read `REQUIRE_SIGNATURES` alone, as `1`/`true` only.
+    `STRICT_CAPABILITIES` likewise folds in `PLUGIN_STRICT_CAPABILITIES`, now documented.
+  - `createAppConfig()` no longer copies `REQUIRE_SIGNATURES`, `PLUGIN_ALLOW_RUNTIME_DEPS`,
+    `STRICT_CAPABILITIES` and `STRICT_INTEGRITY` into config fields nothing read.
 - **Republished as [VibeForge-Systems/mcp-open-discovery](https://github.com/VibeForge-Systems/mcp-open-discovery), with
   rewritten history.** Burned credentials, a third party's tenant hostname, a lab address and
   internal-only documents were removed from every commit, superseded plugin bundles were stripped
@@ -24,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Outside contributions are taken under the Developer Certificate of Origin (`CONTRIBUTING.md`).
 - The documentation was checked claim by claim against the code. The README quick start,
   transport, OAuth, Keycloak, environment-variable and transport-architecture references are
-  corrected, and the counts are recounted (81 tools and 6 prompts; 129 suites reachable from
+  corrected, and the counts are recounted (81 tools and 6 prompts; 130 suites reachable from
   `test:ci`). See Security below for the corrections that matter to an operator.
 
 - The AMQP transport is now the `amqp-mcp-transport` package
@@ -121,8 +142,6 @@ already registered`. `update()` activated the new version while the old one was 
 - Documentation that overstated a protection is corrected:
   - The HTTP transport binds `0.0.0.0` with OAuth off by default. OAuth guards HTTP `/mcp` only, and
     AMQP has no token check, so `--bind 127.0.0.1` does not close the LAN surface while AMQP is on.
-  - `OAUTH_ENABLED` is on only for the exact lowercase string `true`. `1`, `yes` and `on` leave
-    `/mcp` unauthenticated, though the server template said booleans accept them.
   - `OAUTH_PROTECTED_ENDPOINTS` and `PLUGIN_TRUSTED_KEY_IDS` enforce nothing.
   - `TRUST_PROXY` does not accept a hop count: `1` trusts nothing, and `true` stops the HTTP
     transport starting.

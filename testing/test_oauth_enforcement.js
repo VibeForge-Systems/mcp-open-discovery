@@ -4,6 +4,8 @@
 //   1. OAuth middleware must NOT be bypassed on /mcp (mount-prefix stripping bug).
 //   2. GET /health must not leak OAuth clientId/clientSecret.
 //   3. The mcp_ dev-token backdoor must be disabled unless OAUTH_ALLOW_DEV_TOKENS=true.
+//   4. That flag follows the one boolean rule: `yes` opts in (it used to be ignored), and a value
+//      that is neither on nor off fails CLOSED — the token is refused, never accepted on a guess.
 
 const http = require('http');
 const assert = require('assert');
@@ -33,10 +35,6 @@ function makeConfig() {
     pluginsRoot: './plugins',
     dataDir: './data',
     logLevel: 'error',
-    requireSignatures: false,
-    allowRuntimeDependencies: true,
-    strictCapabilities: false,
-    strictIntegrity: false,
     oauth: {
       enabled: true,
       realm: 'test-realm',
@@ -109,8 +107,30 @@ async function main() {
       `Expected mcp_ dev-token to be rejected (401) without OAUTH_ALLOW_DEV_TOKENS, got ${devToken.status}`,
     );
 
-    console.log('PASS test_oauth_enforcement (bypass=401, no secret leak, dev-token rejected)');
+    // 4. `yes` is an opt-in like `true`. Each case uses its own token: an accepted dev token is
+    //    cached, and a later case reusing it would be answered from the cache, not the gate.
+    process.env.OAUTH_ALLOW_DEV_TOKENS = 'yes';
+    const devYes = await request('POST', '/mcp', { Authorization: 'Bearer mcp_opted_in_with_yes_1234567890' });
+    assert.notStrictEqual(
+      devYes.status,
+      401,
+      'Expected OAUTH_ALLOW_DEV_TOKENS=yes to accept an mcp_ dev-token, as =true does; it was refused',
+    );
+
+    // 5. An unreadable value is refused, not read as either answer, and refusal here means 401.
+    process.env.OAUTH_ALLOW_DEV_TOKENS = 'maybe';
+    const devMaybe = await request('POST', '/mcp', { Authorization: 'Bearer mcp_unreadable_opt_in_1234567890' });
+    assert.strictEqual(
+      devMaybe.status,
+      401,
+      `Expected OAUTH_ALLOW_DEV_TOKENS=maybe to fail closed (401), got ${devMaybe.status}`,
+    );
+
+    console.log(
+      'PASS test_oauth_enforcement (bypass=401, no secret leak, dev-token rejected, yes opts in, unreadable fails closed)',
+    );
   } finally {
+    delete process.env.OAUTH_ALLOW_DEV_TOKENS;
     await stopConfiguredTransports(managed);
   }
 }
