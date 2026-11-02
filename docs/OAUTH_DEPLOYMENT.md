@@ -30,8 +30,9 @@ Token **identity** is validated in the request path:
 - `aud` is checked against `OAUTH_AUDIENCE`, and is **off unless that is set**.
   Keycloak does not put the resource URI in `aud` without an audience mapper, so
   enabling this without one rejects every token. `scripts/install_ubuntu.sh`
-  provisions the mapper, verifies it by reading it back, and only then writes
-  `OAUTH_AUDIENCE`.
+  provisions the mapper with the `--public-url` value as the audience, verifies
+  it by reading it back, and only then writes `OAUTH_AUDIENCE`. Without
+  `--public-url` it leaves the check off.
 
 The server logs which of these are in force at startup, and warns when the
 audience is not among them.
@@ -70,15 +71,32 @@ sudo ./scripts/install_ubuntu.sh \
   --public-url https://mcp.example.com
 ```
 
-This installs Docker and starts only the `keycloak` service from
-`docker/compose.yml` (not `mcp-server`, which would contend for port 6270),
-waits for realm `mcp-open-discovery-3` to publish its OIDC discovery document,
-generates the client secret, and writes the OAuth block into
+This installs Docker and starts only the `postgres-keycloak` and `keycloak`
+services from `docker/compose.yml` (not `mcp-server`, which would contend for
+port 6270). Before starting them it generates (or, on a re-run, reuses) the
+Keycloak admin, database, realm-user and client secrets, and saves them to
+`/etc/mcp-open-discovery/keycloak-admin.env` and `docker/.env`, both mode 0600.
+It then waits for realm `mcp-open-discovery-3` to publish its OIDC discovery
+document, applies the realm provisioning described in
+`docs/KEYCLOAK_PRODUCTION.md` (default client scopes, the audience mapper, the
+client-registration policies), and writes the OAuth block into
 `/etc/mcp-open-discovery/server.env`.
 
+Add `--keycloak-public-url https://auth.example.com` when MCP clients must fetch
+their own tokens. Without it, `OAUTH_AUTHORIZATION_SERVER`, which
+`/.well-known/oauth-protected-resource` advertises, is the loopback
+`http://127.0.0.1:8081/realms/mcp-open-discovery-3`, and no remote client can
+reach that. Publishing Keycloak needs the route allowlist in
+`docs/KEYCLOAK_PRODUCTION.md`.
+
 Because `cloudflared` reaches the server over loopback, `--bind 127.0.0.1` is
-enough for tunnel-only exposure and closes the LAN surface entirely. The
-installer defaults to `0.0.0.0` for direct LAN clients.
+enough for tunnel-only exposure **of the HTTP transport**. It does not close the
+LAN surface on its own. The AMQP transport is on by default, the installer
+leaves `rabbitmq-server` on its stock listener (port 5672 on every interface),
+and MCP sessions over AMQP are gated by the broker account, not by OAuth, which
+guards HTTP `/mcp` only. For a tunnel-only host, pass `--no-amqp`, or bind
+RabbitMQ to loopback and firewall 5672. The installer defaults `--bind` to
+`0.0.0.0` for direct LAN clients.
 
 ### Re-running it
 
@@ -96,8 +114,10 @@ same run still goes and installs and configures Keycloak, so you end up with a
 working authorization server that the MCP server is not using.
 
 The installer names every setting it kept. For the ones a flag **on that command
-line** was behind, it also prints the flag and both values — so re-running with
-`--port 7000 --with-oauth` on a host set up without either gives you:
+line** was behind, it also prints the flag and both values. So re-running with
+`--port 7000 --with-oauth` on a host set up without either gives you these two
+lines, alongside the same line for the other keys `--with-oauth` decides
+(`OAUTH_INTROSPECTION_ENDPOINT`, `OAUTH_CLIENT_ID`):
 
 ```
 ! HTTP_PORT: this run computed '7000' after --port, the file already has '6270' — KEPT '6270'
@@ -110,7 +130,7 @@ from the template and discards hand-edited settings (generated secrets are still
 reused).
 
 Only flags you actually typed get one of those lines. A plain `sudo
-./install_ubuntu.sh` with no flags still renders every default — `OAUTH_ENABLED`
+./scripts/install_ubuntu.sh` with no flags still renders every default — `OAUTH_ENABLED`
 among them — but a default is not a request, so the names-only list is all you
 get. Nothing there is claiming you asked to turn OAuth off.
 
@@ -166,6 +186,9 @@ Then:
 curl -H "Authorization: Bearer $TOKEN" https://mcp.example.com/mcp
 ```
 
+An accepted token gets `400 Invalid or missing session ID`: a bare GET carries
+no MCP session. A 401 or 403 means the token was refused.
+
 `/health` is deliberately outside the protected paths so probes and the
 installer's post-install check work without credentials.
 
@@ -182,7 +205,7 @@ this, along with the `X-Forwarded-Proto` behaviour above.
 to `stopConfiguredTransports`, not the wrapper:
 
 ```js
-const started = await startConfiguredTransports(server, config, options);
+const started = await startConfiguredTransports(serverFactory, config, options);
 await stopConfiguredTransports(started.managed); // correct
 await stopConfiguredTransports(started); // was a silent no-op
 ```
@@ -197,10 +220,19 @@ call and the misuse.
 
 ## Hardening checklist
 
-- [ ] `OAUTH_ALLOW_DEV_TOKENS` unset or `false`. It accepts any `mcp_`-prefixed
+- [ ] `OAUTH_ALLOW_DEV_TOKENS` unset or `false`. With no
+      `OAUTH_INTROSPECTION_ENDPOINT` configured, it accepts any `mcp_`-prefixed
       bearer as full-scope without verification.
+- [ ] `OAUTH_ENABLED=true`, spelled exactly that way. The server turns OAuth on
+      only for the lowercase string `true`; `1`, `yes`, `on` and `TRUE` all leave
+      `/mcp` unauthenticated. Confirm with `/health`, which reports
+      `"oauth":{"enabled":true,...}`.
 - [ ] `/etc/mcp-open-discovery/server.env` is `0640 root:mcpod` — it holds the
       client secret, the AMQP password, and `MCP_CREDS_KEY`.
+- [ ] `/etc/mcp-open-discovery/keycloak-admin.env` and
+      `/opt/mcp-open-discovery/docker/.env` are `0600 root`. Both hold the
+      Keycloak admin and database passwords, the client secret and the `mcpuser`
+      password. Back up the first; Compose reads the second.
 - [ ] Keycloak published on `127.0.0.1:8081` only, never a public interface.
 - [ ] If Keycloak IS published so clients can fetch tokens, route only
       `^/realms/mcp-open-discovery-3(/.*)?$` and `^/resources/.*`. Leaving the
@@ -208,8 +240,12 @@ call and the misuse.
       not just the console) and `/realms/master/*` (the admin credential
       surface). See the Keycloak production guide under docs/ for the full
       rationale and how to reach the console once it is unpublished.
-- [ ] Rotate the Keycloak admin password saved in
-      `/etc/mcp-open-discovery/keycloak-admin.env`.
+- [ ] Rotate the Keycloak admin password, then write the new value to
+      `KEYCLOAK_ADMIN_PASSWORD` in `/etc/mcp-open-discovery/keycloak-admin.env`
+      (and `docker/.env`). The installer signs in as `admin` with that saved
+      value. If it is stale, a re-run prints `could not obtain a Keycloak admin
+    token; skipping realm provisioning` and the realm stops receiving the
+      scope, audience-mapper and registration-policy updates.
 - [ ] `REQUIRE_SIGNATURES=true` once plugin signing keys are provisioned.
 - [ ] Back up `MCP_CREDS_KEY`. Losing it makes every stored credential
       permanently unreadable.

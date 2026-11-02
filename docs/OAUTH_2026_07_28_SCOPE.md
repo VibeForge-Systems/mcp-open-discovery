@@ -1,6 +1,10 @@
 # OAuth 2026-07-28 spec upgrade — scope determination
 
-**Recall task:** 01KZ4YT2D4CBHDMXHF911JTQ55 (spec-upgrade project)
+> **Point-in-time record.** Written 2026-08-23 against commit `88764bf`; every
+> `file:line` citation refers to that revision, and some have since moved. It
+> records a scoping decision for the MCP 2026-07-28 spec upgrade and is not kept
+> current. For current behaviour see `docs/OAUTH_DEPLOYMENT.md`.
+
 **Question answered here:** which of the four OAuth changes in the MCP 2026-07-28
 revision are obligations on THIS codebase, and which fall on the connecting
 client or the authorization server. The task's own instruction was to establish
