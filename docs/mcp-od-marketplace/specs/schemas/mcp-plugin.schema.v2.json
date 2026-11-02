@@ -198,6 +198,24 @@
       },
       "maxItems": 40
     },
+    "hostDependencies": {
+      "type": "array",
+      "description": "Packages the HOST provides and binds this plugin's require() to, instead of the bundle vendoring them. For native addons only: a vendored compiled addon pins the bundle to one Node ABI and one libc, so a bundle that needs one declares it here, carries none of it, and the host binds its own copy (MCP Open Discovery: src/plugins/host-dependencies.ts). The host decides which names it provides and refuses any other at install; this schema checks only the shape. An installed plugin declaring one also needs the operator's PLUGIN_ALLOW_NATIVE.",
+      "items": {
+        "type": "object",
+        "required": ["name", "version"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "$ref": "#/$defs/packageName" },
+          "version": {
+            "type": "string",
+            "pattern": "^\\^[1-9][0-9]*\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+            "description": "A caret range on a release, ^MAJOR.MINOR.PATCH with MAJOR >= 1, that the host's own copy must satisfy."
+          }
+        }
+      },
+      "maxItems": 5
+    },
     "dependenciesPolicy": {
       "type": "string",
       "enum": ["bundled-only", "external-allowed", "external-allowlist", "sandbox-required"],

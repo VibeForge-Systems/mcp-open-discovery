@@ -20,6 +20,14 @@
 // verifyPluginBundle — dist hash, dependency policy, static scan and entry containment, exactly as a
 // third-party install is checked — and a planted child_process import must still be refused, so a
 // green run cannot mean the scan stopped looking.
+//
+// AND THEN better-sqlite3 STOPPED BEING VENDORED AT ALL. Pruning the toolchain still left the
+// compiled addon in the bundle, which pinned it to one Node ABI and one libc (see
+// src/plugins/host-dependencies.ts). memory-cmdb now declares better-sqlite3 in `hostDependencies`
+// and the host binds it, so the INSTALL_TIME_ONLY_DEPENDENCIES entry that pruned its downloader is
+// gone and the guard is exercised against a fixture below. What this suite now pins for memory-cmdb
+// is the replacement: no vendored better-sqlite3, no compiled addon, the declaration present, and an
+// installed copy refused without PLUGIN_ALLOW_NATIVE and accepted with it.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -41,6 +49,7 @@ const { verifyPluginBundle } = require(path.join(REPO, 'dist-ts', 'src', 'plugin
 const {
   INSTALL_TIME_ONLY_DEPENDENCIES,
   assertInstallTimeOnly,
+  assertNoCompiledAddons,
   VENDORED_NON_RUNTIME_PATHS,
   assertNotRuntimePath,
   collectRecursiveRuntimePackages,
@@ -55,6 +64,24 @@ function check(label, fn) {
   } catch (error) {
     failures += 1;
     console.error(`  FAIL ${label}: ${error.message}`);
+  }
+}
+
+/** Run `fn` with `overrides` applied to process.env (undefined deletes), restoring afterwards. */
+function withEnv(overrides, fn) {
+  const previous = {};
+  for (const [key, value] of Object.entries(overrides)) {
+    previous[key] = process.env[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 }
 
@@ -83,21 +110,63 @@ function main() {
   });
 
   const unpacked = new Map(zips.map((zip) => [zip, unpack(zip)]));
+  const bindsHostNative = (manifest) =>
+    Array.isArray(manifest.hostDependencies) && manifest.hostDependencies.length > 0;
   for (const [zip, { root, manifest }] of unpacked) {
     check(`${zip} passes the loader's verifyPluginBundle as an installed bundle would`, () => {
-      verifyPluginBundle(root, manifest, { isBuiltin: false });
+      // An installed bundle that binds a host native addon needs the operator's PLUGIN_ALLOW_NATIVE.
+      // That refusal is pinned on its own below; here the flag is granted so the dist hash, policy,
+      // scan and containment checks are what this asserts, for every bundle alike.
+      withEnv(bindsHostNative(manifest) ? { PLUGIN_ALLOW_NATIVE: 'true' } : {}, () =>
+        verifyPluginBundle(root, manifest, { isBuiltin: false }),
+      );
+    });
+    check(`${zip} carries no compiled addon`, () => {
+      // The builder refuses one at build time; this holds for the COMMITTED bytes, whoever made them.
+      assertNoCompiledAddons(path.join(root, 'dist'));
     });
   }
 
   const memory = [...unpacked].find(([zip]) => zip.startsWith('memory-cmdb@'));
-  check("memory-cmdb's bundle carries no install-time toolchain", () => {
+  check('memory-cmdb binds better-sqlite3 to the host and vendors none of it', () => {
     assert.ok(memory, 'fixture problem: no memory-cmdb bundle');
-    const packages = vendored(memory[1].root);
-    assert.ok(packages.includes('better-sqlite3'), 'CONTROL: the runtime dependency must still be vendored');
-    assert.ok(packages.includes('bindings'), 'CONTROL: and what it requires at runtime');
-    for (const unwanted of ['prebuild-install', 'simple-get', 'tunnel-agent', 'detect-libc']) {
+    const { root, manifest } = memory[1];
+    const packages = vendored(root);
+    for (const unwanted of [
+      'better-sqlite3',
+      'bindings',
+      'file-uri-to-path',
+      'prebuild-install',
+      'simple-get',
+      'tunnel-agent',
+      'detect-libc',
+    ]) {
       assert.ok(!packages.includes(unwanted), `${unwanted} is still vendored`);
     }
+    assert.deepEqual(
+      (manifest.hostDependencies || []).map((entry) => entry.name),
+      ['better-sqlite3'],
+      'the bundle must DECLARE what it needs the host to bind, or nothing binds it',
+    );
+    assert.ok(
+      !(manifest.build?.bundledRuntimeDependencies || []).includes('better-sqlite3'),
+      'the embedded manifest must not claim to bundle it',
+    );
+  });
+
+  check('an INSTALLED memory-cmdb is refused without PLUGIN_ALLOW_NATIVE, naming the flag', () => {
+    const { root, manifest } = memory[1];
+    withEnv({ PLUGIN_ALLOW_NATIVE: undefined }, () => {
+      assert.throws(
+        () => verifyPluginBundle(root, manifest, { isBuiltin: false }),
+        /binds the host's native better-sqlite3 addon.*PLUGIN_ALLOW_NATIVE=false/,
+      );
+    });
+  });
+
+  check('CONTROL: the builtin placement needs no flag, as it never has', () => {
+    const { root, manifest } = memory[1];
+    withEnv({ PLUGIN_ALLOW_NATIVE: undefined }, () => verifyPluginBundle(root, manifest, { isBuiltin: true }));
   });
 
   check('a child_process import planted in a passing bundle is still refused', () => {
@@ -117,10 +186,12 @@ function main() {
     assert.throws(() => verifyPluginBundle(planted, tampered, { isBuiltin: false }), /child_process import/);
   });
 
-  check('the edge list prunes prebuild-install from better-sqlite3 and nothing it needs', () => {
-    assert.deepEqual([...INSTALL_TIME_ONLY_DEPENDENCIES.get('better-sqlite3')], ['prebuild-install']);
-    const closure = [...collectRecursiveRuntimePackages(['better-sqlite3']).keys()].sort();
-    assert.deepEqual(closure, ['better-sqlite3', 'bindings', 'file-uri-to-path']);
+  check('the edge list is empty, because its one former entry is host-bound and never reached', () => {
+    assert.deepEqual([...INSTALL_TIME_ONLY_DEPENDENCIES], []);
+    const reached = new Set();
+    const closure = [...collectRecursiveRuntimePackages(['better-sqlite3'], reached).keys()];
+    assert.deepEqual(closure, [], 'a host-bound package must never enter the vendoring closure');
+    assert.deepEqual([...reached], ['better-sqlite3'], 'and the closure must report that it met one');
   });
 
   check('the build refuses an entry the declaring package contradicts', () => {
@@ -130,7 +201,9 @@ function main() {
     assert.throws(() => assertInstallTimeOnly(fake, 'fake-native', 'prebuild-install'), /lib\/index\.js loads it/);
   });
 
-  check('CONTROL: the real better-sqlite3 satisfies its own entry', () => {
+  check('CONTROL: the guard passes real code that agrees with a claim', () => {
+    // better-sqlite3's former entry, still true of its code: it lists prebuild-install and never loads
+    // it. Kept as the control because it is real third-party source, not a fixture written to pass.
     const root = path.dirname(require.resolve('better-sqlite3/package.json', { paths: [REPO] }));
     assertInstallTimeOnly(root, 'better-sqlite3', 'prebuild-install');
   });

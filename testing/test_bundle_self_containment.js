@@ -17,6 +17,14 @@
 // None of those break a test. They widen the permission set, which is invisible until someone
 // tries to write the allowlist and finds it is not what the design said.
 //
+// AND ONE OF THEM WAS DONE ON PURPOSE. HOST_BOUND_PACKAGES (build-blessed-plugins.js) stopped
+// memory-cmdb vendoring better-sqlite3, because its compiled addon pinned the bundle to one Node ABI
+// and one libc; the host now binds the plugin's require() to its own copy
+// (src/plugins/host-dependencies.ts). That is exactly the "needs a read into the host's
+// node_modules" shape above, so it is recorded here as its own posture, 'host-addon', with the
+// packages it reads named and each one shown to be necessary — a deliberate widening, written down,
+// rather than a silent one.
+//
 // MEASURED AGAINST THE ARTIFACT, NOT THE SOURCE TREE, and that distinction is the whole point.
 // plugins/src/<name>/dist/ does NOT vendor zod; the shipped .zip does. So the dev tree needs a
 // host node_modules read that the deployed bundle does not. Enforcement designed against the dev
@@ -45,7 +53,12 @@ const BUILTIN_DIR = path.join(REPO_ROOT, 'plugins', 'builtin');
  *                         purpose, so this is its least-privilege ceiling, not a defect. Node
  *                         cannot constrain it and the docs must say the container is the boundary.
  *   'addon'               --allow-addons. Native code, which can do anything; also not
- *                         constrainable by Node.
+ *                         constrainable by Node. No bundle is recorded here any more: a bundle may
+ *                         not carry a compiled addon (assertNoCompiledAddons in the builder).
+ *   'host-addon'          --allow-addons, plus a read of the HOST's own copy of each package the
+ *                         bundle declares in hostDependencies and of that package's runtime closure
+ *                         (HOST_ADDON_READS below), bound the way the loader binds it. The bundle
+ *                         carries no native code; it still RUNS native code — the host's.
  *
  * A plugin moving between these categories is a change to the SECURITY POSTURE of the product and
  * must be a deliberate edit here, not a silent build outcome.
@@ -58,11 +71,24 @@ const EXPECTED = {
   proxmox: 'self-contained',
   'registry-tools': 'self-contained',
   zabbix: 'self-contained',
-  'memory-cmdb': 'addon',
+  'memory-cmdb': 'host-addon',
   'net-utils': 'exec',
   nmap: 'exec',
   snmp: 'exec',
 };
+
+/**
+ * The host packages a 'host-addon' bundle reads, MEASURED on 2026-11-02 rather than derived:
+ * better-sqlite3 itself, and `bindings` -> `file-uri-to-path`, which better-sqlite3 requires lazily on
+ * the first `new Database()` to locate its .node file. Registration alone needs only the first —
+ * the addon is not loaded until a database is opened — which is why the check below opens one.
+ * Each is shown necessary below, so this list cannot outlive the closure it describes.
+ */
+const HOST_ADDON_READS = ['better-sqlite3', 'bindings', 'file-uri-to-path'];
+const HOST_DEPENDENCIES_MODULE = path.join(REPO_ROOT, 'dist-ts', 'src', 'plugins', 'host-dependencies.js');
+
+const hostReadFlags = (packages) =>
+  packages.map((name) => `--allow-fs-read=${path.join(REPO_ROOT, 'node_modules', name)}/*`);
 
 let failures = 0;
 function check(label, fn) {
@@ -92,15 +118,31 @@ function extractBundle(zipName, into) {
   new AdmZip(path.join(BUILTIN_DIR, zipName)).extractAllTo(into, true);
 }
 
-/** Load the extracted bundle under --permission with the supplied grants. */
-function loadUnderPermission(bundleRoot, extraFlags) {
+/**
+ * Load the extracted bundle under --permission with the supplied grants.
+ *
+ * With `hostBound`, the child first binds the bundle's declared hostDependencies through the
+ * loader's own module (granted a read of that one file — the loader's, not the bundle's, need), and
+ * after registration opens an in-memory database through the BUNDLE's require, so the host addon is
+ * really loaded under these grants rather than merely resolvable.
+ */
+function loadUnderPermission(bundleRoot, extraFlags, { hostBound = false } = {}) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'selfcontain-'));
   const dataDir = path.join(temp, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
 
   const entry = path.join(bundleRoot, 'dist', 'index.js');
+  const bind = hostBound
+    ? `require(${JSON.stringify(HOST_DEPENDENCIES_MODULE)}).bindHostDependencies(${JSON.stringify(bundleRoot)},` +
+      `JSON.parse(require('fs').readFileSync(${JSON.stringify(path.join(bundleRoot, 'mcp-plugin.json'))},'utf8')));`
+    : '';
+  const openHostAddon = hostBound
+    ? `{const D=require('module').createRequire(${JSON.stringify(entry)})('better-sqlite3');` +
+      "const db=new D(':memory:');if(db.prepare('select 1 as one').get().one!==1)throw new Error('sqlite');db.close();}"
+    : '';
   const script =
-    `process.env.DATA_DIR=${JSON.stringify(dataDir)};` +
+    `process.env.DATA_DIR=${JSON.stringify(dataDir)};process.env.MEMORY_AUTO_SAVE='false';` +
+    bind +
     // Count EVERY registration kind. The prompts plugin registers no tools at all, and a
     // tools-only count reported that as "nothing was proven" when in fact it had registered
     // its whole surface.
@@ -108,10 +150,12 @@ function loadUnderPermission(bundleRoot, extraFlags) {
     'const srv={registerTool:reg,registerResource:reg,registerPrompt:reg,prompt:reg,resource:reg};' +
     `(async()=>{const m=require(${JSON.stringify(entry)});` +
     `await m.createPlugin(srv,${HOST_SERVICES_STUB});` +
+    openHostAddon +
     'console.log(JSON.stringify({ok:true,tools:n}));})()' +
     ".catch(e=>console.log(JSON.stringify({ok:false,code:String((e&&e.code)||''),msg:String((e&&e.message)||e).slice(0,120)})));";
 
-  const args = ['--permission', `--allow-fs-read=${bundleRoot}/*`, ...extraFlags, '-e', script];
+  const loaderRead = hostBound ? [`--allow-fs-read=${HOST_DEPENDENCIES_MODULE}`] : [];
+  const args = ['--permission', `--allow-fs-read=${bundleRoot}/*`, ...loaderRead, ...extraFlags, '-e', script];
   try {
     const stdout = execFileSync(process.execPath, args, {
       cwd: REPO_ROOT,
@@ -133,6 +177,7 @@ const EXTRA_FLAGS = {
   'self-contained': [],
   exec: ['--allow-child-process'],
   addon: ['--allow-addons'],
+  'host-addon': ['--allow-addons', ...hostReadFlags(HOST_ADDON_READS)],
 };
 
 function main() {
@@ -164,13 +209,37 @@ function main() {
           extractBundle(zipName, bundleRoot);
 
           // 1. It must work with the grants its category allows.
-          const allowed = loadUnderPermission(bundleRoot, EXTRA_FLAGS[expectation]);
+          const hostBound = expectation === 'host-addon';
+          const allowed = loadUnderPermission(bundleRoot, EXTRA_FLAGS[expectation], { hostBound });
           assert.ok(
             allowed.ok,
             `expected ${pluginName} to load with '${expectation}' grants, but it was refused: ` +
               `${allowed.code} ${allowed.msg ?? ''}`,
           );
           assert.ok(allowed.tools > 0, `${pluginName} registered no capabilities at all, so nothing was proven`);
+
+          // 1b. And for a host-addon bundle, NOTHING in its grant is spare: drop the addon flag or any
+          //     one host read and opening the database is refused. Without this the list could keep
+          //     naming a package better-sqlite3 stopped requiring, and the record would be stale.
+          if (hostBound) {
+            const narrowed = [
+              ['--allow-addons', hostReadFlags(HOST_ADDON_READS)],
+              ...HOST_ADDON_READS.map((name) => [
+                name,
+                ['--allow-addons', ...hostReadFlags(HOST_ADDON_READS.filter((other) => other !== name))],
+              ]),
+            ];
+            for (const [dropped, flags] of narrowed) {
+              const refused = loadUnderPermission(bundleRoot, flags, { hostBound });
+              assert.equal(
+                refused.ok,
+                false,
+                `${pluginName} still loaded AND opened its host addon without ${dropped}; ` +
+                  'HOST_ADDON_READS / the host-addon flags record a grant it no longer needs',
+              );
+              assert.match(String(refused.code), /^ERR_(ACCESS_DENIED|DLOPEN_DISABLED)$/, `${dropped}: ${refused.msg}`);
+            }
+          }
 
           // 2. And for anything claiming self-containment, ONLY its own directory. A bundle that
           //    also happens to work with a wider grant tells us nothing; the claim is about the

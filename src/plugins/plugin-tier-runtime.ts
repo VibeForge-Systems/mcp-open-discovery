@@ -28,6 +28,7 @@ import { computeSharedTierGrants } from '../sandbox/grants';
 import { SandboxSupervisor, type SandboxRestartResult } from '../sandbox/supervisor';
 import type { PluginCapabilityKind, PluginManifestV2 } from '../types';
 import { createLogger } from '../utils';
+import { assertNoHostDependencies } from './host-dependencies';
 import {
   loadAndRegisterPlugin,
   verifyPluginBundle,
@@ -518,6 +519,9 @@ const sharedSandboxRuntime: TierRuntime = {
     // The child reads the bundle itself out of a directory inside its own grant, so this is the
     // host's only chance to verify it. See verifyPluginBundle for what it does and does not cover.
     verifyPluginBundle(rootDir, manifest, { isBuiltin });
+    // The child has no host binding (host-dependencies.ts binds in this process only), so a bundle
+    // that declares one would die inside the child on its first require, attributed to nothing.
+    assertNoHostDependencies(manifest, 'the shared sandbox child');
 
     const sup = await ensureSupervisor();
     const captured = await sandboxActivate(sup, pluginId, rootDir);

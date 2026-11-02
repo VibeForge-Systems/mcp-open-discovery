@@ -219,6 +219,11 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
 - `PLUGIN_ALLOW_NATIVE`
   - Default: `false`
   - Allows native addon requires only when explicitly enabled.
+  - Also required before an **installed** (non-builtin) plugin may declare `hostDependencies`, which
+    binds it to the server's own native addon (today only `better-sqlite3`). That check runs in
+    `verifyPluginBundle` before any plugin code loads, and it refuses the bundle naming this flag.
+    Builtins are exempt. See the plugin authoring guide in this directory, section "Native Addons
+    Are Bound To The Host, Never Vendored".
 
 - `SCHEMA_PATH`
   - Optional override for manifest-schema resolution.
@@ -310,11 +315,15 @@ are security controls and may be tuned, not removed.
 | `PLUGIN_MAX_ARCHIVE_PATH_PREFIXES` | entries       | `16384`               | `32768`               | Distinct directory prefixes across all entry names — the real object count adm-zip allocates, at roughly 10 KB each. Reported by neither `getEntryCount()` nor `getEntries().length`.        |
 | `PLUGIN_MAX_ARCHIVE_PATH_WORK`     | segment-bytes | `33554432` (2^25)     | `268435456` (2^28)    | Sum of depth × entry-name length. Bounds the CPU spent building those prefixes, which is paid per entry even when the prefixes are shared.                                                   |
 
-Headroom against real content, measured across the 11 committed built-ins: largest single entry
-9,507,980 B (7x under the per-entry default), largest archive total 16,173,196 B, largest entry
-count 671 (29x under the entry-count default), deepest path 8 segments (8x under), most distinct
-prefixes 42 (390x under), most prefix-building work 162,778 (206x under). Every maximum is
-memory-cmdb's, which vendors better-sqlite3; the largest entry is its `deps/sqlite3/sqlite3.c`.
+Headroom against real content, measured across the 11 committed built-ins on 2026-11-02: largest
+single entry 140,924 B (476x under the per-entry default), largest archive total 3,214,509 B (83x
+under), largest entry count 539 (37x under the entry-count default), deepest path 5 segments (12x
+under), most distinct prefixes 14 (1,170x under), most prefix-building work 101,859 (329x under).
+These maxima used to be memory-cmdb's: it vendored better-sqlite3, and its largest entry was
+`deps/sqlite3/sqlite3.c` at 9.5 MB. It now binds better-sqlite3 to the host instead (see the plugin
+authoring guide in this directory, "Native Addons Are Bound To The Host, Never Vendored"). The
+maxima are now set by zod, which every bundle vendors, and by openapi-bridge. A third-party plugin
+is likely to be larger than any of these, which is why the defaults are sized well above them.
 
 Notes an operator tuning these needs:
 

@@ -22,6 +22,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The dependency is pinned to the v1.2.0 GitHub Release tarball, not a git commit. npm records and
     checks its sha512, which it skips for git dependencies, and installing it runs no build. The
     tarball's hash is identical to the commit-pinned build it replaces.
+- **Plugin bundles no longer carry compiled code. A native dependency is declared and bound to the
+  host's own copy.**
+  - Found by the first CI run on Node 24.
+    `testing/test_blessed_build_is_content_addressed.js` reported `memory-cmdb@1.0.0.zip` changed
+    on a plain rebuild. The committed bundle vendored better-sqlite3's `better_sqlite3.node`, which
+    exports `node_register_module_v127` (Node 22's ABI only) and is a glibc build. The runner
+    packed its ABI-137 binary. The suite was right: the marketplace imports and redistributes that
+    zip, and installed from there memory-cmdb could not load on Node 24, on musl (`node:24-alpine`)
+    or on arm64, all of which `engines.node` admits.
+  - New manifest field `hostDependencies: [{ name, version }]`, added to the schema. memory-cmdb
+    declares `better-sqlite3 ^12.8.0`.
+  - The blessed builder never vendors a host-bound package. It refuses the build if the code and
+    the declaration disagree, if this build host's own copy does not satisfy the range, or if the
+    staged bundle contains any `.node` file.
+  - The host (`src/plugins/host-dependencies.ts`) binds a declaring root's `require()` to the copy
+    `plugin-db` already loaded, so there is one module instance. At verify, before any plugin code
+    runs, it refuses an unknown name, an unsatisfied range and, for an installed plugin, any
+    declaration without `PLUGIN_ALLOW_NATIVE=true`. Builtins are exempt from the flag. The shared
+    sandbox refuses such bundles by name.
+  - memory-cmdb's bundle goes from 4.6 MB to 0.8 MB. It is byte-identical when built on Node 22 and
+    Node 24, so the content-addressing suite means the same thing on every runner. It also gains an
+    explicit precondition check that no committed bundle carries a `.node` file.
+  - `REUSE.toml`, `NOTICE` and `LICENSES/blessing.txt` no longer describe a redistributed
+    better-sqlite3 or SQLite.
+  - The memory-cmdb version is unchanged (1.0.0). An already-published marketplace release of it
+    cannot be overwritten (409 `VERSION_EXISTS`), and a host older than this change would not bind
+    the dependency.
+  - Gated by `testing/test_host_dependencies.js`, which includes a signed install of the shipped
+    zip into a `PLUGINS_ROOT` outside the application tree, driven over a real MCP client.
 - **`testing/test_archive_entry_count.js`'s RSS backstop is relative to materialising, measured in
   the same run.**
   - It used to be `deltaKb < 8 MiB`. Node 24 read 12.4–12.7 MB on the runner with the spy clean,
