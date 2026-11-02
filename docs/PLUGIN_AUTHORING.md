@@ -154,16 +154,6 @@ The repo-local packaging helper is:
 
 - `plugins/scripts/build-blessed-plugins.js`
 
-A bundle that vendors a native addon (a `.node` file; today only memory-cmdb, through
-better-sqlite3) can be reproduced byte for byte only on the Node ABI, platform and architecture it
-was blessed on, so the builder records that target in the bundle's embedded manifest as
-`build.nativeAddons`. On any other target it never rewrites such a bundle. If everything except the
-binary is unchanged it reports `[SAME]` and names the binary it did not compare. If anything else
-is stale it fails, because the only bundle it could write would carry a binary for the wrong
-target. Re-bless it on the recorded ABI (`process.versions.modules`; `127` is Node 22), or move it
-to the current one deliberately with `node plugins/scripts/build-blessed-plugins.js
---rebless-native-abi`.
-
 The schema contract lives at:
 
 - `docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json`

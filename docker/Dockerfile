@@ -21,12 +21,6 @@ COPY src/ ./src/
 COPY plugins/ ./plugins/
 COPY docs/ ./docs/
 COPY tools/plugins/ ./tools/plugins/
-# `npm run build` goes through these two (package.json build:ts and every build:plugin:*). The image
-# never copied scripts/, so the build stage failed with `Cannot find module
-# /workspace/scripts/tsc-build.js` from the day tsc-build.js was introduced; nothing noticed because
-# CI's docker-build job runs only after merge-bar passes, and merge-bar had never passed. Copied by
-# name: the rest of scripts/ is host tooling (installer, deploy, key revocation) the image never runs.
-COPY scripts/tsc-build.js scripts/copy-build-assets.js ./scripts/
 
 # Build the typed runtime AND the built-in plugins (plugins/src/*/dist) inside the image,
 # so the image does not depend on plugin dist/ being present in the build context.

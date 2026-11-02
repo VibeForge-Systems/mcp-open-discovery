@@ -70,25 +70,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **CI's merge bar was red on every run, on `main` as on every PR, for two reasons that had nothing
-  to do with the code under test.** CI runs Node 24; the committed bundles and the local bar were
-  Node 22.
-  - `test_blessed_build_is_content_addressed.js`: memory-cmdb's bundle vendors better-sqlite3's
-    `.node`, compiled per Node ABI, and `npm ci` on Node 24 installs a different one, so a rebuild
-    there rewrote a bundle nobody had touched. The builder now records the target a bundle with a
-    native addon was blessed for (`build.nativeAddons`). On another target it proves every byte but
-    the binary unchanged, says which binary it did not compare, and refuses to rewrite the bundle.
-    `--rebless-native-abi` moves a bundle to a new target deliberately.
-  - `test_archive_entry_count.js`: the "pre-flight does not materialise" check measured RSS, which
-    read 1.2-1.7 MB on Node 22 and 11.2-11.9 MB on Node 24 for the same work, against an 8 MiB line.
-    It now measures the heap the open retains after a forced GC: about 80 KB on both, with a new
-    control showing a materialised entry table registers at about 180 MB.
-- **The container image could not be built.** `npm run build` runs through `scripts/tsc-build.js`
-  and `scripts/copy-build-assets.js`, and `docker/Dockerfile` never copied `scripts/`, so the build
-  stage stopped at `Cannot find module /workspace/scripts/tsc-build.js`. CI's `docker-build` job
-  runs only after `merge-bar` passes, and `merge-bar` had never passed, so nothing reported it. The
-  builder stage now copies those two scripts; the image builds, boots healthy with all eleven
-  plugins, and refuses to start on an unreadable boolean.
 - **`mcp_od_registry_update` failed for every plugin whose new version kept its tool names.**
   - Measured on the live server, updating prometheus 1.0.0 to 1.0.1: `Tool prometheus_query is
 already registered`. `update()` activated the new version while the old one was still
