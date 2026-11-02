@@ -1,14 +1,16 @@
 # Environment Variables
 
-This reference lists the environment variables that matter for the extracted 3.0 runtime as it exists in this repository.
+This reference lists the environment variables the runtime in this repository reads.
 
-The source of truth for core runtime parsing is `src/server.ts`. Plugin and packaging policy flags are also consumed by the typed plugin loader and plugin manager under `src/plugins/`.
+`src/server.ts` (`createAppConfig()`) is the source of truth for transport, HTTP, OAuth, AMQP and discovery-claim settings. Everything else is read where it is used, and those reads are authoritative: plugin policy flags in `src/plugins/plugin-loader.ts` and `src/plugins/plugin-manager.ts`, `TRUST_PROXY` in `src/transports/core/streamable-http-transport.ts`, `LOG_LEVEL` in `src/runtime/logging.ts`, `DATA_DIR` by each store that writes under it, and plugin-specific variables in that plugin's source under `plugins/src/`. `createAppConfig()` also copies `PLUGINS_ROOT`, `DATA_DIR`, `LOG_LEVEL` and four policy flags into its config object, but nothing reads those copies.
+
+**Boolean values are not parsed one way.** Each entry below says what turns it on. In particular `OAUTH_ENABLED` is on only for the exact lowercase string `true`.
 
 ## Core Runtime
 
 - `NODE_ENV`
   - Default: `development`
-  - Used for runtime mode selection and OAuth HTTPS expectations.
+  - Its only effect: exactly `production` makes OAuth refuse requests whose `request.protocol` is not `https`. See `TRUST_PROXY`.
 
 - `TRANSPORT_MODE`
   - Default: auto-detected.
@@ -17,6 +19,7 @@ The source of truth for core runtime parsing is `src/server.ts`. Plugin and pack
     - container: `http,amqp`
     - interactive local shell: `stdio`
     - otherwise: `stdio,http`
+  - Entries are trimmed and case-insensitive. Unrecognised entries are dropped without a warning; if none survives, the server refuses to start (`No transports could be started`).
 
 - `HTTP_PORT`
 - `PORT`
@@ -27,18 +30,24 @@ The source of truth for core runtime parsing is `src/server.ts`. Plugin and pack
   - Default: `0.0.0.0`
 
 - `TRUST_PROXY`
-  - Default: `loopback`
+  - Default: `loopback` (also when set to an empty string).
   - Which upstream hops may set `X-Forwarded-Proto`. Express ignores that header
-    unless this is configured, and OAuth's `requireHttps` check reads
-    `request.protocol` — so behind a TLS-terminating proxy every request would
-    otherwise fail with `400 HTTPS required for OAuth protected resources`.
-  - Accepts any Express trust-proxy value (`loopback`, a CIDR, a hop count).
-    Set to `false` to disable when nothing fronts the server: trusting the
+    unless this is configured, and with `NODE_ENV=production` OAuth's `requireHttps`
+    check reads `request.protocol` — so behind a TLS-terminating proxy every request
+    would otherwise fail with `400 HTTPS required for OAuth protected resources`.
+  - The value reaches Express as a string: a comma-separated list of IP addresses,
+    CIDR ranges, or the names `loopback`, `linklocal`, `uniquelocal`. A hop count is
+    **not** supported — `1` is read as the address `0.0.0.1` and trusts nothing, not even
+    loopback — and `true` is not a valid value: the HTTP transport fails to start with
+    `invalid IP address: true`.
+  - Set to exactly `false` to disable when nothing fronts the server: trusting the
     header from a direct client would let it claim HTTPS it does not have.
   - See the OAuth deployment guide under docs/ for the tunnel setup.
 
 - `LOG_LEVEL`
   - Default: `info`
+  - Values: `debug`, `info`, `notice`, `warning`, `error`, `critical`, `alert`, `emergency`. Anything else, including `warn`, is ignored and `info` is used.
+  - Sets the minimum level of the MCP log notifications (`notifications/message`) sent to clients. It does not filter the server's own stderr log, which always carries every level. A client's `logging/setLevel` request replaces this default for the whole process.
 
 - `DATA_DIR`
   - Default: `data`
@@ -46,14 +55,15 @@ The source of truth for core runtime parsing is `src/server.ts`. Plugin and pack
 
 - `PLUGINS_ROOT`
   - Default: `plugins`
-  - Runtime plugin root. In Docker this is typically mounted at `/home/mcpuser/plugins`.
+  - Where installed (non-built-in) plugins are unpacked, under `<PLUGINS_ROOT>/.installed/`. Built-in plugins always load from `plugins/src` under the working directory, whatever this is set to. The Docker image sets it to `/home/mcpuser/plugins`, a named volume.
 
 ## HTTP And OAuth
 
-The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` and `/health`.
+The HTTP transport exposes streamable MCP over `/mcp`, plus `/`, `/health`, and the OAuth discovery routes `/.well-known/oauth-protected-resource`, `/oauth-metadata` and `/.well-known/oauth-authorization-server`, which are served whether or not OAuth is enabled. None of these paths is configurable.
 
 - `OAUTH_ENABLED`
   - Default: `false`
+  - Only the exact lowercase value `true` enables OAuth. Unlike the plugin flags below, `1`, `yes`, `on` and `TRUE` leave it **off** and `/mcp` unauthenticated. `GET /health` reports the effective value under `oauth.enabled`.
 
 - `OAUTH_REALM`
   - Default: `mcp-open-discovery-3`
@@ -61,6 +71,9 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
 - `OAUTH_PROTECTED_ENDPOINTS`
   - Default: `/mcp`
   - Comma-separated list.
+  - **Advisory only; nothing enforces it.** It is reported in the `oauth` field of
+    `GET /health` and has no other effect. What OAuth protects is fixed: the `/mcp`
+    mount. Listing another path here does not protect it.
 
 - `OAUTH_SUPPORTED_SCOPES`
   - Default: `mcp:read mcp:tools mcp:resources`
@@ -68,26 +81,36 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
 
 - `OAUTH_AUTHORIZATION_SERVER`
   - Default: unset
+  - The issuer URL: advertised in the protected-resource metadata, the target of the `/.well-known/oauth-authorization-server` redirect (`404` when unset), and the value `iss` is checked against. It is not used to find the introspection endpoint.
 
 - `OAUTH_INTROSPECTION_ENDPOINT`
   - Default: unset
+  - RFC 7662 endpoint every bearer token is validated against; there is no local JWT validation. **With OAuth enabled and this unset, every request to `/mcp` is refused with `401`** (unless `OAUTH_ALLOW_DEV_TOKENS` is on).
 
 - `OAUTH_CLIENT_ID`
-  - Default: unset
-
 - `OAUTH_CLIENT_SECRET`
   - Default: unset
+  - Sent as HTTP Basic credentials to the introspection endpoint, only when both are set.
 
 - `OAUTH_RESOURCE_SERVER_URI`
-- `OAUTH_AUDIENCE` — expected `aud` on an access token. **Unset means the audience is not validated**, so any token the same authorization server issued for a different resource is accepted. Requires a Keycloak audience mapper; the installer provisions one and verifies it by read-back before setting this.
-- `OAUTH_VALIDATE_ISSUER` — validate `iss` against `OAUTH_AUTHORIZATION_SERVER`. Default `true`; needs no upstream configuration.
   - Default: `http://localhost:<HTTP_PORT>`
+  - This server's public URL, advertised as `resource` in the protected-resource metadata. Not used to validate tokens; see `OAUTH_AUDIENCE`.
+
+- `OAUTH_AUDIENCE`
+  - Default: unset
+  - Expected `aud` on an access token. **Unset means the audience is not validated**, so any token the same authorization server issued for a different resource is accepted. When set, a token with no `aud` is refused. Requires a Keycloak audience mapper; the installer provisions one and verifies it by read-back before setting this.
+
+- `OAUTH_VALIDATE_ISSUER`
+  - Default: `true`
+  - Validates `iss` against `OAUTH_AUTHORIZATION_SERVER`; `0`, `false`, `no` or `off` disables it. Needs no upstream configuration, but checks nothing while `OAUTH_AUTHORIZATION_SERVER` is unset, and accepts a token whose introspection response omits `iss` (RFC 7662 makes it optional); a present-and-different `iss` is refused.
 
 - `OAUTH_TOKEN_CACHE_TTL`
   - Default: `300`
-  - Seconds.
+  - Seconds. How long a successful introspection result is cached, **used only when the response carries no `exp`**. When it carries `exp` (Keycloak's does), the result is cached until the token expires, so lowering this does not shorten how long a revoked token stays accepted.
 
 ## AMQP Transport
+
+A non-`amqp://`/`amqps://` URL, or a value below the minimums stated below, makes the transport constructor throw: the AMQP transport does not start, and the recovery loop (the `AMQP_RECOVERY_RETRY_INTERVAL` and `AMQP_RECOVERY_MAX_RETRIES` settings below) retries the same invalid configuration, indefinitely by default. `AMQP_ENABLED`, `AMQP_AUTO_RECOVERY` and `AMQP_EXPONENTIAL_BACKOFF` react only to the exact value `false`.
 
 - `AMQP_ENABLED`
   - Default: `true`
@@ -98,27 +121,31 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
 
 - `AMQP_EXCHANGE`
   - Default: `mcp-open-discovery-3.notifications`
+  - Base name only: the topic exchange actually declared, and that clients publish to, is `<AMQP_EXCHANGE>.mcp.routing` (default `mcp-open-discovery-3.notifications.mcp.routing`). Server notifications go out on it under `mcp.server-notification.*`.
 
 - `AMQP_QUEUE_PREFIX`
   - Default: `mcp-open-discovery-3.discovery`
+  - The server consumes from one exclusive, auto-delete queue named `<AMQP_QUEUE_PREFIX>.requests.<random UUID>`, re-minted on every start and bound to `mcp.request.#` and `mcp.client-notification.#`.
 
 - `AMQP_PREFETCH_COUNT`
   - Default: `1`
+  - Minimum `1`.
 
 - `AMQP_RECONNECT_DELAY`
   - Default: `5000`
-  - Milliseconds.
+  - Milliseconds. Fixed delay between in-place reconnect attempts after the broker connection drops. Minimum `1000`.
 
 - `AMQP_MAX_RETRY_ATTEMPTS`
   - Default: `10`
+  - In-place reconnect attempts before the transport closes and the recovery settings below take over with a fresh transport and server. Minimum `1`.
 
 - `AMQP_MESSAGE_TTL`
   - Default: `3600000`
-  - Milliseconds.
+  - Milliseconds. Applied as `x-message-ttl` on the request queue, and as the age after which an unanswered request's reply route is dropped.
 
 - `AMQP_QUEUE_TTL`
   - Default: `7200000`
-  - Milliseconds.
+  - Milliseconds. Applied as `x-expires` on the request queue.
 
 - `AMQP_AUTO_RECOVERY`
   - Default: `true`
@@ -165,16 +192,19 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
 
 - `PLUGIN_ALLOW_RUNTIME_DEPS`
   - Default: `false`
+  - Truthy (`1`, `true`, `yes`, `on`) lets a plugin require a non-core, non-relative module, and is required for `dependenciesPolicy` `external-allowed` or `external-allowlist`. Off, any such `require` fails the plugin's activation.
 
 - `STRICT_CAPABILITIES`
   - Default: `false`
+  - Truthy (`1`, `true`, `yes`, `on`) turns a mismatch between the tools, resources and prompts a manifest declares and those the plugin actually registers into an activation failure; off, it is only logged.
 
 - `STRICT_INTEGRITY`
   - Default: `false`
+  - Truthy (`1`, `true`, `yes`, `on`) has three effects. It requires an `integrity` on every `externalDependencies` entry of an `external-allowlist` plugin. It refuses, instead of warning about, a runtime dependency missing from `tools/plugins/allowlist-deps.json`. And it makes `mcp_od_store_verify` report files a `coverage: all` manifest leaves without checksums; that last check accepts only `1`/`true`.
 
 - `STRICT_SBOM`
   - Default: `false`
-  - This remains a policy flag for packaging workflows even though the extracted repo keeps the default suite narrow.
+  - **Has no effect.** Nothing enforces an SBOM; the value is only echoed by `mcp_od_store_list_policies`.
 
 - `SANDBOX_AVAILABLE`
   - Default: `false`
@@ -218,17 +248,15 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
 
 - `PLUGIN_ALLOW_NATIVE`
   - Default: `false`
-  - Allows native addon requires only when explicitly enabled.
+  - Truthy (`1`, `true`, `yes`, `on`) allows a plugin to load native (`.node`) addons.
 
 - `SCHEMA_PATH`
-  - Optional override for manifest-schema resolution.
-  - Default runtime path is the repo-local schema under `docs/mcp-od-marketplace/specs/schemas/`.
+  - **Has no effect on validation.** Nothing in OD validates a manifest against it; `mcp_od_store_list_policies` only echoes the value (`(default)` when unset). The Docker image sets it to the vendored schema under `docs/mcp-od-marketplace/specs/schemas/`.
 
-- `DEBUG_REGISTRY`
-  - Default: off
-
-- `PLUGIN_TRUSTED_KEY_IDS`
-  - Optional list of trusted signing-key identifiers.
+- `DEBUG_REGISTRY`, `PLUGIN_TRUSTED_KEY_IDS`
+  - **Reserved; not read.** Setting `PLUGIN_TRUSTED_KEY_IDS` does not restrict which
+    signing keys are trusted — the trust store is managed through
+    `VIBEFORGE_PUBLIC_KEY_PEM`/`VIBEFORGE_PUBLIC_KEY_ID` and `scripts/revoke-signing-key.js`.
 
 - `VIBEFORGE_PUBLIC_KEY_PEM`
   - Optional Ed25519 public key seeded into the trusted-key store at startup, under
@@ -264,13 +292,15 @@ The extracted 3.0 HTTP transport exposes streamable MCP over `/mcp`, plus `/` an
 
 ## Local Service Integration Variables
 
-The extracted repo still includes built-in plugins that may rely on service-specific environment variables or credential-backed configuration. Keep those values repo-local and environment-specific.
+Some built-in plugins rely on service-specific environment variables or credential-backed configuration. Keep those values environment-specific.
 
 Common examples used by the local Docker lab include:
 
 - `ZABBIX_BASE_URL`
 - `ZABBIX_USERNAME`
 - `ZABBIX_PASSWORD`
+
+`ZABBIX_BASE_URL` defaults to `http://localhost:8080`; `ZABBIX_USERNAME` and `ZABBIX_PASSWORD` are required unless a tool call passes `username`/`password`.
 
 Additional Proxmox, SNMP, or other integration-specific values should be treated as deployment-local settings, not repository defaults.
 
@@ -279,13 +309,13 @@ Additional Proxmox, SNMP, or other integration-specific values should be treated
 These control authentication, credential storage, and plugin-trust behavior. Review them before any non-local deployment.
 
 - `MCPOD_SANDBOX_TIER` — Documented in full under "Plugin Policy And Packaging" above. It is listed here because it decides which plugins run behind a boundary Node enforces and which run in the server process: `off` puts all eleven built-ins back in-process, which is a reduction in enforcement, not a tuning knob.
-- `OAUTH_ALLOW_DEV_TOKENS` — Off by default. When `true`, any bearer token prefixed `mcp_` is accepted as a full-scope development token. NEVER enable this in an exposed or production environment (read at `src/runtime/oauth.ts`).
-- `MCP_CREDS_KEY` — Base64-encoded 32-byte master key used to encrypt the credentials and Proxmox credential stores (AES-256-GCM). If unset, a key file is generated under the data directory. Read at `plugins/src/credentials/src/store.ts`.
+- `OAUTH_ALLOW_DEV_TOKENS` — Off by default. When `true` (or `1`) **and `OAUTH_INTROSPECTION_ENDPOINT` is unset**, any bearer token prefixed `mcp_` is accepted as a full-scope development token. NEVER enable this in an exposed or production environment (read at `src/runtime/oauth.ts`).
+- `MCP_CREDS_KEY` — Base64-encoded 32-byte master key used to encrypt the credentials and Proxmox credential stores (AES-256-GCM). If unset, a key file is generated at `<DATA_DIR>/mcp_creds_key` (mode 0600). When set it must decode to exactly 32 bytes, and `mcp_od_credentials_rotate_key` refuses to run. Read at `plugins/src/credentials/src/creds-crypto.ts` (and its copy `plugins/src/proxmox/src/creds-crypto.ts`).
 - `REQUIRE_SIGNATURES` / `PLUGIN_REQUIRE_SIGNED` — **Network (URL) installs only.** Documented in full under "Plugin Policy And Packaging" above; this entry is a pointer, not a second definition. A truthy value overrides `PLUGIN_ALLOW_UNSIGNED_NETWORK`, so a network install requires a verified trusted-key signature even on a deployment that turned that opt-out on. It is NOT the control over local-path installs, and leaving it off does not accept them unsigned: a plugin installed from a directory or an archive on this host is signature-verified unconditionally, with these unset, `false`, or absent. Built-in first-party plugins are exempt on every path.
 - `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` — Off by default. When `true`, the `mcp_od_registry_add_signing_key` tool may insert a trusted signing key at runtime and `mcp_od_registry_revoke_signing_key` may withdraw one. Revoking is gated too: a caller who can withdraw the marketplace's key can make every marketplace install fail. Prefer provisioning and retiring trust anchors out of band — `scripts/revoke-signing-key.js` revokes on the host — and leave this off in production.
 - `PLUGIN_ALLOW_UNSIGNED_NETWORK` — Off by default. When `true`, plugins installed from a URL are NOT required to be signature-verified (network installs are otherwise fail-closed).
 - `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` — Off by default. When `true`, an unsigned plugin installed from a URL may be auto-activated; otherwise such installs are left inactive for manual review.
-- `PLUGIN_MAX_DOWNLOAD_BYTES` — Maximum size (bytes) accepted for a plugin downloaded from a URL. Defaults to 50 MB. This bounds the **compressed** bundle only; the seven limits below bound what it is allowed to expand to.
+- `PLUGIN_MAX_DOWNLOAD_BYTES` — Maximum size, in bytes, accepted for a plugin downloaded from a URL. Default `52428800` (50 MiB). A plain decimal integer: unlike the archive limits below it is parsed leniently, so a suffix is silently dropped (`64MiB` becomes 64 bytes and every download fails), and `0` or a non-number falls back to the default. This bounds the **compressed** bundle only; the seven limits below bound what it is allowed to expand to.
 
 ### Plugin archive expansion limits
 
@@ -355,13 +385,13 @@ Notes an operator tuning these needs:
 
 - `DATA_DIR` — Base directory for runtime data (defaults to `data`). The memory-cmdb migration source and credential stores resolve under here.
 - `PLUGIN_DB_PATH` — Override path for the plugin registry SQLite database.
-- `MEMORY_DB_PATH` — Override path for the memory-cmdb SQLite database (read at `plugins/src/memory-cmdb/src/store.ts`).
-- `MEMORY_AUTO_SAVE` / `MEMORY_AUTO_SAVE_INTERVAL` — Control automatic persistence of the memory-cmdb store.
+- `MEMORY_DB_PATH` — Override path for the memory-cmdb SQLite database. Default `<DATA_DIR>/mcp_memory.db` (read at `plugins/src/memory-cmdb/src/store.ts`).
+- `MEMORY_AUTO_SAVE` / `MEMORY_AUTO_SAVE_INTERVAL` — Automatic persistence of the memory-cmdb store: on unless `MEMORY_AUTO_SAVE` is exactly `false`; interval in milliseconds, default `30000`.
 
 ## Discovery Claim Export
 
-Probe tools extract their findings as discovery claims and return a preview on every call. These
-variables control whether those claims are also EXPORTED, as OpenTelemetry events, to a collector
+A probe tool can extract its findings as discovery claims and return a preview with its result;
+today one tool does, `mcp_od_zabbix_host_discover`. These variables control whether those claims are also EXPORTED, as OpenTelemetry events, to a collector
 off this host.
 
 - `CLAIMS_ENABLED` — Allow `mcp_od_claims_assert` to export staged claims.
@@ -399,23 +429,25 @@ cannot assert which tenant it belongs to and cannot be replayed into another one
 
 ## Container Auto-Detection
 
-Presence of either of these (set automatically by the runtime environment) makes the server default to `http,amqp` transports when `TRANSPORT_MODE` is unset:
+A non-empty value in any of these makes the server default to `http,amqp` transports when `TRANSPORT_MODE` is unset:
 
 - `DOCKER_CONTAINER`
 - `KUBERNETES_SERVICE_HOST`
+- `container` (lowercase; set by Podman and systemd-nspawn, for example)
+
+The shipped image (`docker/Dockerfile`) and `docker/compose.yml` set `TRANSPORT_MODE=http` explicitly, so this default does not apply to them; set `TRANSPORT_MODE=http,amqp` to run AMQP there.
 
 ## Plugin Integration Vars
 
 - `MARKETPLACE_URL` / `MARKETPLACE_TOKEN` — Optional marketplace endpoint + token for plugin-manager marketplace operations. `MARKETPLACE_URL` is the marketplace origin plus any mount prefix, NOT including /api.
-- `MCP_OD_SNMP_DOCKER_SERVICE` / `COMPOSE_PROJECT_NAME` — Used by the SNMP plugin to resolve the SNMP agent Docker service in the local lab.
+- `OPENAPI_BRIDGE_CONFIG` — JSON configuration for the openapi-bridge plugin: `{"specs": [{"apiId": "...", "url": "..."}]}`, each spec naming a `url` or a `file`. Unset or empty means no specs; malformed JSON, or a spec without `apiId` or a source, fails the plugin's activation with a message naming this variable. A spec's `upstreamAuth` names further environment variables (`tokenEnvVar`, `keyEnvVar`, `usernameEnvVar`/`passwordEnvVar`) that the bridge reads on every upstream call (read at `plugins/src/openapi-bridge/src/config.ts`).
+- `MCP_OD_SNMP_DOCKER_SERVICE` / `COMPOSE_PROJECT_NAME` — Used by the SNMP plugin to resolve the SNMP agent Docker service in the local lab. `MCP_OD_SNMP_DOCKER_SERVICE` defaults to `mcp-server`; `COMPOSE_PROJECT_NAME` defaults to the working directory's name.
 - `SANDBOX_AVAILABLE` — Operator assertion that a sandbox exists, consumed only by the
   `sandbox-required` dependency policy. It enforces nothing on its own.
 - `SCHEMA_PATH` — Path to the vendored plugin manifest v2 JSON schema. Nothing in OD validates a manifest against it; the marketplace plugin's status output only echoes the value.
 
 > Reserved (declared historically but not read by the current runtime): `DEBUG_REGISTRY`, `PLUGIN_TRUSTED_KEY_IDS`. These have no effect and may be removed in a future release.
 
-## Not Yet Carried Forward From Legacy Docs
+## Not Implemented
 
-The legacy top-level repo documented additional HTTP variables such as session TTL and Origin allowlists. Those are intentionally not listed here because the extracted 3.0 typed HTTP transport does not currently parse or enforce them as first-class runtime settings.
-
-When that functionality is ported into `src/transports/core/streamable-http-transport.ts` and wired through `src/server.ts`, this reference should be expanded.
+There are no environment variables for an HTTP session TTL or an Origin allowlist: the HTTP transport implements neither, and answers CORS with `Access-Control-Allow-Origin: *`. When that functionality lands in `src/transports/core/streamable-http-transport.ts` and is wired through `src/server.ts`, this reference will list it.
