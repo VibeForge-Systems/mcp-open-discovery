@@ -7,7 +7,7 @@
 // It is the answer to "what else verifies this?", which makes it exactly the kind of string a
 // person acts on.
 //
-// Two of them named `build-test`. That job was renamed to `merge-bar` on 2026-07-29 (10ead2c) and
+// Two of them named `build-test`. That job was renamed to `merge-bar` on 2026-07-29 (4408410) and
 // the annotations were never updated, so the bar cited a nonexistent job for a blocking check for
 // 68 commits. Nothing caught it because nothing looked: a grep of testing/ for `mirrors` before
 // this file returned nothing.

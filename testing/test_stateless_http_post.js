@@ -7,7 +7,7 @@
 // into a mock response, then a spread copy of the real request
 // ({ ...request }, which drops the IncomingMessage prototype and with it
 // .on()). That worked under SDK 1.12.1, whose transport only read headers and
-// the pre-parsed body. From the 1.26.0 bump (3734ed6) the SDK converts Node
+// the pre-parsed body. From the 1.26.0 bump (5f4863c) the SDK converts Node
 // requests to Web-standard ones via @hono/node-server, which subscribes to
 // stream events on the incoming object — the synthetic objects have no .on(),
 // the converter's listener registration blew up, and EVERY stateless one-shot

@@ -862,10 +862,10 @@ that diverged and the first line where it does. A fourth copy comes under the ga
 on that line and carrying the same markers; a copy that carries the markers without being listed
 fails too, so the declaration cannot fall behind the tree. It exists because **two of the three
 copies had drifted into being FALSE**, both in the present tense: this one said untrusted plugins
-"get their own process" (`f6d5e44:docs/PLUGIN_SANDBOX_DESIGN.md:782`), and `PLUGIN_SANDBOXING.md`
+"get their own process" (`6b62b96:docs/PLUGIN_SANDBOX_DESIGN.md:782`), and `PLUGIN_SANDBOXING.md`
 said "the design gives untrusted plugins their own process"
-(`f6d5e44:docs/PLUGIN_SANDBOXING.md:433-434`). `SECURITY.md` was the only correct copy — "untrusted
-plugins are specified to get their own process" (`f6d5e44:SECURITY.md:277`). Agreement between
+(`6b62b96:docs/PLUGIN_SANDBOXING.md:433-434`). `SECURITY.md` was the only correct copy — "untrusted
+plugins are specified to get their own process" (`6b62b96:SECURITY.md:277`). Agreement between
 copies was never what needed checking: here two of them agreed, and agreed on the wrong tense.
 
 **What the second process would have cost, measured on the shipped child rather than argued.**

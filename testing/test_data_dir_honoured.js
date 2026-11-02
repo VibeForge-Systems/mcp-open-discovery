@@ -23,7 +23,7 @@
 //   MISSED   path.join(process.cwd(), 'data', 'mcp_memory.db')
 //
 // Both MISSED forms were real, in marketplace and memory-cmdb, and had to be
-// found by hand (61f4a46) while this file reported green. A guard that only
+// found by hand (64cc120) while this file reported green. A guard that only
 // recognises the narrowest spelling of a bug is a guard that certifies the
 // others. The trailing paren is gone deliberately — match the prefix, not a
 // complete call.

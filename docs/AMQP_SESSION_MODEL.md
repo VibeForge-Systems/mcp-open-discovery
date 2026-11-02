@@ -9,7 +9,7 @@
 - **Location update, 2026-10-22:** the transport this document describes moved out of this tree into
   the `amqp-mcp-transport` package (github.com/VibeForge-Systems/amqp-mcp-transport, 1.2.0), which this server
   installs as an ordinary dependency. The code moved unchanged in every respect §6 covers. Two
-  consequences: §1's `transport.ts:<line>` citations describe the tree at `f6d7067` and are kept as
+  consequences: §1's `transport.ts:<line>` citations describe the tree at `cbffb1b` and are kept as
   the evidence record; and §6.5 is now held more strictly — the transport refuses an outbound request
   instead of publishing it onto its own queue. The pins in `testing/test_amqp_extension_contract.js`
   run against the installed package.
@@ -19,7 +19,7 @@
   adopts `amqp-mcp-transport` 2.x (Phase 3). Until then, §6 is the whole contract the code is held to,
   and nothing here changes.
 - **Deciders:** maintainer
-- **Related:** `3734ed6` (per-connection servers, SDK advisory), `7ba522f`
+- **Related:** `5f4863c` (per-connection servers, SDK advisory), `ebd5d3f`
   (`amqp-routing-store-id-collision` fix, see
   [LAUNCH_READINESS_AUDIT_2026-07.md](./LAUNCH_READINESS_AUDIT_2026-07.md)),
   [SDK_130_UPGRADE_SPIKE.md](./SDK_130_UPGRADE_SPIKE.md) (on `spike/sdk-130-transport-breakage`;
@@ -50,7 +50,7 @@ tests already embody — which is Option 3 and roughly one document more than Op
 
 ## 1. Current behaviour, measured from the code
 
-All references are to the current tree (`main` at `f6d7067`).
+All references are to the current tree (`main` at `cbffb1b`).
 `src/transports/amqp/amqp-server-transport.ts` is cited as `transport.ts`.
 
 ### 1.1 What "session" means over AMQP: one per server endpoint, zero per client
@@ -74,7 +74,7 @@ consumes `extra.sessionId` — verified by grep.)
 **All AMQP clients share one endpoint.** Every client publishes requests to the topic exchange
 `${exchange}.mcp.routing` under `mcp.request.<method>`; the server binds a single queue to
 `mcp.request.#` and `mcp.client-notification.#` (`transport.ts:241-245`). One `McpServer`
-instance per transport attach serves every AMQP client (`3734ed6` gave each _transport_ its own
+instance per transport attach serves every AMQP client (`5f4863c` gave each _transport_ its own
 server; AMQP is one transport, so AMQP clients still share one server by design).
 
 **`initialize` is a courtesy, not a gate.** The transport forwards every valid JSON-RPC message
@@ -148,7 +148,7 @@ single-server-per-exchange; the "session" is really "the one live endpoint on th
 
 ## 2. The cross-client response leak, and what each option does to its fix
 
-**The defect** (audit finding `amqp-routing-store-id-collision`, fixed in `7ba522f`): the
+**The defect** (audit finding `amqp-routing-store-id-collision`, fixed in `ebd5d3f`): the
 routing store was keyed by the **raw client-chosen JSON-RPC id**. Two concurrent clients using
 overlapping ids (every client counts from 1) overwrote each other's entries, so a response was
 published to the wrong client's `replyTo`/`correlationId` — cross-client response leakage on
@@ -174,7 +174,7 @@ Per option:
   responses through one long-lived channel keyed by `message.id`) reintroduces the leak with
   the test that guarded it already gone. This is precisely the failure mode named in the task.
 
-Adjacent and easy to conflate: `3734ed6` fixed the SDK-advisory-class leak (shared server
+Adjacent and easy to conflate: `5f4863c` fixed the SDK-advisory-class leak (shared server
 _across transports/sessions_). Within AMQP, all clients still share one server **by design** —
 client capabilities and negotiated version are shared, last-writer-wins (§1.1). That is a known
 property of the current model, not a defect regression; Option 1 is the only option that would
@@ -327,7 +327,7 @@ Normative statements of what the AMQP transport promises, all true of the curren
    MESSAGES, which pointed the check the wrong way in both directions: it stayed green when the
    guard was dropped from `main()` and when its checks were replaced by
    `assert.ok(true, '<the same message>')` — the message literals survive both edits — and it went
-   red on a pure reword, which is a change this project genuinely makes (commit `8e2e2b9`, on the
+   red on a pure reword, which is a change this project genuinely makes (commit `13cb711`, on the
    branch that landed these pins, fixed the grammar of two assertion messages). Message text is now
    deliberately free to change; what may not change without amending this section is whether the
    guard exists, runs, and still asserts about the transport. A PR that weakens the leak guard
@@ -385,7 +385,7 @@ Normative statements of what the AMQP transport promises, all true of the curren
 5. **[TRANSPORT_ARCHITECTURE.md](./TRANSPORT_ARCHITECTURE.md) is updated** to link here for AMQP
    semantics — **STILL OPEN.** The change that landed the pins touched only `testing/` and this
    file, so the cross-link is unwritten and that document's "one server instance" design summary is
-   still stale (it predates `3734ed6`, independently of this decision). Until it is written, a
+   still stale (it predates `5f4863c`, independently of this decision). Until it is written, a
    reader who starts from the transport overview does not learn that AMQP is an extension transport
    with a normative contract; the pins do not fix that, they only keep the contract true.
 6. **The HTTP rework does not touch `src/transports/amqp/`** or `sendViaAmqp`/`broadcast` in

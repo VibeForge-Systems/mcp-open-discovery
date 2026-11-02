@@ -5,7 +5,7 @@
 // WHY THIS EXISTS, and why a prose fix alone would not have been one. The cost of the shared
 // sandbox child is a single measured fact — `scripts/measure-sandbox-rss.js`, reproducible, in the
 // table under "### Measured cost" in docs/PLUGIN_SANDBOXING.md. It was also RESTATED, in a source
-// comment and in two design documents. Restating is not a style problem: when f7ed973 corrected the
+// comment and in two design documents. Restating is not a style problem: when 74f1ef7 corrected the
 // measurement it corrected the copies it happened to grep, and the ones it missed went on asserting
 // the retired figures in the present tense. `src/plugins/plugin-tier-runtime.ts` was the worst of
 // them, because a number in SOURCE is trusted more and re-read less than one in a design doc.
@@ -17,7 +17,7 @@
 // THREE THINGS ARE ASSERTED.
 //   (a) No figure the canonical block states appears outside that block, in any SCANNED file.
 //       Scanned means .md, .ts and .js outside SKIP_DIRS — see limit 5 below. Not "anywhere".
-//   (b) No RETIRED figure — the pre-f7ed973 probe's 77.8 / 460 / 73.5 / 65.7 — appears in any .md
+//   (b) No RETIRED figure — the pre-74f1ef7 probe's 77.8 / 460 / 73.5 / 65.7 — appears in any .md
 //       or .ts file. That is the merge bar for this work, written down so it outlives the branch.
 //   (c) The block still states its own derived arithmetic, so (a) cannot be satisfied by gutting
 //       the thing everyone points at.
@@ -106,7 +106,7 @@ const MAX_BLOCK_LINES = 60;
 const DERIVED_FIGURES = ['0.6 MB', '88.8 MB', '435 MB', '2.98x', '4.9x'];
 
 /**
- * The pre-f7ed973 probe's figures. A reader meets none of these as a live claim anywhere, which is
+ * The pre-74f1ef7 probe's figures. A reader meets none of these as a live claim anywhere, which is
  * the point: they were retired, and every "it used to say X" that repeated them was one more copy
  * to keep in sync.
  */

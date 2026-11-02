@@ -59,7 +59,7 @@ a registration handle only removes a capability from the server that issued it โ
 three session servers yields three independent handle sets.
 
 > The earlier revision of this document summarised the design as "one server instance". That predates
-> commit `3734ed6` ("fix(transports)!: give every connection its own McpServer") and was false from that
+> commit `5f4863c` ("fix(transports)!: give every connection its own McpServer") and was false from that
 > commit onward. See also `docs/AMQP_SESSION_MODEL.md` ยง7 item 5, which flags the same staleness.
 
 ## Startup Flow

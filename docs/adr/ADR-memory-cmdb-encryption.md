@@ -5,8 +5,8 @@
   decidable in ten minutes.
 - **Date:** 2026-08-16
 - **Deciders:** maintainer
-- **Related:** PR #72 (`e595831`, manifest retraction), `59bbe14` (`rotate_key` refusal),
-  PR #67 (`819fd94`, installer preserves `MCP_CREDS_KEY`),
+- **Related:** PR #72 (`b01908f`, manifest retraction), `385f4e7` (`rotate_key` refusal),
+  PR #67 (`61a9de2`, installer preserves `MCP_CREDS_KEY`),
   [PLUGIN_SANDBOXING.md](../PLUGIN_SANDBOXING.md), [SECURITY.md](../../SECURITY.md)
 
 ## The question, compressed

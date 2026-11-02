@@ -62,7 +62,7 @@ changed how the pre-existing defect on our side surfaces.
 ## 2. Where our code violated the contract
 
 `src/transports/core/streamable-http-transport.ts`, stateless one-shot branch
-of `handlePostRequest` (pre-fix line numbers, commit `f6d7067`):
+of `handlePostRequest` (pre-fix line numbers, commit `cbffb1b`):
 
 1. **Lines 210–236** — a hand-built "initialize" request: a plain object
    `{ method: 'POST', headers: {…}, body: {…} }` played into a
@@ -72,9 +72,9 @@ of `handlePostRequest` (pre-fix line numbers, commit `f6d7067`):
    **EventEmitter prototype is lost** — the copy has `headers` and `socket`
    but no `.on()`.
 
-This worked when it was written (commit `2243070`) because the SDK then was
+This worked when it was written (commit `5cfcfe9`) because the SDK then was
 **1.12.1**, whose transport read only `req.headers`/`req.method` plus the
-pre-parsed body. Commit `3734ed6` bumped 1.12.1 → 1.26.0 and crossed the hono
+pre-parsed body. Commit `5f4863c` bumped 1.12.1 → 1.26.0 and crossed the hono
 boundary; from that day every stateless one-shot POST to `/mcp` has answered a
 blank 500. No suite covered the path, so it went unnoticed — the July 1.30
 attempt was the first thing to make it loud.

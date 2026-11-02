@@ -1,10 +1,10 @@
 # Tier 3 — Contained cells for installed plugins
 
-**Status:** design, for implementation. **Base:** `dccb01b` (verified `git rev-parse HEAD`).
+**Status:** design, for implementation. **Base:** `c53fe27` (verified `git rev-parse HEAD`).
 
 > **STATUS CORRECTION 2026-09-09 — THIS DOCUMENT'S BASE IS 68 COMMITS OLD. READ THIS FIRST.**
 >
-> `dccb01b` was 2026-08-23. HEAD is now `24a4d70` (2026-09-07), 68 commits later, and the shared
+> `c53fe27` was 2026-08-23. HEAD is now `695f6c7` (2026-09-07), 68 commits later, and the shared
 > tier this document reasons _around_ has moved underneath it. Nothing below has been deleted —
 > the measurements are the reason the file exists — but three classes of statement have gone stale
 > and are corrected in place where they appear:
@@ -20,7 +20,7 @@
 >   tree, tracked as Ballast `01M1NQVRPCDB242JB440YNX3KS`. Re-derive any citation before relying
 >   on it rather than quoting it forward.
 >
-> Every citation in this block was verified against `24a4d70` on 2026-09-09. What is NOT stale:
+> Every citation in this block was verified against `695f6c7` on 2026-09-09. What is NOT stale:
 > tier 3 still does not exist, `PluginTierName` is still `'host' | 'shared-sandbox'`, every
 > installed bundle still resolves to `host`, and the node measurements still reproduce on v22.22.1.
 > **Environment for every measurement in this document:** Node **v22.22.1**, this checkout, this machine.
@@ -873,7 +873,7 @@ host path has the same latent collision.
    > and `proxmox` are still refused, for one-heap co-tenancy and the withheld `MCP_CREDS_KEY`
    > rather than for the missing grant. See `src/plugins/plugin-tier.ts:43-56` and the
    > `datadir-refusal` block in `docs/PLUGIN_SANDBOX_DESIGN.md`. Sentences above this note describe
-   > the tree at **Base: `dccb01b`**, not today's. Every write returns `ERR_ACCESS_DENIED` at
+   > the tree at **Base: `c53fe27`**, not today's. Every write returns `ERR_ACCESS_DENIED` at
    > **first tool call**. For the shared tier the project could enumerate five plugins and refuse two
    > by name (`DATA_DIR_BLOCKED`, `plugin-tier.ts:79-96`); for the marketplace it can enumerate
    > nothing. Refusal 5 catches only the honest manifest.

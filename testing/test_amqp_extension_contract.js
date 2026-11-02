@@ -13,7 +13,7 @@
 //
 // The failure mode the decision exists to prevent is someone later reading the sessionless HTTP
 // path, assuming house style, and half-migrating AMQP — landing back in the window where the
-// cross-client response leak (`amqp-routing-store-id-collision`, fixed in `7ba522f`) was live.
+// cross-client response leak (`amqp-routing-store-id-collision`, fixed in `ebd5d3f`) was live.
 // That someone is, by construction, a person who did not read the prose. So §7 of the document
 // asks for pins: a sessionless-by-assumption edit must fail a NAMED ASSERTION instead of shipping.
 // Every case below cites the §6 clause it carries; the last two cases pin the document itself, so
@@ -719,7 +719,7 @@ const LEAK_GUARD_ASSERTION_FLOOR = 9;
 // literal strings, three of which were assertion MESSAGES. That is wrong in both directions. It
 // stayed green when the guard was dropped from main() and when its checks were replaced with
 // `assert.ok(true, '<the same message>')` — the message literals survive both edits — and it went
-// red on a pure reword, which is a real edit this project makes (commit 8e2e2b9 on this very
+// red on a pure reword, which is a real edit this project makes (commit 13cb711 on this very
 // branch fixed the grammar of two assertion messages). So read the guard's STRUCTURE instead: it
 // must still be declared, must still be run, must still assert as much as it did about values the
 // transport produced, and must still be the concurrent-clients scenario. Message text is free.

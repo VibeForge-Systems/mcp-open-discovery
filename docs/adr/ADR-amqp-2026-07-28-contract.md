@@ -19,7 +19,7 @@
     [`docs/REARCHITECTURE_PLAN_2026-07-28.md`](https://github.com/VibeForge-Systems/amqp-mcp-transport/blob/main/docs/REARCHITECTURE_PLAN_2026-07-28.md),
     whose §7 is the clause-by-clause analysis and §10 the decision list.
   - [TRANSPORT_ARCHITECTURE.md](../TRANSPORT_ARCHITECTURE.md).
-  - PR #133 (`802182d`, audit actor identity).
+  - PR #133 (`8e42353`, audit actor identity).
   - OASIS _MCP over AMQP 1.0_ CSD01 and _JSON-RPC 2.0 over AMQP 1.0_ CSD01 (15 Oct 2026; public review
     closes 18 Nov 2026).
 
@@ -57,7 +57,7 @@ supersede §6.1, §6.4 and §6.6 for that era, while §6 continues to govern the
 
 ## 1. What 2026-07-28 changes that reaches the AMQP path
 
-Each finding below was checked against the code at `cab1853` or against the spec text.
+Each finding below was checked against the code at `1c92e1a` or against the spec text.
 
 | Change                                                                                                                                 | Where it lands in this server                                                                                                                                                                                                                                 |
 | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

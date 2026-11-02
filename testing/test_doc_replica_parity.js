@@ -6,10 +6,10 @@
 // declares that its co-tenant-isolation paragraph is replicated into SECURITY.md and
 // docs/PLUGIN_SANDBOXING.md. Before this suite existed all three had diverged, and TWO of them had
 // drifted into being FALSE in the PRESENT TENSE: DESIGN said untrusted plugins "get their own
-// process" (f6d5e44:docs/PLUGIN_SANDBOX_DESIGN.md:782), and PLUGIN_SANDBOXING.md said "the design
-// gives untrusted plugins their own process" (f6d5e44:docs/PLUGIN_SANDBOXING.md:433-434).
+// process" (6b62b96:docs/PLUGIN_SANDBOX_DESIGN.md:782), and PLUGIN_SANDBOXING.md said "the design
+// gives untrusted plugins their own process" (6b62b96:docs/PLUGIN_SANDBOXING.md:433-434).
 // SECURITY.md was the only correct copy — "untrusted plugins are specified to get their own
-// process" (f6d5e44:SECURITY.md:277). So a reader who followed TIER3_DESIGN.md:9 to the binding
+// process" (6b62b96:SECURITY.md:277). So a reader who followed TIER3_DESIGN.md:9 to the binding
 // contract got the wrong answer, a second copy agreed with it, and nothing anywhere reddened.
 // Agreement between copies is not the property worth checking; agreement with the SOURCE is.
 //
