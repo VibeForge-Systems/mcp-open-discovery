@@ -1,12 +1,13 @@
 name: CI
 
-# DORMANT. GitHub Actions is disabled for this repository as of 2026-08-01
-# (actions/permissions reports enabled=false), so nothing in this file runs and
-# there is no `green in CI` to compare a local green against. What that leaves
-# uncovered is listed once, in the NOT COVERED block at the top of
-# .vibeforge/gates.yaml — do not restate it here. Everything below describes
-# what WOULD run; the file is kept current so re-enabling Actions restores that
-# coverage with no work.
+# WHETHER THIS RUNS IS A REPOSITORY SETTING, not something this file decides.
+# With GitHub Actions disabled for the repository, nothing here runs, the local
+# gate is the only bar, and there is no `green in CI` to compare a local green
+# against. With it enabled, the jobs below run on every push to main and every
+# pull request, including pull requests from forks. What the local gate alone
+# leaves uncovered is listed once, in the NOT COVERED block at the top of
+# .vibeforge/gates.yaml; do not restate it here. The file is kept current either
+# way, so enabling Actions needs no edit here.
 #
 # The checks themselves live in .vibeforge/gates.yaml, not here. This workflow
 # only supplies a machine and invokes the gate, so there is one definition of
