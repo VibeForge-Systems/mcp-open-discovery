@@ -1,16 +1,16 @@
 # HTTP Client Compatibility
 
-This document describes the compatibility surface of the extracted 3.0 HTTP transport as it exists today.
+This document describes the compatibility surface of the HTTP transport as it exists today. The
+goal is accuracy about what the typed runtime implements.
 
-It is intentionally narrower than the legacy repository's broader MCP compatibility narrative. The goal here is accuracy for the typed runtime, not parity by documentation alone.
+## What The HTTP Transport Supports
 
-## What The 3.0 HTTP Transport Supports Today
-
-The typed HTTP transport under `src/transports/core/streamable-http-transport.ts` currently supports:
+The HTTP transport under `src/transports/core/streamable-http-transport.ts` supports:
 
 - `POST /mcp` initialization with MCP session creation
 - `GET /mcp` and `DELETE /mcp` for an existing `mcp-session-id`
-- stateless JSON-RPC POST requests by auto-initializing a temporary transport when the caller omits a session ID
+- stateless JSON-RPC POST requests, answered by a one-shot transport in the SDK's stateless mode
+  when the caller omits a session ID
 - a root endpoint at `/`
 - a health endpoint at `/health`
 - optional OAuth middleware around `/mcp`
@@ -21,45 +21,51 @@ The typed HTTP transport under `src/transports/core/streamable-http-transport.ts
 
 This is the normal mode for IDEs or long-lived integrations.
 
-1. `POST /mcp` with `initialize`
+1. `POST /mcp` with `initialize`, sending `Accept: application/json, text/event-stream`
 2. read the returned `mcp-session-id`
 3. reuse that header on later `POST`, `GET`, and `DELETE` requests
 
+The `Accept` pair is required on the session path: without it the transport answers `406 Not
+Acceptable` before a session is created.
+
 ### Stateless Clients
 
-The extracted runtime still supports one-off JSON-RPC POST requests without an explicit initialize step.
+The runtime also supports one-off JSON-RPC POST requests without an explicit initialize step.
 
-When the request body is valid JSON-RPC and no session ID is provided, the HTTP transport creates a temporary transport, performs an internal initialize, and then handles the requested method.
+When the request body is JSON-RPC 2.0 and no session ID is provided, the HTTP transport builds a
+one-shot transport in the SDK's stateless mode, answers the request directly with no initialize
+handshake and no session ID, and closes it once the response is written. It also supplies the
+`Accept: application/json, text/event-stream` pair such clients usually omit.
 
 That makes simple clients and ad hoc smoke tests easier to run.
 
-## Current Limitations Compared With Legacy Root Docs
+## Current Limitations
 
-The extracted 3.0 runtime does not yet advertise the following as active typed-runtime features.
+The runtime does not implement the following:
 
 - configurable HTTP session TTL
-- Last-Event-ID resumability guidance documented as a repo-local contract
-- Origin allowlist validation as a documented environment-controlled behavior
+- `Last-Event-ID` resumability
+- Origin allowlist validation
 
-Those topics existed in the legacy root documentation, but they should remain deferred from the standalone 3.0 source-of-truth docs until the typed runtime exposes them directly.
+None of these is configurable through the environment. The transport answers CORS with
+`Access-Control-Allow-Origin: *`. This document will list each limitation as gone when the runtime
+implements it.
 
 ## Compatibility Guidance
 
-### Good Fit For The Current 3.0 HTTP Transport
+### Good Fit For The HTTP Transport
 
 - local development via `npm run start:http`
 - repo-local Docker usage via `npm run docker:up`
 - IDE or agent integrations that keep and reuse `mcp-session-id`
 - simple JSON-RPC POST clients that only need one-off calls
 
-### Do Not Assume Yet
+### Do Not Assume
 
-- automatic session expiry behavior driven by env vars
-- strict Origin validation controls from the legacy doc set
-- that the legacy HTTP compatibility documents are fully accurate for this extracted repo
+- automatic session expiry behaviour driven by environment variables
+- Origin validation of any kind
 
-## Optional Future Parity Work
+## Future Work
 
-If full parity with the legacy HTTP compatibility surface ever becomes important for the standalone repository, port the session and Origin settings into the typed runtime first, then expand this document and the env sample together.
-
-That work is optional for extraction. The current 3.0 boundary is acceptable as long as the repo-local docs stay honest about what the typed runtime actually implements.
+Session expiry and Origin validation would land in the typed runtime first, with this document and
+`.env.example` updated together.

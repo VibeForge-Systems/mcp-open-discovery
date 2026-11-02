@@ -12,7 +12,7 @@ into gitignored `plugins/src/*/dist`, and a boot without them fails with
 - HTTP only: `npm run start:http`
 - HTTP plus AMQP: `npm run start:amqp`
 - Docker, `mcp-server` container alone: `npm run docker:up`
-- Docker, that container plus the AMQP, OAuth, SNMP, and Zabbix profiles: `npm run docker:up:lab`
+- Docker, that container plus the AMQP, OAuth, SNMP, and Zabbix profiles: `npm run docker:up:lab` (the server stays HTTP-only with OAuth off unless you set `TRANSPORT_MODE=http,amqp` / `OAUTH_ENABLED=true`)
 - Windows rebuild and redeploy: `npm run deploy:ps`
 
 ## Default Runtime Conventions
@@ -27,7 +27,7 @@ into gitignored `plugins/src/*/dist`, and a boot without them fails with
 ## Transport Selection
 
 - explicit: `TRANSPORT_MODE=stdio,http,amqp`
-- container default: `http,amqp`
+- container default: `http` (`docker/Dockerfile` and `docker/compose.yml` set it); a container with `TRANSPORT_MODE` unset gets `http,amqp`
 - interactive local shell default: `stdio`
 - non-interactive host default: `stdio,http`
 
@@ -58,6 +58,7 @@ curl -X POST http://localhost:6270/mcp \
 ```bash
 curl -i -X POST http://localhost:6270/mcp \
   -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"1.0.0"}}}'
 ```
 
@@ -86,4 +87,4 @@ Then, for day-to-day work:
 
 ## Important Caveat
 
-The legacy repository contained broader HTTP compatibility documentation around session TTL and Origin controls. Those settings are not yet part of the extracted typed runtime contract, so use the 3.0 docs in this folder as the source of truth.
+The HTTP transport has no configurable session TTL, no `Last-Event-ID` resumability and no Origin allowlist, and it answers CORS with `Access-Control-Allow-Origin: *`. See `docs/BACKWARD_COMPATIBILITY.md` for what it does support.
