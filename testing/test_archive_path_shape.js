@@ -184,16 +184,19 @@ function testBuiltinsPassWithHeadroom() {
   //
   // zod 4.6.7 without its src/ then shrank it again: prefixes 42 -> 28, work 162778 -> 115605,
   // longest name 71 -> 67 (better-sqlite3/src/objects/statement-iterator.{cpp,hpp}).
-  assert.equal(worst.prefixes, 28, `builtin max distinct prefixes moved: ${worst.prefixes}`);
+  //
+  // And then memory-cmdb stopped vendoring better-sqlite3 at all — it is declared in
+  // hostDependencies and bound to the host's copy (src/plugins/host-dependencies.ts), because the
+  // vendored compiled addon pinned the bundle to one Node ABI and one libc. memory-cmdb no longer
+  // sets any maximum. zod's own tree, vendored by every bundle, now sets three of them:
+  // prefixes 28 -> 14, longest name 67 -> 58 (zod/v4/core/json-schema-processors.d.cts). The fourth
+  // is set by openapi-bridge: work 115605 -> 101859.
+  assert.equal(worst.prefixes, 14, `builtin max distinct prefixes moved: ${worst.prefixes}`);
   // Before that, 207812 -> 207996 when better-sqlite3 went 12.8.0 -> 12.11.1 inside the same bundle.
   // A bundled dependency gaining files moves this; the headroom assertion below is what decides
   // whether that matters.
-  //
-  // 115605 -> 115659 when memory-cmdb began vendoring the canonical boolean parser: three depth-1
-  // entries, dist/env-flag.js, .d.ts and .js.map (16 + 18 + 20 = 54). Prefixes, depth and the
-  // longest name are unchanged; headroom stays at 290x against the 100x floor.
-  assert.equal(worst.work, 115659, `builtin max prefix-building work moved: ${worst.work}`);
-  assert.equal(worst.nameLength, 67, `builtin max entry-name length moved: ${worst.nameLength}`);
+  assert.equal(worst.work, 101859, `builtin max prefix-building work moved: ${worst.work}`);
+  assert.equal(worst.nameLength, 58, `builtin max entry-name length moved: ${worst.nameLength}`);
 
   assert.ok(maxArchivePathDepth() / worst.depth >= 8, 'depth default must keep at least 8x headroom over builtins');
   assert.ok(maxArchivePathPrefixes() / worst.prefixes >= 100, 'prefix default must keep 100x headroom');

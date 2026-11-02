@@ -7,6 +7,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { booleanEnv } from '../runtime/boolean-env';
 import type { PluginManifestV2, PluginPermissions } from '../types';
 import { verifyDistHash } from './integrity/hash-utils';
+import { assertHostDependenciesSatisfiable, bindHostDependencies, isDeclaredHostDependency } from './host-dependencies';
 import { describePermissionDenial } from '../types/tool.types';
 
 const RESTRICTED_MODULES = ['fs', 'child_process', 'net', 'dgram', 'tls', 'http', 'https', 'dns'] as const;
@@ -379,7 +380,15 @@ async function runCreatePluginWithRuntimeGuards(
           throw new Error(`Native addon requires are disabled (PLUGIN_ALLOW_NATIVE=false): ${request}`);
         }
 
-        if (typeof request === 'string' && !isCoreModule(request) && !isRelativeRequest(request)) {
+        // A declared host dependency is not an external runtime dependency: verifyPluginBundle has
+        // already checked it against the host's list, its version and PLUGIN_ALLOW_NATIVE, and the
+        // resolve hook in host-dependencies.ts hands back the host's own copy.
+        if (
+          typeof request === 'string' &&
+          !isCoreModule(request) &&
+          !isRelativeRequest(request) &&
+          !isDeclaredHostDependency(manifest, request)
+        ) {
           if (!allowRuntimeDeps) {
             throw new Error(`External dependency '${request}' denied (PLUGIN_ALLOW_RUNTIME_DEPS disabled)`);
           }
@@ -768,6 +777,9 @@ export function verifyPluginBundle(
   options: { isBuiltin?: boolean | undefined } = {},
 ): string {
   validatePluginRoot(rootDir, manifest, !options.isBuiltin);
+  // Before any of the plugin's code runs, and on both placements: a declared host dependency this
+  // host cannot honour is refused here by name rather than as a require() failure at import.
+  assertHostDependenciesSatisfiable(manifest, { isBuiltin: options.isBuiltin });
   return resolvePluginEntry(rootDir, manifest);
 }
 
@@ -1214,6 +1226,9 @@ export async function loadAndRegisterPlugin(
   // Through verifyPluginBundle, not the two calls inline, so the host path and the sandbox path
   // run byte-identical verification and cannot drift apart.
   const entryPath = verifyPluginBundle(rootDir, manifest, { isBuiltin: options.isBuiltin });
+  // After verification, before the entry is required: the entry's own top level is where a plugin
+  // requires its host dependencies (memory-cmdb's store.ts does), and that runs inside the import.
+  bindHostDependencies(rootDir, manifest);
   const moduleExports = await importPluginModule(entryPath);
   const createPlugin = extractCreatePlugin(moduleExports);
   const captured = await runCreatePluginWithRuntimeGuards(server, rootDir, manifest, createPlugin);

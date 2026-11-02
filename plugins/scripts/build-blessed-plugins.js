@@ -23,8 +23,24 @@ try {
 const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'plugins', 'src');
 const BUILTIN_DIR = path.join(ROOT, 'plugins', 'builtin');
+// Type-only at runtime: every plugin imports the SDK with `import type`, so nothing requires it.
 const HOST_PROVIDED_PACKAGES = new Set(['@modelcontextprotocol/sdk']);
 const BUILTIN_MODULES = new Set(Module.builtinModules.map((name) => name.replace(/^node:/, '')));
+
+// PACKAGES A BUNDLE BINDS TO THE HOST INSTEAD OF VENDORING: native addons the host loads for itself.
+//
+// A vendored compiled addon pins the bundle to ONE Node ABI and ONE libc, and these bundles are
+// committed, imported by the marketplace and redistributed to hosts that differ. memory-cmdb's used to
+// carry better-sqlite3's build/Release/better_sqlite3.node exporting node_register_module_v127 (Node
+// 22, glibc); on the first Node 24 CI run the build packed the runner's ABI-137 binary instead and
+// testing/test_blessed_build_is_content_addressed.js reported the bundle as changed. It was right.
+//
+// So the bundle declares the package in its manifest's `hostDependencies`, this builder leaves it out
+// of dist/node_modules, and the host binds the plugin's require() to the copy it already loaded
+// (src/plugins/host-dependencies.ts). The bundle is then pure JavaScript and byte-identical on every
+// host. MUST EQUAL HOST_PROVIDED_DEPENDENCIES in that file; testing/test_host_dependencies.js fails
+// if the two lists disagree.
+const HOST_BOUND_PACKAGES = new Set(['better-sqlite3']);
 
 // DEPENDENCY EDGES A BUNDLE NEVER FOLLOWS: packages a dependency declares under `dependencies` but
 // uses only while it is being INSTALLED. Keyed by the package that declares them, so each entry
@@ -38,12 +54,12 @@ const BUILTIN_MODULES = new Set(Module.builtinModules.map((name) => name.replace
 // An entry is a CLAIM, and assertInstallTimeOnly checks it at build time against the declaring
 // package's own source, so the day a package starts requiring what it lists here the build fails
 // instead of shipping a bundle that cannot load.
-const INSTALL_TIME_ONLY_DEPENDENCIES = new Map([
-  // "install": "prebuild-install || node-gyp rebuild --release". At runtime better-sqlite3 requires
-  // fs, path, util and bindings (lib/database.js); the binary prebuild-install would fetch is already
-  // in the vendored build/Release/.
-  ['better-sqlite3', new Set(['prebuild-install'])],
-]);
+//
+// EMPTY TODAY, deliberately. Its one entry was better-sqlite3 -> prebuild-install, and better-sqlite3
+// is now host-bound, so the closure never reaches it. The mechanism stays because the problem it
+// solves is not specific to that package; testing/test_builtin_bundles_verify.js drives the guard
+// against a fixture so it cannot rot unexercised.
+const INSTALL_TIME_ONLY_DEPENDENCIES = new Map();
 
 // DIRECTORIES A VENDORED PACKAGE SHIPS THAT NODE NEVER LOADS, left out of the bundle's copy. Keyed by
 // package; each entry is a directory relative to the package root.
@@ -252,13 +268,26 @@ function assertInstallTimeOnly(declaringRoot, declaringName, dependencyName) {
   walk(declaringRoot);
 }
 
-function collectRecursiveRuntimePackages(initialPackages) {
+/**
+ * The vendoring closure of `initialPackages`, following `dependencies` and `optionalDependencies`.
+ *
+ * A HOST_BOUND_PACKAGES name is never vendored, wherever the closure meets it — directly or as a
+ * transitive edge of something that is vendored. Each one met is recorded in `hostBoundReached`, so
+ * the caller can require the manifest to declare it: a vendored package that requires better-sqlite3
+ * is bound to the host's copy exactly as the plugin's own code would be, and the declaration is what
+ * makes that binding apply.
+ */
+function collectRecursiveRuntimePackages(initialPackages, hostBoundReached = new Set()) {
   const queue = [...initialPackages];
   const resolved = new Map();
 
   while (queue.length > 0) {
     const packageName = queue.shift();
     if (!packageName || resolved.has(packageName) || HOST_PROVIDED_PACKAGES.has(packageName)) {
+      continue;
+    }
+    if (HOST_BOUND_PACKAGES.has(packageName)) {
+      hostBoundReached.add(packageName);
       continue;
     }
 
@@ -282,6 +311,100 @@ function collectRecursiveRuntimePackages(initialPackages) {
   }
 
   return resolved;
+}
+
+// `^MAJOR.MINOR.PATCH`, MAJOR >= 1. The same accepted shape and the same verdicts as satisfiesCaret in
+// src/plugins/host-dependencies.ts, which this cannot import (plain CommonJS, runs before dist-ts/
+// exists); testing/test_host_dependencies.js drives both through one table.
+const CARET_RANGE = /^\^([1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
+function satisfiesCaret(version, range) {
+  const wanted = CARET_RANGE.exec(range);
+  if (!wanted) return null;
+  const have = RELEASE_VERSION.exec(version);
+  if (!have) return false;
+  const [, wantMajor, wantMinor, wantPatch] = wanted.map(Number);
+  const [, haveMajor, haveMinor, havePatch] = have.map(Number);
+  if (haveMajor !== wantMajor) return false;
+  if (haveMinor !== wantMinor) return haveMinor > wantMinor;
+  return havePatch >= wantPatch;
+}
+
+/**
+ * The manifest's `hostDependencies` must say exactly what the code needs from the host — no more,
+ * no less — and the host this build ran on must satisfy it.
+ *
+ * Each direction refuses something specific. UNDECLARED: the bundle would require a package it does
+ * not carry and the host would not bind, so it loads only where the install root happens to sit under
+ * the application's node_modules — a developer checkout, never the Docker image or a systemd host.
+ * DECLARED BUT UNUSED: the manifest would ask the operator to allow native code (PLUGIN_ALLOW_NATIVE)
+ * for nothing, and a grant nobody needs is one nobody reviews. UNSATISFIED HERE: the build would
+ * publish a bundle its own host refuses.
+ */
+function assertHostDependenciesDeclared(manifest, reached) {
+  const declared = Array.isArray(manifest.hostDependencies) ? manifest.hostDependencies : [];
+  const declaredNames = new Set(declared.map((entry) => entry && entry.name));
+
+  for (const name of [...reached].sort()) {
+    if (!declaredNames.has(name)) {
+      const have = hostPackageVersion(name);
+      throw new Error(
+        `dist requires ${name}, which a bundle binds to the host instead of vendoring (a vendored ` +
+          'compiled addon pins one Node ABI and one libc). Declare it in mcp-plugin.json: ' +
+          `"hostDependencies": [{ "name": "${name}", "version": "^${have}" }]`,
+      );
+    }
+  }
+  for (const entry of declared) {
+    const name = entry && entry.name;
+    if (!HOST_BOUND_PACKAGES.has(name)) {
+      throw new Error(
+        `hostDependencies names ${JSON.stringify(name)}, which hosts do not provide ` +
+          `(host-bound: ${[...HOST_BOUND_PACKAGES].join(', ')})`,
+      );
+    }
+    if (!reached.has(name)) {
+      throw new Error(`hostDependencies declares ${name}, but nothing in dist/ or its vendored packages requires it`);
+    }
+    const have = hostPackageVersion(name);
+    const verdict = satisfiesCaret(have, entry.version);
+    if (verdict === null) {
+      throw new Error(
+        `hostDependencies ${name}@${JSON.stringify(entry.version)} is not a caret range on a release ` +
+          '(^MAJOR.MINOR.PATCH, MAJOR >= 1)',
+      );
+    }
+    if (!verdict) {
+      throw new Error(`hostDependencies wants ${name} ${entry.version}, but this build host has ${have}`);
+    }
+  }
+}
+
+function hostPackageVersion(name) {
+  return JSON.parse(fs.readFileSync(path.join(resolvePackageRoot(name), 'package.json'), 'utf8')).version;
+}
+
+/**
+ * Refuse a staged bundle that carries a compiled addon, wherever it came from.
+ *
+ * This is the invariant the Node 24 failure taught, stated where it can be enforced: a .node file is
+ * built for one ABI and one libc, so a bundle carrying one is correct on the hosts that match the
+ * machine that last ran this build and broken everywhere else — and the content-addressing suite then
+ * reddens on every runner that differs. HOST_BOUND_PACKAGES is the fix for a native dependency; this
+ * catches the next one before it is committed rather than on the next runner that differs.
+ */
+function assertNoCompiledAddons(stagedDistDir) {
+  const addons = collectFiles(stagedDistDir)
+    .map((file) => file.rel)
+    .filter((rel) => /\.node$/i.test(rel));
+  if (addons.length > 0) {
+    throw new Error(
+      `the bundle would carry compiled addon(s): ${addons.join(', ')}. A .node file pins one Node ABI ` +
+        'and one libc. Bind the package to the host instead (HOST_BOUND_PACKAGES here, ' +
+        'HOST_PROVIDED_DEPENDENCIES in src/plugins/host-dependencies.ts) and declare it in hostDependencies.',
+    );
+  }
 }
 
 function vendorRuntimeDependencies(distDir, packageMap) {
@@ -458,8 +581,11 @@ function main() {
         copyDirectory(distDir, stagedDistDir);
 
         const directRuntimeDeps = scanRuntimeDependencies(stagedDistDir);
-        const runtimePackages = collectRecursiveRuntimePackages(directRuntimeDeps);
+        const hostBoundReached = new Set();
+        const runtimePackages = collectRecursiveRuntimePackages(directRuntimeDeps, hostBoundReached);
+        assertHostDependenciesDeclared(sourceManifestWithHash, hostBoundReached);
         const bundledDependencies = vendorRuntimeDependencies(stagedDistDir, runtimePackages);
+        assertNoCompiledAddons(stagedDistDir);
         const zippedManifest = {
           ...sourceManifestWithHash,
           build: {
@@ -540,6 +666,12 @@ module.exports = {
   collectFiles,
   computeDistHash,
   computeDistHashDetailed,
+  // For testing/test_host_dependencies.js, which pins the host-bound list and the range check to their
+  // twins in src/plugins/host-dependencies.ts, and drives the declaration and addon refusals.
+  HOST_BOUND_PACKAGES,
+  satisfiesCaret,
+  assertHostDependenciesDeclared,
+  assertNoCompiledAddons,
   // For testing/test_builtin_bundles_verify.js, which checks both prune lists and their build-time guards.
   INSTALL_TIME_ONLY_DEPENDENCIES,
   assertInstallTimeOnly,

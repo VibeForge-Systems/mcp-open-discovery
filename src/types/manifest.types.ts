@@ -14,6 +14,7 @@ export interface PluginManifestV2 {
   dist: PluginDist;
   permissions?: PluginPermissions;
   externalDependencies?: ExternalDependency[];
+  hostDependencies?: HostDependency[];
   dependenciesPolicy?: DependenciesPolicy;
   signatures?: PluginSignature[];
   sbom?: SbomReference;
@@ -118,6 +119,17 @@ export interface ExternalDependency {
   source?: 'npm' | 'git' | 'url';
   registry?: string;
   integrities?: IntegrityEntry[];
+}
+
+/**
+ * A package the HOST provides and binds the plugin's `require()` to, instead of the bundle vendoring
+ * it. Only the names in HOST_PROVIDED_DEPENDENCIES (src/plugins/host-dependencies.ts) are accepted,
+ * and `version` is a caret range on a release (`^12.8.0`) that the host's own copy must satisfy.
+ * See that file for why a bundle never carries a compiled addon.
+ */
+export interface HostDependency {
+  name: string;
+  version: string;
 }
 
 export interface IntegrityEntry {

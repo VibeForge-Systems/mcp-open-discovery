@@ -13,7 +13,14 @@ SPDX-License-Identifier = "MPL-2.0"
 # The blessed built-in plugin bundles. Each archive holds this project's
 # compiled plugin under MPL-2.0 plus its runtime dependencies under their own
 # licenses; each dependency's LICENSE file travels inside the archive. All
-# eleven bundle zod (MIT).
+# eleven bundle zod (MIT), and nothing else.
+#
+# memory-cmdb used to carry its own override here, because it also vendored
+# better-sqlite3 (with the SQLite amalgamation, under the SQLite blessing) and
+# the bindings / file-uri-to-path loaders. It no longer redistributes any of
+# them: better-sqlite3 is declared in its manifest's hostDependencies and bound
+# to the server's own npm-installed copy (src/plugins/host-dependencies.ts), so
+# the generic annotation below is the whole truth for it too.
 [[annotations]]
 path = "plugins/builtin/*.zip"
 precedence = "override"
@@ -22,17 +29,3 @@ SPDX-FileCopyrightText = [
   "2025 Colin McDonnell (zod)",
 ]
 SPDX-License-Identifier = "MPL-2.0 AND MIT"
-
-# memory-cmdb additionally bundles better-sqlite3, which compiles in the SQLite
-# amalgamation (public domain, distributed under the SQLite blessing), and the
-# bindings / file-uri-to-path loaders.
-[[annotations]]
-path = "plugins/builtin/memory-cmdb@*.zip"
-precedence = "override"
-SPDX-FileCopyrightText = [
-  "VibeForge Systems, Inc.",
-  "2025 Colin McDonnell (zod)",
-  "2017 Joshua Wise (better-sqlite3)",
-  "2012-2014 Nathan Rajlich (bindings, file-uri-to-path)",
-]
-SPDX-License-Identifier = "MPL-2.0 AND MIT AND blessing"

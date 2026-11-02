@@ -170,7 +170,7 @@ Two properties are worth knowing, because they were both bought the hard way:
   and the tracked diff around every hook-driven gate run and refuse if anything moved;
   `testing/test_gate_does_not_mutate_repo.js` pins that guard. A hand-run `.vibeforge/gate.sh` is
   not wrapped.
-- **Deleting a suite is a deliberate act.** 130 suites are reachable from `test:ci`; 55 of them sit
+- **Deleting a suite is a deliberate act.** 131 suites are reachable from `test:ci`; 55 of them sit
   on a hand-maintained floor in `testing/test_suite_coverage.js` whose disappearance fails the
   build, because losing them would quietly reopen a class of failure rather than merely lose a test.
 

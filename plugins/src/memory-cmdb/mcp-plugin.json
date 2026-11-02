@@ -11,6 +11,7 @@
     "totalBytes": 58855
   },
   "dependenciesPolicy": "bundled-only",
+  "hostDependencies": [{ "name": "better-sqlite3", "version": "^12.8.0" }],
   "permissions": {
     "fsRead": true
   },

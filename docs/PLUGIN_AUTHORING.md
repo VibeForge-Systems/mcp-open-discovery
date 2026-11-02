@@ -137,7 +137,9 @@ and the answer was lost" on your behalf.
 
 - build the plugin before packaging
 - compute and maintain `dist.hash` against the packaged `dist/` tree
-- vendor every runtime dependency into the packaged `dist/`, unconditionally
+- vendor every runtime dependency into the packaged `dist/` — except a native addon, which is never
+  vendored (see below)
+- ship no compiled code: a bundle that contains a `.node` file is refused at build
 - keep the manifest capabilities aligned with what the plugin actually registers
 - validate the packaged artifact, not only the source tree
 
@@ -149,6 +151,67 @@ covers your bundle root plus **nine named packages**, measured from the shipped 
 server's `node_modules` is readable. A dependency that resolves there is `ERR_ACCESS_DENIED` — at
 module load that is a boot failure, but behind an error branch it is a refusal on the first call
 that takes the branch, hours later.
+
+### Native Addons Are Bound To The Host, Never Vendored
+
+A compiled addon (`.node`) is built for **one** Node ABI and **one** libc. A bundle is built once,
+committed, imported by the marketplace (`api/scripts/import-builtin-packages.js` in
+mcp-od-marketplace) and redistributed to hosts that differ, while `package.json` admits
+`engines.node "^22.15.0 || >=24"` — an open-ended range no set of prebuilt binaries can cover. That
+is not hypothetical. `memory-cmdb@1.0.0.zip` vendored better-sqlite3's
+`build/Release/better_sqlite3.node`, exporting `node_register_module_v127` (Node 22) and linked
+against glibc. The first CI run on Node 24 (ABI 137) failed
+`testing/test_blessed_build_is_content_addressed.js`, because the blessed build packed the runner's
+binary. Installed from the marketplace, the same bundle could not load on Node 24, on musl (the
+`node:24-alpine` image) or on arm64.
+
+So a plugin that needs a native package **declares** it, and carries none of it:
+
+```json
+"hostDependencies": [{ "name": "better-sqlite3", "version": "^12.8.0" }]
+```
+
+What each side does with that:
+
+- **The builder** (`build-blessed-plugins.js`) never vendors a host-bound package
+  (`HOST_BOUND_PACKAGES`), wherever the dependency closure meets it. It refuses the build if the code
+  requires one that the manifest does not declare. It also refuses a declaration nothing requires, a
+  declaration that this build host's own copy does not satisfy, and any staged bundle that still
+  contains a `.node` file.
+- **The host** (`src/plugins/host-dependencies.ts`) accepts only names on
+  `HOST_PROVIDED_DEPENDENCIES` (today: `better-sqlite3`). The admission test is that the server
+  itself loads the package at boot (`plugin-db.ts` opens the plugin store with it), so the host's
+  copy is correct for the running ABI and libc by construction. At verify, before any plugin code
+  runs, the host refuses an unknown name, a range its copy does not satisfy (`^MAJOR.MINOR.PATCH`,
+  `MAJOR >= 1`, npm caret semantics, a host prerelease never satisfies) and, **for an installed
+  plugin**, any declaration at all unless the operator set `PLUGIN_ALLOW_NATIVE=true`. Builtins are
+  exempt from the flag for the same reason they are exempt from the dist-hash and signature checks:
+  they are compiled from in-repo source. They have always resolved the host's copy by directory
+  walk.
+- **The binding** is a CommonJS resolve hook scoped by plugin root. A `require('better-sqlite3')`
+  from a file inside a root that declared it returns the host's own module, the same instance
+  `plugin-db` holds, so the addon is never loaded twice. A root that did not declare it resolves
+  exactly as before. In the Docker image (`PLUGINS_ROOT=/home/mcpuser/plugins`, beside
+  `/home/mcpuser/app`) and under systemd (`{{DATA_DIR}}/plugins`) that means `MODULE_NOT_FOUND`: the
+  hook never widens resolution for a plugin that did not ask, in a manifest the operator can read.
+- **The shared sandbox** cannot honour a host dependency. The child has no binding, so the routed
+  tier refuses such a bundle by name instead of letting it fail inside the child.
+- **The marketplace** accepts the declared import under `bundled-only` only for a name on its own
+  host-provided list. Its builtin importer refuses any archive that carries a compiled addon.
+
+What the declaration costs: the plugin is coupled to the host's **major** version of the package.
+A host that moves better-sqlite3 to 13.x refuses every bundle declaring `^12` until the bundle is
+republished. The refusal happens at verify and names both versions, which is the failure you want.
+The builtins have always had this coupling.
+
+What it buys: the bundle is pure JavaScript, so it is byte-identical on every Node and platform the
+host supports. memory-cmdb's bundle went from 4.6 MB to 0.8 MB, and the content-addressing suite
+means the same thing on every runner: a rebuild changes nothing.
+`testing/test_host_dependencies.js` pins every part of this, including a real signed install of
+the shipped bundle into a `PLUGINS_ROOT` outside the application tree.
+
+Do not put a pure-JavaScript package on the host-provided list. Sharing one couples every plugin
+to the host's version and buys no portability: vendor it.
 
 The repo-local packaging helper is:
 
@@ -197,7 +260,9 @@ configures nothing. `SANDBOX_AVAILABLE` is an operator assertion consumed only b
 `sandbox-required` dependency policy; it creates no sandbox, and the `SANDBOX_AVAILABLE` entry in `docs/ENVIRONMENT_VARIABLES.md`
 warns in as many words that the two are unrelated and share no code. `PLUGIN_ALLOW_NATIVE` decides
 whether the static scan and the load-time guard refuse `.node` requires from plugin code, which they
-do by default; it is a review aid, not confinement.
+do by default; it is a review aid, not confinement. It also decides whether an **installed** plugin
+may declare `hostDependencies` at all, and that check is not advisory: it runs in
+`verifyPluginBundle`, before any plugin code is required, and refuses the bundle by name.
 
 ## What The Manifest `permissions` Block Means
 

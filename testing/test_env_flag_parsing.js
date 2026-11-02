@@ -311,7 +311,13 @@ async function main() {
 
   await check('no source file parses a boolean variable any other way', () => {
     const DIALECTS = [
-      { label: 'a regex alternation of boolean words', pattern: /\/\^\(\s*(?:1|0|true|false|yes|no|on|off)\s*\|/g },
+      {
+        // Every alternative a boolean word, so /^(1|true|yes|on)$/i and /^(?:0|false)$/ are caught
+        // while a version pattern such as /^(0|[1-9]\d*)\./ (host-dependencies.ts) is not.
+        label: 'a regex alternation of boolean words',
+        pattern:
+          /\/\^\((?:\?:)?\s*(?:1|0|true|false|yes|no|on|off)(?:\s*\|\s*(?:1|0|true|false|yes|no|on|off))+\s*\)/gi,
+      },
       {
         label: 'a string comparison against a boolean word',
         pattern:
