@@ -16,17 +16,16 @@
 # never counted as a pass. Keep it that way.
 #
 # NOT COVERED BY THIS GATE — keep this current:
-#   - Node version, and as of 2026-08-01 NOTHING ELSE COVERS IT EITHER. GitHub
-#     Actions is disabled for this repository (actions/permissions reports
-#     enabled=false), so this bar is the only gate that runs at all. It runs on
-#     whatever node is on PATH — 22.x locally — while package.json declares
-#     engines.node "^22.15.0 || >=24". A break that appears only on 24 is now
-#     caught by nothing. Until Actions comes back, that is the single largest
-#     hole in this bar; do not read a green run as node-24 coverage.
+#   - Node version. This bar runs on whatever node is on PATH (22.x locally),
+#     while package.json declares engines.node "^22.15.0 || >=24". Only
+#     .github/workflows/ci.yml covers the 24 end of that range, and it runs only
+#     where GitHub Actions is enabled for the repository; that is a repository
+#     setting, not something this file controls. Where Actions is disabled, a
+#     break that appears only on 24 is caught by nothing: that is then the single
+#     largest hole in this bar, and a green run here is not node-24 coverage.
 #     (The 22.15 floor is the systemd unit's `node --use-system-ca`, a flag that
-#     only reached the 22.x line in 22.15.0.)
-#     .github/workflows/ci.yml is left in place and invokes this manifest, so
-#     re-enabling Actions restores that coverage with no work.
+#     only reached the 22.x line in 22.15.0.) ci.yml invokes this manifest, so
+#     enabling Actions adds that coverage with no edit.
 #   - A clean checkout. CI ran against a fresh clone; this runs in a working
 #     tree with untracked files, local config and a warm cache, so a check can
 #     pass here for reasons that will not exist elsewhere.
@@ -282,7 +281,7 @@ checks:
   - id: typecheck-strict
     desc: TypeScript type check under the strict config
     stage: push
-    mirrors: .github/workflows/ci.yml — merge-bar job invokes this manifest (dormant; see NOT COVERED at top)
+    mirrors: .github/workflows/ci.yml — merge-bar job invokes this manifest (runs only where Actions is enabled; see NOT COVERED at top)
     why: |
       tsconfig.strict.json turns on checks the default config does not, notably
       exactOptionalPropertyTypes. That flag alone has blocked a merge here: a
@@ -294,11 +293,11 @@ checks:
   - id: ci-suite
     desc: build, transport and OAuth smoke tests, typed policy suite
     stage: push
-    mirrors: .github/workflows/ci.yml — merge-bar job invokes this manifest (dormant; see NOT COVERED at top)
+    mirrors: .github/workflows/ci.yml — merge-bar job invokes this manifest (runs only where Actions is enabled; see NOT COVERED at top)
     why: |
-      This is the only place this command runs. ci.yml would reach it through
-      the gate, but Actions is disabled — see NOT COVERED at the top of this
-      file — so green here is the only green there is. It compiles the runtime
+      This is the only definition of this command. ci.yml reaches it through
+      the gate where Actions is enabled; where it is not (see NOT COVERED at
+      the top of this file), green here is the only green there is. It compiles the runtime
       and all eleven built-in plugins, then runs the transport/OAuth smoke
       tests and the typed policy suite — the latter
       holds the security regressions: plugin signature verification, DATA_DIR
@@ -425,7 +424,8 @@ checks:
       that the invariant has ONE implementation: this check runs it at commit
       stage, and test:policy:contract runs it again inside `ci-suite` at push.
       BOTH of those call sites are this gate. Bypass the gate runner and
-      nothing runs it — Actions is disabled; see NOT COVERED at the top.
+      nothing runs it, unless Actions is enabled and ci.yml runs the gate;
+      see NOT COVERED at the top.
     run: node testing/test_suite_coverage.js
 
   - id: no-large-files
@@ -670,10 +670,11 @@ checks:
     stage: manual
     probe: docker compose version
     install: 'apt install docker-compose-plugin  (Debian/Ubuntu), or see docs.docker.com/compose/install'
-    mirrors: .github/workflows/ci.yml — docker-build job (dormant; see NOT COVERED at top)
+    mirrors: .github/workflows/ci.yml — docker-build job (runs only where Actions is enabled; see NOT COVERED at top)
     why: |
-      Nothing builds this image unless you do: the ci.yml docker-build job is
-      dormant with Actions disabled (see NOT COVERED at the top of this file).
+      Where Actions is disabled, nothing builds this image unless you do; the
+      ci.yml docker-build job builds it only where Actions is enabled (see NOT
+      COVERED at the top of this file).
       It is `manual` here because it needs a running docker daemon and several
       minutes, which does not belong in a pre-push hook — but it is a real
       gate, so run it before any release or any change under docker/.
