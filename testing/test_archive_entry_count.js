@@ -104,11 +104,14 @@ const FLOOD_CHILD = `
       // The pre-flight alone, for an archive it accepts: nothing after it may materialise.
       openArchiveBounded(buffer, 'Plugin archive');
       outcome = 'OPENED';
-    } else {
+    } else if (mode === 'materialise') {
       // The pre-fix shape, reproduced verbatim: construct, then materialise as the old
-      // assertArchiveWithinLimits did on its first statement.
+      // assertArchiveWithinLimits did on its first statement. Also the CEILING the open-only
+      // measurement is compared against, on the same runtime.
       const AdmZip = require(repo + '/node_modules/adm-zip');
       outcome = 'OPENED ' + new AdmZip(buffer).getEntries().length;
+    } else {
+      throw new Error('unknown flood-child mode ' + mode);
     }
   } catch (error) {
     outcome = 'THREW ' + error.message;
@@ -383,12 +386,30 @@ function testCountIsReadBeforeMaterialisation() {
     `openArchiveBounded must not call any entry-materialising accessor; it called: ${materialising.join(', ')}`,
   );
   // One-sided cost check to back the spy up: a 20,000-entry central directory costs hundreds of
-  // MB to materialise, so a flat RSS across the pre-flight independently confirms it did not.
+  // MB to materialise, so an RSS far below that across the pre-flight independently confirms it did
+  // not.
   //
   // MEASURED IN A FRESH CHILD, like every other memory figure in this suite. In this process the heap
   // already carries every earlier check, and RSS across the same pre-flight read 9-11 MB on
-  // 2026-10-27, over the 8 MiB line in 6 of 10 runs, on main's tree as much as on a branch. In a
-  // fresh process it reads 1.2-1.7 MB, and materialising the same 20,000 entries costs ~188 MB.
+  // 2026-10-27, over the old 8 MiB line in 6 of 10 runs, on main's tree as much as on a branch.
+  //
+  // THE BOUND IS RELATIVE TO MATERIALISING, MEASURED IN THE SAME RUN, and it used to be a constant.
+  // `deltaKb < 8 MiB` was calibrated to one runtime's allocator, and the first Node 24 CI run broke
+  // it without any change to the code under test: the spy was clean, and RSS read 12,368 KB and
+  // 12,680 KB on the runner. The pre-flight is not free. It retains a (start, length) pair per
+  // record and decodes every name (assertArchivePathShapeBounded), so it is O(declared) — bounded
+  // by the 20,000-entry limit, but real — and how much RSS that shows depends on V8's heap sizing,
+  // which moved between majors. Measured 2026-11-02, fresh child, this fixture, six runs each:
+  //
+  //                          open-only (this path)   materialise (pre-fix shape)   ratio
+  //     node v22.23.4        4,836 - 5,568 KB        211,464 - 214,008 KB          ~39x
+  //     node v24.22.1        12,464 - 13,120 KB      280,940 - 287,264 KB          ~22x
+  //
+  // (The earlier comment's "1.2-1.7 MB" was one machine's reading; this sandbox reads ~5 MB on 22.)
+  // Any constant tight enough to mean something on 22 is a coin-flip on the next major. Measuring
+  // the ceiling on the same runtime cancels the allocator out of the comparison: both sides move
+  // with it. ONE EIGHTH leaves headroom of 2.8 times on Node 24 and nearly 5 times on Node 22, and still fails a
+  // pre-flight that has quietly started materialising, which costs the full ceiling by definition.
   const dir = tempDir('mcpod-preflight-rss-');
   const archivePath = path.join(dir, 'twenty-thousand.zip');
   fs.writeFileSync(archivePath, big);
@@ -396,12 +417,31 @@ function testCountIsReadBeforeMaterialisation() {
   assert.equal(child.status, 0, `open-only child exited ${child.status}: ${child.stderr}`);
   const measured = JSON.parse(String(child.stdout).trim().split('\n').pop());
   assert.equal(measured.outcome, 'OPENED');
-  assert.ok(measured.deltaKb < 8 * 1024, `openArchiveBounded must not materialise: RSS grew ${measured.deltaKb} KB`);
+
+  const ceilingChild = runFloodChild(archivePath, 'materialise');
+  assert.equal(ceilingChild.status, 0, `materialise child exited ${ceilingChild.status}: ${ceilingChild.stderr}`);
+  const ceiling = JSON.parse(String(ceilingChild.stdout).trim().split('\n').pop());
+  assert.equal(ceiling.outcome, 'OPENED 20000', 'CONTROL: the ceiling child must really materialise the archive');
+  // CONTROL. A ratio against a ceiling that costs nothing discriminates nothing: if materialising
+  // ever becomes cheap on some runtime, this says so instead of passing on a meaningless comparison.
+  assert.ok(
+    ceiling.deltaKb > 64 * 1024,
+    `CONTROL: materialising 20,000 entries cost only ${ceiling.deltaKb} KB here, so RSS can no longer ` +
+      'tell a pre-flight that materialises from one that does not; the spy above is the only evidence',
+  );
+  assert.ok(
+    measured.deltaKb * 8 < ceiling.deltaKb,
+    `openArchiveBounded must not materialise: RSS grew ${measured.deltaKb} KB across the pre-flight, ` +
+      `against ${ceiling.deltaKb} KB to materialise the same archive on this runtime (bound: one eighth)`,
+  );
 
   // ...and the archive really was parseable, so the pre-flight is not passing by being broken.
   assert.equal(opened.getEntries().length, 20000);
 
-  console.log('  ok the entry-count pre-flight calls NO materialising accessor (spy clean, RSS flat across it)');
+  console.log(
+    `  ok the entry-count pre-flight calls NO materialising accessor (spy clean; RSS +${measured.deltaKb} KB ` +
+      `vs +${ceiling.deltaKb} KB to materialise)`,
+  );
 }
 
 // ---------------------------------------------------------------------------------------------

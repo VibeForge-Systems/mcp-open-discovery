@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The dependency is pinned to the v1.2.0 GitHub Release tarball, not a git commit. npm records and
     checks its sha512, which it skips for git dependencies, and installing it runs no build. The
     tarball's hash is identical to the commit-pinned build it replaces.
+- **`testing/test_archive_entry_count.js`'s RSS backstop is relative to materialising, measured in
+  the same run.**
+  - It used to be `deltaKb < 8 MiB`. Node 24 read 12.4–12.7 MB on the runner with the spy clean,
+    because the pre-flight is O(declared) and V8's heap sizing moved between majors.
+  - The bound is now one eighth of what materialising the same archive costs on the same runtime,
+    with a control that materialising still costs over 64 MiB. Measured headroom is 2.8 times on Node 24
+    and nearly 5 times on Node 22. A pre-flight that materialises costs the full ceiling and fails;
+    mutation-tested on both runtimes.
 
 ### Fixed
 
