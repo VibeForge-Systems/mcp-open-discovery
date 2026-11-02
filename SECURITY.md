@@ -16,7 +16,7 @@ Please report security vulnerabilities **privately** — do not open a public is
 for a security problem.
 
 - Preferred: open a private report via GitHub Security Advisories at
-  https://github.com/VibeForge-Systems/mcp_open_discovery/security/advisories/new
+  https://github.com/VibeForge-Systems/mcp-open-discovery/security/advisories/new
 - If you cannot use GitHub advisories, contact the maintainers privately through the
   security contact listed on https://vibeforgesystems.com/.
 

@@ -32,7 +32,7 @@ LABEL org.opencontainers.image.title="MCP Open Discovery 3.0 Server" \
     org.opencontainers.image.description="TypeScript-first MCP server and typed plugin platform from VibeForge Systems" \
     org.opencontainers.image.vendor="VibeForge Systems" \
     org.opencontainers.image.url="https://vibeforgesystems.com/" \
-    org.opencontainers.image.source="https://github.com/VibeForge-Systems/mcp_open_discovery" \
+    org.opencontainers.image.source="https://github.com/VibeForge-Systems/mcp-open-discovery" \
     org.opencontainers.image.version="3.0.0-alpha.1"
 
 RUN sed -i -E 's#https?://[^/]+/alpine#https://dl-4.alpinelinux.org/alpine#g' /etc/apk/repositories \

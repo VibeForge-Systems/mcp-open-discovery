@@ -79,7 +79,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/VibeForge-Systems/mcp_open_discovery.git"
+    "url": "git+https://github.com/VibeForge-Systems/mcp-open-discovery.git"
   },
   "keywords": [
     "mcp",
@@ -91,9 +91,9 @@
   "author": "VibeForge Systems",
   "license": "MPL-2.0",
   "bugs": {
-    "url": "https://github.com/VibeForge-Systems/mcp_open_discovery/issues"
+    "url": "https://github.com/VibeForge-Systems/mcp-open-discovery/issues"
   },
-  "homepage": "https://github.com/VibeForge-Systems/mcp_open_discovery#readme",
+  "homepage": "https://github.com/VibeForge-Systems/mcp-open-discovery#readme",
   "engines": {
     "node": "^22.15.0 || >=24"
   },

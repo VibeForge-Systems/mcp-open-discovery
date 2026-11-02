@@ -22,7 +22,7 @@ restarts — as ordinary MCP tools, over HTTP, stdio, or AMQP.
 ## Quick start
 
 ```bash
-git clone https://github.com/VibeForge-Systems/mcp_open_discovery
+git clone https://github.com/VibeForge-Systems/mcp-open-discovery
 cd mcp_open_discovery_3_0
 npm install
 npm run build      # not optional — see below
