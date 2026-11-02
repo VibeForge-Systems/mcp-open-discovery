@@ -83,6 +83,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     read 1.2-1.7 MB on Node 22 and 11.2-11.9 MB on Node 24 for the same work, against an 8 MiB line.
     It now measures the heap the open retains after a forced GC: about 80 KB on both, with a new
     control showing a materialised entry table registers at about 180 MB.
+- **The container image could not be built.** `npm run build` runs through `scripts/tsc-build.js`
+  and `scripts/copy-build-assets.js`, and `docker/Dockerfile` never copied `scripts/`, so the build
+  stage stopped at `Cannot find module /workspace/scripts/tsc-build.js`. CI's `docker-build` job
+  runs only after `merge-bar` passes, and `merge-bar` had never passed, so nothing reported it. The
+  builder stage now copies those two scripts; the image builds, boots healthy with all eleven
+  plugins, and refuses to start on an unreadable boolean.
 - **`mcp_od_registry_update` failed for every plugin whose new version kept its tool names.**
   - Measured on the live server, updating prometheus 1.0.0 to 1.0.1: `Tool prometheus_query is
 already registered`. `update()` activated the new version while the old one was still
