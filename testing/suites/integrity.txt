@@ -39,3 +39,4 @@ test_builtin_row_refresh.js
 test_builtin_bundles_verify.js
 test_trust_anchor_hardening.js
 test_tsc_build_prunes_orphans.js
+test_host_dependencies.js

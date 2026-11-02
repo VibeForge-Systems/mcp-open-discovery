@@ -16,6 +16,16 @@
 // already-current tree is a NO-OP. That also makes the suite a freshness check — if the committed
 // bundles do not match the committed source, this fails, which is the correct answer.
 //
+// "NO-OP" MEANS ON EVERY RUNNER, and for one bundle it did not. memory-cmdb vendored better-sqlite3's
+// compiled addon, built for Node 22's ABI (127) against glibc; the first Node 24 run of this suite
+// packed the runner's ABI-137 binary and reported memory-cmdb@1.0.0.zip changed. That was a TRUE
+// report — the committed bundle was not what a Node 24 host builds, and the marketplace redistributes
+// it — so the fix was never to pin this suite to Node 22. A bundle now carries no compiled code at
+// all: a native dependency is declared in `hostDependencies` and bound to the host's own copy
+// (src/plugins/host-dependencies.ts), the builder refuses a .node file outright, and the first check
+// below fails, naming the bundle, if a committed one carries one anyway. With that precondition held,
+// what this suite means is the same on Node 22 and Node 24, glibc and musl: a rebuild changes nothing.
+//
 // A BUILD THAT COULD NOT RUN IS NOT A CONTENT-ADDRESSING RESULT, and this suite used to say
 // otherwise. runBlessedBuild was a bare execFileSync. Measured: a builder that exits 1 and a
 // builder killed by SIGKILL both surface as the same sentence — `Command failed: node
@@ -51,6 +61,8 @@ const { spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+
+const AdmZip = require('adm-zip');
 
 const REPO = path.resolve(__dirname, '..');
 const BUILTIN = path.join(REPO, 'plugins', 'builtin');
@@ -198,6 +210,20 @@ function main() {
 
   const before = snapshotBundles();
   assert.ok(before.size >= 10, `expected the full builtin set, found ${before.size} bundles`);
+
+  check('the precondition: no committed bundle carries a compiled addon', () => {
+    // Without it, "a rebuild changes nothing" holds only on runners matching whichever machine last
+    // built — and a failure below would read as staleness when it is a portability defect.
+    const carrying = [...before.keys()].filter((name) =>
+      new AdmZip(path.join(BUILTIN, name)).getEntries().some((entry) => /\.node$/i.test(entry.entryName)),
+    );
+    assert.deepEqual(
+      carrying,
+      [],
+      `these bundles carry a .node file, which pins them to one Node ABI and one libc: ${carrying.join(', ')}. ` +
+        'Bind the native package to the host (hostDependencies) instead of vendoring it.',
+    );
+  });
 
   const output = runBlessedBuild('the plain rebuild of an unchanged tree');
   const after = snapshotBundles();
