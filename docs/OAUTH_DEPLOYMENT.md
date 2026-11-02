@@ -243,9 +243,10 @@ call and the misuse.
 - [ ] Rotate the Keycloak admin password, then write the new value to
       `KEYCLOAK_ADMIN_PASSWORD` in `/etc/mcp-open-discovery/keycloak-admin.env`
       (and `docker/.env`). The installer signs in as `admin` with that saved
-      value. If it is stale, a re-run prints `could not obtain a Keycloak admin
-    token; skipping realm provisioning` and the realm stops receiving the
-      scope, audience-mapper and registration-policy updates.
+      value. If it is stale, a re-run only warns, with
+      `could not obtain a Keycloak admin token; skipping realm provisioning`,
+      and the realm stops receiving the scope, audience-mapper and
+      registration-policy updates.
 - [ ] `REQUIRE_SIGNATURES=true` once plugin signing keys are provisioned.
 - [ ] Back up `MCP_CREDS_KEY`. Losing it makes every stored credential
       permanently unreadable.
