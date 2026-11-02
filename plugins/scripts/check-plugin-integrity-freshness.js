@@ -33,8 +33,8 @@
 //
 // WHAT BLOCKS, AND WHAT ONLY WARNS. Blocking claims must be functions of the commit:
 //   BLOCKING  the bundle a staged manifest claims to have produced exists under that name;
-//   BLOCKING  that bundle carries the same manifest the source declares, modulo the two fields
-//             packaging owns;
+//   BLOCKING  that bundle carries the same manifest the source declares, modulo the fields
+//             packaging owns (comparableManifest);
 //   ADVISORY  the recorded dist.hash still describes plugins/src/<dir>/dist.
 // The dist arm is advisory BY CONSTRUCTION, not by timidity: dist/ is gitignored, so no commit ever
 // contains it and no honest gate can block a commit on it. It is still computed and still printed —
@@ -385,16 +385,20 @@ function selectTouchedPlugins(entries, source) {
  * The manifest as it appears in the bundle, reduced to what the SOURCE manifest is responsible for.
  *
  * build-blessed-plugins.js writes the bundle's copy as the source manifest plus
- * `build.bundledRuntimeDependencies` (discovered while vendoring) and a `dist` block recomputed
- * over the staged tree, which includes those vendored files and therefore CANNOT equal the source
- * value. Drop exactly those two and the remainder must be identical — verified against all eleven
- * committed bundles. The cost of dropping `dist` is item 2 of WHAT IT CANNOT SEE, above.
+ * `build.bundledRuntimeDependencies` (discovered while vendoring), `build.nativeAddons` (the Node
+ * ABI a bundle vendoring a native addon was blessed for; memory-cmdb only) and a `dist` block
+ * recomputed over the staged tree, which includes those vendored files and therefore CANNOT equal
+ * the source value. Drop exactly those three and the remainder must be identical — verified
+ * against all eleven committed bundles. The cost of dropping `dist` is item 2 of WHAT IT CANNOT SEE, above.
  */
 function comparableManifest(manifest) {
   const copy = JSON.parse(JSON.stringify(manifest));
   delete copy.dist;
   if (copy.build && typeof copy.build === 'object') {
     delete copy.build.bundledRuntimeDependencies;
+    // Recorded by the builder for a bundle that vendors a native addon: the Node ABI, platform and
+    // architecture it was blessed for. Packaging-owned, like the two above.
+    delete copy.build.nativeAddons;
     if (Object.keys(copy.build).length === 0) delete copy.build;
   }
   return JSON.stringify(copy);
@@ -420,8 +424,8 @@ function checkCommittedRecord(source, dir, problems) {
     return;
   }
 
-  // 2. That bundle must carry the same manifest the source declares, modulo the two fields the
-  //    packaging step owns. This is the half that needs no build output at all, so it stays
+  // 2. That bundle must carry the same manifest the source declares, modulo the fields the
+  //    packaging step owns (see comparableManifest). This is the half that needs no build output at all, so it stays
   //    decisive on a tree that has never been compiled.
   let bundled;
   try {

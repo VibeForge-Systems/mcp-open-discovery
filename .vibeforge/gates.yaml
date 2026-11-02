@@ -26,6 +26,13 @@
 #     (The 22.15 floor is the systemd unit's `node --use-system-ca`, a flag that
 #     only reached the 22.x line in 22.15.0.) ci.yml invokes this manifest, so
 #     enabling Actions adds that coverage with no edit.
+#   - The native binary inside memory-cmdb's bundle on any Node ABI but the one
+#     it was blessed for. better_sqlite3.node is compiled per ABI, so
+#     test_blessed_build_is_content_addressed.js byte-compares it only where
+#     process.versions.modules matches build.nativeAddons.abi (127, Node 22).
+#     CI is Node 24: there it proves every OTHER byte of that bundle unchanged
+#     and prints a `note` naming the binary it did not compare. A stale binary
+#     is therefore caught by a run of this bar on Node 22, and by nothing on 24.
 #   - A clean checkout. CI ran against a fresh clone; this runs in a working
 #     tree with untracked files, local config and a warm cache, so a check can
 #     pass here for reasons that will not exist elsewhere.
@@ -219,7 +226,7 @@ checks:
       WHAT IT BLOCKS ON IS ONLY WHAT THE COMMIT CONTAINS. Two arms block: the
       bundle a staged manifest claims to have produced exists under that name,
       and that bundle carries the same manifest the source declares, modulo the
-      two fields packaging owns. Both sides of both comparisons are read from
+      fields packaging owns. Both sides of both comparisons are read from
       the index, so the working tree cannot change the answer. That matters
       because the fix this check prints — build:plugins && build:plugins:blessed
       — rewrites TRACKED files in the working tree: an earlier revision read

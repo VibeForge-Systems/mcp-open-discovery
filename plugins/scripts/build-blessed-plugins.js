@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // plugins/scripts/build-blessed-plugins.js
 // Build all blessed source plugins into .zip files under plugins/builtin/.
-// Usage: node plugins/scripts/build-blessed-plugins.js
+// Usage: node plugins/scripts/build-blessed-plugins.js [--rebless-native-abi]
+//
+// --rebless-native-abi  re-bless a bundle that vendors a native addon on THIS Node ABI, replacing
+//                       the target it was blessed for. Without it, such a bundle is never rewritten
+//                       on a different ABI; see compareAcrossNativeTarget.
 
 'use strict';
 
@@ -373,6 +377,117 @@ function writeManifest(manifestPath, manifest, distDir) {
   return nextManifest;
 }
 
+// ── Native addons, and the Node ABI a bundle was blessed for ──────────────
+//
+// A vendored `.node` file is compiled for one Node ABI (`process.versions.modules`), platform and
+// architecture. memory-cmdb vendors better-sqlite3's, so its bundle can be reproduced byte for
+// byte only on the target it was blessed on: `npm ci` on Node 24 installs the ABI 137 prebuild
+// where Node 22 installs the ABI 127 one. Before this was recorded, a rebuild on Node 24 silently
+// rewrote the committed bundle with the other binary. test_blessed_build_is_content_addressed.js
+// then failed on every CI run (CI is Node 24) for a bundle nobody had touched.
+//
+// So a bundle that vendors one now records the target in its embedded manifest as
+// `build.nativeAddons`, and a rebuild on any OTHER target never rewrites it. Instead it proves
+// everything except the binary is unchanged, and says exactly what it did not compare. If anything
+// else is stale it fails, because the only bundle it could write would carry a binary for the
+// wrong target. Moving a bundle to a new target is a decision, made with --rebless-native-abi.
+
+const NATIVE_ADDON = /\.node$/i;
+
+function runningNativeTarget() {
+  return { abi: process.versions.modules, platform: process.platform, arch: process.arch };
+}
+
+function describeNativeTarget(target) {
+  return `node ABI ${target.abi} ${target.platform}-${target.arch}`;
+}
+
+function sameNativeTarget(left, right) {
+  return left.abi === right.abi && left.platform === right.platform && left.arch === right.arch;
+}
+
+/** The `build.nativeAddons` record for a staged dist, or null when it vendors no native addon. */
+function nativeAddonRecord(stagedDistDir) {
+  const files = collectFiles(stagedDistDir)
+    .map((file) => `dist/${file.rel}`)
+    .filter((rel) => NATIVE_ADDON.test(rel))
+    .sort();
+  return files.length ? { ...runningNativeTarget(), files } : null;
+}
+
+/** A manifest with every field that legitimately depends on the native target removed. */
+function manifestApartFromNativeTarget(manifest) {
+  const copy = JSON.parse(JSON.stringify(manifest));
+  if (copy.dist) {
+    // Both cover the binary's bytes. fileCount and every path stay compared.
+    delete copy.dist.hash;
+    delete copy.dist.totalBytes;
+  }
+  if (copy.build && copy.build.nativeAddons) {
+    delete copy.build.nativeAddons.abi;
+    delete copy.build.nativeAddons.platform;
+    delete copy.build.nativeAddons.arch;
+  }
+  return JSON.stringify(copy);
+}
+
+/**
+ * Compare the committed bundle with the one about to be built, when the committed one was blessed
+ * for a native target other than this process's.
+ *
+ * Returns { foreign: false } when that does not apply: no native addon, an older bundle with no
+ * recorded target, an unreadable bundle, or the same target, all of which take the ordinary path.
+ * Otherwise { foreign: true, blessed, differences }, where differences lists every entry that is
+ * not byte-identical other than the native binaries themselves, whose PATHS are still compared.
+ */
+function compareAcrossNativeTarget(zipPath, nextManifest, stagedDistDir) {
+  if (!nextManifest.build || !nextManifest.build.nativeAddons || !fs.existsSync(zipPath)) {
+    return { foreign: false };
+  }
+  let zip;
+  let committed;
+  try {
+    zip = new AdmZip(zipPath);
+    const entry = zip.getEntry('mcp-plugin.json');
+    if (!entry) return { foreign: false };
+    committed = JSON.parse(entry.getData().toString('utf8'));
+  } catch {
+    return { foreign: false };
+  }
+  const blessed = committed.build && committed.build.nativeAddons;
+  if (!blessed || !blessed.abi || sameNativeTarget(blessed, runningNativeTarget())) {
+    return { foreign: false };
+  }
+
+  const differences = [];
+  if (manifestApartFromNativeTarget(committed) !== manifestApartFromNativeTarget(nextManifest)) {
+    differences.push('mcp-plugin.json');
+  }
+  const committedEntries = new Map(
+    zip
+      .getEntries()
+      .filter((entry) => !entry.isDirectory && entry.entryName !== 'mcp-plugin.json')
+      .map((entry) => [entry.entryName, entry]),
+  );
+  const stagedFiles = new Map(collectFiles(stagedDistDir).map((file) => [`dist/${file.rel}`, file.full]));
+  for (const name of [...new Set([...committedEntries.keys(), ...stagedFiles.keys()])].sort()) {
+    const inCommitted = committedEntries.has(name);
+    const inStaged = stagedFiles.has(name);
+    if (!inCommitted || !inStaged) {
+      differences.push(name);
+    } else if (
+      !NATIVE_ADDON.test(name) &&
+      !committedEntries
+        .get(name)
+        .getData()
+        .equals(fs.readFileSync(stagedFiles.get(name)))
+    ) {
+      differences.push(name);
+    }
+  }
+  return { foreign: true, blessed, differences };
+}
+
 function computeDistHashDetailed(distDir) {
   const distFiles = collectFiles(distDir);
   return {
@@ -424,6 +539,7 @@ function bundleAlreadyMatches(zipPath, nextManifestText) {
 
 function main() {
   requireAdmZip();
+  const rebless = process.argv.includes('--rebless-native-abi');
 
   if (!fs.existsSync(BUILTIN_DIR)) fs.mkdirSync(BUILTIN_DIR, { recursive: true });
 
@@ -460,11 +576,13 @@ function main() {
         const directRuntimeDeps = scanRuntimeDependencies(stagedDistDir);
         const runtimePackages = collectRecursiveRuntimePackages(directRuntimeDeps);
         const bundledDependencies = vendorRuntimeDependencies(stagedDistDir, runtimePackages);
+        const nativeAddons = nativeAddonRecord(stagedDistDir);
         const zippedManifest = {
           ...sourceManifestWithHash,
           build: {
             ...(sourceManifestWithHash.build || {}),
             bundledRuntimeDependencies: bundledDependencies,
+            ...(nativeAddons ? { nativeAddons } : {}),
           },
         };
         const zippedManifestWithHash = {
@@ -486,6 +604,31 @@ function main() {
           console.log(`[SAME] ${zipName}  (unchanged, not rewritten)`);
           unchanged++;
           continue;
+        }
+
+        // A bundle blessed for another native target: never rewritten here unless asked to.
+        if (!rebless) {
+          const across = compareAcrossNativeTarget(zipPath, zippedManifestWithHash, stagedDistDir);
+          if (across.foreign && across.differences.length === 0) {
+            console.log(
+              `[SAME] ${zipName}  (unchanged apart from its native addon, not rewritten: blessed for ` +
+                `${describeNativeTarget(across.blessed)}, this build is ${describeNativeTarget(runningNativeTarget())}, ` +
+                `so ${across.blessed.files.join(', ')} was not compared)`,
+            );
+            unchanged++;
+            continue;
+          }
+          if (across.foreign) {
+            const shown = across.differences.slice(0, 5).join(', ');
+            const more = across.differences.length > 5 ? ` and ${across.differences.length - 5} more` : '';
+            throw new Error(
+              `${zipName} is out of date (${shown}${more} changed) and vendors a native addon blessed for ` +
+                `${describeNativeTarget(across.blessed)}. Rebuilding it on ${describeNativeTarget(runningNativeTarget())} ` +
+                'would replace that binary with one for the wrong target, so it was not rewritten. Re-bless it on ' +
+                `a Node whose process.versions.modules is ${across.blessed.abi}, or pass --rebless-native-abi to ` +
+                'move it to this target deliberately.',
+            );
+          }
         }
 
         // 3. Zip: include mcp-plugin.json at root + everything inside staged dist/
@@ -538,6 +681,8 @@ if (require.main === module) {
 // level: requiring this file must hash, not build.
 module.exports = {
   collectFiles,
+  // For testing/test_blessed_build_is_content_addressed.js.
+  NATIVE_ADDON,
   computeDistHash,
   computeDistHashDetailed,
   // For testing/test_builtin_bundles_verify.js, which checks both prune lists and their build-time guards.

@@ -45,12 +45,21 @@
 // a killed run.
 // testing/test_blessed_manifests_stay_formatted.js drives the same builder and carries this same
 // classifier, verbatim. Change one, change both.
+//
+// A BUNDLE THAT VENDORS A NATIVE ADDON CAN ONLY BE REPRODUCED ON THE ABI IT WAS BLESSED FOR. memory-cmdb
+// ships better-sqlite3's .node, `npm ci` on Node 24 installs a different one than on Node 22, and CI
+// is Node 24, so this suite failed on every CI run for a bundle nobody had touched. The builder now
+// records the target (build.nativeAddons) and, on another target, proves everything but the binary
+// unchanged instead of rewriting it. The last three checks pin that from both sides, on whatever
+// Node runs this, by making the committed bundle claim an ABI no Node has.
 
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+
+const AdmZip = require('adm-zip');
 
 const REPO = path.resolve(__dirname, '..');
 const BUILTIN = path.join(REPO, 'plugins', 'builtin');
@@ -183,6 +192,52 @@ function runBlessedBuild(phase) {
   return result.stdout;
 }
 
+/** The builder run once, its outcome returned as data — for the runs that are EXPECTED to fail. */
+function runBlessedBuildRaw(args = []) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], {
+    cwd: REPO,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: MAX_BUFFER_BYTES,
+  });
+}
+
+/**
+ * Run fn with a committed bundle temporarily rewritten by `mutate(zip, manifest)`, and put the
+ * committed bytes back afterwards — on a throw, on exit, and on the signals a timeout sends, for the
+ * reason spelled out in 'a CHANGED plugin is still rebuilt' below.
+ */
+function withTamperedBundle(zipName, mutate, fn) {
+  const zipPath = path.join(BUILTIN, zipName);
+  const saved = fs.readFileSync(zipPath);
+  const restore = () => {
+    try {
+      if (!fs.readFileSync(zipPath).equals(saved)) fs.writeFileSync(zipPath, saved);
+    } catch {
+      fs.writeFileSync(zipPath, saved);
+    }
+  };
+  process.once('exit', restore);
+  const onSignal = () => {
+    restore();
+    process.exit(1);
+  };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(signal, onSignal);
+  try {
+    const zip = new AdmZip(zipPath);
+    const manifest = JSON.parse(zip.getEntry('mcp-plugin.json').getData().toString('utf8'));
+    mutate(zip, manifest);
+    zip.updateFile('mcp-plugin.json', Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'));
+    zip.writeZip(zipPath);
+    const tampered = fs.readFileSync(zipPath);
+    return fn({ zipPath, tampered });
+  } finally {
+    restore();
+    process.removeListener('exit', restore);
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.removeListener(signal, onSignal);
+  }
+}
+
 function snapshotBundles() {
   const snapshot = new Map();
   for (const entry of fs.readdirSync(BUILTIN)) {
@@ -235,6 +290,12 @@ function main() {
     assert.match(output, /\[SAME\]/, `expected [SAME] lines, got:\n${output}`);
     assert.match(output, /unchanged/, 'the summary must count the skips');
   });
+
+  // On a Node whose ABI differs from a bundle's blessed one, the check above held for everything in
+  // that bundle EXCEPT its native binary. Say so, so a green run here is not read as more than it is.
+  for (const line of output.split('\n').filter((text) => /was not compared/.test(text))) {
+    console.log(`  note ${line.replace(/^\[SAME\]\s*/, '')}`);
+  }
 
   check('no bundle vanished or appeared', () => {
     assert.deepEqual([...after.keys()].sort(), [...before.keys()].sort());
@@ -289,6 +350,74 @@ function main() {
 
     const restored = crypto.createHash('sha256').update(fs.readFileSync(zipPath)).digest('hex');
     assert.equal(restored, before.get(target), 'the test must leave the tree exactly as it found it');
+  });
+
+  // ── A bundle blessed for another native target ─────────────────────────────────────
+  const nativeBundle = [...before.keys()].find((name) => name.startsWith('memory-cmdb@'));
+  const claimAbi = (abi) => (zip, manifest) => {
+    assert.ok(manifest.build && manifest.build.nativeAddons, `${nativeBundle} records no native target`);
+    manifest.build.nativeAddons.abi = abi;
+  };
+
+  check('the bundle that vendors a native addon records the target it was blessed for', () => {
+    assert.ok(nativeBundle, 'fixture: the memory-cmdb bundle must exist');
+    const manifest = JSON.parse(new AdmZip(path.join(BUILTIN, nativeBundle)).getEntry('mcp-plugin.json').getData());
+    const record = manifest.build && manifest.build.nativeAddons;
+    assert.ok(record, 'build.nativeAddons is missing');
+    assert.match(String(record.abi), /^\d+$/);
+    assert.ok(record.platform && record.arch, 'platform and arch must be recorded');
+    assert.deepEqual(record.files, ['dist/node_modules/better-sqlite3/build/Release/better_sqlite3.node']);
+    // And no bundle without one claims a target: the record means "this bundle is ABI-bound".
+    for (const name of before.keys()) {
+      if (name === nativeBundle) continue;
+      const other = JSON.parse(new AdmZip(path.join(BUILTIN, name)).getEntry('mcp-plugin.json').getData());
+      assert.equal(other.build && other.build.nativeAddons, undefined, `${name} claims a native target`);
+    }
+  });
+
+  check('on another ABI, an unchanged native bundle is verified apart from its binary and NOT rewritten', () => {
+    withTamperedBundle(nativeBundle, claimAbi('0'), ({ zipPath, tampered }) => {
+      const result = runBlessedBuildRaw();
+      assert.equal(result.status, 0, `the build failed:${transcript(result)}`);
+      assert.ok(fs.readFileSync(zipPath).equals(tampered), `${nativeBundle} was rewritten for the wrong target`);
+      assert.match(
+        result.stdout,
+        new RegExp(`\\[SAME\\] ${nativeBundle.replace('.', '\\.')}.*blessed for node ABI 0 .*was not compared`),
+        `the build must say what it did not compare:${transcript(result)}`,
+      );
+    });
+  });
+
+  check('on another ABI, a native bundle that is stale in ANY other byte is refused, not rewritten', () => {
+    const staleIndex = (zip, manifest) => {
+      claimAbi('0')(zip, manifest);
+      const entry = zip.getEntry('dist/index.js');
+      zip.updateFile('dist/index.js', Buffer.concat([entry.getData(), Buffer.from('\n// stale\n')]));
+    };
+    withTamperedBundle(nativeBundle, staleIndex, ({ zipPath, tampered }) => {
+      const result = runBlessedBuildRaw();
+      assert.equal(result.status, 1, `a stale bundle on the wrong ABI must fail the build:${transcript(result)}`);
+      assert.match(result.stderr, /\[FAIL\] memory-cmdb: .*dist\/index\.js.*blessed for node ABI 0 /);
+      assert.match(result.stderr, /--rebless-native-abi/, 'the refusal must name the deliberate way out');
+      assert.ok(fs.readFileSync(zipPath).equals(tampered), `${nativeBundle} was rewritten for the wrong target`);
+    });
+  });
+
+  check('--rebless-native-abi moves a native bundle to this target deliberately', () => {
+    withTamperedBundle(nativeBundle, claimAbi('0'), ({ zipPath }) => {
+      const result = runBlessedBuildRaw(['--rebless-native-abi']);
+      assert.equal(result.status, 0, `the deliberate re-bless failed:${transcript(result)}`);
+      const manifest = JSON.parse(new AdmZip(zipPath).getEntry('mcp-plugin.json').getData());
+      assert.equal(manifest.build.nativeAddons.abi, process.versions.modules);
+    });
+    assert.equal(
+      crypto
+        .createHash('sha256')
+        .update(fs.readFileSync(path.join(BUILTIN, nativeBundle)))
+        .digest('hex'),
+      before.get(nativeBundle),
+      'the test must leave the tree exactly as it found it',
+    );
   });
 
   if (failures > 0) {

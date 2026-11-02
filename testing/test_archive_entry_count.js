@@ -93,17 +93,27 @@ const FLOOD_CHILD = `
   const { openArchiveBounded } = require(repo + '/dist-ts/src/plugins/integrity/archive-limits.js');
   const buffer = fs.readFileSync(process.argv[2]);
   const mode = process.argv[3];
-  const baseline = process.memoryUsage().rss;
+  // Under --expose-gc (the retained-heap modes below) collect first, so the baseline is what is LIVE.
+  if (global.gc) global.gc();
+  const start = process.memoryUsage();
+  const baseline = start.rss;
   const started = Date.now();
   let outcome;
+  // Held until after the measurement, so whatever the open retained is still reachable when counted.
+  let retained = null;
   try {
     if (mode === 'preflight') {
       const zip = openArchiveBounded(buffer, 'Plugin archive');
       outcome = 'OPENED ' + zip.getEntries().length;
     } else if (mode === 'open-only') {
       // The pre-flight alone, for an archive it accepts: nothing after it may materialise.
-      openArchiveBounded(buffer, 'Plugin archive');
+      retained = openArchiveBounded(buffer, 'Plugin archive');
       outcome = 'OPENED';
+    } else if (mode === 'open-then-materialise') {
+      // open-only's CONTROL: the same open, then every entry materialised and held. It proves the
+      // retained-heap figure would see materialisation, so open-only cannot pass by being blind.
+      retained = openArchiveBounded(buffer, 'Plugin archive');
+      outcome = 'OPENED ' + retained.getEntries().length;
     } else {
       // The pre-fix shape, reproduced verbatim: construct, then materialise as the old
       // assertArchiveWithinLimits did on its first statement.
@@ -113,10 +123,18 @@ const FLOOD_CHILD = `
   } catch (error) {
     outcome = 'THREW ' + error.message;
   }
+  const ms = Date.now() - started;
+  const deltaKb = Math.round((process.memoryUsage().rss - baseline) / 1024);
+  if (global.gc) global.gc();
+  const end = process.memoryUsage();
   console.log(JSON.stringify({
     outcome,
-    deltaKb: Math.round((process.memoryUsage().rss - baseline) / 1024),
-    ms: Date.now() - started,
+    deltaKb,
+    // Live JavaScript heap plus external (ArrayBuffer) memory still reachable after the operation,
+    // net of the baseline. Meaningful only under --expose-gc.
+    retainedKb: Math.round((end.heapUsed + end.external - start.heapUsed - start.external) / 1024),
+    held: retained === null ? 'nothing' : typeof retained,
+    ms,
   }));
 `;
 
@@ -382,26 +400,51 @@ function testCountIsReadBeforeMaterialisation() {
     [],
     `openArchiveBounded must not call any entry-materialising accessor; it called: ${materialising.join(', ')}`,
   );
-  // One-sided cost check to back the spy up: a 20,000-entry central directory costs hundreds of
-  // MB to materialise, so a flat RSS across the pre-flight independently confirms it did not.
+  // One-sided cost check to back the spy up: a 20,000-entry central directory costs a great deal to
+  // materialise, so a flat RETAINED HEAP across the pre-flight independently confirms it did not.
   //
   // MEASURED IN A FRESH CHILD, like every other memory figure in this suite. In this process the heap
   // already carries every earlier check, and RSS across the same pre-flight read 9-11 MB on
-  // 2026-10-27, over the 8 MiB line in 6 of 10 runs, on main's tree as much as on a branch. In a
-  // fresh process it reads 1.2-1.7 MB, and materialising the same 20,000 entries costs ~188 MB.
+  // 2026-10-27, over the 8 MiB line in 6 of 10 runs, on main's tree as much as on a branch.
+  //
+  // RETAINED HEAP, NOT RSS. This line used to be RSS, which read 1.2-1.7 MB in a fresh child on Node
+  // 22 and 11.2-11.9 MB on Node 24.22.1 for the identical pre-flight: every CI run (Node 24) went red
+  // with nothing materialised. RSS counts whatever the runtime maps — allocator arenas, code space —
+  // and that baseline moved with the Node major. What this check is about is what the pre-flight
+  // RETAINS, so it is measured as live heap plus external memory after a forced GC, with the opened
+  // archive still referenced so a materialised entry table could not be collected away before it
+  // was counted. The control below runs the same open, materialises and holds the entries, and must
+  // land far over the line, so a metric that had gone blind would fail here rather than pass.
   const dir = tempDir('mcpod-preflight-rss-');
   const archivePath = path.join(dir, 'twenty-thousand.zip');
   fs.writeFileSync(archivePath, big);
-  const child = runFloodChild(archivePath, 'open-only');
-  assert.equal(child.status, 0, `open-only child exited ${child.status}: ${child.stderr}`);
-  const measured = JSON.parse(String(child.stdout).trim().split('\n').pop());
+  const measure = (mode) => {
+    const child = runFloodChild(archivePath, mode, ['--expose-gc']);
+    assert.equal(child.status, 0, `${mode} child exited ${child.status}: ${child.stderr}`);
+    return JSON.parse(String(child.stdout).trim().split('\n').pop());
+  };
+  const measured = measure('open-only');
   assert.equal(measured.outcome, 'OPENED');
-  assert.ok(measured.deltaKb < 8 * 1024, `openArchiveBounded must not materialise: RSS grew ${measured.deltaKb} KB`);
+  assert.equal(measured.held, 'object', 'the opened archive must still be held when it is measured');
+  assert.ok(
+    measured.retainedKb < 8 * 1024,
+    `openArchiveBounded must not materialise: retained heap grew ${measured.retainedKb} KB (RSS ${measured.deltaKb} KB)`,
+  );
+  const control = measure('open-then-materialise');
+  assert.equal(control.outcome, 'OPENED 20000');
+  assert.ok(
+    control.retainedKb > 4 * 8 * 1024,
+    `CONTROL: materialising 20,000 entries must register far over the 8 MiB line, or the check above ` +
+      `is blind; it retained only ${control.retainedKb} KB`,
+  );
 
   // ...and the archive really was parseable, so the pre-flight is not passing by being broken.
   assert.equal(opened.getEntries().length, 20000);
 
-  console.log('  ok the entry-count pre-flight calls NO materialising accessor (spy clean, RSS flat across it)');
+  console.log(
+    `  ok the entry-count pre-flight calls NO materialising accessor (spy clean; retained heap +${measured.retainedKb} KB, ` +
+      `materialised control +${control.retainedKb} KB)`,
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
