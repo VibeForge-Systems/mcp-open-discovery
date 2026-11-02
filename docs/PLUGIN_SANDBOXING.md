@@ -15,7 +15,9 @@ anything else.
 
 Of the three shared-tier plugins that are not routed, `credentials` and `proxmox` are refused by
 code — not for want of a write grant, which would not unblock them; see "The tiers" below — and
-`zabbix` is opt-in with unmeasured TLS behaviour under the child. `MCPOD_SANDBOX_TIER=off` puts
+`zabbix` is opt-in with unmeasured TLS behaviour under the child. `openapi-bridge`, routed by
+default, shares that TLS caveat: the child gets neither the host's `--use-system-ca` nor
+`NODE_EXTRA_CA_CERTS`/`SSL_CERT_FILE`/`SSL_CERT_DIR`. `MCPOD_SANDBOX_TIER=off` puts
 all eleven back in-process.
 
 Read `SECURITY.md` first: it states what a running server is doing. This document states what each
@@ -29,8 +31,9 @@ Sources of truth: `src/sandbox/`, `src/plugins/plugin-loader.ts`, each
 
 Neither is an argument; both are suites that run.
 
-- **The in-process gaps are real.** `npm run test:sandbox-escapes` installs fifteen inert hostile
-  fixtures that each attempt one concrete escape against an in-process plugin. **Eleven succeed**:
+- **The in-process gaps are real.** `npm run test:sandbox-escapes` installs fifteen inert fixtures
+  — three controls and twelve that each attempt one concrete escape — against an in-process plugin.
+  **Eleven succeed**:
   dynamic `import()` of `fs`/`child_process` from a tool handler, a `worker_threads` isolate, six
   spellings of a specifier the scanner cannot match, an evaded specifier deferred past the load
   guard, and a payload in a `dist/p.dat` the scanner never opens. It is opt-in and reports rather
@@ -113,9 +116,10 @@ No grant computation prevents this, because the permission model never sees the 
 **What keeps it out of reach today is that nothing installable writes into a granted tree.** The
 shared tier grants `dist-ts/src` and `plugins/src/<name>` — the compiled runtime and the builtin
 bundle roots, both first-party — plus what the child needs out of `node_modules`, which is a package
-manager's output rather than anyone's bundle. No installed bundle's tree is granted at all:
-`resolvePluginTier` (`src/plugins/plugin-tier.ts`) routes only builtins, and refuses a non-builtin
-with _"installed bundles resolve outside the shared tier grant"_. So nothing a plugin author ships
+manager's output rather than anyone's bundle, plus one file grant per local spec file
+`OPENAPI_BRIDGE_CONFIG` names. No installed bundle's tree is granted at all: `resolvePluginTier`
+(`src/plugins/plugin-tier.ts`) routes only builtins, and demotes a non-builtin to the host with the
+reason _"installed bundles resolve outside the shared tier grant"_. So nothing a plugin author ships
 gets to write into a directory this tier hands the child.
 
 `testing/test_sandbox_grant_reachability.js` asserts the leak itself still works, rather than
@@ -150,7 +154,8 @@ class as `host` tier itself.
 
 This is a limit of granting a **directory**. A grant derived per **file** does not have it: the
 integrity hash's file list (`computeDistHashDetailed`) skips anything that is not a regular file,
-so a grant built from it is symlink-free by construction. That is the direction for any tier whose
+so a grant built from it is symlink-free by construction — on filesystems whose dirent reports
+link type; on CIFS `mfsymlinks` it would need the tripwires' `lstat` confirmation. That is the direction for any tier whose
 tenant is not first-party.
 
 ### `--allow-child-process` invalidates the rest of the model
@@ -202,7 +207,8 @@ register. Where they differ, trust neither as a permission budget on its own —
 The measurement covers **load and registration**, the point at which a plugin's imports are fixed.
 It is not a complete runtime budget:
 
-- `credentials` writes `mcp_creds_store.json` and `mcp_creds_key` under `DATA_DIR` when a tool runs
+- `credentials` writes `mcp_creds_store.json`, `mcp_creds_audit.log` and (when `MCP_CREDS_KEY` is
+  unset) `mcp_creds_key` under `DATA_DIR` when a tool runs
   (`plugins/src/credentials/src/creds-crypto.ts`), and `memory-cmdb` writes its SQLite database
   there. The shipped configuration grants neither of them a write path, and both are refused from
   the tier by code — see the `datadir-refusal` block below for why a write grant is not what is
@@ -223,8 +229,9 @@ It is not a complete runtime budget:
 ### The seven self-contained plugins — of which five can actually be sandboxed
 
 Their bundles load and register under `--permission` with one `--allow-fs-read` of their own
-directory: no child process, no addon, no worker. Together they serve 44 tools (`prompts`
-contributes prompts rather than tools).
+directory: no child process, no addon, no worker. Together they serve 46 tools, plus whatever spec
+tools the operator's `OPENAPI_BRIDGE_CONFIG` makes `openapi-bridge` register (`prompts` contributes
+prompts rather than tools).
 
 **Self-contained is not the same as sandbox-able, and the difference is two plugins.**
 `marketplace` and `registry-tools` receive the plugin manager and the plugin database as _live
@@ -328,8 +335,9 @@ bundle needs `--allow-addons`. Native code is machine code in the process; it is
 permission model and cannot be made subject to it. `--allow-addons` is also all-or-nothing: it does
 not name an addon, so it admits every `.node` file any co-tenant can reach.
 
-The advisory `PLUGIN_ALLOW_NATIVE` flag is a separate, weaker thing: it makes the load-time guard
-refuse `.node` requires from plugin code. It is a review aid, not a confinement.
+The advisory `PLUGIN_ALLOW_NATIVE` flag is a separate, weaker thing: unset or `false` — the
+default — the load-time guard and static scan refuse `.node` requires from plugin code, and setting
+it `true` lifts that refusal. It is a review aid, not a confinement.
 
 The SQLite database this addon writes is **plaintext at rest** — whether that stays the tier, and
 what any encryption option would actually buy, is worked through in
@@ -340,8 +348,10 @@ what any encryption option would actually buy, is worked through in
 For the three exec plugins, and for any capability an operator does not want served, the real
 control available right now is the per-capability gate:
 
-- `mcp_od_registry_disable_capability` stops serving **one named** tool, resource or prompt while
-  the rest of its plugin keeps running. The capability disappears from `tools/list`, calls to it are
+- `mcp_od_registry_disable_capability` stops serving **one named** tool, prompt or fixed-URI
+  resource while the rest of its plugin keeps running. A resource _template_ on an in-process
+  plugin (every installed plugin) is the exception: the SDK's `disable()` leaves it listed and
+  readable. No built-in registers one. The capability disappears from `tools/list`, calls to it are
   rejected on every connected session and on sessions that connect later, and the decision is
   persisted, so it survives a restart.
 - `mcp_od_registry_enable_capability` reverses it.
@@ -393,8 +403,9 @@ and the only way to hand it the key is the thing the first property forbids.
 
 **The remaining criterion is per-tenant isolation — the per-plugin process that is specified and not
 built — and no grant, flag or env var inside the shared tier can stand in for it**
-(`src/plugins/plugin-tier.ts:43-56`). Until then both are refused with a named
-`SandboxTierUnsupportedError` rather than defaulted off, because a default-off flag still lets one
+(`src/plugins/plugin-tier.ts:43-56`). Until then, naming either in `MCPOD_SANDBOX_TIER` throws a
+named `SandboxTierUnsupportedError`, and `all` withholds both with a logged warning, rather than
+defaulting them off, because a default-off flag still lets one
 env-var typo take out credential storage on a live server. The measured outage is real and stands on
 its own: under the shipped grant set a child returns `ERR_ACCESS_DENIED` for `mkdirSync`, for
 `writeFileSync`, for reading `mcp_creds_store.json` and even for `existsSync($DATA_DIR)` — on node
@@ -412,8 +423,9 @@ moved.
 demotes any non-builtin to the host outright, and `PluginTierName` is exactly
 `'host' | 'shared-sandbox'`, so tier 3 is not merely absent from the code, it is unrepresentable in
 the type. **A plugin installed from the marketplace runs in the host process with no boundary at
-all** — every escape the shared tier refuses is open to it. Also outstanding: list-changed
-reconciliation and shutdown ordering.
+all** — every escape the shared tier refuses is open to it. Also outstanding for that tier: its
+own list-changed reconciliation and shutdown ordering (the shared tier's landed with the routing —
+`docs/PLUGIN_SANDBOX_DESIGN.md` §3.6, §4.4).
 
 Read the table in `SECURITY.md` for which of the four boundaries below is actually holding a
 deployment right now. Two are: container confinement for the exec three, and the shared sandbox for
@@ -478,7 +490,9 @@ The planned split spends that money only where it buys something:
 
 1. **Host process** — the server, transports, registry, plugin database.
 2. **One shared sandbox process** for first-party constrainable built-ins, under `--permission` with
-   a read of the plugin directory and a write scoped to `DATA_DIR`.
+   a read of each routed bundle root and no write grant — `ComputeGrantsOptions.writePaths` exists,
+   but a `$DATA_DIR` write would not make `credentials` or `proxmox` servable here (see the
+   `datadir-refusal` block).
 3. **One process per untrusted plugin** — anything third-party gets its own permission budget and
    its own heap, because the memory is worth it there.
 4. **Container confinement** for `net-utils`, `nmap` and `snmp`. There is no Node-level tier for
@@ -500,7 +514,7 @@ is a first-party built-in whose source is in this repository. **It is not accept
 installed from the marketplace — and nothing installed is in this tier, for a reason that is not a
 defence.** `PluginTierName` is exactly `'host' | 'shared-sandbox'`
 (`src/plugins/plugin-tier.ts:67`) and `resolvePluginTier` demotes every non-builtin to the host
-(`:256`), so **a plugin you install runs in the host process with no boundary at all** — every
+(`:264`), so **a plugin you install runs in the host process with no boundary at all** — every
 escape the shared tier refuses is open to it. The per-plugin process that would give an untrusted
 plugin its own heap is specified, not built, and is unrepresentable in the type until it is.
 

@@ -303,8 +303,9 @@ and the only way to hand it the key is the thing the first property forbids.
 
 **The remaining criterion is per-tenant isolation — the per-plugin process that is specified and not
 built — and no grant, flag or env var inside the shared tier can stand in for it**
-(`src/plugins/plugin-tier.ts:43-56`). Until then both are refused with a named
-`SandboxTierUnsupportedError` rather than defaulted off, because a default-off flag still lets one
+(`src/plugins/plugin-tier.ts:43-56`). Until then, naming either in `MCPOD_SANDBOX_TIER` throws a
+named `SandboxTierUnsupportedError`, and `all` withholds both with a logged warning, rather than
+defaulting them off, because a default-off flag still lets one
 env-var typo take out credential storage on a live server. The measured outage is real and stands on
 its own: under the shipped grant set a child returns `ERR_ACCESS_DENIED` for `mkdirSync`, for
 `writeFileSync`, for reading `mcp_creds_store.json` and even for `existsSync($DATA_DIR)` — on node
@@ -842,7 +843,7 @@ is a first-party built-in whose source is in this repository. **It is not accept
 installed from the marketplace — and nothing installed is in this tier, for a reason that is not a
 defence.** `PluginTierName` is exactly `'host' | 'shared-sandbox'`
 (`src/plugins/plugin-tier.ts:67`) and `resolvePluginTier` demotes every non-builtin to the host
-(`:256`), so **a plugin you install runs in the host process with no boundary at all** — every
+(`:264`), so **a plugin you install runs in the host process with no boundary at all** — every
 escape the shared tier refuses is open to it. The per-plugin process that would give an untrusted
 plugin its own heap is specified, not built, and is unrepresentable in the type until it is.
 
