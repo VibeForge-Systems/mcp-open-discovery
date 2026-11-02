@@ -17,6 +17,9 @@ RUN set -eux; \
     npm_config_build_from_source=true npm ci --no-fund --no-audit
 
 COPY tsconfig*.json ./
+# `npm run build` runs scripts/tsc-build.js and scripts/copy-build-assets.js; without them the
+# builder stage dies at its first build step with MODULE_NOT_FOUND.
+COPY scripts/ ./scripts/
 COPY src/ ./src/
 COPY plugins/ ./plugins/
 COPY docs/ ./docs/

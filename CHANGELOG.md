@@ -62,6 +62,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The container image did not build: the builder stage never copied `scripts/`.**
+  - `npm run build` runs `node scripts/tsc-build.js`, so `docker/Dockerfile` failed at its first
+    build step with `Cannot find module '/workspace/scripts/tsc-build.js'`.
+  - It was latent on `main`. The `docker-build` job needs `merge-bar`, which was red, and the
+    local `docker-image` gate is `stage: manual`.
+  - Verified end to end: the image builds on `node:24-alpine`, the container is healthy with 11/11
+    plugins active, and memory-cmdb persists through the host's musl-built better-sqlite3.
 - **`mcp_od_registry_update` failed for every plugin whose new version kept its tool names.**
   - Measured on the live server, updating prometheus 1.0.0 to 1.0.1: `Tool prometheus_query is
 already registered`. `update()` activated the new version while the old one was still
