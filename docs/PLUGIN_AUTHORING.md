@@ -1,8 +1,8 @@
 # Plugin Authoring And Packaging
 
-This guide covers the authoring model that the standalone 3.0 repository expects for typed built-in or marketplace-ready plugins.
+This guide covers the authoring model this repository expects for typed built-in or marketplace-ready plugins.
 
-The emphasis is the same as the rest of the extraction: package plugins as self-contained typed units that do not depend on the legacy JS host.
+Package plugins as self-contained typed units: everything a plugin runs lives in its own package.
 
 ## Source Layout
 
@@ -36,8 +36,10 @@ the per-plugin account of what is and is not contained. Read those for the tier 
 the model back out of this file.
 
 **Installed from the marketplace: the host process, with the host's privileges.** Tier resolution
-returns `host` for any bundle that is not a built-in — `src/plugins/plugin-tier.ts:264`, with the
-reason `installed bundles resolve outside the shared tier grant`. There are exactly two tier names
+returns `host` for any bundle that is not a built-in: an installed bundle that is not in the shared
+tier gets the reason `not in the shared tier`, and `src/plugins/plugin-tier.ts:264` catches one
+that reuses a routed built-in's name, with the reason `installed bundles resolve outside the shared
+tier grant`. There are exactly two tier names
 (`plugin-tier.ts:67`) and no installed plugin ever reaches the second one. So there is no boundary
 between your code and the server: no separate process, no filesystem confinement, and the
 `permissions` you declared changes nothing about what you can reach at runtime. Write an installed
@@ -56,7 +58,7 @@ co-tenant of yours inside a single process. A co-tenant can:
   resolve.
 - **read the environment you were started with.** Not the host's whole environment any more — the
   child's is an allowlist, built with `selectChildEnv()` from a computed set
-  (`src/sandbox/supervisor.ts:458`; the `envSource` field doc at `:206-228` says why it is named
+  (`src/sandbox/supervisor.ts:460`; the `envSource` field doc at `:206-228` says why it is named
   that and what it used to be). `MCP_CREDS_KEY` and `DATA_DIR` are subtracted from it. But the
   allowlist is one union for the whole tier, so every name that crosses is readable by **every**
   tenant: a value your plugin needs is a value your co-tenants get. `SECURITY.md` states the
@@ -245,17 +247,17 @@ These flags shape the runtime acceptance rules for packaged plugins.
 - `PLUGIN_REQUIRE_SIGNED`
 - `STRICT_CAPABILITIES`
 - `STRICT_INTEGRITY`
-- `STRICT_SBOM`
+- `STRICT_SBOM` — enforces nothing; `mcp_od_store_list_policies` only displays it
 - `SANDBOX_AVAILABLE`
 - `PLUGIN_ALLOW_NATIVE`
 
-See `docs/ENVIRONMENT_VARIABLES.md` for the current 3.0 runtime view of those settings.
+See `docs/ENVIRONMENT_VARIABLES.md` for what each one accepts and does.
 
 Three of these are easy to over-read, and the first two are easy to mistake for each other.
 `MCPOD_SANDBOX_TIER` is the one that decides host versus shared sandbox child for a built-in; it
 defaults to `prompts,openapi-bridge`, so routing is already **on** for those two on a server that
 configures nothing. `SANDBOX_AVAILABLE` is an operator assertion consumed only by the
-`sandbox-required` dependency policy; it creates no sandbox, and `docs/ENVIRONMENT_VARIABLES.md:172`
+`sandbox-required` dependency policy; it creates no sandbox, and the `SANDBOX_AVAILABLE` entry in `docs/ENVIRONMENT_VARIABLES.md`
 warns in as many words that the two are unrelated and share no code. `PLUGIN_ALLOW_NATIVE` decides
 whether the static scan and the load-time guard refuse `.node` requires from plugin code, which they
 do by default; it is a review aid, not confinement. It also decides whether an **installed** plugin
@@ -335,7 +337,7 @@ three built-ins that run external binaries and therefore cannot be constrained b
 
 ## Current Reference Shapes
 
-The extracted repository already contains several verified typed plugin shapes under `plugins/src/`.
+This repository already contains several verified typed plugin shapes under `plugins/src/`.
 
 - command and network-backed tools
 - credential-backed API plugins
@@ -345,8 +347,7 @@ The extracted repository already contains several verified typed plugin shapes u
 
 Use those existing plugin packages as the first reference point before adding new patterns.
 
-## What Not To Copy Forward
+## What To Target
 
-Do not write new 3.0 plugins against the old `tools/*.js` host shape as a default path.
-
-Compatibility shims may still exist during extraction, but new plugin work should treat the typed plugin packages and typed plugin manager as the primary target.
+New plugin work targets the typed plugin packages under `plugins/src/` and the typed plugin manager;
+there is no other host shape in this repository.

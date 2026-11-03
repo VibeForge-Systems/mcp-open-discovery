@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Republished as [VibeForge-Systems/mcp-open-discovery](https://github.com/VibeForge-Systems/mcp-open-discovery), with
+  rewritten history.** Burned credentials, a third party's tenant hostname, a lab address and
+  internal-only documents were removed from every commit, superseded plugin bundles were stripped
+  from history, and author identities were mapped to the project account. Every self-reference
+  points at the new repository, and commit ids quoted inside files were remapped to the rewritten
+  history (one is kept in a plugin source comment, whose bundle would otherwise need rebuilding).
+- Licensing is declared for every file in `REUSE.toml` (REUSE 3.3, `reuse lint` clean), with the
+  license texts in `LICENSES/`. `NOTICE` lists what the plugin bundles redistribute. The plugin
+  manifest schema is published under MPL-2.0 as this project's plugin contract.
+- `.github/workflows/ci.yml` pins actions to commit SHAs, runs with a read-only token and does not
+  persist checkout credentials. Whether it runs is described as a repository setting. On the
+  published repository it runs, and it is the first CI on Node 24.
+- Outside contributions are taken under the Developer Certificate of Origin (`CONTRIBUTING.md`).
+- The documentation was checked claim by claim against the code. The README quick start,
+  transport, OAuth, Keycloak, environment-variable and transport-architecture references are
+  corrected, and the counts are recounted (81 tools and 6 prompts; 130 suites reachable from
+  `test:ci`). See Security below for the corrections that matter to an operator.
+
 - The AMQP transport is now the `amqp-mcp-transport` package
   ([VibeForge-Systems/amqp-mcp-transport](https://github.com/VibeForge-Systems/amqp-mcp-transport) 1.2.0), installed by
   `npm ci` like any other dependency. That covers `scripts/install_ubuntu.sh`, the Docker build and a
@@ -59,6 +77,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     with a control that materialising still costs over 64 MiB. Measured headroom is 2.8 times on Node 24
     and nearly 5 times on Node 22. A pre-flight that materialises costs the full ceiling and fails;
     mutation-tested on both runtimes.
+
+### Removed
+
+- Internal-only and commercial documents: `docs/internal/`, the OpenAPI-to-MCP market landscape
+  and enterprise plan, and the three extraction-era migration journals
+  (`REPO_EXTRACTION_CHECKLIST.md`, `LEGACY_ASSET_CURATION.md`, `TESTING_MIGRATION_DECISION.md`).
 
 ### Fixed
 
@@ -137,6 +161,22 @@ already registered`. `update()` activated the new version while the old one was 
 
 ### Security
 
+- `follow-redirects` 1.16.2 for GHSA-mrwp-f3q8-3g9p (high), reached through `axios`.
+- Documentation that overstated a protection is corrected:
+  - The HTTP transport binds `0.0.0.0` with OAuth off by default. OAuth guards HTTP `/mcp` only, and
+    AMQP has no token check, so `--bind 127.0.0.1` does not close the LAN surface while AMQP is on.
+  - `OAUTH_ENABLED` is on only for the exact lowercase string `true`. `1`, `yes` and `on` leave
+    `/mcp` unauthenticated, though the server template said booleans accept them.
+  - `OAUTH_PROTECTED_ENDPOINTS` and `PLUGIN_TRUSTED_KEY_IDS` enforce nothing.
+  - `TRUST_PROXY` does not accept a hop count: `1` trusts nothing, and `true` stops the HTTP
+    transport starting.
+  - `MCPOD_SANDBOX_TIER` is a replacement list, so the previously documented `=zabbix` opt-in took
+    `prompts` and `openapi-bridge` out of the sandbox.
+  - Unsigned URL installs are possible under `PLUGIN_ALLOW_UNSIGNED_NETWORK`. With
+    `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` set, a client can add a key and install a bundle it signed.
+  - The per-capability gate does not cover resource templates on in-process plugins.
+  - Rebuilding the Keycloak realm from its JSON loses the audience mapper and the registration
+    policies.
 - **Tool handlers could read the caller's OAuth bearer token.**
   - The MCP SDK copies every request header into each handler's `extra.requestInfo.headers`.
   - Host-tier plugins receive `extra` directly, and every installed marketplace bundle is host-tier.

@@ -25,8 +25,8 @@ the server will start.
 
 ## Making changes
 
-- Match the existing TypeScript style and structure. Run `npm run lint` before submitting
-  if lint tooling is configured.
+- Match the existing TypeScript style and structure. Run `npm run lint` before submitting; the
+  merge bar blocks on it at commit stage.
 - Formatting is enforced: `npm run format:check` must be clean, and the merge bar blocks
   on it. Run `npm run format` (or `npx prettier --write` on the files you touched) before
   committing. The tree was normalised in one sweep commit; run
@@ -69,7 +69,7 @@ Signed-off-by: Your Name <you@example.com>
 ```
 
 Use your real name and an address you can be reached at. A pull request whose commits are
-not all signed off cannot be merged; amend them with `git rebase --signoff main` and
+not all signed off will not be merged; amend them with `git rebase --signoff main` and
 force-push your branch.
 
 ## License

@@ -24,7 +24,8 @@ The server will tell you which host is which. Ask it rather than trusting this
 document, because it reports its own running configuration:
 
 ```bash
-curl -s https://mcp.example.com/.well-known/oauth-protected-resource | jq
+curl -s https://mcp.example.com/.well-known/oauth-protected-resource \
+  | jq '{resource, authorization_servers, scopes_supported}'
 {
   "resource": "https://mcp.example.com",
   "authorization_servers": ["https://auth.example.com/realms/mcp-open-discovery-3"],
@@ -32,7 +33,7 @@ curl -s https://mcp.example.com/.well-known/oauth-protected-resource | jq
 }
 ```
 
-`resource` is where REST Messages go. `authorization_servers[0]` is the base for
+`resource` is the base for REST Messages; the endpoint itself is `<resource>/mcp`. `authorization_servers[0]` is the base for
 every field in the Application Registry record. Then take the endpoints
 themselves from the realm's discovery document rather than assembling them by
 hand:
@@ -97,8 +98,9 @@ user and you need that identity in the token.
 ### The refresh lifespan is not yours to set
 
 ServiceNow's Refresh Token Lifespan field is a request, not a guarantee. A
-Keycloak refresh token is bounded by the **SSO session max lifespan** — 10 hours
-by default — regardless of what the record asks for. Setting the field to
+Keycloak refresh token is bounded by the realm's **SSO session** limits (30
+minutes idle and 10 hours maximum by default; the shipped realm sets neither),
+regardless of what the record asks for. Setting the field to
 8,640,000 (100 days) produces an integration that works all afternoon and is
 dead by morning, with a failure mode ("it worked yesterday") that sends people
 looking at the network first.
@@ -139,7 +141,7 @@ with `requiredScope: 'mcp:read'`). The **audience mapper is also attached to the
 `mcp:read` client scope** — not to a client — because it has to reach clients
 that register dynamically, which a per-client mapper would not.
 
-So a token without `mcp:read` fails twice: no `aud` claim, and no scope. If you
+So a token without `mcp:read` is refused either way: with `OAUTH_AUDIENCE` set it fails the audience check first (401), and without it the scope check (403). If you
 create a dedicated ServiceNow client rather than reusing the shipped one, assign
 `mcp:read`, `mcp:tools` and `mcp:resources` as **default** client scopes. The
 shipped client has them as defaults already, which is why tokens carry all three
@@ -154,8 +156,9 @@ states its posture at startup precisely so this is not a guess:
 journalctl -u mcp-open-discovery | grep -i 'token validation posture'
 ```
 
-You will get either `audience: enforced (https://mcp.example.com)` or
-`audience: NOT CHECKED — set OAUTH_AUDIENCE to enable`.
+The line ends in a JSON object carrying either
+`"audience":"enforced (https://mcp.example.com)"` or
+`"audience":"NOT CHECKED — set OAUTH_AUDIENCE to enable"`.
 
 Enforced-plus-missing-mapper is the nastiest combination in this integration:
 introspection returns `active: true`, every field looks right, and the server
@@ -176,12 +179,16 @@ TOKEN=$(curl -s -X POST \
   -d client_secret="$SECRET" | jq -r .access_token)
 
 # What the resource server is about to check. Run this before anything else.
-echo "$TOKEN" | cut -d. -f2 | base64 -d 2>/dev/null | jq '{aud, scope, iss}'
+# What the resource server is about to check: the introspection response, not the JWT.
+SECRET="$(sudo sed -n 's/^OAUTH_CLIENT_SECRET=//p' /etc/mcp-open-discovery/server.env)"
+curl -s -u "mcp-open-discovery-3:$SECRET" -d token="$TOKEN" \
+  https://auth.example.com/realms/mcp-open-discovery-3/protocol/openid-connect/token/introspect \
+  | jq '{active, aud, scope, iss}'
 
 curl -i -H "Authorization: Bearer $TOKEN" https://mcp.example.com/mcp
 ```
 
-`aud` must equal the server's `OAUTH_AUDIENCE` when that is set, `scope` must
+`aud` must equal (or, as an array, contain) the server's `OAUTH_AUDIENCE` when that is set, `scope` must
 contain `mcp:read`, and `iss` must equal `OAUTH_AUTHORIZATION_SERVER`. Three
 fields, checked in one command, against a server that will not tell you which of
 them it disliked beyond a short `error_description`.
@@ -191,17 +198,17 @@ does not depend on credentials being right yet.
 
 ## Failure decoder
 
-| What you see                                             | Where      | Cause                                                                       |
-| -------------------------------------------------------- | ---------- | --------------------------------------------------------------------------- |
-| `Client not found`                                       | Keycloak   | Client ID is from another realm, or was never created                       |
-| `Invalid parameter: redirect_uri`                        | Keycloak   | Instance redirect URI not in the client's Valid Redirect URIs               |
-| `invalid_client`                                         | Keycloak   | Wrong secret, or Send Credentials disagrees with the client's auth method   |
-| `unauthorized_client` on client_credentials              | Keycloak   | Service accounts not enabled on that client                                 |
-| `400 HTTPS required for OAuth protected resources`       | MCP server | `TRUST_PROXY` unset behind a proxy — see `docs/OAUTH_DEPLOYMENT.md`         |
-| `401 Token issuer not accepted`                          | MCP server | Realm hostname mismatch: token `iss` ≠ `OAUTH_AUTHORIZATION_SERVER`         |
-| `401 Token audience not accepted`                        | MCP server | Audience mapper missing, or client lacks the `mcp:read` scope               |
-| `401 Token is invalid or expired` on a token just minted | MCP server | Introspection is failing closed — check `OAUTH_CLIENT_SECRET` on the server |
-| `403 Scope 'mcp:read' required`                          | MCP server | Token issued, but `mcp:read` is not a default scope on that client          |
+| What you see                                             | Where      | Cause                                                                                                                                                                                  |
+| -------------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Client not found`                                       | Keycloak   | Client ID is from another realm, or was never created                                                                                                                                  |
+| `Invalid parameter: redirect_uri`                        | Keycloak   | Instance redirect URI not in the client's Valid Redirect URIs                                                                                                                          |
+| `invalid_client`                                         | Keycloak   | Wrong secret, or Send Credentials disagrees with the client's auth method                                                                                                              |
+| `unauthorized_client` on client_credentials              | Keycloak   | Service accounts not enabled on that client                                                                                                                                            |
+| `400 HTTPS required for OAuth protected resources`       | MCP server | `TRUST_PROXY` does not cover the proxy hop (`false`, or an off-box proxy outside the trusted range), or the client reached the origin over plain HTTP — see `docs/OAUTH_DEPLOYMENT.md` |
+| `401 Token issuer not accepted`                          | MCP server | Realm hostname mismatch: token `iss` ≠ `OAUTH_AUTHORIZATION_SERVER`                                                                                                                    |
+| `401 Token audience not accepted`                        | MCP server | Audience mapper missing, or client lacks the `mcp:read` scope                                                                                                                          |
+| `401 Token is invalid or expired` on a token just minted | MCP server | Introspection is failing closed — check `OAUTH_CLIENT_SECRET` on the server                                                                                                            |
+| `403 Scope 'mcp:read' required`                          | MCP server | Token lacks `mcp:read` and `OAUTH_AUDIENCE` is unset — `mcp:read` is not a default scope on that client                                                                                |
 
 The last two are worth distinguishing carefully. A 401 on a fresh token usually
 means the **resource server's** own introspection credentials are wrong, not the
