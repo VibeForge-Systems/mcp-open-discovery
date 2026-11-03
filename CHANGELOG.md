@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Outside contributions are taken under the Developer Certificate of Origin (`CONTRIBUTING.md`).
 - The documentation was checked claim by claim against the code. The README quick start,
   transport, OAuth, Keycloak, environment-variable and transport-architecture references are
-  corrected, and the counts are recounted (81 tools and 6 prompts; 130 suites reachable from
+  corrected, and the counts are recounted (81 tools and 6 prompts; 131 suites reachable from
   `test:ci`). See Security below for the corrections that matter to an operator.
 
 - The AMQP transport is now the `amqp-mcp-transport` package
