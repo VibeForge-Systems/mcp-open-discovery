@@ -31,12 +31,12 @@ RUN npm run build
 
 FROM node:24-alpine
 
-LABEL org.opencontainers.image.title="MCP Open Discovery 3.0 Server" \
+LABEL org.opencontainers.image.title="MCP Open Discovery Server" \
     org.opencontainers.image.description="TypeScript-first MCP server and typed plugin platform from VibeForge Systems" \
     org.opencontainers.image.vendor="VibeForge Systems" \
     org.opencontainers.image.url="https://vibeforgesystems.com/" \
     org.opencontainers.image.source="https://github.com/VibeForge-Systems/mcp-open-discovery" \
-    org.opencontainers.image.version="3.0.0-alpha.1"
+    org.opencontainers.image.version="1.0.0-beta.1"
 
 RUN sed -i -E 's#https?://[^/]+/alpine#https://dl-4.alpinelinux.org/alpine#g' /etc/apk/repositories \
     && apk update

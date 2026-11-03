@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an enhancement for MCP Open Discovery 3.0
+about: Suggest an enhancement for MCP Open Discovery
 title: '[Feature] '
 labels: enhancement
 ---

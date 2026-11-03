@@ -2,14 +2,18 @@
 
 ## Supported Versions
 
-MCP Open Discovery is in the 3.0 pre-release line: the current version is `3.0.0-alpha.1`, and no
-stable 3.0.x has been released. Security fixes land on `main` and ship in the next 3.0
-pre-release; earlier pre-releases are not patched.
+MCP Open Discovery is in the 1.0 pre-release line. The current version is `1.0.0-beta.1`, the first
+public release, and no stable 1.0.x has been released yet. Security fixes land on `main` and ship in
+the next 1.0 pre-release. Earlier pre-releases are not patched.
 
-| Version                  | Supported          |
-| ------------------------ | ------------------ |
-| 3.0 pre-release (latest) | :white_check_mark: |
-| < 3.0                    | :x:                |
+| Version                         | Supported          |
+| ------------------------------- | ------------------ |
+| 1.0 pre-release (latest)        | :white_check_mark: |
+| earlier pre-releases            | :x:                |
+| `3.0.0-alpha.1` (private build) | :x:                |
+
+`3.0.0-alpha.1` is the version the server carried before it was published, and no public release
+ever carried it. Upgrade a deployment still reporting it to the current 1.0 pre-release.
 
 ## Reporting a Vulnerability
 
