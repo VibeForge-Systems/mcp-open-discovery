@@ -1,7 +1,7 @@
 {
   "name": "mcp-open-discovery-3",
-  "version": "3.0.0-alpha.1",
-  "description": "VibeForge Systems MCP Open Discovery 3.0 Server: TypeScript-first runtime, typed plugins, and multi-transport operations",
+  "version": "1.0.0-beta.1",
+  "description": "VibeForge Systems MCP Open Discovery Server: TypeScript-first runtime, typed plugins, and multi-transport operations",
   "main": "dist-ts/src/index.js",
   "files": [
     "dist-ts/",

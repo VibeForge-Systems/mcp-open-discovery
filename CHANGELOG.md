@@ -7,8 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-beta.1]
+
+The first public release. The date is added when the release is tagged.
+
+The public repository restarts the version at `1.0.0-beta.1`. Until this release the server
+carried `3.0.0-alpha.1`, which was never published. Apart from the first two entries under
+"Changed", what follows records that private development.
+
 ### Changed
 
+- **The version is `1.0.0-beta.1`.**
+  - **Where it is set:** `package.json` and `src/runtime/metadata.ts`, which feed `serverInfo.version`,
+    `GET /` and `/health`, plus the image's version label.
+  - **The display name drops "3.0".** It is now `MCP Open Discovery Server`, at `GET /`, in the image
+    title, in the Keycloak client's display name and in the systemd unit description.
+  - **Wire identifiers are unchanged.** These still carry the old generation name, because OAuth
+    clients and AMQP bindings are registered against them:
+    - the Keycloak realm and client `mcp-open-discovery-3`;
+    - the AMQP exchange and queue prefix;
+    - the package name;
+    - the local image tag.
+  - **Version lines moved.** `SECURITY.md`'s supported-versions table now covers the 1.0
+    pre-release line.
+- **The README is rewritten for the public release.**
+  - **The marketplace leads.** It comes before the security model, with the four steps that connect
+    a server to `https://www.mcp-open-discovery.com`.
+  - **New sections:** a per-plugin inventory, a stdio client configuration, community and commercial
+    support, and the licence boundary between this repository and the marketplace service.
+  - **The stdio configuration launches the server from the repository directory.** Started from any
+    other working directory, the server finds no built-in plugins and serves two tools.
 - **Every boolean environment variable is parsed by one rule, and a value it cannot read stops the
   server from starting.** On is `1`, `true`, `yes` or `on`; off is `0`, `false`, `no` or `off`;
   case-insensitive and trimmed; unset or empty is the flag's default. Anything else is refused at
@@ -287,5 +315,7 @@ already registered`. `update()` activated the new version while the old one was 
 
 ## [3.0.0-alpha.1]
 
-- Initial public alpha of the TypeScript-first MCP Open Discovery 3.0 server: typed runtime,
-  typed built-in plugins, and stdio/HTTP/AMQP transports.
+- Initial alpha of the TypeScript-first server: typed runtime, typed built-in plugins, and
+  stdio/HTTP/AMQP transports.
+- **Built in a private repository and never published as a release.** The public line starts at
+  `1.0.0-beta.1`.

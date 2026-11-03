@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a problem with MCP Open Discovery 3.0
+about: Report a problem with MCP Open Discovery
 title: '[Bug] '
 labels: bug
 ---

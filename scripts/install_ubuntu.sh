@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 #
-# Bare-metal installer for MCP Open Discovery 3.0 on Ubuntu 26.04 LTS.
+# Bare-metal installer for MCP Open Discovery on Ubuntu 26.04 LTS.
 #
 # Installs system dependencies, builds the typed runtime and blessed plugins,
 # provisions a local RabbitMQ broker, and registers a systemd service that runs
@@ -97,7 +97,7 @@ die()  { echo -e "${RED}error: $*${NC}" >&2; exit 1; }
 trap 'status=$?; echo -e "\n${RED}error: aborted at line ${LINENO}: ${BASH_COMMAND} (exit ${status})${NC}" >&2; echo -e "${GRAY}    nothing after this point ran — re-run once the cause is fixed${NC}" >&2' ERR
 
 usage() {
-	echo -e "${CYAN}MCP Open Discovery 3.0 — Ubuntu bare-metal installer${NC}"
+	echo -e "${CYAN}MCP Open Discovery — Ubuntu bare-metal installer${NC}"
 	echo
 	echo "Usage:"
 	echo "  sudo ./scripts/install_ubuntu.sh                    # install from this checkout"
@@ -1077,7 +1077,7 @@ amqp_after=""
 
 cat > "$UNIT_FILE" <<EOF
 [Unit]
-Description=MCP Open Discovery 3.0 Server
+Description=MCP Open Discovery Server
 Documentation=https://github.com/VibeForge-Systems/mcp-open-discovery
 After=network-online.target${amqp_after}
 Wants=network-online.target

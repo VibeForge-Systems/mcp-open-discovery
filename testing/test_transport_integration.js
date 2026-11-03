@@ -86,7 +86,7 @@ async function main() {
       throw new Error('Expected HTTP transport to be active');
     }
 
-    if (rootPayload.service !== 'MCP Open Discovery 3.0 Server') {
+    if (rootPayload.service !== 'MCP Open Discovery Server') {
       throw new Error(`Unexpected root payload service value: ${rootPayload.service}`);
     }
 

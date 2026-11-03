@@ -21,8 +21,8 @@
   "clients": [
     {
       "clientId": "mcp-open-discovery-3",
-      "name": "MCP Open Discovery 3.0 Server",
-      "description": "VibeForge Systems resource server for MCP Open Discovery 3.0",
+      "name": "MCP Open Discovery Server",
+      "description": "VibeForge Systems resource server for MCP Open Discovery",
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
       "secret": "${MCP_OAUTH_CLIENT_SECRET}",

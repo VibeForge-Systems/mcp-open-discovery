@@ -1,4 +1,4 @@
-# Contributing to MCP Open Discovery 3.0
+# Contributing to MCP Open Discovery
 
 Thanks for your interest in contributing. This document covers how to build, test, and
 propose changes.

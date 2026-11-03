@@ -1,6 +1,6 @@
 # OAuth deployment (bare-metal + Cloudflare Tunnel)
 
-How to run MCP Open Discovery 3.0 with OAuth enforced on a VM that has no
+How to run MCP Open Discovery with OAuth enforced on a VM that has no
 inbound ports open. For the Docker lab setup see `docker/compose.yml`; this
 document covers the systemd install produced by `scripts/install_ubuntu.sh`.
 For registering one particular client against the realm, see
