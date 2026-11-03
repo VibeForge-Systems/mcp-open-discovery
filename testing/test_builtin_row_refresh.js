@@ -27,8 +27,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const REPO = path.resolve(__dirname, '..');
-// bootstrap builds BUILTIN_SOURCE_ROOT from process.cwd() at module load, and the marketplace
-// plugin's host adapter resolves the typed host from it too.
+// The host no longer reads its tree through the cwd (src/runtime/app-root.ts), but the marketplace
+// plugin's host-adapter FALLBACK still resolves the typed host as <cwd>/dist-ts/..., so pin it.
 process.chdir(REPO);
 
 const PLUGINS_DIST = path.join(REPO, 'dist-ts', 'src', 'plugins');

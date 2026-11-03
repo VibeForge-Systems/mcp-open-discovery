@@ -17,13 +17,14 @@ import type {
   TrustedSigningKey,
   TrustedKeySummary,
 } from '../../types';
+import { appPath, resolveDataDir } from '../../runtime/app-root';
 
-const DATA_DIR = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+const DATA_DIR = resolveDataDir();
 const DB_PATH = process.env.PLUGIN_DB_PATH || path.join(DATA_DIR, 'plugin_store.db');
-const SCHEMA_PATH_CANDIDATES = [
-  path.join(__dirname, 'schema.sql'),
-  path.join(process.cwd(), 'src', 'plugins', 'db', 'schema.sql'),
-];
+// The build copy beside this module first (scripts/copy-build-assets.js puts it there), then the
+// source tree for a process running src/ directly. Both are app-tree reads, so the second is anchored
+// at the app root and not at the working directory, which is where it used to resolve.
+const SCHEMA_PATH_CANDIDATES = [path.join(__dirname, 'schema.sql'), appPath('src', 'plugins', 'db', 'schema.sql')];
 
 let db: Database.Database | null = null;
 

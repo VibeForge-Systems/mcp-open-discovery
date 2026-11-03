@@ -26,11 +26,14 @@
 // everything and passes vacuously, so each phase asserts a bundle that MUST receive both modules
 // beside every bundle that must receive none.
 //
-// THE CHILD IS NOT DECORATION. `plugin-manager` computes its builtin source root from the working
-// directory at module load, so a synthetic deployment can only be established before that first
-// require — which this process has already done by the time phase A finishes. Phase B therefore
-// runs where the whole deployment is a temp directory: `<tempRoot>/plugins/src/<name>` is the
-// builtin tree, and a bundle anywhere else is third-party by construction rather than by a flag.
+// THE CHILD IS NOT DECORATION. `plugin-manager` takes its builtin source root from the app root,
+// which src/runtime/app-root.ts derives from where the host modules LIVE. A synthetic deployment
+// therefore needs host modules that live in it: phase B stages a copy of the build in a temp
+// directory (testing/helpers/app_tree.js) and loads the loader from THAT copy in a child, so
+// `<tempRoot>/plugins/src/<name>` is the builtin tree and a bundle anywhere else is third-party by
+// construction rather than by a flag. The child runs with this checkout as its cwd, whose own
+// builtin tree does not hold the fixture, so a gate that drifted back to the working directory
+// would deny the control row.
 //
 // BINDS NOTHING, spawns one short-lived node process, and writes only inside a temp directory.
 
@@ -40,11 +43,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-const REPO_ROOT = path.resolve(__dirname, '..');
+const { stageAppTree } = require('./helpers/app_tree.js');
 
-// Anchored explicitly rather than inherited. The gate resolves the builtin tree from the working
-// directory, so a suite that ran from somewhere else would be asking a different question.
-process.chdir(REPO_ROOT);
+const REPO_ROOT = path.resolve(__dirname, '..');
 
 const LOADER_PATH = path.join(REPO_ROOT, 'dist-ts', 'src', 'plugins', 'plugin-loader.js');
 const { hostServicesFor } = require(LOADER_PATH);
@@ -274,6 +275,7 @@ function writeFixtureBundle(rootDir, manifestName) {
 function phaseB() {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), `mcpod-hostsvc-${process.pid}-`));
   try {
+    const app = stageAppTree(tempRoot);
     const builtinRoot = path.join(tempRoot, 'plugins', 'src', FIXTURE_NAME);
     const decoyRoot = path.join(tempRoot, 'plugins', 'src', DECOY_DIR);
     const installedRoot = path.join(tempRoot, 'installed', FIXTURE_NAME);
@@ -302,18 +304,22 @@ function phaseB() {
     fs.writeFileSync(casesPath, JSON.stringify(cases), 'utf8');
     fs.writeFileSync(scriptPath, PROBE_SCRIPT, 'utf8');
 
-    const result = spawnSync(process.execPath, [scriptPath, LOADER_PATH, casesPath, outPath], {
-      // The deployment IS the working directory: plugin-manager anchors its builtin tree here, at
-      // its first require inside this child.
-      cwd: tempRoot,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        DATA_DIR: path.join(tempRoot, 'data'),
-        PLUGIN_DB_PATH: path.join(tempRoot, 'data', 'plugin_store.db'),
-        PLUGINS_ROOT: path.join(tempRoot, 'installed'),
+    const result = spawnSync(
+      process.execPath,
+      [scriptPath, app.modulePath('plugins', 'plugin-loader.js'), casesPath, outPath],
+      {
+        // The deployment is wherever the loader LIVES (the staged copy), not the working directory.
+        // This checkout is the cwd on purpose: its builtin tree has no fixture in it.
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          DATA_DIR: path.join(tempRoot, 'data'),
+          PLUGIN_DB_PATH: path.join(tempRoot, 'data', 'plugin_store.db'),
+          PLUGINS_ROOT: path.join(tempRoot, 'installed'),
+        },
       },
-    });
+    );
 
     check('the loader consults the gate: what each bundle was HANDED, measured in the child', () => {
       assert.equal(

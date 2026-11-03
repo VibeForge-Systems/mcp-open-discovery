@@ -225,7 +225,6 @@ async function main() {
     // becomes the first-boot registration order.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-bootstrap-'));
     const saved = { DATA_DIR: process.env.DATA_DIR, PLUGIN_DB_PATH: process.env.PLUGIN_DB_PATH };
-    const cwd = process.cwd();
     const realFs = require('node:fs');
     const realReaddir = realFs.readdirSync;
     const realExists = realFs.existsSync;
@@ -233,8 +232,6 @@ async function main() {
 
     process.env.DATA_DIR = dir;
     process.env.PLUGIN_DB_PATH = path.join(dir, 'plugin_store.db');
-    // BUILTIN_SOURCE_ROOT is built from process.cwd() at module load.
-    process.chdir(REPO);
 
     const registryDist = path.join(REPO, 'dist-ts', 'src', 'plugins');
     for (const key of Object.keys(require.cache)) {
@@ -258,7 +255,12 @@ async function main() {
       const registry = require(path.join(registryDist, 'plugin-registry.js'));
       // Awaited INSIDE the try, not returned out of it. Returning the promise would run the finally
       // — restoring readdirSync and existsSync — while bootstrap was still walking the directory.
-      await registry.bootstrapBuiltinPlugins();
+      //
+      // EXPECTED TO REJECT. Every manifest is reported missing, so the walk finds no built-in
+      // plugin, and bootstrap fails closed rather than starting empty (discoverBuiltinPluginRoots in
+      // src/plugins/plugin-registry.ts; testing/test_foreign_cwd_boot.js owns that behaviour). The
+      // refusal comes after the walk, so the order the walk asked in is still what is measured.
+      await assert.rejects(registry.bootstrapBuiltinPlugins(), /No built-in plugins found/);
 
       const expected = realReaddir(BUILTIN_SRC, { withFileTypes: true })
         .filter((entry) => entry.isDirectory())
@@ -281,7 +283,6 @@ async function main() {
     } finally {
       realFs.readdirSync = realReaddir;
       realFs.existsSync = realExists;
-      process.chdir(cwd);
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];
         else process.env[k] = v;

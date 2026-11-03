@@ -14,6 +14,7 @@ import {
 import { pluginId as buildPluginId } from './manifest-identity';
 import { activate, install, setMcpServer, sweepExtractionRoot } from './plugin-manager';
 import { sweepStagingRoot } from './marketplace/staging';
+import { BUILTIN_SOURCE_ROOT, APP_ROOT } from '../runtime/app-root';
 import { createLogger } from '../utils';
 
 const logger = createLogger('PLUGIN_REGISTRY');
@@ -26,8 +27,6 @@ let stats: PluginRegistryStats = {
   activePrompts: 0,
 };
 let initialized = false;
-
-const BUILTIN_SOURCE_ROOT = path.join(process.cwd(), 'plugins', 'src');
 
 function refreshStats(): void {
   const database = getDb();
@@ -91,6 +90,60 @@ export async function initialize(server: McpServer): Promise<PluginLoaderResult>
   };
 }
 
+/**
+ * Every built-in plugin directory under `root` that carries a manifest, in name order. FAILS CLOSED:
+ * a missing root, or one with no manifest in it, throws instead of returning an empty list.
+ *
+ * WHY THIS REFUSES TO BOOT RATHER THAN WARN. The previous shape was `if (!existsSync(root)) return;`,
+ * and an empty directory fell through the loop the same way. Either one produced a server that
+ * completed `initialize` and served only the two host-registered claim tools, with nothing above
+ * INFO in the log: an MCP client sees a working server with nothing in it, and has no way to tell
+ * that from a server that was configured to serve nothing. No supported configuration ships
+ * without built-in plugins (package.json `files` includes plugins/src/, and every launcher copies
+ * it), so an empty tree is always an incomplete install, and a server that will not start is a
+ * clearer answer than one that starts empty. The message names the directory that was searched,
+ * the app root it was derived from and the working directory it was NOT derived from, which is
+ * what an operator needs to tell a broken install from the old cwd confusion.
+ *
+ * The scan is sorted because readdirSync returns filesystem order; see the caller for why that
+ * order is load-bearing.
+ *
+ * EXPORTED FOR TEST so the refusal can be driven against a synthetic tree without staging an install.
+ */
+export function discoverBuiltinPluginRoots(root: string): string[] {
+  const refuse = (problem: string): never => {
+    // Reported, never read from: naming the cwd is how an operator sees it was NOT consulted.
+    const cwd = process.cwd();
+    const context = { builtinSourceRoot: root, appRoot: APP_ROOT, cwd, problem };
+    logger.error('No built-in plugins found; refusing to start', context);
+    throw new Error(
+      `No built-in plugins found: ${root} ${problem}. Built-in plugins are read from <app>/plugins/src ` +
+        `(app root ${APP_ROOT}), never from the working directory (${cwd}). ` +
+        'The install is incomplete: plugins/src/ must ship beside dist-ts/.',
+    );
+  };
+
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return refuse(code === 'ENOENT' ? 'does not exist' : `cannot be read (${code ?? String(error)})`);
+  }
+
+  const pluginRoots = entries
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
+    .map((name) => path.join(root, name))
+    .filter((pluginRoot) => fs.existsSync(path.join(pluginRoot, 'mcp-plugin.json')));
+
+  if (pluginRoots.length === 0) {
+    return refuse('contains no plugin directory with an mcp-plugin.json');
+  }
+  return pluginRoots;
+}
+
 export async function bootstrapBuiltinPlugins(): Promise<void> {
   // Reclaim staging directories orphaned by a crash, BEFORE anything creates a new one.
   //
@@ -146,10 +199,6 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
     });
   }
 
-  if (!fs.existsSync(BUILTIN_SOURCE_ROOT)) {
-    return;
-  }
-
   // Sorted, because readdirSync returns filesystem order — ext4 hands back directory-hash order,
   // which is neither alphabetical nor reproducible across machines.
   //
@@ -165,19 +214,10 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
   // testing/test_deterministic_capability_order.js asserts that, so the day someone renames a
   // directory without renaming the manifest, the split shows up as a failing test rather than as
   // a first-boot tool order that quietly differs from every subsequent boot.
-  const pluginRoots = fs
-    .readdirSync(BUILTIN_SOURCE_ROOT, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => entry.name)
-    .sort()
-    .map((name) => path.join(BUILTIN_SOURCE_ROOT, name));
+  const pluginRoots = discoverBuiltinPluginRoots(BUILTIN_SOURCE_ROOT);
 
   for (const pluginRoot of pluginRoots) {
     const manifestPath = path.join(pluginRoot, 'mcp-plugin.json');
-    if (!fs.existsSync(manifestPath)) {
-      continue;
-    }
-
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as PluginManifestV2;
     // Must be the SAME construction install() uses. Reconstructing it inline here is how the
     // two drift: if this said `name@version` while install() said something else, every boot

@@ -7,6 +7,7 @@ import { bootstrapBuiltinPlugins, getStats, initialize } from './plugins/plugin-
 import { configureDiscoveryClaims } from './discovery-claims/runtime';
 import { attachSessionServer, detachSessionServer } from './plugins/plugin-manager';
 import { stopPluginSandbox, type SandboxStopOutcome } from './plugins/plugin-tier-runtime';
+import { pinRuntimeRoots, resolveDataDir, resolvePluginsRoot } from './runtime/app-root';
 import { APP_DESCRIPTION, APP_PACKAGE_NAME, APP_VERSION } from './runtime/metadata';
 import { assertBooleanEnvFlags, booleanEnv } from './runtime/boolean-env';
 import { createSetLevelHandler, logAndNotify } from './runtime/logging';
@@ -133,8 +134,8 @@ export function createAppConfig(): AppConfig {
     transportModes: detectDefaultTransportModes(),
     port,
     host: process.env.HTTP_HOST || '0.0.0.0',
-    pluginsRoot: process.env.PLUGINS_ROOT || 'plugins',
-    dataDir: process.env.DATA_DIR || 'data',
+    pluginsRoot: resolvePluginsRoot(),
+    dataDir: resolveDataDir(),
     logLevel: process.env.LOG_LEVEL || 'info',
     oauth: {
       enabled: booleanEnv('OAUTH_ENABLED'),
@@ -266,10 +267,20 @@ export async function startServer(config: AppConfig = createAppConfig()): Promis
   server: McpServer;
   stats: ReturnType<typeof getStats>;
 }> {
+  // BEFORE anything activates a plugin: see pinRuntimeRoots for why the host publishes these two
+  // defaults into its own environment. The roots are logged because "which directory did it read?"
+  // is the first question for a server that started without its plugins, and the answer used to
+  // depend on a working directory nobody had written down.
+  const roots = pinRuntimeRoots();
   serverLog('info', 'Starting typed MCP Open Discovery runtime', {
     transportModes: config.transportModes,
     oauthEnabled: config.oauth.enabled,
     amqpEnabled: config.amqp.enabled,
+    appRoot: roots.appRoot,
+    builtinSourceRoot: roots.builtinSourceRoot,
+    dataDir: roots.dataDir,
+    pluginsRoot: roots.pluginsRoot,
+    ...(roots.pinned.length > 0 ? { defaulted: roots.pinned } : {}),
   });
   // Which token checks are actually in force, stated once. A gap nobody can see is one nobody
   // closes, and "audience is not validated" is exactly that kind of gap.

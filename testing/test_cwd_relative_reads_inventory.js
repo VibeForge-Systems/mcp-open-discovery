@@ -2,12 +2,15 @@
 
 // EVERY PLACE THE CODE ASSUMES WHAT THE WORKING DIRECTORY IS.
 //
-// The server is launched with cwd = the install root (the systemd unit sets WorkingDirectory; the
-// container sets WORKDIR; the dev tree runs npm scripts from the repo root). A handful of reads
-// lean on that: they resolve paths against process.cwd() and are correct only because every
-// launcher happens to agree. That is a real assumption, and until now it was an UNWRITTEN one —
-// an inventory of it was taken by hand on 2026-08-01 and was stale within two weeks, because
-// nothing failed when the set changed.
+// The server used to be correct only when launched with cwd = its app root (the systemd unit sets
+// WorkingDirectory; the container sets WORKDIR; the dev tree runs npm scripts from the repo root).
+// A handful of reads resolved paths against process.cwd() and worked only because every launcher
+// happened to agree, and the one launcher the project does not control, an MCP client spawning a
+// stdio server from an arbitrary directory, did not: it got a server with no plugins. The host
+// now resolves its own tree from src/runtime/app-root.ts, and the checks at the bottom of this
+// file hold it there. Plugin bundles still carry the anchors recorded below. An inventory of them
+// was taken by hand on 2026-08-01 and was stale within two weeks, because nothing failed when the
+// set changed.
 //
 // This suite is the inventory, kept honest by being executable. Every process.cwd() path anchor
 // in src/ and plugins/src/*/src/ must appear in CWD_ANCHOR_ALLOWLIST below, classified as one of:
@@ -87,42 +90,19 @@ const REPO_ROOT = path.resolve(__dirname, '..');
  * with every unrelated edit.
  */
 const CWD_ANCHOR_ALLOWLIST = [
-  // --- host: reads from the application tree (the guarded assumption) ---
-  {
-    file: 'src/plugins/plugin-manager.ts',
-    pattern: "path.join(process.cwd(), 'plugins', 'src')",
-    kind: 'app-tree-read',
-    why: 'BUILTIN_SOURCE_ROOT: builtin plugin manifests are read from the checkout',
-  },
+  // --- host: none of its reads depend on the working directory ---
+  //
+  // The host's app-tree reads (builtin sources, schema.sql, the dependency allowlist, the
+  // validation script's manifest and zip) and its DATA_DIR / PLUGINS_ROOT defaults all resolve from
+  // src/runtime/app-root.ts, which derives the app root from its own __dirname. Until that change,
+  // this block recorded nine anchors here, and the first four were why a stdio client launched
+  // from `/` got a server with no plugins (testing/test_foreign_cwd_boot.js). The one host entry
+  // left reports the cwd in an error message and reads nothing.
   {
     file: 'src/plugins/plugin-registry.ts',
-    pattern: "path.join(process.cwd(), 'plugins', 'src')",
-    kind: 'app-tree-read',
-    why: 'BUILTIN_SOURCE_ROOT: builtin discovery readdirs the checkout',
-  },
-  {
-    file: 'src/plugins/plugin-loader.ts',
-    pattern: "path.resolve(process.cwd(), 'tools', 'plugins', 'allowlist-deps.json')",
-    kind: 'app-tree-read',
-    why: 'global dependency allowlist is read from the checkout (absent file means no allowlist)',
-  },
-  {
-    file: 'src/plugins/db/plugin-db.ts',
-    pattern: "path.join(process.cwd(), 'src', 'plugins', 'db', 'schema.sql')",
-    kind: 'app-tree-read',
-    why: 'second schema.sql candidate, tried when the __dirname copy is missing (ts-node runs)',
-  },
-  {
-    file: 'src/validate-typed-plugin-manager.ts',
-    pattern: "process.cwd(), 'plugins', 'src', pluginName, 'mcp-plugin.json'",
-    kind: 'app-tree-read',
-    why: 'validation script reads the manifest under test from the checkout',
-  },
-  {
-    file: 'src/validate-typed-plugin-manager.ts',
-    pattern: "process.cwd(), 'plugins', 'builtin'",
-    kind: 'app-tree-read',
-    why: 'validation script reads the built bundle zip from the checkout',
+    pattern: 'const cwd = process.cwd()',
+    kind: 'not-a-read',
+    why: 'named in the "no built-in plugins" refusal so an operator can see it was NOT consulted',
   },
 
   // --- plugins: host-build requires that survive only as no-injection fallbacks (PR #57) ---
@@ -151,25 +131,13 @@ const CWD_ANCHOR_ALLOWLIST = [
     why: 'require()d only when pluginDb was not injected',
   },
 
-  // --- cwd as the default for an env-overridable location ---
-  {
-    file: 'src/plugins/plugin-manager.ts',
-    pattern: "process.env.PLUGINS_ROOT || path.join(process.cwd(), 'plugins')",
-    kind: 'env-default',
-    why: 'PLUGINS_ROOT default; installs and extractions live under it',
-  },
-  {
-    file: 'src/plugins/marketplace/staging.ts',
-    pattern: "process.env.DATA_DIR || path.join(process.cwd(), 'data')",
-    kind: 'env-default',
-    why: 'staging root default when neither PLUGIN_STAGING_DIR nor DATA_DIR is set',
-  },
-  {
-    file: 'src/plugins/db/plugin-db.ts',
-    pattern: "process.env.DATA_DIR || path.join(process.cwd(), 'data')",
-    kind: 'env-default',
-    why: 'DATA_DIR default for plugin_store.db (PLUGIN_DB_PATH overrides the file itself)',
-  },
+  // --- cwd as the default for an env-overridable location: plugin bundles only ---
+  //
+  // These are unreachable from a server boot: startServer() publishes the resolved DATA_DIR and
+  // PLUGINS_ROOT into the environment before any plugin activates (pinRuntimeRoots in
+  // src/runtime/app-root.ts), so the cwd branch runs only when a bundle is loaded by something that
+  // did not boot the host. Folding them onto the app root would mean rebuilding and re-hashing each
+  // bundle for a branch the server no longer takes.
   {
     file: 'plugins/src/credentials/src/creds-crypto.ts',
     pattern: "process.env.DATA_DIR || path.join(process.cwd(), 'data')",
@@ -554,20 +522,30 @@ function main() {
     assertBothDirections(relativeLiterals, RELATIVE_LITERAL_ALLOWLIST, 'relative-literal fs call');
   });
 
-  check('the unconditional app-tree read set is the one the launch contract is argued from', () => {
-    // The WorkingDirectory assumption is sized on exactly these files. If this list moves, the
-    // deployment docs (systemd WorkingDirectory, container WORKDIR) are being argued from a set
-    // that has changed — re-read them before updating this assertion.
+  check('no unconditional app-tree read depends on the working directory', () => {
+    // This set used to be five host files, and the launch contract (systemd WorkingDirectory,
+    // container WORKDIR, "run it from the repo root") was argued from it. It is empty now: the host
+    // finds its tree through src/runtime/app-root.ts, and the server starts correctly from any
+    // directory. An entry here would bring that contract back, so it fails until somebody decides
+    // to, and re-reads the deployment docs and README "Connect a client" first.
     const files = Array.from(
       new Set(CWD_ANCHOR_ALLOWLIST.filter((entry) => entry.kind === 'app-tree-read').map((entry) => entry.file)),
     ).sort();
-    assert.deepEqual(files, [
-      'src/plugins/db/plugin-db.ts',
-      'src/plugins/plugin-loader.ts',
-      'src/plugins/plugin-manager.ts',
-      'src/plugins/plugin-registry.ts',
-      'src/validate-typed-plugin-manager.ts',
-    ]);
+    assert.deepEqual(files, []);
+  });
+
+  check('the host reads nothing through the working directory', () => {
+    // Narrower than the check above and deliberately so: an env DEFAULT under src/ is also a cwd
+    // dependence, of the kind that put plugin_store.db under whichever directory a client happened
+    // to launch from. The host's only remaining anchor is a value it reports in an error message.
+    const hostReads = CWD_ANCHOR_ALLOWLIST.filter(
+      (entry) => entry.file.startsWith('src/') && entry.kind !== 'not-a-read',
+    );
+    assert.deepEqual(
+      hostReads.map((entry) => `${entry.file} (${entry.kind})`),
+      [],
+      'a host path anchored on process.cwd() is back; resolve it through src/runtime/app-root.ts instead',
+    );
   });
 
   if (failures > 0) {

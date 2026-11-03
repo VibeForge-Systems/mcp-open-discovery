@@ -135,6 +135,21 @@ carried `3.0.0-alpha.1`, which was never published. Apart from the first two ent
 
 ### Fixed
 
+- **The server starts correctly from any working directory, and refuses to start with no built-in
+  plugins.** Launched from anywhere but the repository root (`cd / && node .../dist-ts/src/main.js`,
+  which is how an MCP client with no `cwd` setting starts a stdio server), it used to complete
+  `initialize` and serve only the two host-registered claim tools, with nothing above INFO in the
+  log. The built-in plugin tree, `schema.sql` and the dependency allowlist are now resolved from the
+  app root, which `src/runtime/app-root.ts` derives from its own location. An empty or missing
+  `plugins/src` now stops the server with a non-zero exit and an ERROR that names the directory it
+  searched. Regression suite: `testing/test_foreign_cwd_boot.js`.
+  - **Upgrade check:** with `DATA_DIR` or `PLUGINS_ROOT` UNSET, the default is now `<app>/data` and
+    `<app>/plugins` instead of `<cwd>/data` and `<cwd>/plugins`. This is the same directory for the
+    container (its `WORKDIR` is the app root), for npm scripts, and for the systemd install, which
+    sets both variables. A deployment that relied on launching from a different directory to put
+    state elsewhere should set `DATA_DIR` (and `PLUGINS_ROOT`) explicitly. See
+    `docs/ENVIRONMENT_VARIABLES.md`, "Paths and the working directory".
+
 - **The container image did not build: the builder stage never copied `scripts/`.**
   - `npm run build` runs `node scripts/tsc-build.js`, so `docker/Dockerfile` failed at its first
     build step with `Cannot find module '/workspace/scripts/tsc-build.js'`.

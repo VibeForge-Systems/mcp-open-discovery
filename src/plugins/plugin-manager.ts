@@ -48,6 +48,7 @@ import {
   type TrackedRegistration,
 } from './plugin-loader';
 import { booleanEnv } from '../runtime/boolean-env';
+import { BUILTIN_SOURCE_ROOT, APP_ROOT, resolvePluginsRoot } from '../runtime/app-root';
 import { createLogger } from '../utils';
 import {
   acquireDirectoryClaim,
@@ -92,26 +93,24 @@ const activeRegistrations = new Map<string, CapturedRegistrations>();
 // handles with it and cannot be resurrected by a later lookup.
 const appliedRegistrations = new WeakMap<McpServer, Map<string, AppliedRegistrations>>();
 
-const PLUGINS_ROOT = process.env.PLUGINS_ROOT || path.join(process.cwd(), 'plugins');
+// Both from ../runtime/app-root, which derives them from the install rather than the working
+// directory. PLUGINS_ROOT stays operator-overridable; the builtin tree does not, because it is part
+// of the install and not a place anything is written.
+const PLUGINS_ROOT = resolvePluginsRoot();
 const EXTRACT_ROOT = path.join(PLUGINS_ROOT, '.installed');
-const BUILTIN_SOURCE_ROOT = path.join(process.cwd(), 'plugins', 'src');
 
 /**
- * The deployment root, DERIVED — not a second working-directory read.
+ * The deployment root: the app root, from the same module that derives the builtin tree.
  *
  * The sandbox's grant set and the child's entry point both resolve against this, and the whole
  * point of `ComputeGrantsOptions.repoRoot` being required rather than defaulted is that two
- * independent working-directory reads agree only by coincidence: the day they disagreed the child
- * would be granted one tree and sent a path in another, surfacing as a permission refusal that
- * reads like a sandbox bug.
- *
- * BUILTIN_SOURCE_ROOT above is already the one recorded anchor for this tree in
- * testing/test_cwd_relative_reads_inventory.js's CWD_ANCHOR_ALLOWLIST. Deriving from it keeps the
- * grant root and the builtin root the same tree BY CONSTRUCTION, and adds no allowlist entry — that
- * suite passing with no edit is itself the assertion.
+ * independent derivations agree only by coincidence: the day they disagreed the child would be
+ * granted one tree and sent a path in another, surfacing as a permission refusal that reads like a
+ * sandbox bug. BUILTIN_SOURCE_ROOT is `<APP_ROOT>/plugins/src` in ../runtime/app-root, so the
+ * grant root and the builtin root are the same tree BY CONSTRUCTION.
  */
 export function getDeploymentRoot(): string {
-  return path.resolve(BUILTIN_SOURCE_ROOT, '..', '..');
+  return APP_ROOT;
 }
 
 interface InstalledArtifact {
