@@ -86,7 +86,8 @@ async function main() {
   process.env.PLUGINS_ROOT = path.join(dir, 'plugins');
   delete process.env.REQUIRE_SIGNATURES;
   delete process.env.PLUGIN_REQUIRE_SIGNED;
-  // schema.sql is not emitted into dist-ts, so the loader's fallback needs the repo as cwd.
+  // The host resolves schema.sql and the builtin tree from its app root, not the cwd; the plugins'
+  // host-adapter fallbacks still resolve the typed host as <cwd>/dist-ts/..., so pin the cwd anyway.
   process.chdir(REPO);
 
   const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');

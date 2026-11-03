@@ -6,6 +6,8 @@ import path from 'path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import AdmZip from 'adm-zip';
 
+import { appPath } from './runtime/app-root';
+
 interface PluginManifest {
   name: string;
   version: string;
@@ -183,7 +185,7 @@ async function resolvePluginValidationTarget(pluginNameArg?: string): Promise<{
   pluginZip: string;
 }> {
   const pluginName = pluginNameArg || 'net-utils';
-  const manifestPath = path.join(process.cwd(), 'plugins', 'src', pluginName, 'mcp-plugin.json');
+  const manifestPath = appPath('plugins', 'src', pluginName, 'mcp-plugin.json');
   const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as PluginManifest;
   const expectedCapabilities = {
     tools: manifest.capabilities?.tools ?? [],
@@ -204,7 +206,7 @@ async function resolvePluginValidationTarget(pluginNameArg?: string): Promise<{
   return {
     expectedCapabilities,
     manifest,
-    pluginZip: path.join(process.cwd(), 'plugins', 'builtin', `${manifest.name}@${manifest.version}.zip`),
+    pluginZip: appPath('plugins', 'builtin', `${manifest.name}@${manifest.version}.zip`),
   };
 }
 

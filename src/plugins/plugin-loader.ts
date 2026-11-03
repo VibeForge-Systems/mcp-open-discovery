@@ -4,6 +4,7 @@ import Module from 'module';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
+import { appPath } from '../runtime/app-root';
 import { booleanEnv } from '../runtime/boolean-env';
 import type { PluginManifestV2, PluginPermissions } from '../types';
 import { verifyDistHash } from './integrity/hash-utils';
@@ -123,7 +124,8 @@ function getCapabilityNames(values: string[] | undefined): Set<string> {
 
 function getGlobalDependencyAllowlist(): Set<string> | null {
   try {
-    const allowFile = path.resolve(process.cwd(), 'tools', 'plugins', 'allowlist-deps.json');
+    // Ships in the app tree (the image copies tools/plugins/ beside dist-ts/), so it is read from there.
+    const allowFile = appPath('tools', 'plugins', 'allowlist-deps.json');
     if (!fs.existsSync(allowFile)) {
       return null;
     }

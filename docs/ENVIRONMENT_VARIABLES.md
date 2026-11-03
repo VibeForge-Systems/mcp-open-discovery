@@ -96,12 +96,24 @@ Matching is case-insensitive and ignores leading and trailing whitespace, so `TR
   - Sets the minimum level of the MCP log notifications (`notifications/message`) sent to clients. It does not filter the server's own stderr log, which always carries every level. A client's `logging/setLevel` request replaces this default for the whole process.
 
 - `DATA_DIR`
-  - Default: `data`
+  - Default: `<app>/data`, where `<app>` is the app root (see [Paths and the working directory](#paths-and-the-working-directory)).
   - Used by the typed plugin database and other local state.
 
 - `PLUGINS_ROOT`
-  - Default: `plugins`
-  - Where installed (non-built-in) plugins are unpacked, under `<PLUGINS_ROOT>/.installed/`. Built-in plugins always load from `plugins/src` under the working directory, whatever this is set to. The Docker image sets it to `/home/mcpuser/plugins`, a named volume.
+  - Default: `<app>/plugins`
+  - Where installed (non-built-in) plugins are unpacked, under `<PLUGINS_ROOT>/.installed/`. Built-in plugins always load from `<app>/plugins/src`, whatever this is set to. The Docker image sets it to `/home/mcpuser/plugins`, a named volume.
+
+### Paths and the working directory
+
+The server does not depend on the directory it is started from. It finds its own tree, the **app root** (the directory holding `dist-ts/`, `plugins/src/` and `tools/`), from the location of its compiled modules (`src/runtime/app-root.ts`). An MCP client can therefore launch `node /path/to/mcp-open-discovery/dist-ts/src/main.js` from any directory, with no `cwd` setting and no `cd` wrapper.
+
+- **Read from the app root, never overridable:** the built-in plugin sources (`<app>/plugins/src`), the database schema (`dist-ts/src/plugins/db/schema.sql`, falling back to `<app>/src/...` when running the source tree) and the dependency allowlist (`<app>/tools/plugins/allowlist-deps.json`). These ship with the server, and nothing writes to them.
+- **Defaults that follow the app root, overridable:** `DATA_DIR` (`<app>/data`) and `PLUGINS_ROOT` (`<app>/plugins`). Until this was changed they defaulted to `<cwd>/data` and `<cwd>/plugins`. For every launcher that runs from the app root (the container, whose `WORKDIR` is the app root, and npm scripts in a checkout) those are the same directories, so nothing moves. The systemd install sets both variables explicitly in its env file, so it is unaffected either way.
+- **Why the defaults follow the install rather than the working directory.** A cwd default turns every client that launches the server from somewhere new into a new, empty state directory, and a client launching from `/` would have the server try to create `/data` and `/plugins`. State belongs to the installation. **The cost:** when the app tree is not writable by the user running the server (a root-owned `/opt` checkout, or a read-only image layer), set `DATA_DIR`, and `PLUGINS_ROOT` if you install marketplace plugins, to a writable directory. That is what the systemd unit already does.
+- **Values you set are used as given.** A relative `DATA_DIR` or `PLUGINS_ROOT` is still resolved against the working directory, like any other relative path an operator supplies. Only the defaults moved.
+- **One answer for every reader.** Several built-in plugins compute their own `DATA_DIR` fallback inside their bundles. At startup the server writes the resolved `DATA_DIR` and `PLUGINS_ROOT` into its own environment, only when they are unset, so those plugins land in the same place as the host. Sandboxed plugin processes are unaffected: `DATA_DIR` is withheld from them, and `PLUGINS_ROOT` is not passed.
+- **No built-ins means no server.** If `<app>/plugins/src` is missing, or holds no plugin with an `mcp-plugin.json`, the server refuses to start. It exits non-zero, logs at `ERROR`, and names the directory it searched, the app root and the working directory. Before this change, it started and served only the two host-registered claim tools.
+- The startup log line `Starting typed MCP Open Discovery runtime` reports `appRoot`, `builtinSourceRoot`, `dataDir` and `pluginsRoot`, and lists under `defaulted` whichever of the last two were unset.
 
 ## HTTP And OAuth
 
@@ -441,7 +453,7 @@ Notes an operator tuning these needs:
 
 ## Credential & Persistence Paths
 
-- `DATA_DIR` — Base directory for runtime data (defaults to `data`). The memory-cmdb migration source and credential stores resolve under here.
+- `DATA_DIR` — Base directory for runtime data (defaults to `<app>/data`; see [Paths and the working directory](#paths-and-the-working-directory)). The memory-cmdb migration source and credential stores resolve under here.
 - `PLUGIN_DB_PATH` — Override path for the plugin registry SQLite database.
 - `MEMORY_DB_PATH` — Override path for the memory-cmdb SQLite database. Default `<DATA_DIR>/mcp_memory.db` (read at `plugins/src/memory-cmdb/src/store.ts`).
 - `MEMORY_AUTO_SAVE` / `MEMORY_AUTO_SAVE_INTERVAL` — Automatic persistence of the memory-cmdb store: on unless `MEMORY_AUTO_SAVE` is off; interval in milliseconds, default `30000`.

@@ -8,17 +8,18 @@
 // COMPUTED from (rule 5). There is no seam that lets an arbitrary temp directory satisfy that. So
 // rather than route a shipped plugin — which would make every sandbox-routing suite fail the day
 // somebody edits `plugins/src/prompts` — this builds a whole deployment in a temp directory and
-// points the manager's own working-directory anchor at it:
+// loads the host out of it:
 //
 //   <tempRoot>/plugins/src/<name>/     the synthetic builtin bundles
 //   <tempRoot>/dist-ts/                a COPY of the host build (see below)
 //   <tempRoot>/node_modules            a symlink to the FULLY RESOLVED node_modules (see below)
 //   <tempRoot>/outside/host-only.txt   a file the host can read and the child must not
 //
-// `plugin-manager.ts` computes its builtin source root from the working directory at module load
-// and derives `getDeploymentRoot()` from it, so entering <tempRoot> BEFORE the first require of the
-// manager makes <tempRoot> the whole deployment: the builtin tree, the grant root and the child's
-// entry point all resolve there and cannot disagree.
+// The host takes its builtin source root and `getDeploymentRoot()` from src/runtime/app-root.ts,
+// which derives the app root from where its compiled module LIVES. Requiring the manager out of
+// <tempRoot>/dist-ts therefore makes <tempRoot> the whole deployment: the builtin tree, the grant
+// root and the child's entry point all resolve there and cannot disagree. The working directory
+// plays no part (these suites pass when run from `/`), so this helper no longer changes it.
 //
 // THE NAMES ARE FORCED, AND THAT IS THE ONLY THING BORROWED FROM THE SHIPPED PLUGINS.
 // `SHARED_TIER_PLUGINS` is a frozen list in `src/sandbox/grants.ts`, so a routed fixture MUST be
@@ -176,10 +177,11 @@ function writeFixtureBundle(rootDir, name, names, outsideFile, zodPath) {
 }
 
 /**
- * Build the deployment, enter it, and require the manager out of it.
+ * Build the deployment and require the manager out of it.
  *
- * MUST be called before anything in this process has required `plugin-manager`, because that
- * module reads the working directory once at load. Returns everything a suite needs; call
+ * Call it before this process requires the host from anywhere else, so the staged copy is the only
+ * host instance in the process; the DATA_DIR and PLUGINS_ROOT set below are read when that copy's
+ * modules load. Returns everything a suite needs; call
  * `cleanup()` in a `finally`.
  */
 function createRoutedDeployment(options = {}) {
@@ -208,7 +210,6 @@ function createRoutedDeployment(options = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(pluginsRoot, { recursive: true });
 
-  const savedCwd = process.cwd();
   const savedEnv = {};
   const setEnv = (key, value) => {
     savedEnv[key] = process.env[key];
@@ -226,8 +227,6 @@ function createRoutedDeployment(options = {}) {
   // that its own configuration works; leaving it unset asserts that a deployment nobody configured
   // routes. `resetRoutedPluginNamesCache()` below drops any memo taken before that.
   setEnv('MCPOD_SANDBOX_TIER', options.tier);
-
-  process.chdir(tempRoot);
 
   const { McpServer } = require(path.join(SDK_DIR, 'server', 'mcp.js'));
   const { Client } = require(path.join(SDK_DIR, 'client', 'index.js'));
@@ -313,7 +312,6 @@ function createRoutedDeployment(options = {}) {
       await session.server.close().catch(() => undefined);
     }
     await runtime.stopPluginSandbox().catch(() => undefined);
-    process.chdir(savedCwd);
     for (const [key, value] of Object.entries(savedEnv)) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;

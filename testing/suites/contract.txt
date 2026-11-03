@@ -41,3 +41,4 @@ test_discovery_claims_envelope.js
 test_discovery_claims_otlp.js
 test_discovery_claims_tools.js
 test_env_flag_parsing.js
+test_foreign_cwd_boot.js

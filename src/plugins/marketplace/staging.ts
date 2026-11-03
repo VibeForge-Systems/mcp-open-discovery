@@ -4,6 +4,7 @@ import fsSync from 'fs';
 import path from 'path';
 
 import { acquireDirectoryClaim, pruneOrphanedClaims, releaseDirectoryClaim } from '../directory-claims';
+import { resolveDataDir } from '../../runtime/app-root';
 import { assertContainedIn } from '../manifest-identity';
 
 // Where a plugin import unpacks BEFORE it is copied to its install target, who owns those bytes,
@@ -55,7 +56,7 @@ export function stagingRoot(): string {
   if (explicit && explicit.trim() !== '') {
     return path.resolve(explicit.trim());
   }
-  const dataDir = process.env.DATA_DIR || path.join(process.cwd(), 'data');
+  const dataDir = resolveDataDir();
   return path.resolve(path.join(dataDir, STAGING_DIR_NAME));
 }
 
