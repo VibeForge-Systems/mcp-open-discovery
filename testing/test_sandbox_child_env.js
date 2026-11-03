@@ -77,6 +77,9 @@ const {
 const { resetRoutedPluginNamesCache, routedPluginNames } = require(
   path.join(REPO_ROOT, 'dist-ts', 'src', 'plugins', 'plugin-tier.js'),
 );
+// The function `StdioClientTransport` spreads under the env it is handed: the SDK floor names THIS
+// process actually has. The CONTROL row's expectation is computed with it, never assumed.
+const { getDefaultEnvironment } = require('@modelcontextprotocol/sdk/client/stdio.js');
 
 let failures = 0;
 async function check(label, fn) {
@@ -536,7 +539,18 @@ async function main() {
         `openapi-bridge lost its config. The cell sees: ${seen.names.join(',')}`,
       );
       assert.ok(names.has(SYNTHETIC_TOKEN_VAR), 'the operator-named upstream token did not cross');
-      assert.ok(seen.names.length >= 7, `the cell sees implausibly little: ${seen.names.join(',')}`);
+      // AND THE FLOOR, BY NAME, AS THIS HOST HAS IT. This row used to demand `>= 7` names, which
+      // assumed all six SDK floor names exist on the host. The transport copies one only if THIS
+      // process has it (`getDefaultEnvironment()`), so a container shell with no USER and no
+      // LOGNAME handed a correct cell six names and failed it — while on a login shell the count
+      // let this row pass with a floor name missing. The expectation is computed with the function
+      // the transport itself calls, so it is exact on every host, and it is never empty: the two
+      // names asserted above are in it.
+      const expected = [
+        ...new Set([...Object.keys(getDefaultEnvironment()), 'OPENAPI_BRIDGE_CONFIG', SYNTHETIC_TOKEN_VAR]),
+      ].sort();
+      const missing = expected.filter((name) => !names.has(name));
+      assert.deepEqual(missing, [], `the cell is missing ${missing.join(',')}. It sees: ${seen.names.join(',')}`);
     });
 
     await check('the six the SDK transport adds underneath are present, and POPULATED', () => {
