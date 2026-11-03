@@ -5,6 +5,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
 import { actorFrom, type CallerExtra } from './caller';
+import { parseEnvFlag } from './env-flag';
 import { computeDistHashDetailed } from './hash-utils';
 import { getPluginDb, getPluginManager, setHostServices } from './host-adapter';
 import type { HostServices } from './host-adapter';
@@ -26,6 +27,32 @@ import {
   SignerKeyStatus,
   VerifyInputShape,
 } from './types';
+
+/**
+ * Policy flags as the host enforces them (src/plugins/plugin-manager.ts and plugin-loader.ts):
+ * the same accepted words, the same defaults, and both aliases where the host honours two names.
+ * An unrecognised value throws, and the report handler turns that into an error naming it, which
+ * is the honest answer: a report that guessed would state a policy nothing enforces.
+ */
+function effectivePolicies(): Record<
+  'REQUIRE_SIGNATURES' | 'STRICT_INTEGRITY' | 'STRICT_CAPABILITIES' | 'SANDBOX_AVAILABLE',
+  boolean
+> {
+  const requireSignatures = parseEnvFlag('REQUIRE_SIGNATURES', process.env.REQUIRE_SIGNATURES, false);
+  const pluginRequireSigned = parseEnvFlag('PLUGIN_REQUIRE_SIGNED', process.env.PLUGIN_REQUIRE_SIGNED, false);
+  const strictCapabilities = parseEnvFlag('STRICT_CAPABILITIES', process.env.STRICT_CAPABILITIES, false);
+  const pluginStrictCapabilities = parseEnvFlag(
+    'PLUGIN_STRICT_CAPABILITIES',
+    process.env.PLUGIN_STRICT_CAPABILITIES,
+    false,
+  );
+  return {
+    REQUIRE_SIGNATURES: requireSignatures || pluginRequireSigned,
+    STRICT_INTEGRITY: parseEnvFlag('STRICT_INTEGRITY', process.env.STRICT_INTEGRITY, false),
+    STRICT_CAPABILITIES: strictCapabilities || pluginStrictCapabilities,
+    SANDBOX_AVAILABLE: parseEnvFlag('SANDBOX_AVAILABLE', process.env.SANDBOX_AVAILABLE, false),
+  };
+}
 
 type ToolRegistration = {
   name: string;
@@ -295,7 +322,10 @@ const toolDefinitions: ToolRegistration[] = [
         if (mismatches.length) {
           issues.push(`${mismatches.length} checksum mismatches`);
         }
-        const requireCoverage = strictIntegrity === true || /^(1|true)$/i.test(process.env.STRICT_INTEGRITY || '');
+        // Read unconditionally, so an unrecognised STRICT_INTEGRITY is refused even when the caller
+        // already asked for strict checking.
+        const envStrictIntegrity = parseEnvFlag('STRICT_INTEGRITY', process.env.STRICT_INTEGRITY, false);
+        const requireCoverage = strictIntegrity === true || envStrictIntegrity;
         if (plugin.manifest.dist.coverage === 'all') {
           const missing = files.filter((file) => !seen.has(file));
           report.coverage = { required: true, missingCount: missing.length, sampleMissing: missing.slice(0, 5) };
@@ -501,12 +531,12 @@ const toolDefinitions: ToolRegistration[] = [
         const data = {
           totalPlugins: plugins.length,
           activePlugins: plugins.filter((plugin) => plugin.lifecycle_state === 'active').length,
-          policies: {
-            REQUIRE_SIGNATURES: /^(1|true)$/i.test(process.env.REQUIRE_SIGNATURES || ''),
-            STRICT_INTEGRITY: /^(1|true)$/i.test(process.env.STRICT_INTEGRITY || ''),
-            STRICT_CAPABILITIES: /^(1|true)$/i.test(process.env.STRICT_CAPABILITIES || ''),
-            SANDBOX_AVAILABLE: /^(1|true)$/i.test(process.env.SANDBOX_AVAILABLE || ''),
-          },
+          // EFFECTIVE values, computed the way enforcement computes them. The report used to read
+          // REQUIRE_SIGNATURES alone, in a narrower dialect than the install path, so
+          // PLUGIN_REQUIRE_SIGNED=true or REQUIRE_SIGNATURES=yes was enforced and reported off.
+          // `REQUIRE_SIGNATURES` is on when either of its two names is; `STRICT_CAPABILITIES`
+          // likewise.
+          policies: effectivePolicies(),
           pluginDetails: details,
           summary: {
             signatureSource: 'database' as const,

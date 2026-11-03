@@ -16,9 +16,16 @@
 // The opt-in gate gets checks of its own. Revoking sounds like the safe direction, but a caller who
 // can withdraw the key the marketplace signs with can make every marketplace install fail — so it
 // sits behind MCP_ALLOW_RUNTIME_TRUST_ANCHOR exactly as adding does, and "exactly" is pinned from
-// both sides. Both tools accept 'true', '1' and 'TRUE'. Revoke is refused under a table of values
-// that must not count as on, and add is refused under 'false' — the value the env template ships,
-// which a gate that only asked whether the variable was set would read as on.
+// both sides. The gate follows the repository's one boolean rule (env-flag.ts): both tools accept
+// 1/true/yes/on in any case and with surrounding whitespace. Revoke is refused under a table of
+// values that must read as off, and add is refused under 'false' — the value the env template
+// ships, which a gate that only asked whether the variable was set would read as on. A value that
+// is neither on nor off is refused too, by BOTH tools, as unreadable rather than as off.
+//
+// The accepted set WIDENED on purpose. 'yes', 'on', ' true' and 'true\n' used to be refused here,
+// while the template told operators "Booleans accept 1/true/yes/on" and the plugin loader agreed.
+// An operator who wrote `yes` meant on. What the old strictness actually bought — that a typo never
+// opened the gate — is kept by refusing every unrecognised value instead of reading it as off.
 //
 // It also pins the key_type fix: add_signing_key used to record 'enterprise' whatever it was told, so
 // a marketplace key added from its own GET /api/keys (key_type 'vibeforge') landed as the wrong type.
@@ -115,6 +122,10 @@ function signedBy(privateKey, keyId) {
   const c = keypair();
   const d = keypair();
   const e = keypair();
+  const f = keypair();
+  const g = keypair();
+  const h = keypair();
+  const i = keypair();
 
   await check('the revoke tool is registered, and annotated as destructive', () => {
     const entry = tools.get('mcp_od_registry_revoke_signing_key');
@@ -125,15 +136,20 @@ function signedBy(privateKey, keyId) {
 
   // Every key the later checks lean on, added in ONE asserted step. An add that failed quietly would
   // leave a later control checking a key that was never there, so any failure here stops the run.
-  // key-d and key-e are added under '1' and 'TRUE', which is where add's accepted values are pinned.
+  // key-d through key-i are added under the other on spellings, which is where add's accepted values
+  // are pinned.
   const added = new Map();
-  await check("setup: add_signing_key accepts the opt-in as 'true', '1' and 'TRUE', and stores five keys", async () => {
+  await check('setup: add_signing_key accepts every on spelling of the opt-in, and stores nine keys', async () => {
     for (const [keyId, pair, optIn, keyType] of [
       ['key-a', a, 'true', 'vibeforge'],
       ['key-b', b, 'true', undefined],
       ['key-c', c, 'true', undefined],
       ['key-d', d, '1', undefined],
       ['key-e', e, 'TRUE', undefined],
+      ['key-f', f, 'yes', undefined],
+      ['key-g', g, 'on', undefined],
+      ['key-h', h, ' true', undefined],
+      ['key-i', i, 'true\n', undefined],
     ]) {
       setOptIn(optIn);
       const args = { key_id: keyId, public_key_pem: pair.pem, algorithm: 'Ed25519', owner: 'fixture' };
@@ -160,7 +176,7 @@ function signedBy(privateKey, keyId) {
     assert.equal(added.get('key-b').structuredContent.key_type, 'enterprise');
   });
 
-  // The control for this refusal is the setup above: the same call succeeded five times with the
+  // The control for this refusal is the setup above: the same call succeeded nine times with the
   // opt-in on, so a refusal here is the gate and not a broken add.
   await check("with the opt-in at 'false', add_signing_key is refused and stores nothing", async () => {
     setOptIn('false');
@@ -176,13 +192,12 @@ function signedBy(privateKey, keyId) {
     assert.equal(pluginDb.getTrustedKeyRecord('key-x'), undefined);
   });
 
-  // Values that must NOT count as the opt-in. Unset and '' would be refused by almost any gate, so
-  // they only pin the default path. The rest are the discriminating ones: 'false', '0', 'no' and
-  // 'yes' are all non-empty, so a gate that only asked whether the variable was set lets them
-  // through; 'yes' also catches a gate widened to more words; ' true' and 'true\n' catch one that
-  // trims or matches per line.
-  await check('revoke is refused, and key-a keeps verifying, under every value that is not the opt-in', async () => {
-    for (const value of [undefined, '', 'false', '0', 'no', 'yes', ' true', 'true\n']) {
+  // Values that must read as OFF. Unset and '' would be refused by almost any gate, so they only pin
+  // the default path. The rest are the discriminating ones: 'false', '0', 'no' and 'off' are all
+  // non-empty, so a gate that only asked whether the variable was set lets them through; 'OFF' and
+  // ' false' catch one that forgot case or whitespace on the off side.
+  await check('revoke is refused, and key-a keeps verifying, under every value that reads as off', async () => {
+    for (const value of [undefined, '', 'false', '0', 'no', 'off', 'OFF', ' false']) {
       setOptIn(value);
       const res = await call('mcp_od_registry_revoke_signing_key', { key_id: 'key-a', reason: 'must not happen' });
       assert.ok(isError(res), `revoke ran with MCP_ALLOW_RUNTIME_TRUST_ANCHOR ${shown(value)}`);
@@ -192,13 +207,43 @@ function signedBy(privateKey, keyId) {
     assert.equal(verifySignatures(signedBy(a.privateKey, 'key-a')).verified, true);
   });
 
-  // And the values that MUST count, on the revoke side: the same '1' and 'TRUE' add accepted in setup
+  // Values that are neither on nor off. Each must be refused by BOTH tools, and refused as
+  // unreadable — the reply names the variable and the value — not quietly read as off. 'false\ntrue'
+  // is the one a per-line or "contains true" gate would open; 'yes ' and 'true\n' are on, not here.
+  await check('both tools refuse an unreadable opt-in, naming it, and change nothing', async () => {
+    for (const value of ['maybe', 'ture', 'enabled', 'false\ntrue', '{{MCP_ALLOW_RUNTIME_TRUST_ANCHOR}}']) {
+      setOptIn(value);
+      const revoke = await call('mcp_od_registry_revoke_signing_key', { key_id: 'key-a', reason: 'must not happen' });
+      assert.ok(isError(revoke), `revoke ran with MCP_ALLOW_RUNTIME_TRUST_ANCHOR ${shown(value)}`);
+      assert.match(textOf(revoke), /MCP_ALLOW_RUNTIME_TRUST_ANCHOR=".*" is not a boolean/s, textOf(revoke));
+      assert.doesNotMatch(textOf(revoke), /disabled/, `${shown(value)} was read as off rather than refused`);
+      assert.equal(pluginDb.getTrustedKeyRecord('key-a').is_active, 1, `key-a was revoked under ${shown(value)}`);
+
+      const x = keypair();
+      const add = await call('mcp_od_registry_add_signing_key', {
+        key_id: 'key-unreadable',
+        public_key_pem: x.pem,
+        algorithm: 'Ed25519',
+        owner: 'fixture',
+      });
+      assert.ok(isError(add), `add ran with MCP_ALLOW_RUNTIME_TRUST_ANCHOR ${shown(value)}`);
+      assert.match(textOf(add), /MCP_ALLOW_RUNTIME_TRUST_ANCHOR=".*" is not a boolean/s, textOf(add));
+      assert.equal(pluginDb.getTrustedKeyRecord('key-unreadable'), undefined, `add stored a key under ${shown(value)}`);
+    }
+    assert.equal(verifySignatures(signedBy(a.privateKey, 'key-a')).verified, true);
+  });
+
+  // And the values that MUST count, on the revoke side: every on spelling add accepted in setup
   // ('true' is THE POINT below). Each value gets a key of its own, so each is shown to take effect
   // rather than riding on an earlier revocation.
-  await check("revoke accepts the opt-in as '1' and 'TRUE', exactly as add did", async () => {
+  await check('revoke accepts every on spelling of the opt-in, exactly as add did', async () => {
     for (const [value, keyId, pair] of [
       ['1', 'key-d', d],
       ['TRUE', 'key-e', e],
+      ['yes', 'key-f', f],
+      ['on', 'key-g', g],
+      [' true', 'key-h', h],
+      ['true\n', 'key-i', i],
     ]) {
       setOptIn(value);
       assert.equal(

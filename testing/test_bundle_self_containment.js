@@ -87,6 +87,33 @@ const EXPECTED = {
 const HOST_ADDON_READS = ['better-sqlite3', 'bindings', 'file-uri-to-path'];
 const HOST_DEPENDENCIES_MODULE = path.join(REPO_ROOT, 'dist-ts', 'src', 'plugins', 'host-dependencies.js');
 
+/**
+ * The host files the BINDING itself loads: host-dependencies.js and its own require closure
+ * (runtime/boolean-env.js and runtime/env-flag.js, for the PLUGIN_ALLOW_NATIVE gate). That is the
+ * loader's need, not the bundle's, so it is MEASURED from the host build rather than listed. A new
+ * import in the loader then widens this harness grant instead of surfacing as an ERR_ACCESS_DENIED
+ * attributed to memory-cmdb's posture. Restricted to dist-ts: a loader that began loading a
+ * package from node_modules at import time would be a change this suite should see, not absorb.
+ */
+function hostBindingModules() {
+  const hostBuild = path.join(REPO_ROOT, 'dist-ts') + path.sep;
+  const loaded = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [
+        '-e',
+        `require(${JSON.stringify(HOST_DEPENDENCIES_MODULE)});console.log(JSON.stringify(Object.keys(require.cache)))`,
+      ],
+      { cwd: REPO_ROOT, encoding: 'utf8' },
+    ),
+  );
+  const modules = loaded.filter((file) => file.startsWith(hostBuild));
+  if (!modules.includes(HOST_DEPENDENCIES_MODULE)) {
+    throw new Error(`measuring the binding's closure did not load ${HOST_DEPENDENCIES_MODULE}`);
+  }
+  return modules;
+}
+
 const hostReadFlags = (packages) =>
   packages.map((name) => `--allow-fs-read=${path.join(REPO_ROOT, 'node_modules', name)}/*`);
 
@@ -122,9 +149,10 @@ function extractBundle(zipName, into) {
  * Load the extracted bundle under --permission with the supplied grants.
  *
  * With `hostBound`, the child first binds the bundle's declared hostDependencies through the
- * loader's own module (granted a read of that one file — the loader's, not the bundle's, need), and
- * after registration opens an in-memory database through the BUNDLE's require, so the host addon is
- * really loaded under these grants rather than merely resolvable.
+ * loader's own module (granted a read of that module's require closure — the loader's need, not the
+ * bundle's; see hostBindingModules), and after registration opens an in-memory database through the
+ * BUNDLE's require, so the host addon is really loaded under these grants rather than merely
+ * resolvable.
  */
 function loadUnderPermission(bundleRoot, extraFlags, { hostBound = false } = {}) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'selfcontain-'));
@@ -154,7 +182,7 @@ function loadUnderPermission(bundleRoot, extraFlags, { hostBound = false } = {})
     'console.log(JSON.stringify({ok:true,tools:n}));})()' +
     ".catch(e=>console.log(JSON.stringify({ok:false,code:String((e&&e.code)||''),msg:String((e&&e.message)||e).slice(0,120)})));";
 
-  const loaderRead = hostBound ? [`--allow-fs-read=${HOST_DEPENDENCIES_MODULE}`] : [];
+  const loaderRead = hostBound ? hostBindingModules().map((file) => `--allow-fs-read=${file}`) : [];
   const args = ['--permission', `--allow-fs-read=${bundleRoot}/*`, ...loaderRead, ...extraFlags, '-e', script];
   try {
     const stdout = execFileSync(process.execPath, args, {

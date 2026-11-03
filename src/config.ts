@@ -69,10 +69,6 @@ export interface AppConfig {
   pluginsRoot: string;
   dataDir: string;
   logLevel: string;
-  requireSignatures: boolean;
-  allowRuntimeDependencies: boolean;
-  strictCapabilities: boolean;
-  strictIntegrity: boolean;
   oauth: OAuthConfig;
   amqp: AmqpRuntimeConfig;
   discoveryClaims: DiscoveryClaimsConfig;

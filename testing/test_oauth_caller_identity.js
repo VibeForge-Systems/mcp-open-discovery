@@ -79,10 +79,6 @@ async function startProbeServer(oauth) {
     pluginsRoot: './plugins',
     dataDir: './data',
     logLevel: 'error',
-    requireSignatures: false,
-    allowRuntimeDependencies: true,
-    strictCapabilities: false,
-    strictIntegrity: false,
     oauth,
   };
   const create = async () => {

@@ -2,9 +2,55 @@
 
 This reference lists the environment variables the runtime in this repository reads.
 
-`src/server.ts` (`createAppConfig()`) is the source of truth for transport, HTTP, OAuth, AMQP and discovery-claim settings. Everything else is read where it is used, and those reads are authoritative: plugin policy flags in `src/plugins/plugin-loader.ts` and `src/plugins/plugin-manager.ts`, `TRUST_PROXY` in `src/transports/core/streamable-http-transport.ts`, `LOG_LEVEL` in `src/runtime/logging.ts`, `DATA_DIR` by each store that writes under it, and plugin-specific variables in that plugin's source under `plugins/src/`. `createAppConfig()` also copies `PLUGINS_ROOT`, `DATA_DIR`, `LOG_LEVEL` and four policy flags into its config object, but nothing reads those copies.
+`src/server.ts` (`createAppConfig()`) is the source of truth for transport, HTTP, OAuth, AMQP and discovery-claim settings. Every boolean is read through one table, `src/runtime/boolean-env.ts`, described under [Boolean values](#boolean-values) below. Everything else is read where it is used, and those reads are authoritative: `TRUST_PROXY` in `src/transports/core/streamable-http-transport.ts`, `LOG_LEVEL` in `src/runtime/logging.ts`, `DATA_DIR` by each store that writes under it, and plugin-specific variables in that plugin's source under `plugins/src/`. `createAppConfig()` also copies `PLUGINS_ROOT`, `DATA_DIR` and `LOG_LEVEL` into its config object, but nothing reads those copies.
 
-**Boolean values are not parsed one way.** Each entry below says what turns it on. In particular `OAUTH_ENABLED` is on only for the exact lowercase string `true`.
+## Boolean values
+
+Every boolean variable follows one rule:
+
+| Value                                                    | Means                           |
+| -------------------------------------------------------- | ------------------------------- |
+| `1`, `true`, `yes`, `on`                                 | on                              |
+| `0`, `false`, `no`, `off`                                | off                             |
+| unset, or empty (`NAME=`)                                | the flag's own default          |
+| anything else (`maybe`, `ture`, `enabled`, `{{NAME}}` …) | **the server refuses to start** |
+
+Matching is case-insensitive and ignores leading and trailing whitespace, so `TRUE`, `Off` and `Yes` are accepted, and so is a value with a stray space or trailing newline around it.
+
+**An unrecognised value is refused, not defaulted.** `createAppConfig()` checks every variable in the table below before anything else happens — before a port is bound, the sandbox child is spawned or a plugin is loaded — and exits with one message naming each bad variable, its value, and whether it turns a protection on or relaxes one. This applies to plugin-owned flags too: `MCP_ALLOW_RUNTIME_TRUST_ANCHOR=ture` stops the boot rather than surfacing at the first trust-store call. The refusal is deliberate in both directions. For a flag that enables a protection, a default would silently leave the protection off; for a flag that relaxes one, a typo must not decide either way. It also catches a hand-copied `server.env.template` whose `{{PLACEHOLDER}}` was never filled in, which used to boot with OAuth off.
+
+**Empty means the default, not off.** An env-file line `OAUTH_VALIDATE_ISSUER=` or a compose `${VAR:-}` means "not set". Reading it as off would let an empty line disable a protection that defaults on.
+
+| Variable                            | Default | Effect of on                                                      |
+| ----------------------------------- | ------- | ----------------------------------------------------------------- |
+| `OAUTH_ENABLED`                     | off     | turns a protection on: bearer tokens required on `/mcp`           |
+| `OAUTH_VALIDATE_ISSUER`             | **on**  | turns a protection on: `iss` checked                              |
+| `REQUIRE_SIGNATURES`                | off     | turns a protection on: network installs need a signature          |
+| `PLUGIN_REQUIRE_SIGNED`             | off     | alias of `REQUIRE_SIGNATURES`; either on is enough                |
+| `STRICT_CAPABILITIES`               | off     | turns a protection on: capability mismatch fails activation       |
+| `PLUGIN_STRICT_CAPABILITIES`        | off     | alias of `STRICT_CAPABILITIES`; either on is enough               |
+| `STRICT_INTEGRITY`                  | off     | turns a protection on: dependency and checksum coverage required  |
+| `OAUTH_ALLOW_DEV_TOKENS`            | off     | relaxes a protection: unverified `mcp_` tokens accepted           |
+| `PLUGIN_ALLOW_UNSIGNED_NETWORK`     | off     | relaxes a protection: unsigned URL installs allowed               |
+| `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` | off     | relaxes a protection: unsigned URL installs auto-activate         |
+| `PLUGIN_ALLOW_RUNTIME_DEPS`         | off     | relaxes a protection: plugins may require external modules        |
+| `PLUGIN_ALLOW_NATIVE`               | off     | relaxes a protection: plugins may load or bind native addons      |
+| `SANDBOX_AVAILABLE`                 | off     | relaxes a protection: `sandbox-required` plugins may load         |
+| `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`    | off     | relaxes a protection: MCP callers may add and revoke trusted keys |
+| `CLAIMS_ENABLED`                    | off     | relaxes a protection: discovery claims may leave this host        |
+| `AMQP_ENABLED`                      | **on**  | operational: AMQP transport available                             |
+| `AMQP_AUTO_RECOVERY`                | **on**  | operational: AMQP transport is rebuilt after it closes            |
+| `AMQP_EXPONENTIAL_BACKOFF`          | **on**  | operational: off pins `AMQP_RECOVERY_BACKOFF_MULTIPLIER` to `1`   |
+| `MEMORY_AUTO_SAVE`                  | **on**  | operational: memory-cmdb persists on an interval                  |
+
+**Not booleans under this rule**, though some accept a word that looks like one: `TRUST_PROXY` (an Express trust value; exactly `false` disables it), `MCPOD_SANDBOX_TIER` (`off` is a keyword), `TRANSPORT_MODE`, `NODE_ENV` (only `production` has an effect), `STRICT_SBOM` (has no effect and is not checked at boot), and the container-detection variables, which count as set when present at all.
+
+**Upgrading from a release that parsed these differently:** a value that used to be silently read one way may now read the other way, or stop the boot.
+
+- `OAUTH_ENABLED=1`, `yes`, `on` or `TRUE` now **turns OAuth on**. These used to leave `/mcp` unauthenticated. If the introspection endpoint is not configured, every `/mcp` request is then refused with `401`.
+- `yes` and `on` now turn on the relaxation flags too, including `OAUTH_ALLOW_DEV_TOKENS`, `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` and `CLAIMS_ENABLED`, which used to accept only `1`/`true`. An operator who wrote `yes` meant on; check that you did.
+- `0`, `no` and `off` now turn off `AMQP_ENABLED`, `AMQP_AUTO_RECOVERY`, `AMQP_EXPONENTIAL_BACKOFF` and `MEMORY_AUTO_SAVE`, which used to stay on for anything but the exact string `false`.
+- Any value outside the table above stops the boot. Before upgrading, check every boolean in your env file is one of the eight accepted words or empty.
 
 ## Core Runtime
 
@@ -63,7 +109,7 @@ The HTTP transport exposes streamable MCP over `/mcp`, plus `/`, `/health`, and 
 
 - `OAUTH_ENABLED`
   - Default: `false`
-  - Only the exact lowercase value `true` enables OAuth. Unlike the plugin flags below, `1`, `yes`, `on` and `TRUE` leave it **off** and `/mcp` unauthenticated. `GET /health` reports the effective value under `oauth.enabled`.
+  - Boolean ([rule above](#boolean-values)): `1`, `true`, `yes` and `on` enable OAuth; an unrecognised value refuses the boot rather than leaving `/mcp` unauthenticated. `GET /health` reports the effective value under `oauth.enabled`.
 
 - `OAUTH_REALM`
   - Default: `mcp-open-discovery-3`
@@ -102,7 +148,7 @@ The HTTP transport exposes streamable MCP over `/mcp`, plus `/`, `/health`, and 
 
 - `OAUTH_VALIDATE_ISSUER`
   - Default: `true`
-  - Validates `iss` against `OAUTH_AUTHORIZATION_SERVER`; `0`, `false`, `no` or `off` disables it. Needs no upstream configuration, but checks nothing while `OAUTH_AUTHORIZATION_SERVER` is unset, and accepts a token whose introspection response omits `iss` (RFC 7662 makes it optional); a present-and-different `iss` is refused.
+  - Validates `iss` against `OAUTH_AUTHORIZATION_SERVER`; any off value (`0`, `false`, `no`, `off`) disables it, and an empty value keeps it on. Needs no upstream configuration, but checks nothing while `OAUTH_AUTHORIZATION_SERVER` is unset, and accepts a token whose introspection response omits `iss` (RFC 7662 makes it optional); a present-and-different `iss` is refused.
 
 - `OAUTH_TOKEN_CACHE_TTL`
   - Default: `300`
@@ -110,11 +156,11 @@ The HTTP transport exposes streamable MCP over `/mcp`, plus `/`, `/health`, and 
 
 ## AMQP Transport
 
-A non-`amqp://`/`amqps://` URL, or a value below the minimums stated below, makes the transport constructor throw: the AMQP transport does not start, and the recovery loop (the `AMQP_RECOVERY_RETRY_INTERVAL` and `AMQP_RECOVERY_MAX_RETRIES` settings below) retries the same invalid configuration, indefinitely by default. `AMQP_ENABLED`, `AMQP_AUTO_RECOVERY` and `AMQP_EXPONENTIAL_BACKOFF` react only to the exact value `false`.
+A non-`amqp://`/`amqps://` URL, or a value below the minimums stated below, makes the transport constructor throw: the AMQP transport does not start, and the recovery loop (the `AMQP_RECOVERY_RETRY_INTERVAL` and `AMQP_RECOVERY_MAX_RETRIES` settings below) retries the same invalid configuration, indefinitely by default. `AMQP_ENABLED`, `AMQP_AUTO_RECOVERY` and `AMQP_EXPONENTIAL_BACKOFF` are booleans under the [one rule](#boolean-values).
 
 - `AMQP_ENABLED`
   - Default: `true`
-  - Set to `false` to disable the AMQP transport even when selected.
+  - Set off (`false`, `0`, `no`, `off`) to disable the AMQP transport even when selected.
 
 - `AMQP_URL`
   - Default: `amqp://guest:guest@localhost:5672`
@@ -163,8 +209,8 @@ A non-`amqp://`/`amqps://` URL, or a value below the minimums stated below, make
   - Default: `1.5`
 
 - `AMQP_EXPONENTIAL_BACKOFF`
-  - Default: enabled behavior.
-  - Set to `false` to force a multiplier of `1`.
+  - Default: `true`
+  - Set off to force a multiplier of `1`.
 
 - `AMQP_RECOVERY_MAX_RETRY_INTERVAL`
 - `AMQP_MAX_RETRY_INTERVAL`
@@ -189,22 +235,25 @@ A non-`amqp://`/`amqps://` URL, or a value below the minimums stated below, make
   - Built-in first-party plugins are exempt on every path. They are compiled from in-repo source
     and the eleven install unsigned at each boot; enforcement must not brick their bootstrap.
   - `PLUGIN_REQUIRE_SIGNED` is an alias read at the same place; either being truthy is enough.
+    `mcp_od_store_security_report` reports the same effective value under `REQUIRE_SIGNATURES`.
 
 - `PLUGIN_ALLOW_RUNTIME_DEPS`
   - Default: `false`
   - Truthy (`1`, `true`, `yes`, `on`) lets a plugin require a non-core, non-relative module, and is required for `dependenciesPolicy` `external-allowed` or `external-allowlist`. Off, any such `require` fails the plugin's activation.
 
 - `STRICT_CAPABILITIES`
+- `PLUGIN_STRICT_CAPABILITIES`
   - Default: `false`
   - Truthy (`1`, `true`, `yes`, `on`) turns a mismatch between the tools, resources and prompts a manifest declares and those the plugin actually registers into an activation failure; off, it is only logged.
+  - `PLUGIN_STRICT_CAPABILITIES` is an alias read at the same place; either being truthy is enough.
 
 - `STRICT_INTEGRITY`
   - Default: `false`
-  - Truthy (`1`, `true`, `yes`, `on`) has three effects. It requires an `integrity` on every `externalDependencies` entry of an `external-allowlist` plugin. It refuses, instead of warning about, a runtime dependency missing from `tools/plugins/allowlist-deps.json`. And it makes `mcp_od_store_verify` report files a `coverage: all` manifest leaves without checksums; that last check accepts only `1`/`true`.
+  - Truthy (`1`, `true`, `yes`, `on`) has three effects. It requires an `integrity` on every `externalDependencies` entry of an `external-allowlist` plugin. It refuses, instead of warning about, a runtime dependency missing from `tools/plugins/allowlist-deps.json`. And it makes `mcp_od_store_verify` report files a `coverage: all` manifest leaves without checksums.
 
 - `STRICT_SBOM`
   - Default: `false`
-  - **Has no effect.** Nothing enforces an SBOM; the value is only echoed by `mcp_od_store_list_policies`.
+  - **Has no effect.** Nothing enforces an SBOM; the value is only echoed by `mcp_od_store_list_policies`. Because it does nothing, it is not parsed as a boolean and not checked at boot.
 
 - `SANDBOX_AVAILABLE`
   - Default: `false`
@@ -314,12 +363,12 @@ Additional Proxmox, SNMP, or other integration-specific values should be treated
 These control authentication, credential storage, and plugin-trust behavior. Review them before any non-local deployment.
 
 - `MCPOD_SANDBOX_TIER` — Documented in full under "Plugin Policy And Packaging" above. It is listed here because it decides which plugins run behind a boundary Node enforces and which run in the server process: `off` puts all eleven built-ins back in-process, which is a reduction in enforcement, not a tuning knob.
-- `OAUTH_ALLOW_DEV_TOKENS` — Off by default. When `true` (or `1`) **and `OAUTH_INTROSPECTION_ENDPOINT` is unset**, any bearer token prefixed `mcp_` is accepted as a full-scope development token. NEVER enable this in an exposed or production environment (read at `src/runtime/oauth.ts`).
+- `OAUTH_ALLOW_DEV_TOKENS` — Off by default. When on **and `OAUTH_INTROSPECTION_ENDPOINT` is unset**, any bearer token prefixed `mcp_` is accepted as a full-scope development token. NEVER enable this in an exposed or production environment (read at `src/runtime/oauth.ts`).
 - `MCP_CREDS_KEY` — Base64-encoded 32-byte master key used to encrypt the credentials and Proxmox credential stores (AES-256-GCM). If unset, a key file is generated at `<DATA_DIR>/mcp_creds_key` (mode 0600). When set it must decode to exactly 32 bytes, and `mcp_od_credentials_rotate_key` refuses to run. Read at `plugins/src/credentials/src/creds-crypto.ts` (and its copy `plugins/src/proxmox/src/creds-crypto.ts`).
 - `REQUIRE_SIGNATURES` / `PLUGIN_REQUIRE_SIGNED` — **Network (URL) installs only.** Documented in full under "Plugin Policy And Packaging" above; this entry is a pointer, not a second definition. A truthy value overrides `PLUGIN_ALLOW_UNSIGNED_NETWORK`, so a network install requires a verified trusted-key signature even on a deployment that turned that opt-out on. It is NOT the control over local-path installs, and leaving it off does not accept them unsigned: a plugin installed from a directory or an archive on this host is signature-verified unconditionally, with these unset, `false`, or absent. Built-in first-party plugins are exempt on every path.
-- `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` — Off by default. When `true`, the `mcp_od_registry_add_signing_key` tool may insert a trusted signing key at runtime and `mcp_od_registry_revoke_signing_key` may withdraw one. Revoking is gated too: a caller who can withdraw the marketplace's key can make every marketplace install fail. Prefer provisioning and retiring trust anchors out of band — `scripts/revoke-signing-key.js` revokes on the host — and leave this off in production.
-- `PLUGIN_ALLOW_UNSIGNED_NETWORK` — Off by default. When `true`, plugins installed from a URL are NOT required to be signature-verified (network installs are otherwise fail-closed).
-- `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` — Off by default. When `true`, an unsigned plugin installed from a URL may be auto-activated; otherwise such installs are left inactive for manual review.
+- `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` — Off by default. When on, the `mcp_od_registry_add_signing_key` tool may insert a trusted signing key at runtime and `mcp_od_registry_revoke_signing_key` may withdraw one. Revoking is gated too: a caller who can withdraw the marketplace's key can make every marketplace install fail. Prefer provisioning and retiring trust anchors out of band — `scripts/revoke-signing-key.js` revokes on the host — and leave this off in production.
+- `PLUGIN_ALLOW_UNSIGNED_NETWORK` — Off by default. When on, plugins installed from a URL are NOT required to be signature-verified (network installs are otherwise fail-closed).
+- `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` — Off by default. When on, an unsigned plugin installed from a URL may be auto-activated; otherwise such installs are left inactive for manual review.
 - `PLUGIN_MAX_DOWNLOAD_BYTES` — Maximum size, in bytes, accepted for a plugin downloaded from a URL. Default `52428800` (50 MiB). A plain decimal integer: unlike the archive limits below it is parsed leniently, so a suffix is silently dropped (`64MiB` becomes 64 bytes and every download fails), and `0` or a non-number falls back to the default. This bounds the **compressed** bundle only; the seven limits below bound what it is allowed to expand to.
 
 ### Plugin archive expansion limits
@@ -395,7 +444,7 @@ Notes an operator tuning these needs:
 - `DATA_DIR` — Base directory for runtime data (defaults to `data`). The memory-cmdb migration source and credential stores resolve under here.
 - `PLUGIN_DB_PATH` — Override path for the plugin registry SQLite database.
 - `MEMORY_DB_PATH` — Override path for the memory-cmdb SQLite database. Default `<DATA_DIR>/mcp_memory.db` (read at `plugins/src/memory-cmdb/src/store.ts`).
-- `MEMORY_AUTO_SAVE` / `MEMORY_AUTO_SAVE_INTERVAL` — Automatic persistence of the memory-cmdb store: on unless `MEMORY_AUTO_SAVE` is exactly `false`; interval in milliseconds, default `30000`.
+- `MEMORY_AUTO_SAVE` / `MEMORY_AUTO_SAVE_INTERVAL` — Automatic persistence of the memory-cmdb store: on unless `MEMORY_AUTO_SAVE` is off; interval in milliseconds, default `30000`.
 
 ## Discovery Claim Export
 

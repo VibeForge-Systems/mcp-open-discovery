@@ -223,8 +223,8 @@ call and the misuse.
 - [ ] `OAUTH_ALLOW_DEV_TOKENS` unset or `false`. With no
       `OAUTH_INTROSPECTION_ENDPOINT` configured, it accepts any `mcp_`-prefixed
       bearer as full-scope without verification.
-- [ ] `OAUTH_ENABLED=true`, spelled exactly that way. The server turns OAuth on
-      only for the lowercase string `true`; `1`, `yes`, `on` and `TRUE` all leave
+- [ ] `OAUTH_ENABLED` on (`true`, `1`, `yes` or `on`, any case). A value that
+      is neither on nor off stops the server from starting rather than leaving
       `/mcp` unauthenticated. Confirm with `/health`, which reports
       `"oauth":{"enabled":true,...}`.
 - [ ] `/etc/mcp-open-discovery/server.env` is `0640 root:mcpod` — it holds the

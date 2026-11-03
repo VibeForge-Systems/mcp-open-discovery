@@ -197,7 +197,7 @@ hard-coded skip set as defence-in-depth (`runtime/oauth.ts:333-339`).
 
 ## OAuth Integration
 
-OAuth is optional (`config.oauth.enabled`, set from `OAUTH_ENABLED === 'true'`, `server.ts:138`) and
+OAuth is optional (`config.oauth.enabled`, set from `booleanEnv('OAUTH_ENABLED')` in `createAppConfig()`; see the boolean rule in `docs/ENVIRONMENT_VARIABLES.md`) and
 applied at the HTTP transport boundary only. No other transport consults it.
 
 Only the middleware depends on `config.oauth.enabled`. The runtime wires:

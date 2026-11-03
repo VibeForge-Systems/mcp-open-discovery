@@ -56,10 +56,6 @@ function makeConfig(introspectPort) {
     pluginsRoot: './plugins',
     dataDir: './data',
     logLevel: 'error',
-    requireSignatures: false,
-    allowRuntimeDependencies: true,
-    strictCapabilities: false,
-    strictIntegrity: false,
     // No `amqp` key: supplying one arms the AMQP transport's timers even when
     // disabled, which keeps the event loop alive after teardown.
     oauth: {

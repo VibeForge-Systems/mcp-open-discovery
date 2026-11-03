@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { parseEnvFlag } from './env-flag';
 import type {
   CiValue,
   MemoryClearResult,
@@ -45,7 +46,9 @@ const Database = require('better-sqlite3') as new (databasePath: string) => SQLi
 
 const GLOBAL_KEY = '__MCP_OD_MEMORY_CMDB__';
 const AUTO_SAVE_INTERVAL = parseInt(process.env.MEMORY_AUTO_SAVE_INTERVAL ?? '30000', 10) || 30000;
-const AUTO_SAVE_ENABLED = process.env.MEMORY_AUTO_SAVE !== 'false';
+// On unless switched off with the repository's one boolean rule (env-flag.ts). It used to stay on
+// for every value but the exact string 'false', so MEMORY_AUTO_SAVE=0 or =off persisted anyway.
+const AUTO_SAVE_ENABLED = parseEnvFlag('MEMORY_AUTO_SAVE', process.env.MEMORY_AUTO_SAVE, true);
 
 type GlobalMemoryState = {
   ciMemory: Record<string, CiValue>;

@@ -8,6 +8,7 @@ import { configureDiscoveryClaims } from './discovery-claims/runtime';
 import { attachSessionServer, detachSessionServer } from './plugins/plugin-manager';
 import { stopPluginSandbox, type SandboxStopOutcome } from './plugins/plugin-tier-runtime';
 import { APP_DESCRIPTION, APP_PACKAGE_NAME, APP_VERSION } from './runtime/metadata';
+import { assertBooleanEnvFlags, booleanEnv } from './runtime/boolean-env';
 import { createSetLevelHandler, logAndNotify } from './runtime/logging';
 import {
   createOauthMiddlewareFactory,
@@ -120,6 +121,11 @@ function parseFloatEnv(raw: string | undefined, fallback: number): number {
 }
 
 export function createAppConfig(): AppConfig {
+  // THE BOOT GATE FOR BOOLEANS, and deliberately first. It covers every boolean the server and its
+  // built-in plugins read, not only the ones read below, so a value that is neither on nor off
+  // stops the process here — before a port is bound, the sandbox child spawned or a plugin loaded.
+  assertBooleanEnvFlags();
+
   const port = parseIntEnv(process.env.HTTP_PORT || process.env.PORT, 6270);
 
   return {
@@ -130,12 +136,8 @@ export function createAppConfig(): AppConfig {
     pluginsRoot: process.env.PLUGINS_ROOT || 'plugins',
     dataDir: process.env.DATA_DIR || 'data',
     logLevel: process.env.LOG_LEVEL || 'info',
-    requireSignatures: /^(1|true)$/i.test(process.env.REQUIRE_SIGNATURES || process.env.PLUGIN_REQUIRE_SIGNED || ''),
-    allowRuntimeDependencies: /^(1|true)$/i.test(process.env.PLUGIN_ALLOW_RUNTIME_DEPS || ''),
-    strictCapabilities: /^(1|true)$/i.test(process.env.STRICT_CAPABILITIES || ''),
-    strictIntegrity: /^(1|true)$/i.test(process.env.STRICT_INTEGRITY || ''),
     oauth: {
-      enabled: process.env.OAUTH_ENABLED === 'true',
+      enabled: booleanEnv('OAUTH_ENABLED'),
       realm: process.env.OAUTH_REALM || 'mcp-open-discovery-3',
       protectedEndpoints: (process.env.OAUTH_PROTECTED_ENDPOINTS || '/mcp').split(',').map((entry) => entry.trim()),
       supportedScopes: (process.env.OAUTH_SUPPORTED_SCOPES || 'mcp:read mcp:tools mcp:resources')
@@ -152,12 +154,12 @@ export function createAppConfig(): AppConfig {
       audience: process.env.OAUTH_AUDIENCE || null,
       // On by default — the issuer needs no upstream configuration and equals authorizationServer
       // by definition. Escape hatch for an AS whose introspection reports a different issuer form.
-      validateIssuer: !/^(0|false|no|off)$/i.test(process.env.OAUTH_VALIDATE_ISSUER || ''),
+      validateIssuer: booleanEnv('OAUTH_VALIDATE_ISSUER'),
       tokenCacheTtl: parseIntEnv(process.env.OAUTH_TOKEN_CACHE_TTL, 300),
       requireHttps: process.env.NODE_ENV === 'production',
     },
     amqp: {
-      enabled: process.env.AMQP_ENABLED !== 'false',
+      enabled: booleanEnv('AMQP_ENABLED'),
       url: process.env.AMQP_URL || 'amqp://guest:guest@localhost:5672',
       exchange: process.env.AMQP_EXCHANGE || 'mcp-open-discovery-3.notifications',
       queuePrefix: process.env.AMQP_QUEUE_PREFIX || 'mcp-open-discovery-3.discovery',
@@ -166,24 +168,23 @@ export function createAppConfig(): AppConfig {
       maxReconnectAttempts: parseIntEnv(process.env.AMQP_MAX_RETRY_ATTEMPTS, 10),
       messageTTL: parseIntEnv(process.env.AMQP_MESSAGE_TTL, 3600000),
       queueTTL: parseIntEnv(process.env.AMQP_QUEUE_TTL, 7200000),
-      autoRecoveryEnabled: process.env.AMQP_AUTO_RECOVERY !== 'false',
+      autoRecoveryEnabled: booleanEnv('AMQP_AUTO_RECOVERY'),
       recoveryRetryInterval: parseIntEnv(
         process.env.AMQP_RECOVERY_RETRY_INTERVAL || process.env.AMQP_RETRY_INTERVAL,
         30000,
       ),
       // -1 is a valid sentinel meaning "infinite retries" — do not clamp it.
       recoveryMaxRetries: parseIntEnv(process.env.AMQP_RECOVERY_MAX_RETRIES, -1),
-      recoveryBackoffMultiplier:
-        process.env.AMQP_EXPONENTIAL_BACKOFF === 'false'
-          ? 1
-          : parseFloatEnv(process.env.AMQP_RECOVERY_BACKOFF_MULTIPLIER, 1.5),
+      recoveryBackoffMultiplier: booleanEnv('AMQP_EXPONENTIAL_BACKOFF')
+        ? parseFloatEnv(process.env.AMQP_RECOVERY_BACKOFF_MULTIPLIER, 1.5)
+        : 1,
       recoveryMaxRetryInterval: parseIntEnv(
         process.env.AMQP_RECOVERY_MAX_RETRY_INTERVAL || process.env.AMQP_MAX_RETRY_INTERVAL,
         300000,
       ),
     },
     discoveryClaims: {
-      enabled: /^(1|true)$/i.test(process.env.CLAIMS_ENABLED || ''),
+      enabled: booleanEnv('CLAIMS_ENABLED'),
       endpoint: process.env.CLAIMS_OTLP_ENDPOINT || null,
       logsEndpoint: process.env.CLAIMS_OTLP_LOGS_ENDPOINT || null,
       exportTimeoutMs: parseIntEnv(process.env.CLAIMS_EXPORT_TIMEOUT_MS, 10000),

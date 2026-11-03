@@ -48,10 +48,6 @@ function makeConfig() {
     pluginsRoot: './plugins',
     dataDir: './data',
     logLevel: 'error',
-    requireSignatures: false,
-    allowRuntimeDependencies: true,
-    strictCapabilities: false,
-    strictIntegrity: false,
     oauth: {
       enabled: false,
       realm: 'test',

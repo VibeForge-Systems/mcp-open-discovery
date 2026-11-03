@@ -280,6 +280,13 @@ const MUST_EXIST = [
   // OAuth: the request-path authorization controls — clause (b)
   'test_oauth_scope_enforcement.js',
   'test_oauth_token_identity.js',
+  // test_env_flag_parsing.js is the only check that every boolean security flag (OAUTH_ENABLED,
+  // REQUIRE_SIGNATURES, the PLUGIN_ALLOW_* relaxations, MCP_ALLOW_RUNTIME_TRUST_ANCHOR) is parsed
+  // by the one rule and that an unreadable value refuses the boot. Clauses (b) and (c): the bug it
+  // replaced, `OAUTH_ENABLED === 'true'`, left /mcp unauthenticated under `OAUTH_ENABLED=1` with no
+  // local symptom — the server booted, served, and /health said oauth was off to anyone who asked.
+  // Its source scan is also the only thing that reddens when a second dialect is written again.
+  'test_env_flag_parsing.js',
   // configuration and environment parity — clause (c): drift shows only in a deploy
   'test_env_template_parity.js',
   'test_env_docs_parity.js',

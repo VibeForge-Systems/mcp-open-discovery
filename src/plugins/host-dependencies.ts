@@ -43,6 +43,7 @@ import fs from 'fs';
 import Module, { createRequire } from 'module';
 import path from 'path';
 
+import { booleanEnv } from '../runtime/boolean-env';
 import type { HostDependency, PluginManifestV2 } from '../types';
 
 /**
@@ -72,10 +73,6 @@ const hostRequire = createRequire(__filename);
 // different rule; nothing on the list is 0.x, so it is refused rather than half-implemented.
 const CARET_RANGE = /^\^([1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const RELEASE_VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-
-function envFlag(name: string): boolean {
-  return /^(1|true|yes|on)$/i.test(process.env[name] ?? '');
-}
 
 /**
  * Does `version` satisfy the caret `range`? Null when `range` is not one this host accepts.
@@ -187,7 +184,7 @@ export function assertHostDependenciesSatisfiable(
     }
   }
 
-  if (!options.isBuiltin && !envFlag('PLUGIN_ALLOW_NATIVE')) {
+  if (!options.isBuiltin && !booleanEnv('PLUGIN_ALLOW_NATIVE')) {
     throw new Error(
       `Plugin '${manifest.name}' binds the host's native ${declared.map((entry) => entry.name).join(', ')} ` +
         'addon, and native code is disabled for installed plugins (PLUGIN_ALLOW_NATIVE=false). ' +
