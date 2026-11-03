@@ -11,10 +11,10 @@ Third-party software redistributed in this repository:
 - The built-in plugin bundles (plugins/builtin/*.zip) include their runtime
   dependencies. Each dependency's own LICENSE file is inside the archive.
   - zod — MIT — Copyright (c) 2025 Colin McDonnell (every bundle)
-  - better-sqlite3 — MIT — Copyright (c) 2017 Joshua Wise (memory-cmdb)
-  - SQLite, compiled into better-sqlite3 — public domain (SQLite blessing)
-  - bindings — MIT — Copyright (c) 2012 Nathan Rajlich (memory-cmdb)
-  - file-uri-to-path — MIT — Copyright (c) 2014 Nathan Rajlich (memory-cmdb)
+
+  memory-cmdb uses better-sqlite3 (and through it SQLite) but no longer
+  redistributes it: the bundle declares it as a host dependency and binds to
+  the server's own npm-installed copy, which is covered by the paragraph below.
 
 Open-source dependencies installed from npm are not redistributed here; their
 license metadata is in package-lock.json, and `npm ls --all` lists them.

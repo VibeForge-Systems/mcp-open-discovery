@@ -598,7 +598,7 @@ async function testOneBudgetSpansTheImportAndChargesEachEntryOnce() {
 async function testBudgetUsedEqualsTheTruePayload() {
   // The arithmetic behind the test above, stated directly against the extractor so a future
   // change cannot restore the doubling while still passing the end-to-end assertions by widening
-  // a limit. Run on the largest committed builtin, memory-cmdb.
+  // a limit. Run on the largest committed builtin, CHOSEN BY SIZE rather than by name.
   //
   // The expected total is DERIVED from the archive, not pinned. It used to be the literal
   // 16,777,296, and that broke the moment memory-cmdb's source legitimately changed — a DATA_DIR
@@ -606,7 +606,18 @@ async function testBudgetUsedEqualsTheTruePayload() {
   // property under test. A magic number tied to one build of one plugin is a tripwire on every
   // future rebuild, and the interesting claim was never the number: it is that the extractor
   // charges the payload ONCE. The two-pass form charged exactly double.
-  const buffer = fs.readFileSync(path.join(BUILTIN_DIR, 'memory-cmdb@1.0.0.zip'));
+  //
+  // The same lesson applied to the NAME: this read memory-cmdb@1.0.0.zip because memory-cmdb was the
+  // largest, and it stopped being the largest when better-sqlite3 became host-bound instead of
+  // vendored (its bundle went from 4.6 MB to 0.8 MB). Picking the largest at run time keeps the
+  // intent rather than the filename.
+  const largest = fs
+    .readdirSync(BUILTIN_DIR)
+    .filter((name) => name.endsWith('.zip'))
+    .map((name) => ({ name, size: fs.statSync(path.join(BUILTIN_DIR, name)).size }))
+    .sort((left, right) => right.size - left.size)[0];
+  assert.ok(largest, 'fixture problem: no committed builtin bundles');
+  const buffer = fs.readFileSync(path.join(BUILTIN_DIR, largest.name));
   const zip = new AdmZip(buffer);
 
   // Independent of the extractor: the real decompressed size of every entry it will write.
@@ -631,7 +642,7 @@ async function testBudgetUsedEqualsTheTruePayload() {
   assert.equal(
     bytes,
     truePayload,
-    `memory-cmdb must charge its true payload once, saw ${bytes} against a real payload of ${truePayload}` +
+    `${largest.name} must charge its true payload once, saw ${bytes} against a real payload of ${truePayload}` +
       ` (the two-pass form charged ${truePayload * 2})`,
   );
   assert.equal(budget.used, bytes, 'the returned byte count must be the budget charge');
@@ -643,7 +654,8 @@ async function testBudgetUsedEqualsTheTruePayload() {
   assert.ok(bytes < truePayload * 2, `the charge must not be the two-pass total: ${bytes} vs ${truePayload * 2}`);
 
   console.log(
-    `  ok budget.used == true payload == bytes on disk (${bytes}, derived not pinned); the second inflate is gone`,
+    `  ok budget.used == true payload == bytes on disk (${largest.name}: ${bytes}, derived not pinned); ` +
+      'the second inflate is gone',
   );
 }
 
