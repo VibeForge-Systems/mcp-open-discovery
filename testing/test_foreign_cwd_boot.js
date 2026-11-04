@@ -2,7 +2,7 @@
 
 // THE SERVER MUST FIND ITS OWN TREE WHEREVER IT IS STARTED FROM, AND MUST REFUSE TO START EMPTY.
 //
-// THE DEFECT. Reproduced on main at 5c77ed0:
+// THE DEFECT. Reproduced on main at aa32921:
 //
 //     cd / && TRANSPORT_MODE=stdio node /path/to/mcp-open-discovery/dist-ts/src/main.js
 //
