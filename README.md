@@ -79,26 +79,27 @@ Two points from the quick start are worth knowing:
 **Over HTTP**, point the client at `http://127.0.0.1:6270/mcp`. The server speaks Streamable HTTP and
 also answers stateless JSON-RPC POSTs.
 
-**Over stdio**, have the client launch the server from the repository directory:
+**Over stdio**, have the client launch the built server directly. It works from any working directory:
 
 ```json
 {
   "mcpServers": {
     "open-discovery": {
-      "command": "sh",
-      "args": ["-c", "cd /path/to/mcp-open-discovery && exec node dist-ts/src/main.js"],
+      "command": "node",
+      "args": ["/path/to/mcp-open-discovery/dist-ts/src/main.js"],
       "env": { "TRANSPORT_MODE": "stdio" }
     }
   }
 }
 ```
 
-Both parts of that config matter:
-
-- **The `cd` is not optional.** The server finds its built-in plugins relative to its working
-  directory. Launched from anywhere else, it starts, answers `initialize`, and serves two tools.
 - **Set `TRANSPORT_MODE` explicitly.** A server started without a terminal otherwise also opens HTTP
   on port 6270.
+- **State lives in the checkout** (`data/`, `plugins/.installed/`) unless `DATA_DIR` and
+  `PLUGINS_ROOT` say otherwise. Set them if the client runs as a user who cannot write there. See
+  [Paths and the working directory](docs/ENVIRONMENT_VARIABLES.md#paths-and-the-working-directory).
+- If the client does not inherit your shell's `PATH` (common with version managers), give `command`
+  the absolute path to `node`.
 
 ### Pick a transport
 
