@@ -5,17 +5,24 @@ reader. The repo-local docs are the source of truth for the code in this reposit
 
 ## Start
 
-For evaluating the server and getting it running.
+For evaluating the server, installing it and connecting a client.
 
-- [README](../README.md): what the server does, a quick start from a clone, connecting a client,
-  the built-in plugins, how plugin code runs, and deployment options.
-- [Quick reference](QUICK_REFERENCE.md): the start commands, default port and endpoints, how a
-  transport is selected, and `curl` checks for health and an MCP request.
+- [README](../README.md): what the server does, a quick start from a clone, the built-in plugins,
+  adding plugins, how plugin code runs, and the deployment options.
+- [Installing](INSTALL.md): the requirements (Node.js with full ICU, the native addon, system tools
+  and network access), then installing from source, with the Docker Compose profiles, with the
+  Ubuntu systemd installer, and on Windows.
+- [Connecting a client](CLIENTS.md): configuring a stdio, HTTP or AMQP client, where a
+  client-launched server keeps its state, connecting with OAuth on, and checking the connection.
+- [Quick reference](QUICK_REFERENCE.md): the start, Docker and systemd commands on one page, the
+  default port and endpoints, and `curl` checks for health and an MCP request.
+- [Troubleshooting](TROUBLESHOOTING.md): symptoms and their fixes, found by the message, status code
+  or log line that appears.
 
 ## Operate
 
-For running a server: configuration, OAuth and the identity provider. Deployment itself, with
-Docker or the Ubuntu installer, starts in the README's "Deploying it" section.
+For running a server: configuration, OAuth and the identity provider. Installing it, from source,
+with Docker Compose or with the Ubuntu installer, is under Start.
 
 - [Environment variables](ENVIRONMENT_VARIABLES.md): every variable the runtime reads, grouped by
   area, and the rule every boolean follows (an unrecognised value stops the boot).
@@ -46,16 +53,16 @@ For reviewing what the server enforces and what it leaves to the operator.
 ## Use and extend
 
 For using the plugins and writing new ones. The README's "What's in the box" section lists each
-built-in plugin, what it serves and what it does.
+built-in plugin and what it does.
 
 - [Plugin authoring and packaging](PLUGIN_AUTHORING.md): writing a typed plugin: source layout, tool
   input schemas, where the plugin runs and its crash contract, bundle layout, what the installer
   refuses, and what the manifest `permissions` block means.
 - [Plugin manifest schema](mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json): the JSON
   Schema for a plugin's `mcp-plugin.json` (manifest v2).
-- [Plugin operations](PLUGIN_OPERATIONS.md): running installed plugins: where they live on disk,
-  stopping, updating and rolling back, auditing, withdrawing trust in a signing key, what to do when
-  an operation fails, and disk cleanup.
+- [Plugin operations](PLUGIN_OPERATIONS.md): installing a signed plugin, where installed plugins
+  live on disk, stopping, updating and rolling back, auditing, withdrawing trust in a signing key,
+  what to do when an operation fails, and disk cleanup.
 
 ## Understand
 
@@ -74,8 +81,8 @@ For architects and integrators.
 
 For changing the code or the docs.
 
-- [Contributing](../CONTRIBUTING.md): building and testing, making changes, dependency pins, tests
-  that need a live service, pull requests, writing documentation, and the Developer Certificate of
-  Origin.
+- [Contributing](../CONTRIBUTING.md): building and testing, making changes, the merge bar and its
+  git hooks, changing a built-in plugin, dependency pins, tests that need a live service, pull
+  requests, releasing, writing documentation, and the Developer Certificate of Origin.
 - [Changelog](../CHANGELOG.md): what changed in each release.
 - [Code of conduct](../CODE_OF_CONDUCT.md): the standards for taking part in the project.

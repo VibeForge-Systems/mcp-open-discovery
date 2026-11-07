@@ -157,7 +157,9 @@ const DOCS = ['README.md', 'docs/QUICK_REFERENCE.md'];
  * THE CONTROL. Written by hand on purpose: it is the independent enumeration that a broken
  * extractor cannot satisfy by finding nothing. SECURITY.md and docs/PLUGIN_SANDBOXING.md are here
  * because the front door pointing at them is the property being defended, not because they happen
- * to be linked today.
+ * to be linked today. README's documentation section hands the reader to the index, and its quick
+ * start to the install and client pages, so docs/README.md, docs/INSTALL.md and docs/CLIENTS.md are
+ * required for the same reason.
  */
 const REQUIRED_REFERENCES = {
   'README.md': [
@@ -165,6 +167,9 @@ const REQUIRED_REFERENCES = {
     'docs/PLUGIN_SANDBOXING.md',
     'docs/QUICK_REFERENCE.md',
     'docs/ENVIRONMENT_VARIABLES.md',
+    'docs/README.md',
+    'docs/INSTALL.md',
+    'docs/CLIENTS.md',
     'CONTRIBUTING.md',
     'CHANGELOG.md',
   ],

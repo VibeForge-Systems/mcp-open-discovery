@@ -5,23 +5,25 @@ propose changes.
 
 ## Development setup
 
-Requirements: Node.js `^22.15.0 || >=24` — the range `engines.node` in `package.json` declares.
-Node 23 satisfies neither arm and npm reports `EBADENGINE` on it, which is a hard failure under
-`engine-strict`. The 22.15.0 floor is the systemd unit's `node --use-system-ca`, a flag that only
-reached the 22.x line in 22.15.0; the `>=24` arm is the LTS line the `docker/Dockerfile` image
-pins.
+Requirements: Node.js `^22.15.0 || >=24`, the `engines.node` range in `package.json`, and the rest
+of [Requirements](docs/INSTALL.md#requirements), which also says where the range comes from.
 
 ```bash
 npm install
 npm run build        # compiles the typed runtime AND the built-in plugins
 npm run typecheck    # type-only check
 npm test             # transport smoke + OAuth enforcement + typed policy suites
+npm run test:ci      # full build plus every suite the merge bar runs
 ```
+
+In a git checkout, `npm install` also arms the git hooks that run the [merge bar](#the-merge-bar).
 
 `npm run build` runs both `build:ts` (the `src/` runtime into `dist-ts/`) and
 `build:plugins` (each package under `plugins/src/*` into its own `dist/`). The server
 loads built-in plugins from `plugins/src/*/dist`, so a build must produce those before
-the server will start.
+the server will start. Every build script compiles through `scripts/tsc-build.js`, which, after a
+successful compile, deletes the compiled files in the project's `outDir` that the compile no longer emits, so a
+renamed or deleted module leaves nothing behind in `dist-ts/` or a plugin's `dist/`.
 
 ## Making changes
 
@@ -29,8 +31,8 @@ the server will start.
   merge bar blocks on it at commit stage.
 - Formatting is enforced: `npm run format:check` must be clean, and the merge bar blocks
   on it. Run `npm run format` (or `npx prettier --write` on the files you touched) before
-  committing. The tree was normalised in one sweep commit; run
-  `git config blame.ignoreRevsFile .git-blame-ignore-revs` once so `git blame` skips it
+  committing. `.git-blame-ignore-revs` lists the commits that only reformatted the tree; run
+  `git config blame.ignoreRevsFile .git-blame-ignore-revs` once so `git blame` skips them
   (GitHub's blame view reads that file automatically).
 - Keep runtime configuration driven by environment variables (see
   `docs/ENVIRONMENT_VARIABLES.md`); do not hardcode secrets or hostnames.
@@ -39,12 +41,152 @@ the server will start.
   with the fix reverted: a guard whose suite stays green without it is not covered. A fix that
   closes only part of a reported problem says what remains open, rather than calling it fixed.
 - Wire a new policy suite by **appending one line** to the right list in
-  `testing/suites/` (`integrity`, `sandbox`, `capabilities`, `plugins`, `contract`) —
-  not to a `test:policy:*` line in `package.json`, which is where concurrent branches
-  used to collide. Those lists are `merge=union` in `.gitattributes`, so two branches
-  adding different suites merge without a conflict. Run one group with
-  `npm run test:policy:<group>`.
+  `testing/suites/` (`integrity`, `sandbox`, `capabilities`, `plugins`, `contract`),
+  not to a `test:policy:*` line in `package.json`. Those lists are `merge=union` in
+  `.gitattributes`, so two branches adding different suites merge without a conflict. Run one
+  group with `npm run test:policy:<group>`.
 - Update the relevant docs under `docs/` when behavior changes.
+
+## The merge bar
+
+`.vibeforge/gates.yaml` declares the checks a change must pass, and `.vibeforge/gate.sh` runs them.
+The git hooks in `.vibeforge/hooks/` run the gate before every commit and every push, and the `CI`
+workflow runs the same manifest, so a local pass and a CI pass mean the same commands ran.
+
+### Installing the hooks
+
+`npm install` and `npm ci` run the `prepare` script in `package.json`, which sets `core.hooksPath`
+to `.vibeforge/hooks` when the checkout has a `.git`. Without one, as in a container build or a
+tarball install, it prints that the hooks were not armed and changes nothing. To arm them by hand:
+
+```bash
+git config core.hooksPath .vibeforge/hooks
+```
+
+### What runs at each stage
+
+The pre-commit hook runs `.vibeforge/gate.sh --stage commit`, the fast subset:
+
+- `gate-manifest-parses`: `.vibeforge/gates.yaml` itself parses;
+- `no-merge-markers` and `no-crlf`: no conflict markers in tracked files, and no CRLF line endings
+  in the index;
+- `shell-syntax`: every tracked shell script and hook parses under `bash -n`;
+- `lockfile-sync`: `package-lock.json` agrees with `package.json`;
+- `toolchain-matches-lockfile`: the installed TypeScript, ESLint and Prettier are the versions the
+  lockfile pins;
+- `plugin-integrity-fresh`: each built-in plugin the commit touches still matches its committed
+  bundle (see [Changing a built-in plugin](#changing-a-built-in-plugin));
+- `security-suites-wired`: every `testing/test_*.js` suite is reachable from `npm run test:ci`;
+- `typecheck` and `lint`: `npm run typecheck` and `npm run lint`.
+
+The pre-push hook runs `.vibeforge/gate.sh`, the push stage, which is every commit-stage check plus:
+
+- `typecheck-strict`: `npm run typecheck:strict`;
+- `ci-suite`: `npm run test:ci`, which builds the runtime and every built-in plugin, then runs the
+  smoke suites and the policy suites;
+- `no-large-files`: no tracked file over 5 MiB;
+- `secret-scan`: a gitleaks scan of the working tree;
+- `vuln-scan`: `npm audit --audit-level=high`, which needs network access;
+- `format`: `npm run format:check`.
+
+Two checks are manual, outside both hooks: `docker-image` builds the container image, and
+`secret-scan-history` runs gitleaks over the whole git history. Run them by id with `--only`.
+
+```bash
+.vibeforge/gate.sh                       # the push stage: every commit and push check
+.vibeforge/gate.sh --stage commit        # the commit-stage subset
+.vibeforge/gate.sh --only docker-image   # the named checks only, manual ones included
+.vibeforge/gate.sh --all                 # every check, manual ones included
+.vibeforge/gate.sh --list                # each check and its stage
+.vibeforge/gate.sh --explain <id>        # why a check exists
+```
+
+The `NOT COVERED` block at the top of `.vibeforge/gates.yaml` lists what a local pass does not
+cover, such as a Node version other than the one on `PATH`, a clean checkout, and anything that
+needs a live service.
+
+### Exit codes and skips
+
+`gate.sh` exits 0 when every selected check passed, 1 when one failed, 2 when one was skipped, and
+3 on a usage or manifest error. The hooks refuse the commit or push on any non-zero exit.
+
+A check whose tool is missing, or is present at a version other than its pin, reports `SKIP`. That
+is a gap in what the bar declares, so it exits 2 and blocks like a failure. Install the tool the
+`SKIP` line names, or accept the gap for one run with `VF_GATE_ALLOW_SKIP=1`. The secret scans pin
+gitleaks 8.30.1: on Linux x64 the gate downloads that build into its cache
+(`~/.cache/vibeforge-gate` by default) on first use, and `.vibeforge/gate.sh --fetch` does it ahead
+of time.
+
+A deliberate skip is different. `vuln-scan` declares `VF_SKIP_VULN_SCAN`, so
+`VF_SKIP_VULN_SCAN=1 git push` skips that one check, for example when an advisory has no fix yet or
+the registry cannot be reached. The run reports the skip as deliberate and does not block on it.
+
+### Bypassing a hook
+
+`git commit --no-verify` and `git push --no-verify` skip the hooks, and with them every check.
+Prefer `VF_SKIP_VULN_SCAN=1` or `VF_GATE_ALLOW_SKIP=1`, which drop one check or one gap. A bypass
+skips only the local run: the `CI` workflow, `.github/workflows/ci.yml`, runs
+`.vibeforge/gate.sh` on Node 24 for every pull request and every push to `main`, without
+`VF_GATE_ALLOW_SKIP`, and then builds the container image with `--only docker-image`. Whether the
+workflow runs is a repository setting.
+
+### What the hooks guard
+
+- **The pushed ref is the tree under test.** The bar checks the working tree, so the pre-push hook
+  refuses to push a ref whose commit is not the checked-out `HEAD`. Push a branch from the worktree
+  that has it checked out.
+- **The bar does not change the repository it measures.** The hooks record `HEAD`, the branch and
+  tag refs, the status and diff of tracked files, and the local git config before the run, compare
+  them after it, and refuse if any of it moved. `testing/test_gate_does_not_mutate_repo.js` pins that guard.
+- **A suite cannot drop out unnoticed.** Suites are plain Node scripts with no test framework.
+  `testing/test_suite_coverage.js`, the `security-suites-wired` check, fails when a suite in
+  `testing/` is reachable from nothing `npm run test:ci` runs and its `NOT_GATED` list does not name
+  it with a reason. Its `MUST_EXIST` list names the security and integrity suites whose removal
+  fails the bar.
+
+## Changing a built-in plugin
+
+A built-in plugin has its source in `plugins/src/<name>/` and compiles into
+`plugins/src/<name>/dist/`, which git ignores. What ships is the committed bundle,
+`plugins/builtin/<name>@<version>.zip`, and the `dist` block of `plugins/src/<name>/mcp-plugin.json`,
+which records the compiled output. A change under `plugins/src/<name>/` lands with both refreshed:
+
+```bash
+npm run build:plugins            # or npm run build:plugin:<name>
+npm run build:plugins:blessed    # refreshes each manifest's dist block and each bundle
+git add plugins/src/<name>/mcp-plugin.json plugins/builtin/<name>@<version>.zip
+```
+
+`npm run build:plugins:blessed` runs `plugins/scripts/build-blessed-plugins.js`. It skips a plugin
+with no `dist/`, so build first. It rewrites a manifest only when its record changed and a bundle
+only when its content changed, so plugins you did not touch stay unchanged. Reformatting a plugin's
+`.ts` files changes its compiled output too, and needs the same rebuild.
+
+The bar checks the result twice:
+
+- **At commit**, `plugin-integrity-fresh` runs `plugins/scripts/check-plugin-integrity-freshness.js`
+  on each plugin the commit touches. It reads the staged files, not the working tree, so `git add`
+  the rebuilt manifest and bundle before committing again. It refuses the commit when the bundle the
+  staged manifest names is not in the commit, which is also what a `version` change without a new
+  bundle produces, or when that bundle's manifest differs from the source manifest in anything but
+  the fields packaging writes. It compares the
+  record with `plugins/src/<name>/dist/` on disk too, but only warns, because `dist/` is never part
+  of a commit. It prints the rebuild command. It runs no compiler, so an edited `.ts` that was never
+  built passes it.
+- **At push**, `npm run test:ci` builds every plugin and runs the blessed build again:
+  `testing/test_blessed_build_is_content_addressed.js` fails if that would change a committed
+  bundle, and `testing/test_builtin_bundles_verify.js` puts every committed bundle through the
+  checks an installed bundle gets.
+
+Some modules are shared by several plugins. Each `plugins/scripts/<module>-canonical.ts` is copied
+into every plugin that has a `src/<module>.ts`. Edit the canonical file, run `npm run sync:shared`,
+and rebuild each plugin it changed. `node plugins/scripts/sync-shared.js --check` reports drift
+without writing, and `testing/test_shared_ts_sync.js` fails while any copy differs.
+
+`npm run validate:typed-plugin:<name>` installs the committed bundle as a signed, non-built-in
+plugin, checks that it activates and registers the capabilities its manifest names, then deactivates
+and uninstalls it, in a temporary data directory. `npm run validate:typed-plugin-manager`, with no
+name, validates `net-utils`. The merge bar does not run either.
 
 ## Dependencies and pins
 
@@ -93,9 +235,43 @@ no pinned assertion reaches become testable; see item 4 under
 ## Pull requests
 
 1. Fork and create a feature branch.
-2. Ensure `npm run build`, `npm run typecheck`, and `npm test` pass.
+2. Arm the hooks, so `.vibeforge/gate.sh` passes at commit and at push (see
+   [The merge bar](#the-merge-bar)).
 3. Describe the change and its motivation; link any related issue.
-4. Do not commit build output (`dist-ts/`, `plugins/src/*/dist/`), `.env`, or `data/`.
+4. Add a line under `## [Unreleased]` in `CHANGELOG.md` for a change a user or operator would
+   notice.
+5. Do not commit build output (`dist-ts/`, `plugins/src/*/dist/`), `.env`, or `data/`. The
+   built-in bundles under `plugins/builtin/` are the exception; see
+   [Changing a built-in plugin](#changing-a-built-in-plugin).
+
+## Releasing
+
+The product version is the `version` field of `package.json`. A release sets the same string in
+six files, and no test checks that they agree:
+
+- `package.json` and `package-lock.json`: `npm version <version> --no-git-tag-version` writes both
+  without committing or tagging;
+- `src/runtime/metadata.ts`, `APP_VERSION`: the version the server reports as `serverInfo.version`
+  and in the `version` field of `GET /` and `GET /health`;
+- `docker/Dockerfile`: the `org.opencontainers.image.version` label;
+- `README.md`: the Version badge, whose shields.io label writes each `-` in the version as `--`;
+- `SECURITY.md`: the current version under Supported Versions. Check its table as well when the
+  release changes which versions receive fixes.
+
+The same release commit also updates `CHANGELOG.md`:
+
+1. Rename `## [Unreleased]` to `## [<version>] - <YYYY-MM-DD>`, with the release date, and add a
+   new, empty `## [Unreleased]` above it. When the file already has a `## [<version>]` heading, as
+   it has for `1.0.0-beta.1` until that version is tagged, add the date to that heading instead and
+   move any entries under `## [Unreleased]` into it.
+2. Point the link definitions at its foot at the tag the release will carry: `[Unreleased]` at
+   `compare/v<version>...HEAD`, and `[<version>]` at `compare/v<previous>...v<version>`, or at
+   `tree/v<version>` for the first tagged release.
+
+Run every check on the release commit, the manual ones included: `.vibeforge/gate.sh --all`. That
+adds the container image build and the gitleaks scan of the whole history to the push stage. Once
+the release commit is on `main`, tag it `v<version>` and push the tag. Release tags follow the
+convention `v<version>`, such as `v1.0.0-beta.1`.
 
 ## Writing documentation
 
@@ -214,9 +390,10 @@ for you:
 Signed-off-by: Your Name <you@example.com>
 ```
 
-Use your real name and an address you can be reached at. A pull request whose commits are
-not all signed off will not be merged; amend them with `git rebase --signoff main` and
-force-push your branch.
+Use your real name and an address you can be reached at. Maintainers do not merge a pull
+request whose commits are not all signed off. No merge-bar check or CI job verifies the
+sign-off, so it is checked in review. To sign off commits already made, run
+`git rebase --signoff main` and force-push your branch.
 
 ## License
 

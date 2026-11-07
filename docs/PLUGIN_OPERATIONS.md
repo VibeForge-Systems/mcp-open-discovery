@@ -1,9 +1,37 @@
 # Plugin Operations
 
-Running plugins once they are installed: where an installed plugin lives, how to update, roll back
-and remove one, how to read the audit tools, and what to do when an operation fails. The README's
-[Run what you installed](../README.md#run-what-you-installed) lists the tools. Read
-[SECURITY.md](../SECURITY.md) before you install a plugin you did not write.
+Installing plugins and running them once they are installed: how to install a signed plugin, where
+an installed plugin lives, how to update, roll back and remove one, how to read the audit tools, and
+what to do when an operation fails. Read [SECURITY.md](../SECURITY.md) before you install a plugin
+you did not write.
+
+## Installing A Plugin
+
+Every tool on this page is called from an MCP client connected to the server. The server installs a
+plugin only under a signature from a key in its own trust store, with the one exception under
+[Reading An Install Result](#reading-an-install-result), so the publisher's key comes first.
+
+1. **Trust the publisher's key.** Set `VIBEFORGE_PUBLIC_KEY_PEM` and `VIBEFORGE_PUBLIC_KEY_ID` to
+   the publisher's public key and the id it signs under
+   ([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)), and
+   restart the server. `mcp_od_registry_list_signing_keys` then lists that id as `active`, with the
+   key's SHA-256 fingerprint over its SPKI DER, which
+   `openssl pkey -pubin -outform DER | sha256sum` reproduces from the publisher's PEM. On a server
+   that set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`, `mcp_od_registry_add_signing_key` adds a key over MCP
+   instead.
+2. **Install.** Call `mcp_od_registry_install` with a `source`: a `.zip` path or a plugin directory
+   on the server's host, or an HTTP(S) URL. `auto_activate` defaults to `false`.
+
+   ```json
+   { "source": "https://example.com/releases/example-plugin-1.0.0.zip", "auto_activate": true }
+   ```
+
+   `mcp_od_store_install` does the same with the source as `url` or `filePath`, and activates the
+   plugin when `autoLoad` is `true`.
+
+3. **Check the result** ([Reading An Install Result](#reading-an-install-result)). A plugin installed
+   without automatic activation is not served until `mcp_od_registry_activate` is called with its
+   `plugin_id`, `<name>@<version>`.
 
 ## Where An Installed Plugin Lives
 
@@ -93,6 +121,17 @@ reinstall of the same id (`Plugin already installed: <id>`), so remove it first:
   `reason` is the underlying error message and can name one (see
   [Known limitations](../SECURITY.md#known-limitations)).
 
+**Who an entry names.** An operation called over MCP is recorded under the caller's actor:
+`oauth:<sub>` for an OAuth caller whose token introspection named a subject,
+`oauth-client:<clientId>` for an OAuth caller with no subject (a client-credentials token),
+`oauth:unidentified` when introspection named neither, `unauthenticated` for a call over stdio,
+AMQP, or HTTP with OAuth off, and `unknown` when the handler was given no request context. What the
+server does by itself, at boot or after a sandbox restart, is recorded as `system`,
+`system_startup` or `system_bootstrap`. At boot, a built-in whose stored row no longer matches the
+manifest in `plugins/src/<name>/` has its row rewritten and audited as `builtin_refreshed`, with
+`previousDistHash` and `distHash`. Nothing is installed and its version does not change. A refresh
+that fails is logged at `ERROR` and does not stop the boot.
+
 **Signature status comes from the plugin database**, written when the install verified the
 signature, and every readout says so (`source: "database"`). It never comes from the plugin's own
 files. Nothing in the server writes an `install.lock.json`. If a plugin's install directory holds
@@ -118,6 +157,14 @@ under `pluginsWithUntrustedSigner`. Assess each one, and deactivate or remove wh
 trust. To rotate the marketplace key rather than withdraw it, see `VIBEFORGE_PUBLIC_KEY_ID` in
 [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging).
 
+A revoke reason is required: at most 1024 characters once trimmed, with no control characters. The
+tool and the script enforce the same bounds on it, and the tool takes a `key_id` of 1 to 200
+characters with no control characters. The trust store records who revoked the key: the caller's
+actor ([Who an entry names](#auditing-installed-plugins)) over MCP, and `host-script:<OS user>` from
+the script, or `host-script:uid-<uid>` when that user has no account entry.
+`mcp_od_registry_list_signing_keys` shows each key's state, who added it and when, and, for a
+revoked key, when, by whom and why.
+
 ## When An Operation Fails
 
 - **`<id> is busy: ... is already in flight`.** An install takes a claim on its install directory,
@@ -133,6 +180,10 @@ trust. To rotate the marketplace key rather than withdraw it, see `VIBEFORGE_PUB
 - **An install that failed part way through copying**, a symbolic link refused at copy time among
   the causes, leaves its plugin row and a partial directory behind. An install is not transactional.
   Remove it with `mcp_od_store_remove`, then install again.
+- **An install whose automatic activation fails** is left `installed`, not `active`, and audited as
+  `activation_failed` with the error as `reason`; the install call fails with that error. Fix the
+  cause, then call `mcp_od_registry_activate`. A routed plugin that does not come back after a
+  sandbox restart is withdrawn, set `inactive`, and audited the same way.
 - **A plugin stuck in `uninstalling`** after a crash keeps its directory, and the boot sweep leaves
   it alone because the database still accounts for it. Run `mcp_od_store_remove` on it again.
 - **A plugin that no longer activates after a limit was lowered.** Activation hashes `dist/` under

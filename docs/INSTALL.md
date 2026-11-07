@@ -1,0 +1,559 @@
+# Installing MCP Open Discovery
+
+This page takes MCP Open Discovery from a clone to a running server and confirms that it is up.
+There are three ways to run it, and a section on Windows:
+
+| Route                                       | Suits                                                                 | Transports        |
+| ------------------------------------------- | --------------------------------------------------------------------- | ----------------- |
+| [From source](#from-source)                 | a workstation, or an agent client that launches the server over stdio | stdio, HTTP, AMQP |
+| [Docker Compose](#docker-compose)           | one container, with optional lab services to discover against         | HTTP, AMQP        |
+| [Ubuntu with systemd](#ubuntu-with-systemd) | a dedicated host, with a local RabbitMQ and optionally Keycloak       | HTTP, AMQP        |
+
+With the shipped defaults the HTTP port is open to anyone who can reach it, and OAuth is off. Each
+route below says how to keep the port on the machine it runs on, and
+[SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities) lists what else an
+operator takes on. Once the server runs, [Connecting a client](CLIENTS.md) is the next step.
+
+## Requirements
+
+### Node.js
+
+- Node.js `^22.15.0 || >=24`, the `engines.node` range in `package.json`. Node 23 is outside it.
+  The image in `docker/Dockerfile` and the CI workflow in `.github/workflows/ci.yml` use Node 24.
+  The systemd unit and the image start Node with `--use-system-ca`, which the 22.x line has from
+  22.15.0.
+- A build with full ICU, as the official Node.js builds are. Plugin hashes depend on it (see
+  [Bundle Layout](PLUGIN_AUTHORING.md#bundle-layout)). This prints `enero` when the full locale
+  data is present:
+
+  ```bash
+  node -p "new Intl.DateTimeFormat('es', { month: 'long' }).format(new Date(9e8))"
+  ```
+
+### A native addon
+
+`npm ci` installs `better-sqlite3`, the SQLite binding behind the plugin database and the
+memory-cmdb store. Its install script (`prebuild-install || node-gyp rebuild --release`) downloads a
+prebuilt binary for the platform and Node.js version from the better-sqlite3 GitHub releases, and
+compiles one with `node-gyp` when none is available. Compiling needs Python 3, `make` and a C/C++
+toolchain: `build-essential` and `python3` on Ubuntu. The Ubuntu installer installs both, and the
+Docker image always compiles the addon (`npm_config_build_from_source=true` in `docker/Dockerfile`).
+
+### System tools
+
+Three built-in plugins run system binaries. The server starts without them, and a tool whose binary
+is missing fails when it is called.
+
+| Plugin      | Runs                                                   | Ubuntu packages                      |
+| ----------- | ------------------------------------------------------ | ------------------------------------ |
+| `nmap`      | `nmap`                                                 | `nmap`                               |
+| `snmp`      | `snmpget`, `snmpgetnext`, `snmpwalk`, `snmptable`      | `snmp`                               |
+| `net-utils` | `ping`, `whois`, `arp`, `ifconfig`, `netstat`, `route` | `iputils-ping`, `whois`, `net-tools` |
+
+The Ubuntu installer installs these packages. The Docker image adds `nmap` and `net-snmp-tools` to
+its Alpine base, which already provides the `net-utils` binaries.
+
+- **Net-SNMP through a container.** Outside a container, the `snmp` tools look for a running compose
+  `mcp-server` container in the Compose project that `COMPOSE_PROJECT_NAME` names, or the server's
+  working directory when that is unset. When they find one, they run each Net-SNMP command in it
+  with `docker exec`, even on a host that has the binaries. A tool fails only when neither that
+  container nor the binaries are found
+  ([Troubleshooting](TROUBLESHOOTING.md#an-snmp-tool-fails-with-unable-to-execute-command)).
+
+- **Raw sockets for nmap.** `mcp_od_nmap_tcp_syn_scan` and `mcp_od_nmap_udp_scan` run nmap with
+  `--privileged`, which needs raw-socket capabilities; they are the only nmap tools that pass it. The
+  image and the installer grant those capabilities to the binary:
+
+  ```bash
+  sudo setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap
+  ```
+
+  On a from-source install, run the same against your `nmap`, or do without those two scans. The
+  grant lets every local user who can run nmap send raw packets.
+  [The three that run external binaries](PLUGIN_SANDBOXING.md#the-three-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)
+  describes the boundary each deployment draws around these plugins.
+
+- **MIB files.** The image and the installer download five MIBs (`SNMPv2-MIB`, `IF-MIB`, `IP-MIB`,
+  `HOST-RESOURCES-MIB` and `SNMP-FRAMEWORK-MIB`) into `/usr/share/snmp/mibs` and write `mibs +ALL`
+  to `/etc/snmp/snmp.conf`, so SNMP output carries symbolic names. The `snmp` plugin passes the
+  Net-SNMP commands no MIB options, so a from-source install uses the host's Net-SNMP configuration
+  as it stands. Where a MIB is missing, output shows numeric OIDs.
+
+### Network access
+
+Each step downloads from the hosts listed for it.
+
+- **`git clone`**: `github.com`.
+- **`npm ci`**:
+  - the npm registry, `registry.npmjs.org`;
+  - two GitHub release downloads, which `github.com` redirects to
+    `release-assets.githubusercontent.com`: the `amqp-mcp-transport` tarball that `package.json`
+    names, and the better-sqlite3 prebuilt binary;
+  - when better-sqlite3 is compiled instead ([A native addon](#a-native-addon)), the Node.js headers,
+    which `node-gyp` downloads unless it has them cached, from the URL that
+    `node -p process.release.headersUrl` prints: `nodejs.org` for the official Node.js builds.
+- **The image build** (`docker/Dockerfile`):
+  - the `node:24-alpine` base image from Docker Hub;
+  - the Alpine package mirrors, `dl-cdn.alpinelinux.org` in the build stage and
+    `dl-4.alpinelinux.org` in the final stage;
+  - what `npm ci` needs except the prebuilt binary, since the build always compiles better-sqlite3,
+    with the Node.js headers from `unofficial-builds.nodejs.org`;
+  - five MIB files from the `master` branch of the LibreNMS repository, on
+    `raw.githubusercontent.com`. That branch is not pinned, so two builds of one commit can ship
+    different MIB contents. A failed download leaves an empty file and the build still succeeds, so
+    an image built offline translates fewer SNMP names.
+- **The compose profiles**: their images from Docker Hub, and Keycloak's from `quay.io`. Each `snmp`
+  agent container installs Net-SNMP from the Alpine mirror every time it starts.
+- **The Ubuntu installer**:
+  - the Ubuntu archive, and everything `npm ci` needs (above);
+  - the MIB files from `raw.githubusercontent.com`, as for the image;
+  - `github.com` when it clones;
+  - for `--with-oauth`, Docker from the Ubuntu archive when it is missing, and the Keycloak and
+    PostgreSQL images from `quay.io` and Docker Hub;
+  - for `--with-tunnel`, the `cloudflared` package from its GitHub release downloads.
+
+## From source
+
+1. Clone the repository and enter it.
+
+   ```bash
+   git clone https://github.com/VibeForge-Systems/mcp-open-discovery
+   cd mcp-open-discovery
+   ```
+
+2. Install the dependencies the lockfile pins.
+
+   ```bash
+   npm ci
+   ```
+
+   In a git clone, `npm ci` also arms the merge bar's git hooks
+   ([Installing the hooks](../CONTRIBUTING.md#installing-the-hooks)).
+
+   npm can end by reporting advisories and suggesting `npm audit fix`. Do not run it: it rewrites
+   `package-lock.json`, the file `npm ci` installs exactly.
+   [Dependencies and pins](../CONTRIBUTING.md#dependencies-and-pins) gives the advisory policy.
+
+3. Build the runtime and the built-in plugins.
+
+   ```bash
+   npm run build
+   ```
+
+   `build:ts` compiles `src/` into `dist-ts/`, and `build:plugins` compiles each plugin under
+   `plugins/src/` into its own `dist/`. The `start*` scripts run only `build:ts`, and the server
+   loads each built-in plugin from its `dist/` at boot and refuses to start when one is missing, so
+   run `npm run build` once after cloning and again after any change under `plugins/src/`. A server
+   started without the plugin build exits with
+   `Error: dist directory missing for plugin credentials`.
+
+4. Start the server over HTTP, bound to loopback.
+
+   ```bash
+   HTTP_HOST=127.0.0.1 npm run start:http
+   ```
+
+   `start:http` sets `TRANSPORT_MODE=http` and, unless it is already set, `HTTP_PORT=6270`. Without
+   `HTTP_HOST` the server binds every interface (see
+   [Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)). [Windows](#windows) gives the forms other
+   shells take. The server runs in the foreground until Ctrl-C stops it.
+
+   Port 6270 has to be free. When another process holds it, the server logs
+   `HTTP transport listening` and returns to the prompt, and the check below reaches that other
+   process.
+   [Troubleshooting](TROUBLESHOOTING.md#the-log-says-http-transport-listening-but-another-process-answers-on-the-port)
+   shows how to find it. To use another port, prefix `HTTP_PORT=<port>` and use that port in the
+   checks.
+
+5. From another terminal, check it.
+
+   ```bash
+   curl -s http://127.0.0.1:6270/health
+   ```
+
+   A running server answers with `"status":"healthy"`;
+   [Checking the connection](CLIENTS.md#checking-the-connection) says what the rest of the answer
+   means. The server logs to standard error, and its first line,
+   `Starting typed MCP Open Discovery runtime`, names the data and plugin directories it uses
+   ([Reading the server log](TROUBLESHOOTING.md#reading-the-server-log)).
+
+[Start Modes](QUICK_REFERENCE.md#start-modes) lists the other start scripts. A client that launches
+the server over stdio runs `node` on `dist-ts/src/main.js` itself ([stdio](CLIENTS.md#stdio)). The
+AMQP transport, which `npm run start:amqp` adds, needs a RabbitMQ broker at `AMQP_URL`
+([AMQP](CLIENTS.md#amqp)).
+
+### Where state goes
+
+A server keeps its state under `DATA_DIR` and `PLUGINS_ROOT`, which default to directories inside the
+clone, whatever the working directory.
+[Paths and the working directory](ENVIRONMENT_VARIABLES.md#paths-and-the-working-directory) and
+[Credential & Persistence Paths](ENVIRONMENT_VARIABLES.md#credential--persistence-paths) give the
+defaults and what each directory holds.
+
+To keep state elsewhere, for example when the client runs as a user who cannot write to the clone,
+set both before starting. The server creates the directories if they do not exist.
+
+```bash
+export DATA_DIR="$HOME/.local/share/mcp-open-discovery/data"
+export PLUGINS_ROOT="$HOME/.local/share/mcp-open-discovery/plugins"
+```
+
+Back up `DATA_DIR` as a whole. It holds the key file that encrypts the credential store while
+`MCP_CREDS_KEY` is unset
+([Security-Sensitive Flags](ENVIRONMENT_VARIABLES.md#security-sensitive-flags)), and without that
+key the stored credentials cannot be decrypted.
+
+The server reads no `.env` file. Set variables in the shell that starts it, or in the `env` block of
+the client that launches it.
+
+## Docker Compose
+
+`docker/compose.yml` builds the image locally from this repository; no image is published to a
+registry. It needs Docker Engine with the Compose v2 plugin (`docker compose`). The
+`npm run docker:*` scripts wrap `docker compose -f docker/compose.yml`, so a host without Node.js
+can run the same commands directly.
+
+1. Build the image. The build installs the dependencies and compiles the runtime and the built-in
+   plugins inside the image, with the network access listed under [Network access](#network-access).
+
+   ```bash
+   npm run docker:build
+   ```
+
+2. Start the server container.
+
+   ```bash
+   npm run docker:up
+   ```
+
+3. Check it. `ps` shows the container as `healthy` once its own health check against `/health`
+   passes.
+
+   ```bash
+   curl -s http://127.0.0.1:6270/health
+   docker compose -f docker/compose.yml ps
+   docker compose -f docker/compose.yml logs -f mcp-server
+   ```
+
+4. After a code change, rebuild and restart only the server with `npm run docker:rebuild:server`.
+
+5. Stop it with `npm run docker:down`. That script names no profile, so it removes only
+   `mcp-server`. To stop services that a profile started, pass the same `--profile` options to
+   `down` (see [Profiles](#profiles)).
+
+### What the container runs
+
+- **HTTP only, on every interface.** The image sets `TRANSPORT_MODE=http` and compose passes
+  `${TRANSPORT_MODE:-http}`, so the container never serves stdio, and serves AMQP only when
+  `TRANSPORT_MODE=http,amqp` is set. Compose sets `HTTP_HOST=0.0.0.0` inside the container and
+  publishes `6270:6270` on every host interface, so an `HTTP_HOST` in your shell has no effect;
+  [Overrides](#overrides) shows how to publish the port on loopback. Leave `HTTP_PORT` at `6270`;
+  [Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime) says why.
+- **State in two named volumes.** `mcp_data` holds `DATA_DIR` (`/home/mcpuser/app/data`) and
+  `mcp_plugins` holds `PLUGINS_ROOT` (`/home/mcpuser/plugins`). Compose prefixes volume names with
+  the project name, which is `docker` for the npm scripts, so they appear as `docker_mcp_data` and
+  `docker_mcp_plugins`. `npm run docker:down` keeps them.
+- **A confined process.** The server runs as the non-root `mcpuser`, with a read-only root
+  filesystem, every capability dropped except `NET_RAW`, `NET_ADMIN` and `NET_BIND_SERVICE`, and the
+  runtime's default seccomp profile. For the plugins that run system binaries, this container is
+  the security boundary (see
+  [The three that run external binaries](PLUGIN_SANDBOXING.md#the-three-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)).
+
+### Profiles
+
+`mcp-server` is the only service without a `profiles:` key, so nothing else starts unless a profile
+is named. The profiles stand up services to discover against, on one machine.
+
+| Profile  | Services                                                                                                             | Host ports                                                                               | Start with                                                    |
+| -------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| none     | `mcp-server`                                                                                                         | `6270`                                                                                   | `npm run docker:up`                                           |
+| `amqp`   | `rabbitmq`                                                                                                           | `5672`; the management UI on `127.0.0.1:15672` under `/rabbitmq/`                        | `npm run docker:up:amqp`                                      |
+| `oauth`  | `keycloak`, `postgres-keycloak`                                                                                      | Keycloak on `127.0.0.1:8081`                                                             | `npm run docker:up:oauth`                                     |
+| `snmp`   | `snmp-agent-1`, `snmp-agent-2`, `snmp-agent-3`                                                                       | UDP `1161`, `2161`, `3161`                                                               | `docker compose -f docker/compose.yml --profile snmp up -d`   |
+| `zabbix` | `zabbix-server`, `zabbix-web`, `zabbix-agent`, `zabbix-agent-2`, `postgres-zabbix`, `nginx-test`, `zabbix-bootstrap` | `10050`, `10051`, `10052`, `8888`; the frontend on `127.0.0.1:8080` and `127.0.0.1:8443` | `docker compose -f docker/compose.yml --profile zabbix up -d` |
+
+A port listed without an address is published on every host interface. `npm run docker:up:lab`
+starts all four profiles; `lab` names the script, not a profile. To stop that stack, name its
+profiles:
+
+```bash
+docker compose -f docker/compose.yml --profile amqp --profile oauth --profile snmp --profile zabbix down --remove-orphans
+```
+
+A profile does not change what the server does. It stays HTTP-only with OAuth off until
+`TRANSPORT_MODE` and `OAUTH_ENABLED` say otherwise.
+
+- **`amqp`.** RabbitMQ 3.13 with the management plugin. It ships the login `mcp` / `discovery`
+  (`RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`), and the server's compose default `AMQP_URL`
+  is `amqp://mcp:discovery@rabbitmq:5672`. Port `5672` is published on every interface
+  ([SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities) says what that
+  exposes). Before the first start, set both in `docker/.env` with `AMQP_URL` to match, or publish
+  the port on loopback ([Overrides](#overrides)). To run the server's AMQP transport against it:
+
+  ```bash
+  TRANSPORT_MODE=http,amqp npm run docker:up:amqp
+  ```
+
+- **`oauth`.** Keycloak 26.3.2 in production mode on PostgreSQL, importing the
+  `mcp-open-discovery-3` realm from `docker/keycloak-realm.json`. It ships the bootstrap admin
+  `admin` / `admin` (`KEYCLOAK_ADMIN_USER` and `KEYCLOAK_ADMIN_PASSWORD`) and the database password
+  `change_me_dev_only` (`KEYCLOAK_DB_PASSWORD`). The realm takes its client secret and the password
+  of its `mcpuser` from `MCP_OAUTH_CLIENT_SECRET` and `MCP_REALM_USER_PASSWORD`, which default to
+  empty. Set all of these in `docker/.env` before the first start, and set the server's
+  `OAUTH_CLIENT_SECRET` to the value of `MCP_OAUTH_CLIENT_SECRET` (compose ships `change_me`), since
+  the server presents that secret when it introspects a token. With `OAUTH_ENABLED=true` the server
+  then checks tokens, but compose passes it no `OAUTH_AUTHORIZATION_SERVER`, `OAUTH_AUDIENCE` or
+  `OAUTH_RESOURCE_SERVER_URI`;
+  [What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)
+  says what that leaves unchecked. [Keycloak in production mode](KEYCLOAK_PRODUCTION.md) covers the
+  Keycloak side, including its slow first start.
+- **`snmp`.** Three Net-SNMP agents answering the read-only community `public`; `snmp-agent-3` also
+  answers `testcommunity`. The server container reaches them by service name on the compose
+  network, and the host reaches them on the UDP ports above.
+- **`zabbix`.** Zabbix 6.4 on PostgreSQL, two agents, an nginx test target, and `zabbix-bootstrap`,
+  a one-shot container that registers the two agents as hosts in the group `MCP Open Discovery Lab`.
+  The frontend ships the login `Admin` / `zabbix`, and its database the password
+  `change_me_dev_only` (`POSTGRES_PASSWORD`). Compose passes the server
+  `ZABBIX_BASE_URL=http://zabbix-web:8080` and that login. `npm run docker:bootstrap:zabbix` runs
+  the bootstrap again.
+
+### Setting variables
+
+Compose reads `docker/.env`, the file beside `docker/compose.yml`, and the shell that runs it; a
+`.env` at the repository root is not read. Either one fills only the `${NAME:-default}` slots that
+`docker/compose.yml` declares. For `mcp-server` those are `NODE_ENV`, `TRANSPORT_MODE`, `HTTP_PORT`,
+`LOG_LEVEL`, `AMQP_ENABLED`, `AMQP_URL`, `AMQP_EXCHANGE`, `AMQP_QUEUE_PREFIX`,
+`AMQP_PREFETCH_COUNT`, `AMQP_RECONNECT_DELAY`, `AMQP_MAX_RETRY_ATTEMPTS`, `AMQP_MESSAGE_TTL`,
+`AMQP_QUEUE_TTL`, `OAUTH_ENABLED`, `OAUTH_REALM`, `OAUTH_INTROSPECTION_ENDPOINT`, `OAUTH_CLIENT_ID`,
+`OAUTH_CLIENT_SECRET`, `ZABBIX_BASE_URL`, `ZABBIX_USERNAME` and `ZABBIX_PASSWORD`. For the lab
+services they are the logins and passwords above, `RABBITMQ_DEFAULT_VHOST`, `KEYCLOAK_PUBLIC_URL`,
+`KEYCLOAK_ADMIN_URL`, and `MCP_NETWORK_PREFIX`, which moves the compose network off `10.253.0.0/24`
+when that range is taken. `.gitignore` keeps `docker/.env` out of git, and the Ubuntu installer's
+`--with-oauth` writes one of its own.
+
+Any other server variable, such as `MCP_CREDS_KEY`, `MARKETPLACE_URL` or `OAUTH_AUDIENCE`, does not
+reach the container from `docker/.env` or the shell. Add it to the `mcp-server` service in an
+override file. [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md) defines every server variable.
+
+### Overrides
+
+Compose merges a second file over `docker/compose.yml`. Name it `docker/docker-compose.override.yml`,
+which `.gitignore` ignores. This one publishes the server and the broker on loopback only and passes
+the server one more variable:
+
+```yaml
+services:
+  mcp-server:
+    ports: !override
+      - '127.0.0.1:6270:6270'
+    environment:
+      MARKETPLACE_URL: https://marketplace.example.com
+  rabbitmq:
+    ports: !override
+      - '127.0.0.1:5672:5672'
+      - '127.0.0.1:15672:15672'
+```
+
+`!override`, which needs Compose 2.24.4 or later, replaces the `ports` list; without it Compose adds
+the entries to the ports already published. `environment` entries merge into the service's own. Compose loads no override file by
+itself when `-f` is given, and the npm scripts pass only `docker/compose.yml`, so name both files in
+every command for the stack, with any `--profile` options:
+
+```bash
+docker compose -f docker/compose.yml -f docker/docker-compose.override.yml up -d
+```
+
+### The redeploy scripts
+
+`npm run deploy:sh` runs `scripts/rebuild_redeploy.sh` in bash, and `npm run deploy:ps` runs
+`scripts/rebuild_deploy.ps1` in PowerShell ([Windows](#windows) lists its switches). By default
+both run `npm run typecheck`, stop the stack with every profile named, rebuild the image, start the
+stack and follow its logs. `npm run deploy:sh -- --help` lists the bash options: a
+`--with-<profile>` option per profile, `--targeted` to rebuild and restart only `mcp-server`,
+`--no-logs`, `--ssh user@host` for a remote Docker host, and `--skip-typecheck` among them.
+
+Both name the compose project `mcp-open-discovery-3`, or `COMPOSE_PROJECT_NAME` when that is set.
+The `docker:*` scripts use the project name `docker`. The two make separate containers, networks
+and volumes, but both publish port `6270` and give their network the same subnet, `10.253.0.0/24`
+unless `MCP_NETWORK_PREFIX` moves it ([Setting variables](#setting-variables)). Stop one stack
+before starting the other: the second one otherwise fails when it creates its network
+([Troubleshooting](TROUBLESHOOTING.md#starting-the-stack-fails-with-invalid-pool-request-pool-overlaps-with-other-one-on-this-address-space)).
+`npm run docker:down` does not stop a stack the redeploy scripts started; this does:
+
+```bash
+docker compose -p mcp-open-discovery-3 -f docker/compose.yml --profile amqp --profile oauth --profile snmp --profile zabbix down --remove-orphans
+```
+
+## Ubuntu with systemd
+
+`scripts/install_ubuntu.sh` installs the server as a systemd service on a dedicated host. It is
+written for Ubuntu 26.04 LTS. On another distribution it warns and carries on, and it needs
+`apt-get` and systemd.
+
+1. Clone the repository onto the host, as in step 1 of [From source](#from-source). Install `git`
+   first if the host has none.
+
+2. Run the installer as root. With no options it binds every interface with OAuth off, and warns
+   that it does. For a host without OAuth, bind to loopback:
+
+   ```bash
+   sudo ./scripts/install_ubuntu.sh --bind 127.0.0.1
+   ```
+
+   For OAuth, follow [OAuth deployment](OAUTH_DEPLOYMENT.md#install) instead, which runs the
+   installer with `--with-oauth`, `--with-tunnel` and `--public-url`.
+
+3. Unless given `--no-start`, the installer finishes by waiting up to 30 seconds for `/health` on
+   `127.0.0.1` and printing the answer. To check the service later:
+
+   ```bash
+   systemctl status mcp-open-discovery
+   journalctl -u mcp-open-discovery -f
+   curl -s http://127.0.0.1:6270/health
+   ```
+
+4. To change a setting, edit `/etc/mcp-open-discovery/server.env` and restart the service. The
+   format notes at the top of `scripts/server.env.template` apply to that file.
+
+   ```bash
+   sudo systemctl restart mcp-open-discovery
+   ```
+
+Run from a checkout, the installer copies that working tree, untracked files and uncommitted changes
+included, to `/opt/mcp-open-discovery` with `rsync --delete`, leaving out `.git`, `node_modules` and
+build output.
+With `--clone`, or when it is not run from a checkout, it makes a shallow clone of `--repo` at
+`--ref` there instead.
+
+### Options
+
+These are the options `scripts/install_ubuntu.sh --help` lists.
+
+| Option                      | Effect                                                                                                                                   | Default                                                       |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `--clone`                   | Clone from GitHub even when run inside a checkout                                                                                        | off                                                           |
+| `--repo URL`                | Repository to clone                                                                                                                      | `https://github.com/VibeForge-Systems/mcp-open-discovery.git` |
+| `--ref REF`                 | Branch or tag to check out                                                                                                               | `main`                                                        |
+| `--port N`                  | HTTP listen port                                                                                                                         | `6270`                                                        |
+| `--bind ADDR`               | HTTP bind address                                                                                                                        | `0.0.0.0`                                                     |
+| `--with-oauth`              | Install Keycloak (Docker) and enforce OAuth on `/mcp`                                                                                    | off                                                           |
+| `--with-tunnel`             | Install `cloudflared` for outbound-only exposure; it prints the commands that finish the tunnel                                          | off                                                           |
+| `--public-url URL`          | Public URL clients reach; sets `OAUTH_RESOURCE_SERVER_URI`                                                                               | none                                                          |
+| `--keycloak-public-url URL` | Public URL for Keycloak, when clients must reach it to obtain tokens; sets `KC_HOSTNAME` and the advertised `OAUTH_AUTHORIZATION_SERVER` | none: Keycloak stays on loopback                              |
+| `--docker-subnet-prefix P`  | `/24` prefix for the compose network, such as `10.199.0`                                                                                 | chosen automatically when the default collides                |
+| `--dcr-trusted-hosts H,H`   | Hosts whose redirect URIs may register OAuth clients                                                                                     | `claude.ai`                                                   |
+| `--node-env ENV`            | `production` enforces HTTPS on OAuth endpoints                                                                                           | `production` with `--public-url`, otherwise `development`     |
+| `--no-amqp`                 | Skip the RabbitMQ install and disable the AMQP transport                                                                                 | off                                                           |
+| `--overwrite-env`           | Rewrite `/etc/mcp-open-discovery/server.env` from the template, discarding settings edited by hand                                       | off                                                           |
+| `--no-start`                | Install the unit but leave it stopped and disabled                                                                                       | off                                                           |
+| `-h`, `--help`              | Show the help                                                                                                                            |                                                               |
+
+[OAuth deployment](OAUTH_DEPLOYMENT.md#install) explains the OAuth options, and
+[Keycloak in production mode](KEYCLOAK_PRODUCTION.md) the Keycloak ones, `--dcr-trusted-hosts` under
+[Trusted Hosts](KEYCLOAK_PRODUCTION.md#trusted-hosts).
+
+### What it sets up
+
+- **Packages** from the Ubuntu archive: `ca-certificates`, `curl`, `wget`, `git`, `rsync`,
+  `openssl`, `nodejs`, `npm`, `build-essential`, `python3`, `nmap`, `libcap2-bin`, `snmp`, `whois`,
+  `iputils-ping` and `net-tools`. The installer stops if that `nodejs` is outside the `engines.node`
+  range in `package.json`.
+- **System tools**: the file capabilities on `/usr/bin/nmap` and the five MIB files, as under
+  [System tools](#system-tools). It replaces `/etc/snmp/snmp.conf` with the single line `mibs +ALL`.
+- **An account and three directories.** The system user `mcpod`, with no login shell. The
+  application in `/opt/mcp-open-discovery`, built there as `mcpod` with `npm ci`, `npm run build`
+  and `npm prune --omit=dev`. State in `/var/lib/mcp-open-discovery`, which is `DATA_DIR`, with
+  `PLUGINS_ROOT` at its `plugins/`. Configuration in `/etc/mcp-open-discovery`.
+- **RabbitMQ**, unless `--no-amqp`: the `rabbitmq-server` package, a broker user `mcp` with a
+  generated password on vhost `/`, and the server set to `TRANSPORT_MODE=http,amqp` against
+  `127.0.0.1:5672`. The broker keeps the package's own listener settings;
+  [OAuth deployment](OAUTH_DEPLOYMENT.md#install) says what that leaves reachable.
+- **The environment file** `/etc/mcp-open-discovery/server.env`, rendered from
+  `scripts/server.env.template`, owned by `root` with group `mcpod` and mode 0640. It holds a
+  generated `MCP_CREDS_KEY`. Keep a copy: the credential store cannot be decrypted without it.
+- **The unit** `/etc/systemd/system/mcp-open-discovery.service`, enabled and started unless
+  `--no-start`. It runs `/usr/bin/node --use-system-ca dist-ts/src/main.js` as `mcpod` from
+  `/opt/mcp-open-discovery`, restarts it on failure, and logs to the journal. Its confinement
+  includes:
+  - `AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN`, so the server and every process it starts hold
+    the raw-socket and network-administration capabilities, within
+    `CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE`;
+  - `ProtectSystem=strict`, with `ReadWritePaths` set to `/var/lib/mcp-open-discovery`, plus
+    `ProtectHome`, `PrivateDevices`, and `PrivateTmp`, which gives the service a private `/tmp`;
+  - `MemoryMax=1G`, and `PLUGIN_STAGING_DIR` set to `/var/lib/mcp-open-discovery/plugin-staging`.
+
+  Comments in the unit give the reasons for its confinement settings and for the ones it leaves
+  out.
+  [The three that run external binaries](PLUGIN_SANDBOXING.md#the-three-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)
+  explains why the unit is the boundary for the `nmap`, `snmp` and `net-utils` plugins.
+
+- **With `--with-oauth`**: Docker, if it is missing, then Keycloak and its PostgreSQL from the
+  `oauth` compose profile, with their secrets in `/etc/mcp-open-discovery/keycloak-admin.env` and
+  `/opt/mcp-open-discovery/docker/.env`, both mode 0600. Keep a copy of `keycloak-admin.env`: the
+  realm database cannot be opened without the password it holds.
+
+### Running it again
+
+A re-run keeps every value already set in `server.env`, so an option passed on a re-run does not
+change a key the file already has, and the installer names each key it kept. Generated secrets are
+reused. [Re-running it](OAUTH_DEPLOYMENT.md#re-running-it) explains the rules, and `--overwrite-env`
+takes the template's values instead.
+
+## Windows
+
+Nothing in the merge bar or CI runs on Windows: `.github/workflows/ci.yml` runs on `ubuntu-latest`,
+and `.vibeforge/gates.yaml` lists the cross-platform matrix as not covered. This section describes
+what the scripts allow, not a tested configuration.
+
+- **Docker Desktop.** The `npm run docker:*` scripts are plain `docker compose` commands.
+  `npm run deploy:ps` runs `scripts/rebuild_deploy.ps1`:
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\scripts\rebuild_deploy.ps1 -WithAmqp -NoLogs
+  ```
+
+  `-WithAmqp`, `-WithOAuth`, `-WithSnmp` and `-WithZabbix` each add a profile, and `-BuildAll` adds
+  all four. `-WithAmqp` also sets `TRANSPORT_MODE=http,amqp`, and `-WithOAuth` sets
+  `OAUTH_ENABLED=true`. `-TransportMode`, or `-Stdio`, `-Http` and `-Amqp`, choose the transports.
+  `-Targeted` rebuilds and restarts only `mcp-server`, or the services `-Services` names, and leaves
+  the rest running. The others are `-NoCache`, `-NoLogs`, `-ProjectName`, `-Ssh user@host` for a
+  remote Docker host, and `-Help`. The script runs `npm run typecheck` first, which needs `npm ci` on
+  the Windows side, unless `-SkipTypecheck` is given. It manages its own compose project, apart from
+  the one the `docker:*` scripts use ([The redeploy scripts](#the-redeploy-scripts)).
+
+- **WSL2.** A Linux distribution under WSL2 can follow [From source](#from-source).
+- **Native Node.js.** npm runs package scripts with `cmd.exe` on Windows. The scripts that set a
+  variable do it inside `node -e`, so `npm run build` and the `start*` scripts need no POSIX shell.
+  `test:policy` defines a POSIX shell function, so it needs one, and so do `npm test` and
+  `npm run test:ci`, which run it. `npm run deploy:sh`, the merge bar (`.vibeforge/gate.sh`) and the
+  git hooks that call it are bash scripts.
+- **Shells.** A command written `NAME=value command` on these pages is POSIX syntax, which WSL2 and
+  Git Bash run as written. In PowerShell or Command Prompt, set the variable first; it then holds
+  for the rest of that session. In PowerShell:
+
+  ```powershell
+  $env:HTTP_HOST = '127.0.0.1'
+  npm run start:http
+  ```
+
+  In Command Prompt:
+
+  ```bat
+  set HTTP_HOST=127.0.0.1
+  npm run start:http
+  ```
+
+- **System tools.** On Windows the `net-utils` plugin builds Windows command lines for ping,
+  netstat, route and ifconfig (which becomes `ipconfig`). The `nmap` and `snmp` plugins need `nmap`
+  and the Net-SNMP tools on `PATH`.
+
+## Next steps
+
+- [Connecting a client](CLIENTS.md): [stdio](CLIENTS.md#stdio) for a client that launches the
+  server, and [HTTP](CLIENTS.md#http) for one that connects to a running server.
+- [Troubleshooting](TROUBLESHOOTING.md), when a step above fails.
+- [Installing A Plugin](PLUGIN_OPERATIONS.md#installing-a-plugin): installing a signed plugin from a
+  local archive or a URL, then updating and removing it. The project's hosted marketplace is not
+  serving listings yet.
+- [Quick reference](QUICK_REFERENCE.md) for the start commands and checks on one page, and
+  [Environment variables](ENVIRONMENT_VARIABLES.md) for every setting.
