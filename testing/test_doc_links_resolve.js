@@ -145,6 +145,9 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+// The variables that locate a repository, removed before git runs; shared with every suite that
+// calls git, so they agree on what git ignores.
+const { gitEnv } = require('./helpers/git-env');
 
 const REPO = rootFromArgs(process.argv.slice(2));
 
@@ -236,26 +239,11 @@ const MUST_INDEX = {
 };
 
 /**
- * Variables that tell git which repository, index or configuration to use. A hook exports some of
- * them; they are removed before git runs, so git finds the repository from the root it is run in.
- */
-const GIT_LOCATION_VARS = [
-  'GIT_DIR',
-  'GIT_WORK_TREE',
-  'GIT_INDEX_FILE',
-  'GIT_COMMON_DIR',
-  'GIT_OBJECT_DIRECTORY',
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-  'GIT_IMPLICIT_WORK_TREE',
-  'GIT_PREFIX',
-  'GIT_CONFIG',
-  'GIT_CONFIG_PARAMETERS',
-  'GIT_CONFIG_COUNT',
-];
-
-/**
  * Files the walk must find. THE CONTROL for the walk: hand-written, so a walk that returns nothing
  * (or skips docs/, .github/ or the archive index) fails by name rather than checking nothing.
+ * docs/reference/TOOLS.md stands for the generated pages: an unanchored `reference/` pattern in
+ * .gitignore matches docs/reference/ as well as the root reference/ it is meant for, and would
+ * keep every generated page out of the walk and out of the pushed tree.
  */
 const MUST_WALK = [
   'README.md',
@@ -266,6 +254,7 @@ const MUST_WALK = [
   'docs/QUICK_REFERENCE.md',
   'docs/adr/README.md',
   'docs/archive/README.md',
+  'docs/reference/TOOLS.md',
   '.github/PULL_REQUEST_TEMPLATE.md',
 ];
 
@@ -552,8 +541,7 @@ function rootFromArgs(args) {
  */
 function gitIgnored(root) {
   if (!fs.existsSync(path.join(root, '.git'))) return null;
-  const env = { ...process.env };
-  for (const key of GIT_LOCATION_VARS) delete env[key];
+  const env = gitEnv();
   let listing;
   try {
     listing = execFileSync('git', ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'], {

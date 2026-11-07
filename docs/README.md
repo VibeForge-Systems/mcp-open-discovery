@@ -60,6 +60,13 @@ built-in plugin and what it does.
   refuses, and what the manifest `permissions` block means.
 - [Plugin manifest schema](mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json): the JSON
   Schema for a plugin's `mcp-plugin.json` (manifest v2).
+- [Plugin manifest reference](reference/PLUGIN_MANIFEST.md): every manifest field with its type,
+  whether it is required, its constraints and its description, generated from the schema.
+- [Tool reference](reference/TOOLS.md): every tool a freshly started server serves, grouped by
+  plugin, with its description, annotations and input schema as served. Generated.
+- [Plugin reference](reference/PLUGINS.md): each built-in plugin's version and purpose, where it
+  runs, the programs it runs, the environment variables it reads, whether it uses the credential
+  store, and its tools and prompts. Generated.
 - [Plugin operations](PLUGIN_OPERATIONS.md): installing a signed plugin, where installed plugins
   live on disk, stopping, updating and rolling back, auditing, withdrawing trust in a signing key,
   what to do when an operation fails, and disk cleanup.

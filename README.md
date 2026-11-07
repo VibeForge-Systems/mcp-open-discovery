@@ -124,6 +124,10 @@ wall of stdout.
 The `nmap`, `snmp` and `net-utils` tools run system binaries (`nmap`, Net-SNMP, `whois`, `ping` and
 `net-tools`). [Requirements](docs/INSTALL.md#requirements) says which install paths provide them.
 
+[The tool reference](docs/reference/TOOLS.md) lists every tool with its description and input
+schema, and [the plugin reference](docs/reference/PLUGINS.md) says where each plugin runs, which
+programs it runs and which environment variables it reads. Both are generated.
+
 ### Findings as OpenTelemetry events
 
 A probe tool can extract what it found as _discovery claims_ and return a preview alongside its
@@ -318,12 +322,13 @@ need first:
                     whether it runs is a repository setting (NOT COVERED in .vibeforge/gates.yaml)
 .vibeforge/         the repo-owned merge bar: gates.yaml, gate.sh, git hooks
 docker/             compose stack, Dockerfile, and lab profile assets
-docs/               repo-local documentation, and the vendored plugin manifest schema
+docs/               repo-local documentation, the generated reference in docs/reference/, and the
+                    vendored plugin manifest schema
 plugins/            builtin/ bundles, each pinned by a dist hash in its manifest; scripts/
                     packaging; src/ typed plugin sources
 scripts/            build, install, deploy, key-revocation and measurement scripts
 src/                the typed server runtime, compiled to dist-ts/
-testing/            the suites; the five policy groups are listed in testing/suites/*.txt
+testing/            the suites; the policy groups are listed in testing/suites/*.txt
 tools/              plugins/allowlist-deps.json — the global dependency allowlist the plugin
                     loader reads when loading a plugin
 ```

@@ -146,14 +146,18 @@ that the grants fit.
 
 ### The Load-Time Module Guard Does Not Run In A Routed Tier
 
-The static scan and the `require()` guard described under `permissions` below run **only on the
-in-process path**. The sandbox child requires the bundle with no scan and no guard —
-`child-host.ts:332` is a bare `require(entryPath)`, and the child reads `manifest.permissions`
-nowhere at all — because containment there is the operating system's job.
+The load-time `require()` guard described under `permissions` below
+(`runCreatePluginWithRuntimeGuards` in `src/plugins/plugin-loader.ts`) runs **only on the
+in-process path**. The static scan is not one of the differences: the host runs it through
+`verifyPluginBundle`, in the same file, before it routes a bundle to the sandbox child, as it does
+before loading one in its own process. The child then requires the entry with no guard
+(`src/sandbox/child-host.ts` loads it with a bare `require()`) and reads `manifest.permissions`
+nowhere at all, because containment there is the operating system's job.
 
 So the same manifest means different things in the two placements, and neither meaning is
-enforcement: in the host the `permissions` block widens an advisory lint's allowlist, and in the
-child it is inert. `SECURITY.md` states this from the other side.
+enforcement: in the host the `permissions` block widens the allowlists of both advisory checks, and
+for a routed plugin it widens only the static scan's, which runs in the host before the child sees
+the bundle. `SECURITY.md` states this from the other side.
 
 ## The Crash Contract
 
@@ -265,6 +269,9 @@ The schema contract lives at:
 
 - `docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json`
 
+[The plugin manifest reference](reference/PLUGIN_MANIFEST.md) lists every field that schema
+defines, with its type, constraints and description.
+
 ### Bundle Layout
 
 `dist.hash` covers the files under the bundle's top-level `dist/` and nothing else, and a signature
@@ -366,9 +373,10 @@ may declare `hostDependencies` at all, and that check is not advisory: it runs i
 `permissions` (`network`, `fsRead`, `exec`) is a declaration of intent, useful for review. Declare
 it accurately, and do not treat it as a boundary the runtime will hold for you.
 
-Concretely, and on the in-process path only, it widens the allowlist of core modules the load-time
-guard will let the plugin `require()` while it registers — `network` admits
-`net`/`dns`/`http`/`https`/`tls`, `fsRead` admits `fs`, `exec` admits `child_process`. One function
+Concretely, it widens the allowlist of core modules two advisory checks admit: the static scan,
+which the host runs before every activation in either placement, and the load-time guard, which
+runs on the in-process path only and lets the plugin `require()` them while it registers. `network`
+admits `net`/`dns`/`http`/`https`/`tls`, `fsRead` admits `fs`, `exec` admits `child_process`. One function
 states that mapping and both mechanisms call it (`restrictedModulesAllowedBy`,
 `src/plugins/plugin-loader.ts:105`). It says nothing about what the plugin may reach once it is
 running.
