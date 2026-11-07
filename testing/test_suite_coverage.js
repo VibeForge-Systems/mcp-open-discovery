@@ -320,8 +320,10 @@ const MUST_EXIST = [
   // and in a run, and surfaces only when someone reasons from the wrong copy. Measured with the file
   // and its contract.txt line removed together: test_doc_links_resolve.js,
   // test_sandbox_memory_figures_cited_once.js and test_authoring_doc_sandbox_contract.js all stayed
-  // green, because the links suite reads only README.md and docs/QUICK_REFERENCE.md and the five
-  // now-dangling citations sit outside both. Nothing in the tree notices but the line below.
+  // green. The links suite reads every live doc, but it checks links, and code spans only in
+  // README.md and docs/QUICK_REFERENCE.md and only when they name a .md file; the five now-dangling
+  // citations are code spans naming a .js file, outside both. Nothing in the tree notices but the
+  // line below.
   'test_doc_replica_parity.js',
 ];
 

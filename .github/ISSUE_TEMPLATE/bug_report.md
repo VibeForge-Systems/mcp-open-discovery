@@ -27,4 +27,4 @@ What actually happened (include error output / logs).
 **Additional context**
 Anything else that helps diagnose the issue.
 
-> For security vulnerabilities, do NOT open a public issue — see [SECURITY.md](../../SECURITY.md).
+> For security vulnerabilities, do NOT open a public issue — see [SECURITY.md](https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/SECURITY.md).

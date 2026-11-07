@@ -412,7 +412,8 @@ coverage.
 
 ## Documentation
 
-The repo-local docs are the source of truth. Read the first two before you expose a transport or
+The repo-local docs are the source of truth. The [documentation index](docs/README.md) lists every
+page, grouped by reader. Read the first two in the table below before you expose a transport or
 install a plugin.
 
 | Document                                                         | What it covers                                                                  |
