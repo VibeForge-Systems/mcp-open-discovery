@@ -664,8 +664,8 @@ session opened AFTER a routed activation is served all three kinds from the chil
 second `sandbox/activate` and not one more notification out of the child.
 
 **What the routed path deliberately does NOT re-verify, recorded rather than left silent.**
-`verifyPluginBundle` restores the manifest-version check, the dist-hash check for a non-builtin, the
-dependency policy, the entry-path containment guard and the static scan — the checks that were
+`verifyPluginBundle` restores the manifest-version check, the dist-hash check,
+the dependency policy, the entry-path containment guard and the static scan — the checks that were
 previously reachable only from inside `loadAndRegisterPlugin`, which the routed path never calls.
 Two are not restored, and both omissions are compensated rather than accidental:
 

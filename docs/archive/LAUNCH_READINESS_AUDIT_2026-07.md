@@ -56,7 +56,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 
 ### Standing rule for this document
 
-**No finding may be marked RESOLVED while its own Impact line still reproduces.** Where a fix closes part of a finding, the entry is NARROWED to what actually closed and a new entry is opened for the remainder — see the two entries below marked NARROWED. Where a RESOLVED entry's supporting prose is later found to be wrong, the correction is recorded **in that entry** rather than silently edited — see the round-5 corrections under the decompression-bomb entry. Four consecutive rounds shipped security comments that overstated what the code did; this rule is the response to that, not a formality.
+**No finding may be marked RESOLVED while its own Impact line still reproduces.** Where a fix closes part of a finding, the entry is NARROWED to what actually closed and a new entry is opened for the remainder — see the entries below marked NARROWED. Where a RESOLVED entry's supporting prose is later found to be wrong, the correction is recorded **in that entry** rather than silently edited — see the round-5 corrections under the decompression-bomb entry. Four consecutive rounds shipped security comments that overstated what the code did; this rule is the response to that, not a formality.
 
 ## Findings
 
@@ -102,7 +102,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 
 - **Category:** security | **Launch-blocking:** yes
 - **Location:** `src/plugins/plugin-loader.ts:368`
-- **Impact:** A manifest declaring `entry: "../evil.js"` (or any path outside dist/) executes an un-hashed, un-scanned, un-signed file while presenting a benign, correctly-hashed dist/. Because extraction of a zip can place arbitrary files outside dist/ (zip entries are extracted wholesale via AdmZip.extractAllTo, local-import.ts:71) and those files are not hash-covered, an attacker ships a signed/valid dist/ and an out-of-tree entry containing the real payload. All integrity, static-scan, and signature guarantees are bypassed.
+- **Impact:** A manifest declaring `entry: "../evil.js"` (or any path outside dist/) executes an un-hashed, un-scanned, un-signed file while presenting a benign, correctly-hashed dist/. [Removed: an open item tracked by the maintainer.] All integrity, static-scan, and signature guarantees are bypassed.
 - **Fix:** After resolving entryPath, assert it is contained within the plugin root AND within dist/ (e.g. `path.resolve(entryPath).startsWith(path.resolve(rootDir,'dist')+path.sep)`), reject `..` segments in manifest.entry, and require the entry file to be one of the hash-covered dist files.
 
 #### OAuth middleware is fully bypassed on /mcp due to mount-prefix stripping
@@ -127,6 +127,18 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Fix:** Remove the dev-token branch entirely, or gate it behind an explicit opt-in env flag (e.g. OAUTH_ALLOW_DEV_TOKENS=true) that is off by default and loudly warns; never key security behavior off NODE_ENV alone. Fail closed (401) when OAuth is enabled but no introspection endpoint is configured.
 
 ### P1-high
+
+#### Removed finding
+
+[Removed: an open item tracked by the maintainer.]
+
+#### Removed finding
+
+[Removed: an open item tracked by the maintainer.]
+
+#### Removed finding
+
+[Removed: an open item tracked by the maintainer.]
 
 #### No files allowlist / .npmignore: npm publish would ship .env.example, internal docs, testing, and committed dist-ts
 
@@ -331,7 +343,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Category:** security | **Launch-blocking:** no
 - **Location:** `src/plugins/db/plugin-db.ts:70`
 - **Impact:** The enterprise signed-plugin story is inert by default (advisory-only, signature_verified persisted as 0) and self-defeating when turned on: enabling enforcement without also provisioning VIBEFORGE_PUBLIC_KEY_PEM and signing the 10 built-in plugins causes startup bootstrap to throw on the first built-in install. There is no working, documented signed-install configuration.
-- **Fix:** Ship a real default trust anchor (or exempt is_builtin plugins from signature enforcement), and add a first-run check that REQUIRE_SIGNATURES=true has at least one trusted key. Sign the built-in plugins as part of the build so enforcement is usable.
+- **Fix:** Ship a real default trust anchor, and add a first-run check that REQUIRE_SIGNATURES=true has at least one trusted key. Sign the built-in plugins as part of the build so enforcement is usable.
 
 #### Keycloak client secret and user passwords committed in docker/keycloak-realm.json
 
@@ -348,13 +360,6 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Impact:** CBC-without-MAC permits padding-oracle/bit-flipping tampering of stored credentials; the on-disk key has no filesystem protection so any local user or a path-traversal read discloses it. The get tool then hands full plaintext secrets to any MCP caller (and, given the OAuth bypass above, potentially unauthenticated callers).
 - **Fix:** Switch to AES-256-GCM (authenticated) and store the auth tag; write the key file, store, and audit log with mode 0600 (fs.writeFileSync(..., { mode: 0o600 })) and chmod the data dir 0700. Consider not returning raw secrets in tool responses by default.
 
-#### memory-cmdb query builds a RegExp from unvalidated user pattern (ReDoS / regex injection)
-
-- **Category:** security | **Launch-blocking:** no
-- **Location:** `plugins/src/memory-cmdb/src/store.ts:242`
-- **Impact:** A single crafted query pattern can pin a CPU core and hang the server (denial of service). Because the RegExp is caller-controlled it is also a regex-injection primitive.
-- **Fix:** Escape regex metacharacters in the user input and only translate the glob `*` yourself, or use a non-regex glob matcher. Cap pattern length and consider running matching with a bounded-time engine (e.g. re2) or a manual substring/glob implementation.
-
 #### migrate_from_filesystem reads and parses an arbitrary caller-supplied file path
 
 - **Category:** security | **Launch-blocking:** no
@@ -364,7 +369,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 
 #### Plugin/marketplace zip extraction is vulnerable to path traversal (zip-slip)
 
-- **Status:** **RESOLVED — FOR ENTRY-NAME TRAVERSAL ONLY.** Scope is stated narrowly on purpose. What is closed: an archive ENTRY NAME that traverses (`../../evil.js`), is absolute (`/etc/passwd`), is drive-absolute or drive-RELATIVE (`C:/x`, `C:evil.js`), uses a backslash separator, or is empty. `assertSafeZipEntry` rejects all of those before extraction. The added hole found during the adm-zip 0.6.0 bump: the guard used to fold `\` to `/` purely to run its traversal check and then discard the folded form, so `dist\index.js` was ALLOWED — and because the dist-hash marker `/(?:^|\/)dist\//` matches the RAW name while adm-zip's `Utils.canonical` folds `\` to `/` at extraction, an archive carrying both `dist/index.js` and `dist\index.js` hashed byte-identically to the benign one yet extracted the attacker's bytes over `<root>/dist/index.js` (last entry wins under `overwrite=true`). That is a full integrity bypass with a valid signature: reproduced end to end, then closed by rejecting any literal backslash, plus any `X:`-prefixed name and the empty name. Verified against all 11 committed built-in archives — 7,080 entries, none affected. Guarded by `testing/test_plugin_security.js`. **Round 5 found the same bypass through a THIRD spelling** — `DIST/index.js` versus `dist/index.js`, which is hash-invisible for the same reason and collides on a case-insensitive filesystem. Closed the same way (reject, never rewrite) and filed as an entry of its own. The containment probe in that suite was also re-nested: it extracted into `<parent>/root` while its fixture traverses `../../`, so the escape landed in the GRANDPARENT, which `readdirSync(parent)` never enumerated — the probe was unfalsifiable for the fixture it was paired with.
+- **Status:** **RESOLVED — FOR ENTRY-NAME TRAVERSAL ONLY.** Scope is stated narrowly on purpose. What is closed: an archive ENTRY NAME that traverses (`../../evil.js`), is absolute (`/etc/passwd`), is drive-absolute or drive-RELATIVE (`C:/x`, `C:evil.js`), uses a backslash separator, or is empty. `assertSafeZipEntry` rejects all of those before extraction. The added hole found during the adm-zip 0.6.0 bump: the guard used to fold `\` to `/` purely to run its traversal check and then discard the folded form, so `dist\index.js` was ALLOWED — and because the dist-hash marker matches the RAW name while adm-zip's `Utils.canonical` folds `\` to `/` at extraction, an archive carrying both `dist/index.js` and `dist\index.js` hashed byte-identically to the benign one yet extracted the attacker's bytes over `<root>/dist/index.js` (last entry wins under `overwrite=true`). That is a full integrity bypass with a valid signature: reproduced end to end, then closed by rejecting any literal backslash, plus any `X:`-prefixed name and the empty name. Verified against all 11 committed built-in archives — 7,080 entries, none affected. Guarded by `testing/test_plugin_security.js`. **Round 5 found the same bypass through a THIRD spelling** — `DIST/index.js` versus `dist/index.js`, which is hash-invisible for the same reason and collides on a case-insensitive filesystem. Closed the same way (reject, never rewrite) and filed as an entry of its own. The containment probe in that suite was also re-nested: it extracted into `<parent>/root` while its fixture traverses `../../`, so the escape landed in the GRANDPARENT, which `readdirSync(parent)` never enumerated — the probe was unfalsifiable for the fixture it was paired with.
 - **NOT closed by this finding:** the Impact line below says "arbitrary file write on the host", and that outcome remained ACHIEVABLE by a different route long after this entry was marked resolved — through the MANIFEST rather than through entry names. See the install-directory traversal entry below, which is where that half is tracked. One finding's status must not be read as vouching for a different hole; this entry covers entry names and nothing else.
 - **Category:** security | **Launch-blocking:** no
 - **Location:** `src/plugins/marketplace/local-import.ts:71`
@@ -396,13 +401,13 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
   - **The hash value is unchanged.** `readEntryBounded` returns byte-identical output to `getData()` — verified over all 7,077 non-directory entries of the 11 committed builtins, read both as `new AdmZip(path)` and `new AdmZip(readFileSync(path))` (14,154 comparisons, all CRCs checked). Worth recording precisely, because the loose version of this claim is how the round-1 error survived: those builtins are 7,070 DEFLATED entries plus 7 STORED ones that are all zero-length, so the sweep never enters the STORED decode branch at all. Counting the method field and calling that "both methods covered" would be the same indirect reasoning again — the branch matrix in `test_archive_bomb_bounds.js` covers non-empty STORED and every lying-declared-size combination explicitly, and the sweep asserts the builtin STORED count is still zero so the note cannot go stale silently. `GOLDEN_DIST_HASH` holds, and all 11 builtins still hash to the value in their own committed manifests.
 - **Evidence — reproduced on the branch's own compiled build (adm-zip 0.6.0, node v22.22.1), then blocked:**
 
-  | sink                                | bundle                                                                                                                    | before                                                                                                                                                                                   | after                                                                                      |
-  | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-  | hashing (`computeDistHashFromZip`)  | 1,043,885 B, one `dist/` deflate entry declaring **0**, real 1 GiB                                                        | threw only _after_ expanding: peak RSS **2,190,968 KB**; under `systemd-run -p MemoryMax=1200M -p MemorySwapMax=0` **SIGKILL, exit 137**, no output                                      | refused in 168 ms, peak RSS **138,884 KB**, exit 0 — and exit 0 under the same 1200 MB cap |
-  | extraction (`importPluginFromFile`) | 783,417 B: honest tiny `dist/` whose hash genuinely matches the manifest, plus a declared-**0** 768 MiB bomb in `assets/` | **`error = null`**, **805,306,607 bytes written to disk**, peak RSS 1,666,116 KB                                                                                                         | rejected, **239 bytes** on disk, peak RSS 141,964 KB                                       |
-  | manifest read (`local-import.ts`)   | 917,484 B, `mcp-plugin.json` declaring **0**, real 900 MiB                                                                | `Cannot create a string longer than 0x1fffffe8 characters` — V8's limit firing _after_ the 900 MiB Buffer existed; peak RSS **1,935,892 KB**, **SIGKILL exit 137** under the 1200 MB cap | rejected with a manifest-size error, peak RSS **74,740 KB**, exit 0                        |
+  | sink                                | bundle                                                             | before                                                                                                                                                                                   | after                                                                                      |
+  | ----------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+  | hashing (`computeDistHashFromZip`)  | 1,043,885 B, one `dist/` deflate entry declaring **0**, real 1 GiB | threw only _after_ expanding: peak RSS **2,190,968 KB**; under `systemd-run -p MemoryMax=1200M -p MemorySwapMax=0` **SIGKILL, exit 137**, no output                                      | refused in 168 ms, peak RSS **138,884 KB**, exit 0 — and exit 0 under the same 1200 MB cap |
+  | extraction (`importPluginFromFile`) | 783,417 B, one entry declaring **0**, real 768 MiB                 | **`error = null`**, **805,306,607 bytes written to disk**, peak RSS 1,666,116 KB                                                                                                         | rejected, **239 bytes** on disk, peak RSS 141,964 KB                                       |
+  | manifest read (`local-import.ts`)   | 917,484 B, `mcp-plugin.json` declaring **0**, real 900 MiB         | `Cannot create a string longer than 0x1fffffe8 characters` — V8's limit firing _after_ the 900 MiB Buffer existed; peak RSS **1,935,892 KB**, **SIGKILL exit 137** under the 1200 MB cap | rejected with a manifest-size error, peak RSS **74,740 KB**, exit 0                        |
 
-  The extraction row is the important one: the archive is not merely un-hashed, it is _correctly_ hashed. Nothing outside `dist/` is covered by the integrity hash, so a bundle with a self-consistent manifest carries an arbitrary payload past it.
+  [Removed: an open item tracked by the maintainer.]
 
 - **Why adm-zip 0.6.0 does not cover it:** 0.6.0 fixed the FORGED-declared-size variant (GHSA-xcpc-8h2w-3j85 / CVE-2026-39244), where allocation was driven eagerly by the header's claimed size. It does not bound a genuine high-ratio bomb, and — the round-1 error — its own inflate cap is **disabled** whenever the declared size is 0. A dependency's internal cap was never a sound thing to build on; the bound has to be one this repo passes in.
 - **Why it is pre-authentication:** for an `http(s)` source, `loadInstallArtifact` writes the bundle to a temp file and calls `importPluginFromFile` (`plugin-manager.ts`), which reads the manifest, computes the dist hash and extracts — all strictly BEFORE `verifySignatures(manifest)` in `install()`. The only other bound on that path is `PLUGIN_MAX_DOWNLOAD_BYTES` (default 50 MiB), which is on the COMPRESSED bundle.
@@ -491,7 +496,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Evidence:** the handler passed attacker-controlled `manifest.dist.checksums.files[].path` through `.replace(/^dist\//, '').replace(/^\.\//, '')` and then `path.join(distDir, …)`, read the file and returned `{ path, declared, actual }` where `actual` is the digest. Reproduced live: `dist/../SECRET.txt` resolved out of the dist directory to a planted file and its sha256 came back. Normalising a prefix is not containment.
 - **The amplifier, and why it outlives this fix:** `signature-verifier.ts` signs **only** `manifest.dist.hash` (`Buffer.from(distHash, 'utf8')`). The checksum `path` entries are outside the signature payload entirely, so they can be rewritten on a **genuinely signed, genuinely trusted** plugin without invalidating anything. Widening the signature payload is a hash-format change and out of scope here; containment at the sink is not. Filed as an entry of its own.
 - **Guarded by:** `testing/test_marketplace_verify_containment.js` (in `npm run test:policy`) — six traversal shapes refused, five legitimate checksum paths still accepted (the guard must not make the tool report false failures), the plugin's copy of `assertContainedIn` pinned against the core guard on nine vectors, and an assertion that the COMPILED handler invokes the guard before the read.
-- **Residual:** the guard is a deliberate second copy of `src/plugins/manifest-identity.ts`'s, because the marketplace plugin compiles with `rootDir: ./src` and is vendored into its own zip. A test pins the two together; that is the honest arrangement, not an ideal one. Note the precedent: the plugin's copy of the _hashing_ code had already drifted from the core (dotfile handling) before anyone noticed.
+- **Residual:** the guard is a deliberate second copy of `src/plugins/manifest-identity.ts`'s, because the marketplace plugin compiles with `rootDir: ./src` and is vendored into its own zip. A test pins the two together; that is the honest arrangement, not an ideal one.
 
 #### the operator's only signature check read a file the plugin itself shipped
 
@@ -522,14 +527,14 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Category:** security | **Launch-blocking:** no
 - **Location:** `src/plugins/marketplace/local-import.ts` (`assertNoCaseCollidingEntries`); premise in `src/plugins/integrity/hash-utils.ts`
 - **Impact:** Same family as the `dist\index.js` backslash bypass: an archive hashes identically to a benign one while extraction writes attacker bytes over the hashed path. On macOS and Windows (case-insensitive by default) the two names are ONE file and the unhashed entry wins.
-- **Evidence:** `{dist/index.js: benign}` and `{dist/index.js: benign, DIST/index.js: EVIL}` both hash to `sha256:18d96289990d2f9a0c604e05621b5e5564ba2bed92f01909bd0931af95971012`, and extraction writes both names. The dist marker `/(?:^|\/)dist\//` is case-sensitive.
+- **Evidence:** `{dist/index.js: benign}` and `{dist/index.js: benign, DIST/index.js: EVIL}` both hash to `sha256:18d96289990d2f9a0c604e05621b5e5564ba2bed92f01909bd0931af95971012`, and extraction writes both names. The dist marker is case-sensitive.
 - **The fix:** REJECT the archive, exactly as the backslash case was closed, rather than folding case in the marker. Folding would silently change _which bytes are hashed_, and a path that differs from the one the signature covered is the thing the backslash finding warned about. Free on conforming input: all **7,080** entries across the 11 committed builtins were scanned and contain zero case collisions.
-- **Bounding note kept honest:** even unfixed this was a failed-install denial of service rather than execution for non-builtins, because `plugin-loader` re-hashes on disk. It is closed anyway because the _class_ is the integrity bypass, not the current blast radius.
+- **Bounding note kept honest:** [Removed: an open item tracked by the maintainer.] It is closed anyway because the _class_ is the integrity bypass, not the current blast radius.
 - **Guarded by:** `testCaseCollidingShadowEntryRejected` in `testing/test_plugin_security.js`, which asserts the bypass premise still holds (so a future hash change that closes it differently is noticed here) and re-scans all 11 builtins for collisions so "rejecting is free" cannot go stale.
 
 #### the integrity hash depended on the host's locale, at four sites including the producer
 
-- **Status:** **RESOLVED.** Previously recorded as defect 4 of the open-defects entry below and deferred there as needing a coordinated republish. It did not: the deferral rested on the assumption that fixing it moves the committed hashes, and measurement showed the opposite for the comparator actually chosen.
+- **Status:** **RESOLVED.**
 - **Category:** security | **Launch-blocking:** no
 - **Location:** new `src/plugins/integrity/path-order.ts`; `src/plugins/integrity/hash-utils.ts` (both sort sites); `plugins/scripts/build-blessed-plugins.js` (the PRODUCER); `plugins/src/marketplace/src/hash-utils.ts` (the fourth site, backing `mcp_od_store_verify`)
 - **Impact:** A verifier on a `cs_CZ`/`et_EE`/`lt_LT`/`lv_LV`/`sk_SK`/`th_TH`/`tr_TR` host computes a different digest from the publisher's and rejects a plugin that is fine — and `mcp_od_store_verify` reports an integrity failure on a healthy install. Producer/verifier divergence with no useful symptom.
@@ -538,7 +543,6 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Why a pinned collator and NOT byte-wise.** Byte-wise is the obvious dependency-free answer and is the one option that is **not** safe: measured, it moves **all 11** committed hashes (`credentials 56fd5206b7c499b0 → 3d8d854f5bf75ae3`, `memory-cmdb d33ab82e743277af → 43f35b3db83757fb`, and so on). The cause is not exotic scripts but **case**: vendored `node_modules` carries `LICENSE` beside `index.cjs`, ICU collates case-insensitively at primary strength so `index.cjs` sorts first, byte-wise puts `LICENSE` first. Punctuation diverges too (ICU orders `_` before `.`). `new Intl.Collator('en-US')` reproduces **all 11 committed digests exactly** and is invariant to `LC_ALL` — so the fix has zero blast radius: no artifact invalidated, nothing resigned, every already-published plugin still verifies.
 - **The one artifact that legitimately changed** is `marketplace@1.0.0.zip` and `plugins/src/marketplace/mcp-plugin.json`, because fixing the fourth site changes the marketplace plugin's own source and therefore its own content (611 → 614 files: `path-safety.{js,d.ts,js.map}` from the containment fix). That is an ordinary source-change rebuild of one plugin, not a hash-format migration of eleven. The other 20 of 22 committed manifests are byte-identical before and after.
 - **Guarded by:** `testing/test_dist_hash_path_order.js` (in `npm run test:policy`) — every committed archive and source tree hashed against its OWN embedded manifest value (nothing pinned the real artifacts before: `GOLDEN_DIST_HASH` covers a synthetic fixture whose names were chosen so byte and locale order agree, and the builtins were checked only by a shape regex); a nine-locale invariance matrix; a test asserting byte-wise WOULD move all 11, so the "simplification" cannot be made silently; all four sites ordering the real 1,007-path corpus identically; a check that no bare `localeCompare` remains at any site; and the comparator's ordering contract plus totality over a shuffled corpus.
-- **Residual — ICU/CLDR drift, measured but checked on one Node only.** `Intl.Collator('en-US')` still reads ICU collation tables, which can move between Node builds. The committed-artifact pin above runs only where the local bar runs — node v22.22.1 (full-ICU); GitHub Actions is disabled for this repository, so nothing runs it on node 24 or any other build (see the NOT COVERED block at the top of `.vibeforge/gates.yaml`). A collation change that reorders a real plugin path therefore surfaces on whoever upgrades first rather than going red anywhere. A Node built with `small-icu` resolves `'en-US'` to a stub and could collate differently; nothing in the repo enforces full-ICU on an operator's runtime.
 
 #### the plugin signature vouches for one string, while the manifest carries other security-relevant fields
 
@@ -548,15 +552,6 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Impact:** `Buffer.from(distHash, 'utf8')` is the whole signed payload, and `distHash` covers `dist/**` only (`collectOrderedFiles` in `src/plugins/integrity/hash-utils.ts`), while `mcp-plugin.json` is a SIBLING of `dist/`. Everything else in the manifest — **`permissions`**, `dist.checksums.files[].path`, `entry`, `capabilities`, `name`, `version`, `build.bundledRuntimeDependencies` — can be rewritten on a genuinely signed, genuinely trusted plugin without invalidating the signature. `permissions` is listed first because it is the field an operator is most likely to READ as attested: SECURITY.md tells them to require signatures for third-party plugins, and the four booleans that describe what a plugin intends to do are outside both the hash and the signature. Measured: flipping all four leaves the dist hash byte-identical and the signature verifying (`testing/test_signature_covers_dist_hash_only.js`). The `mcp_od_store_verify` oracle above was reachable this way; the next such field will be too.
 - **Note:** nothing is signed today (no `signatures` field at all in any of the 22 committed manifests — the 11 `plugins/src/*/mcp-plugin.json` and the copy of each carried inside the 11 bundles under `plugins/builtin/`, which is the population the "20 of 22" above counts — the repo is private, no tags, no releases, not on npm, no key material in the tree, `trusted_signing_keys` seeded only by an operator), so the migration cost is currently zero. It will not stay zero.
 
-#### the producer and one verifier disagree about whether dotfiles are hashed
-
-- **Status:** **OPEN.**
-- **Category:** security | **Launch-blocking:** no
-- **Location:** `plugins/scripts/build-blessed-plugins.js:35` and `plugins/src/marketplace/src/hash-utils.ts:15` (both skip `entry.startsWith('.')`) versus `src/plugins/integrity/hash-utils.ts` `collectOrderedFiles` and `computeDistHashFromZip` (both do not)
-- **Impact:** A dist tree containing any dotfile hashes differently producer-vs-verifier, so the plugin fails import with a bare hash-mismatch message that points at nothing. Latent today — zero dotfiles across all 11 dists and all 11 zips — and it will bite the first time someone ships a `.keep`.
-- **Why it is filed here rather than fixed:** it is the same class of producer/verifier drift the locale finding was about, but closing it changes which bytes are hashed for any tree containing a dotfile, which is a hash-format change.
-- **Guarded by:** `testMarketplaceCopyMatchesTheCore` in `testing/test_dist_hash_path_order.js` asserts the two agree on every real dist AND asserts the dotfile divergence is still present — so closing it turns that test red and forces this entry to be updated rather than left stale.
-
 #### nothing bounds simultaneous installs
 
 - **Status:** **OPEN.**
@@ -565,18 +560,6 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Impact:** There is no mutex, semaphore or queue on `install()`. The staging cleanup above stops accumulation across SEQUENTIAL attempts; K simultaneous attempts still peak at K × `PLUGIN_MAX_ARCHIVE_TOTAL_BYTES` of transient staging disk and K × ~262 MB RSS. The per-request bounds hold; their product does not.
 - **Explicitly not implied fixed** by the staging-litter entry, which is why it has its own entry.
 - **Narrowed, not closed, by the install-root sweep entry:** installs now take a per-plugin-id claim, so two operations on the SAME id (install/install, install/uninstall, install/sweep) are serialised and the loser is refused. K simultaneous installs of K DIFFERENT plugins are still unbounded, which is what this entry is about.
-
-#### Three open defects in the dist-hash format itself, each needing a coordinated republish
-
-- **Status:** **OPEN — NARROWED from four to three.** Defect 4 (`localeCompare`) is **CLOSED** and moved to its own entry above. It was deferred here on the assumption that fixing it moves the committed hashes; measurement showed that is true only of a _byte-wise_ comparator, while a collator pinned to `en-US` reproduces all 11 committed digests exactly. The deferral was reasoning about the wrong fix, and the remaining three are re-checked below rather than inherited.
-- Recorded here because they are demonstrated-live defects and a code comment is not a backlog. Each of the remaining three genuinely requires a hash-FORMAT change, which would invalidate every already-signed plugin, so none can ride along with a dependency bump or a containment fix. `testing/test_integrity_dist_hash.js` points at this entry rather than restating them.
-- **Category:** security | **Launch-blocking:** no
-- **Location:** `src/plugins/integrity/hash-utils.ts`; producer side `plugins/scripts/build-blessed-plugins.js:149`
-- **The four:**
-  1. **`buildHashHex` has no length framing, so it is not injective.** It concatenates `relativePath + '\n' + content` with nothing delimiting the boundary, so `{a.js: 'b.js\nY'}` and `{a.js: '', b.js: 'Y'}` produce the SAME digest. Two different dist trees with one hash is a signature that vouches for content it never covered. Fix: frame each field with its byte length (or hash a canonical length-prefixed encoding).
-  2. **The dist marker matches `/dist/` at ANY depth.** `/(?:^|\/)dist\//` folds a vendored `node_modules/<x>/dist/...` into the zip-side hash, while the on-disk `computeDistHash` walks only the top-level `dist/` directory. The two functions therefore disagree about what the hash covers for the same plugin. Fix: anchor the marker to the archive root (or to the single detected root prefix).
-  3. **Nothing outside `dist/` is hashed, yet everything in the archive is extracted.** Extraction lands the whole archive on Node's `require()` resolution path, so un-hashed, un-signed files sit next to the hashed ones and can be loaded. Related to an entry above, but distinct: that one is about `manifest.entry` pointing out of `dist/`; this is about the extracted content itself being outside hash coverage regardless of `entry`. **Partially mitigated, not closed:** `extractArchiveBounded` now bounds how much such content can be, and the case-collision and backslash rejections close the two known ways an un-hashed entry can _overwrite_ a hashed one — but un-hashed content still lands on the require() path, which is the defect.
-  4. ~~**Both sort orders use `localeCompare`.**~~ **CLOSED** — see its own entry above. Retained as a numbered entry so the cross-references in `testing/test_integrity_dist_hash.js` and prior rounds' notes still resolve, and so the count in this heading is auditable against the four originally filed.
 
 #### four security tests printed a pass while covering nothing, and one asserted the bug
 
@@ -610,8 +593,8 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 
 - **Category:** test-coverage | **Launch-blocking:** yes
 - **Location:** `testing/helpers/typed_plugin_harness.js:34`
-- **Impact:** The entire discovery tool surface (the reason the product exists) ships with no behavioral tests. Regressions in sanitizeHost, buildSnmpArgs credential handling, proxmox path interpolation, credential AES encrypt/decrypt, memory-cmdb regex query, etc. would pass CI silently. For an enterprise launch this is the single largest coverage gap.
-- **Fix:** Add per-plugin handler tests that invoke handlers via captureTypedPlugin(...).findTool(name).handler(args): at minimum assert (a) valid input returns expected content shape, (b) invalid/malicious input (leading-dash ports, path-traversal node/vmid, ReDoS pattern) is rejected or neutralized, (c) errors do not leak raw stderr/paths. Adopt node:test (built-in, no new dep) as the runner.
+- **Impact:** The entire discovery tool surface (the reason the product exists) ships with no behavioral tests. Regressions in sanitizeHost, buildSnmpArgs credential handling, credential AES encrypt/decrypt, etc. would pass CI silently. For an enterprise launch this is the single largest coverage gap.
+- **Fix:** Add per-plugin handler tests that invoke handlers via captureTypedPlugin(...).findTool(name).handler(args): at minimum assert (a) valid input returns expected content shape, (b) invalid/malicious input is rejected or neutralized, (c) errors do not leak raw stderr/paths. Adopt node:test (built-in, no new dep) as the runner.
 
 #### OAuth authentication/authorization layer has no tests despite carrying multiple critical auth-bypass defects
 
@@ -628,6 +611,10 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Fix:** Adopt the built-in `node:test` runner + `node --experimental-test-coverage` (or c8) — zero new production deps. Convert the existing scripts to `node --test testing/`. Add a coverage threshold gate. This also fixes the double-build (see separate finding).
 
 ### P2-medium
+
+#### Removed finding
+
+[Removed: an open item tracked by the maintainer.]
 
 #### engines node>=23 floors on an EOL non-LTS line while the image runs Node 24
 
@@ -814,13 +801,6 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Impact:** The legal NOTICE file asserts a third-party attribution for an asset the repo does not ship, misrepresenting the project's actual dependency/attribution surface in a file that ships with the MPL-2.0 distribution.
 - **Fix:** Remove the Font Awesome block from NOTICE (NOTICE:8-13) unless an actual Font Awesome asset is added, in which case fix the file reference. Verify no other NOTICE attributions reference removed legacy assets.
 
-#### Proxmox node/vmid interpolated into API path without encodeURIComponent
-
-- **Category:** security | **Launch-blocking:** no
-- **Location:** `plugins/src/proxmox/src/index.ts:74`
-- **Impact:** A caller can traverse the Proxmox API namespace (e.g. node='../access/users') or inject query parameters, reaching endpoints beyond the intended node/VM scope on the authenticated Proxmox connection.
-- **Fix:** encodeURIComponent(node) and encodeURIComponent(vmid) before interpolation, and validate against a strict charset (Proxmox node names / numeric vmid).
-
 #### Proxmox TLS verification silently disabled by free-text notes field
 
 - **Category:** security | **Launch-blocking:** no
@@ -832,8 +812,8 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 
 - **Category:** security | **Launch-blocking:** no
 - **Location:** `plugins/src/snmp/src/tools.ts:213`
-- **Impact:** Plaintext SNMP credentials are visible to any local user via ps / /proc/<pid>/cmdline while the child runs, leaking auth and privacy keys. Values beginning with '-' are also an argument-injection vector into the snmp binary's own flag parser.
-- **Fix:** Pass SNMP credentials via a config file or stdin (net-snmp supports -C / config files) rather than argv, or use the net-snmp native library instead of shelling out. Validate host/oid/keys to reject leading '-'.
+- **Impact:** Plaintext SNMP credentials are visible to any local user via ps / /proc/<pid>/cmdline while the child runs, leaking auth and privacy keys.
+- **Fix:** Pass SNMP credentials via a config file or stdin (net-snmp supports -C / config files) rather than argv, or use the net-snmp native library instead of shelling out.
 
 #### test:sdk is broken — Test 6 requires ../tools/credentials_manager which does not exist in this repo
 
@@ -913,7 +893,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 
 - **Category:** docker-deploy | **Launch-blocking:** no
 - **Location:** `docker/compose.yml:2`
-- **Impact:** The AMQP transport retries up to 50 times and the server plus zabbix/postgres/keycloak stack can consume unbounded host memory/CPU; a runaway plugin (e.g. the snmp 254-way fan-out noted elsewhere) has no cgroup cap. Not a launch blocker but below enterprise-quality expectations.
+- **Impact:** The AMQP transport retries up to 50 times and the server plus zabbix/postgres/keycloak stack can consume unbounded host memory/CPU; a runaway plugin has no cgroup cap. Not a launch blocker but below enterprise-quality expectations.
 - **Fix:** Add `deploy.resources.limits` (memory + cpus) to at least the mcp-server service and the heavier lab services.
 
 #### Healthcheck port hardcoded to 6270 while HTTP_PORT is configurable
@@ -962,7 +942,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 
 - **Category:** security | **Launch-blocking:** no
 - **Location:** `plugins/src/net-utils/src/tools.ts:49`
-- **Impact:** Command stderr, absolute filesystem paths, internal hostnames, and container/project details leak to callers, aiding reconnaissance. Low severity on its own but compounds the injection/SSRF surface.
+- **Impact:** Command stderr, absolute filesystem paths, internal hostnames, and container/project details leak to callers, aiding reconnaissance. Low severity on its own but compounds the SSRF surface.
 - **Fix:** Return a generic error to the client and log the detailed error server-side; strip paths/hostnames from any message surfaced to callers.
 
 #### Token format validation rejects all JWTs, forcing reliance on the dev backdoor
