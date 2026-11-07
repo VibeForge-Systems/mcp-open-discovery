@@ -9,14 +9,15 @@ Requirements: Node.js `^22.15.0 || >=24`, the `engines.node` range in `package.j
 of [Requirements](docs/INSTALL.md#requirements), which also says where the range comes from.
 
 ```bash
-npm install
+npm ci
 npm run build        # compiles the typed runtime AND the built-in plugins
 npm run typecheck    # type-only check
-npm test             # transport smoke + OAuth enforcement + typed policy suites
+npm test             # builds the runtime, then the smoke and policy suites
 npm run test:ci      # full build plus every suite the merge bar runs
 ```
 
-In a git checkout, `npm install` also arms the git hooks that run the [merge bar](#the-merge-bar).
+`npm ci` installs exactly what `package-lock.json` records. In a git checkout it also arms the git
+hooks that run the [merge bar](#the-merge-bar).
 
 `npm run build` runs both `build:ts` (the `src/` runtime into `dist-ts/`) and
 `build:plugins` (each package under `plugins/src/*` into its own `dist/`). The server
@@ -28,7 +29,9 @@ renamed or deleted module leaves nothing behind in `dist-ts/` or a plugin's `dis
 ## Making changes
 
 - Match the existing TypeScript style and structure. Run `npm run lint` before submitting; the
-  merge bar blocks on it at commit stage.
+  merge bar blocks on it at commit stage. `npm run lint` and `npm run typecheck` read the TypeScript
+  under `src/` and `plugins/src/` only; the suites under `testing/` are JavaScript, which only the
+  Prettier check covers.
 - Formatting is enforced: `npm run format:check` must be clean, and the merge bar blocks
   on it. Run `npm run format` (or `npx prettier --write` on the files you touched) before
   committing. `.git-blame-ignore-revs` lists the commits that only reformatted the tree; run
@@ -40,11 +43,38 @@ renamed or deleted module leaves nothing behind in `dist-ts/` or a plugin's `dis
   (auth, plugin integrity, transports) must include a regression test, and that test must fail
   with the fix reverted: a guard whose suite stays green without it is not covered. A fix that
   closes only part of a reported problem says what remains open, rather than calling it fixed.
-- Wire a new policy suite by **appending one line** to the right list in
-  `testing/suites/` (`integrity`, `sandbox`, `capabilities`, `plugins`, `contract`),
-  not to a `test:policy:*` line in `package.json`. Those lists are `merge=union` in
-  `.gitattributes`, so two branches adding different suites merge without a conflict. Run one
-  group with `npm run test:policy:<group>`.
+- A suite is a plain Node script, `testing/test_<name>.js`, that exits non-zero when it fails.
+  Wire a new one by **appending one line**, its bare file name such as `test_example.js`, to the
+  group list in `testing/suites/` for what it tests, not to a `test:policy:*` line in
+  `package.json`:
+  - `integrity.txt`: plugin archives and their limits, integrity checks, signatures and the trust
+    store, install and removal, and the built-in bundles;
+  - `sandbox.txt`: the shared sandbox child, its grants, routing and IPC, and how a permission
+    refusal is reported;
+  - `capabilities.txt`: what a plugin registers, capability gates and ordering, deactivation and
+    update;
+  - `plugins.txt`: the tools of individual built-in plugins, and discovery-claim extraction;
+  - `contract.txt`: configuration and environment parsing, the docs, the merge bar and its hooks,
+    the generated reference, and the other contracts that cross the tree.
+
+  Those lists are `merge=union` in `.gitattributes`, so two branches adding different suites merge
+  without a conflict. The `test:smoke` line in `package.json` holds the HTTP, OAuth and AMQP
+  transport suites, which `npm test` and `npm run test:ci` run before the groups; a new transport
+  smoke suite goes on that line.
+
+- A suite that needs a live service cannot run in the bar; it goes on the `NOT_GATED` list in
+  `testing/test_suite_coverage.js`, with the reason, instead
+  ([Tests that need a live service](#tests-that-need-a-live-service)). A suite also goes on that
+  file's `MUST_EXIST` list when deleting it would reopen a class of failure, by the criteria in the
+  comment above the list: it is an enforcement mechanism, it pins a security or integrity property
+  of the plugin supply chain, or it is the only check on an invariant with no local symptom.
+- A suite that opens a listening socket binds port 0 and reads the assigned port back
+  (`listenEphemeral` and `boundPort` in `testing/helpers/ephemeral.js`).
+  `testing/test_tests_bind_ephemeral_ports.js` fails on a suite that names a port.
+- Run one group with `npm run test:policy:<group>`, and all five with `npm run test:policy`, which
+  builds the runtime and the plugins first. A group runs every suite on its list in order, names
+  each failure at the end and exits with the first failure's status; `VF_FAIL_FAST=1` stops it at
+  the first failure. Run one suite with `node testing/<suite>.js` after `npm run build`.
 - Update the relevant docs under `docs/` when behavior changes.
 
 ## The merge bar
@@ -107,8 +137,10 @@ needs a live service.
 
 ### Exit codes and skips
 
-`gate.sh` exits 0 when every selected check passed, 1 when one failed, 2 when one was skipped, and
-3 on a usage or manifest error. The hooks refuse the commit or push on any non-zero exit.
+`.vibeforge/gate.sh` exits 0 when every selected check passed, 1 when one failed, 2 when one was
+skipped for a missing tool, and 3 on a usage or manifest error. A deliberate skip, and a skip
+accepted with `VF_GATE_ALLOW_SKIP=1`, leave the exit at 0 when nothing failed. The hooks refuse the
+commit or push on any non-zero exit.
 
 A check whose tool is missing, or is present at a version other than its pin, reports `SKIP`. That
 is a gap in what the bar declares, so it exits 2 and blocks like a failure. Install the tool the
@@ -126,7 +158,8 @@ the registry cannot be reached. The run reports the skip as deliberate and does 
 `git commit --no-verify` and `git push --no-verify` skip the hooks, and with them every check.
 Prefer `VF_SKIP_VULN_SCAN=1` or `VF_GATE_ALLOW_SKIP=1`, which drop one check or one gap. A bypass
 skips only the local run: the `CI` workflow, `.github/workflows/ci.yml`, runs
-`.vibeforge/gate.sh` on Node 24 for every pull request and every push to `main`, without
+`.vibeforge/gate.sh` on Node 24 for every pull request and every push to `main` or a `launch-**`
+branch, without
 `VF_GATE_ALLOW_SKIP`, and then builds the container image with `--only docker-image`. Whether the
 workflow runs is a repository setting.
 
@@ -154,7 +187,8 @@ which records the compiled output. A change under `plugins/src/<name>/` lands wi
 ```bash
 npm run build:plugins            # or npm run build:plugin:<name>
 npm run build:plugins:blessed    # refreshes each manifest's dist block and each bundle
-git add plugins/src/<name>/mcp-plugin.json plugins/builtin/<name>@<version>.zip
+npm run docs:reference           # regenerates docs/reference/ from the build
+git add plugins/src/<name>/mcp-plugin.json plugins/builtin/<name>@<version>.zip docs/reference/
 ```
 
 `npm run build:plugins:blessed` runs `plugins/scripts/build-blessed-plugins.js`. It skips a plugin
@@ -178,10 +212,16 @@ The bar checks the result twice:
   bundle, and `testing/test_builtin_bundles_verify.js` puts every committed bundle through the
   checks an installed bundle gets.
 
+`npm run docs:reference` reads the built server and plugins, so run it after the build. A change
+that alters what the generated pages say fails at push until they are regenerated and committed
+([Where pages go](#where-pages-go)).
+
 Some modules are shared by several plugins. Each `plugins/scripts/<module>-canonical.ts` is copied
 into every plugin that has a `src/<module>.ts`. Edit the canonical file, run `npm run sync:shared`,
-and rebuild each plugin it changed. `node plugins/scripts/sync-shared.js --check` reports drift
-without writing, and `testing/test_shared_ts_sync.js` fails while any copy differs.
+then rebuild, re-bless and regenerate as above for each plugin it changed, and commit the synced
+`src/<module>.ts` copies with those plugins' manifests and bundles.
+`node plugins/scripts/sync-shared.js --check` reports drift without writing, and
+`testing/test_shared_ts_sync.js` fails while any copy differs.
 
 `npm run validate:typed-plugin:<name>` installs the committed bundle as a signed, non-built-in
 plugin, checks that it activates and registers the capabilities its manifest names, then deactivates
@@ -230,7 +270,7 @@ node testing/test_amqp_broker_smoke.js
 The first command starts the lab broker and a server on AMQP. The suite connects with `AMQP_URL`,
 which defaults to that broker on `localhost:5672`. It is also where the AMQP contract clauses that
 no pinned assertion reaches become testable; see item 4 under
-[§7 of AMQP_SESSION_MODEL.md](docs/AMQP_SESSION_MODEL.md#7-what-must-be-true--status-and-where-each-clause-is-now-pinned).
+[§7 of the AMQP transport contract](docs/AMQP_SESSION_MODEL.md#7-what-must-be-true--status-and-where-each-clause-is-now-pinned).
 
 ## Pull requests
 
@@ -281,13 +321,13 @@ convention `v<version>`, such as `v1.0.0-beta.1`.
   records (see [the ADR index](docs/adr/README.md)), `docs/archive/` for historical records,
   `docs/reference/` for the generated reference, and `docs/mcp-od-marketplace/specs/schemas/` for
   the plugin manifest schema.
-- `docs/reference/` is generated. `scripts/gen-tool-reference.js` writes `TOOLS.md`, `PLUGINS.md`
-  and `PLUGIN_MANIFEST.md` from the built server, the built-in plugin manifests and sources, and
-  the manifest schema. Do not edit those pages by hand: change the code, manifest or schema, run
+- `docs/reference/` is generated: `scripts/gen-tool-reference.js` writes `TOOLS.md`, `PLUGINS.md`
+  and `PLUGIN_MANIFEST.md` there from the built server, the built-in plugin manifests and sources,
+  and the manifest schema. Do not edit those pages by hand: change the code, manifest or schema, run
   `npm run docs:reference`, and commit the regenerated pages in the same commit.
   `testing/test_generated_reference_fresh.js` regenerates them in the push stage and fails on any
-  difference; `npm run docs:reference:check` runs the same check on its own. Text a page copies
-  from a served tool or prompt, or from a manifest or the schema, is fixed at its source in
+  difference; `npm run docs:reference:check` runs the same check on its own. Text a page copies from
+  a served tool or prompt, or from a manifest or the schema, is fixed at its source in
   `plugins/src/`, `src/` or the schema and then regenerated; the [writing rules](#writing-rules)
   apply to that source.
 - Project policy files live at the repository root, where GitHub looks for them: `SECURITY.md`,
@@ -383,17 +423,19 @@ moves, so a doc move or rewrite lands in the same commit as the test change it n
   patterns and length limits match `src/plugins/manifest-identity.ts`. `package.json` `files`,
   `docker/Dockerfile` and `scripts/server.env.template` also depend on that path.
 - `testing/test_generated_reference_fresh.js`: each page under `docs/reference/` is byte for byte
-  what `scripts/gen-tool-reference.js` generates from the current build. `TOOLS.md` has one heading
+  what `scripts/gen-tool-reference.js` generates from the current build; `TOOLS.md` has one heading
   per tool the server serves, `PLUGINS.md` one entry per `plugins/src/` directory, and
   `PLUGIN_MANIFEST.md` a heading for every top-level schema property and every `$defs` entry, and
   git does not ignore the pages. A change to a tool (the server's own included), a built-in
   manifest, a plugin's source, the tier lists in `src/plugins/plugin-tier.ts` or
   `SHARED_TIER_PLUGINS` in `src/sandbox/grants.ts`, the claim flags in
   `src/discovery-claims/sink.ts`, or the schema needs `npm run docs:reference` in the same commit.
-  The suite also fails when a variable `PLUGINS.md` lists is missing from
+  The suite also fails when a variable the plugin reference lists is missing from
   [the environment variable reference](docs/ENVIRONMENT_VARIABLES.md).
 
-They run in the `contract` and `integrity` policy groups. To run one alone, use
+They run in the `contract` policy group, apart from `test_manifest_identity.js`, which is in
+`integrity`, so they run at push and not at commit. Prettier formats Markdown as well, so the
+push-stage `format` check, `npm run format:check`, covers every page. To run one alone, use
 `node testing/<suite>.js`; the AMQP and manifest suites read `dist-ts/`, so run `npm run build:ts`
 first, and the reference suite boots the built server and plugins, so run `npm run build` first.
 

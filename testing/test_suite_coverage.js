@@ -95,7 +95,7 @@ const NOT_GATED = {
 //       on it. Deleting it deletes TEETH, not coverage: the gate keeps running and
 //       keeps reporting green, and what changes is how little the green means. The
 //       batch that landed this file shipped two watchdogs and left both deletable —
-//       proven by mutation on merged main (Recall 01M02ZVAEFNKYG9E3YPB0CREP3).
+//       proven by mutation on merged main.
 //   (b) it pins a security or integrity property of the plugin supply chain — archive
 //       handling, signing, sandbox containment, credentials, OAuth. These stay listed
 //       long after the original bug is dead, because the property outlives the fix.

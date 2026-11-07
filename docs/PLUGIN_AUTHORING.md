@@ -252,6 +252,13 @@ the child sees the bundle
 
 ## The Crash Contract
 
+An installed plugin runs in the server process, so its failures are the server's. A handler that
+throws or rejects fails that call, and the client gets the error's message. An uncaught exception or
+unhandled promise rejection from plugin code, such as one thrown from a timer or an unawaited
+promise, stops the whole server with status 1
+([The shutdown sequence](OPERATIONS.md#the-shutdown-sequence)). The rest of this section applies to
+a routed built-in.
+
 A routed plugin's calls cross a process boundary, and that changes how its handlers are written.
 
 - **No retry and no automatic respawn.** A tool that had performed a side effect before the child
@@ -389,14 +396,32 @@ Each of these stops an install, with an error that names the rule:
   [When An Operation Fails](PLUGIN_OPERATIONS.md#when-an-operation-fails)).
 - **An archive with no `mcp-plugin.json`** at its root or inside its single top-level folder, or one
   over an [expansion limit](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits).
+- **A `dist/` whose hash does not match `dist.hash`** (`dist hash mismatch`), from an archive or a
+  directory (`importPluginFromFile` in `src/plugins/marketplace/local-import.ts`).
+- **A URL download whose `Content-Type` is neither a zip type nor `application/octet-stream`**
+  (`loadInstallArtifact` in `src/plugins/plugin-manager.ts`).
 - **A bundle without a signature the server trusts**, except where the operator has allowed unsigned
   URL installs; [When an install needs a signature](SECURITY_MODEL.md#when-an-install-needs-a-signature)
   sets out exactly when.
 
-Activation then refuses a `dist/` whose hash does not match `dist.hash`, an `entry` that is absolute
-or resolves outside `dist/` (`resolvePluginEntry` in `src/plugins/plugin-loader.ts`), and a
-`hostDependencies` declaration the host cannot honour (see
-[Native Addons Are Bound To The Host, Never Vendored](#native-addons-are-bound-to-the-host-never-vendored)).
+Activation, at every start and every activate, refuses:
+
+- **A `dist/` whose hash no longer matches** the manifest.
+- **An `entry` that is absolute, resolves outside `dist/`, does not exist, or exports no
+  `createPlugin`** ([The Entry Point](#the-entry-point)).
+- **What the static scan of `dist/` finds**, vendored packages included: a restricted core module
+  the `permissions` block does not admit
+  ([What The Manifest `permissions` Block Means](#what-the-manifest-permissions-block-means)), a
+  `.node` require without `PLUGIN_ALLOW_NATIVE`, and, under `dependenciesPolicy` `sandbox-required`,
+  `eval(` or `new Function(`.
+- **A `dependenciesPolicy` the operator has not admitted**, or a non-empty `externalDependencies`
+  under `bundled-only` ([`dependenciesPolicy`](reference/PLUGIN_MANIFEST.md#dependenciespolicy)).
+- **A `hostDependencies` declaration the host cannot honour**
+  ([Native Addons Are Bound To The Host, Never Vendored](#native-addons-are-bound-to-the-host-never-vendored)).
+- **A `require()` of a package by name while `createPlugin` runs** ([Packaging Rules](#packaging-rules)).
+- **An error thrown by `createPlugin`**, and a difference from `capabilities` when the operator set
+  `STRICT_CAPABILITIES` ([What Happens When It Settles](#what-happens-when-it-settles)).
+
 A bundle refused at activation stays installed and inactive.
 
 ## Distribution And Signing
@@ -432,6 +457,14 @@ installed and activated at boot.
 [Changing a built-in plugin](../CONTRIBUTING.md#changing-a-built-in-plugin) covers contributing
 one, what the validator checks, and the checks the merge bar runs.
 
+The packager works only inside a checkout of this repository, and there is no standalone one. A
+plugin that is not contributed here is packaged the same way, in a checkout kept for packaging: put
+its source under `plugins/src/<name>/`, install the packages it requires into the checkout's
+`node_modules` (`npm install --no-save <package>`), run the steps above, and take the archive from
+`plugins/builtin/`. A server run from that checkout loads the plugin as a built-in, which needs no
+signature, so check the archive with the validator, try the signed archive on another server, and
+keep the plugin's directory and archive out of any commit to this repository.
+
 ### Signing A Bundle
 
 The repository has no signing command. A signature is an entry in the manifest's `signatures`
@@ -443,8 +476,10 @@ array, and the server reads two of its fields (`verifySignatures` in
 - `signature`, the base64-encoded signature of the manifest's `dist.hash` value, verified with the
   algorithm the trust store records for that key: Ed25519 or RSA-SHA256. `alg` is informational.
 
-Sign the manifest inside the packaged archive, which is the one the server reads. With Node.js and
-an Ed25519 key:
+Sign the manifest inside the packaged archive, which is the one the server reads. An Ed25519 key
+pair can come from OpenSSL: `openssl genpkey -algorithm ed25519 -out publisher.key` writes the
+private key, and `openssl pkey -in publisher.key -pubout -out publisher.pub` the public key to give
+operators. With Node.js and that key:
 
 ```js
 const crypto = require('node:crypto');
@@ -455,9 +490,15 @@ manifest.signatures = [{ alg: 'Ed25519', keyId: 'example-publisher-1', signature
 ```
 
 Then write `mcp-plugin.json` back into the archive. Nothing under `dist/` changes, so `dist.hash`
-still matches. `signBlessedBundleForValidation` in `src/validate-typed-plugin-manager.ts` signs a
-packaged archive the same way, with a throwaway key. The schema allows up to five signatures, and
-one that verifies is enough.
+still matches. With Info-ZIP, `unzip -p <archive> mcp-plugin.json` prints the packaged manifest,
+and `zip <archive> mcp-plugin.json`, run in the directory that holds the signed copy, replaces that
+one entry and leaves the others as they are. To build an archive from a directory tree instead, use
+`zip -r -D`: without `-D`, `zip -r` also writes a record for every directory, and those records
+count against `PLUGIN_MAX_ARCHIVE_ENTRIES`
+([Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits)).
+`signBlessedBundleForValidation` in `src/validate-typed-plugin-manager.ts` signs a packaged archive
+the same way, with a throwaway key. The schema allows up to five signatures, and one that verifies
+is enough.
 
 ### How An Operator Trusts Your Key
 

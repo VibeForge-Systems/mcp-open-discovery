@@ -118,20 +118,21 @@ flowchart TB
     class AuthServer,Broker,Collector,Catalogue,PluginDb,MemoryDb,CredStore external
 ```
 
-Read it from the top. `main.ts` builds the configuration and starts the server, which loads every
-plugin once onto a template server and hands the transports a factory instead of a server. Each
-connection gets its own server from that factory, and the plugin manager replays every plugin's
+Read it from the top. `src/main.ts` builds the configuration and starts the server, which loads
+every plugin once onto a template server and hands the transports a factory instead of a server.
+Each connection gets its own server from that factory, and the plugin manager replays every plugin's
 captured registrations onto it.
 
 ## Transports
 
 `src/transports/` starts the transports `TRANSPORT_MODE` selects: stdio, streamable HTTP and AMQP
 ([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)). `startConfiguredTransports()` in
-`core/transport-manager.ts` gives each one the server factory, and each asks it for an `McpServer`
-per connection: one for stdio, one per HTTP session and per one-shot request, and one per AMQP
-transport attach. HTTP runs on Express (`core/streamable-http-transport.ts`), with the OAuth
-middleware from `src/runtime/oauth.ts` on `/mcp` when OAuth is on. AMQP is the
-`amqp-mcp-transport` package behind the adapter in `amqp/amqp-transport.ts`.
+`src/transports/core/transport-manager.ts` gives each one the server factory, and each asks it for
+an `McpServer` per connection: one for stdio, one per HTTP session and per one-shot request, and one
+per AMQP transport attach. HTTP runs on Express
+(`src/transports/core/streamable-http-transport.ts`), with the OAuth middleware from
+`src/runtime/oauth.ts` on `/mcp` when OAuth is on. AMQP is the `amqp-mcp-transport` package behind
+the adapter in `src/transports/amqp/amqp-transport.ts`.
 [Transport architecture](TRANSPORT_ARCHITECTURE.md) covers each transport, what an HTTP client can
 rely on, and when startup fails.
 
@@ -154,27 +155,30 @@ database records as active, and `bootstrapBuiltinPlugins()` installs each built-
 `src/plugins/plugin-manager.ts` owns each plugin's lifecycle (`install`, `activate`, `deactivate`,
 `update`, `uninstall`) and the per-capability gate (`setCapabilityEnabled`). It keeps what each
 plugin registered: `createPlugin(server)` runs once, against a capture proxy (`createCaptureProxy()`
-in `plugin-loader.ts`), and the captured set is replayed onto every session server
+in `src/plugins/plugin-loader.ts`), and the captured set is replayed onto every session server
 (`attachSessionServer()`) and pushed onto the live ones when a plugin activates later
-(`fanOutCaptured()`). An install from a path or a URL goes through `marketplace/` and the checks in
-`integrity/`, among them signature verification against the trusted keys in the plugin database
-(`verifySignatures()`) and the archive expansion limits (`archive-limits.ts`). The `marketplace` and
+(`fanOutCaptured()`). An install from a path or a URL goes through `src/plugins/marketplace/` and
+the checks in `src/plugins/integrity/`, among them signature verification against the trusted keys
+in the plugin database (`verifySignatures()` in `src/plugins/integrity/signature-verifier.ts`) and
+the archive expansion limits (`src/plugins/integrity/archive-limits.ts`). The `marketplace` and
 `registry-tools` built-ins are the MCP face of this module: they reach the plugin manager through
-host services (`hostServicesFor()` in `plugin-loader.ts`). [Plugin operations](PLUGIN_OPERATIONS.md)
-covers running it, and [Plugin authoring](PLUGIN_AUTHORING.md) writing a plugin for it.
+host services (`hostServicesFor()` in `src/plugins/plugin-loader.ts`).
+[Plugin operations](PLUGIN_OPERATIONS.md) covers running it, and
+[Plugin authoring](PLUGIN_AUTHORING.md) writing a plugin for it.
 
 ## Plugin tiers
 
-At each activation, `resolvePluginTier()` in `src/plugins/plugin-tier.ts` decides whether a
-plugin runs in the host or in the shared sandbox, and the plugin manager logs the answer and its
-reason on a `Plugin tier resolved` line. A host-tier plugin is loaded into the server process by
-`plugin-loader.ts` and runs with the server's privileges. A shared-tier plugin runs in one child
-process under Node's permission model: `plugin-tier-runtime.ts` hands it to `SandboxSupervisor`
-(`src/sandbox/supervisor.ts`), which spawns `child-host.ts` with the grant set that `grants.ts`
-computes and talks MCP to it over stdio. The host replays what the child advertises like any other
-plugin's registrations, and forwards each call to the child. Only built-ins are routed: those in
-`DEFAULT_ROUTED`, unless `MCPOD_SANDBOX_TIER` ([Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier))
-sets the list another way. Every installed plugin runs in the host.
+At each activation, `resolvePluginTier()` in `src/plugins/plugin-tier.ts` decides whether a plugin
+runs in the host or in the shared sandbox, and the plugin manager logs the answer and its reason on
+a `Plugin tier resolved` line. A host-tier plugin is loaded into the server process by
+`src/plugins/plugin-loader.ts` and runs with the server's privileges. A shared-tier plugin runs in
+one child process under Node's permission model: `src/plugins/plugin-tier-runtime.ts` hands it to
+`SandboxSupervisor` (`src/sandbox/supervisor.ts`), which spawns `src/sandbox/child-host.ts` with the
+grant set that `src/sandbox/grants.ts` computes and talks MCP to it over stdio. The host replays
+what the child advertises like any other plugin's registrations, and forwards each call to the
+child. Only built-ins are routed: those in `src/plugins/plugin-tier.ts` `DEFAULT_ROUTED`, unless
+`MCPOD_SANDBOX_TIER` ([Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier)) sets the list another
+way. Every installed plugin runs in the host.
 [Where the boundary is, per plugin tier](SECURITY_MODEL.md#where-the-boundary-is-per-plugin-tier)
 says what each tier protects, [Shared sandbox runtime](PLUGIN_SANDBOX_DESIGN.md) how the child
 works, and [the plugin reference](reference/PLUGINS.md) where each built-in runs.

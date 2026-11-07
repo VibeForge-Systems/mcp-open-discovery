@@ -41,8 +41,7 @@ synthesis of three independently-authored designs, each attacked by a separate a
 (two were ruled _wounded_, one _fatal_). The following were re-measured independently before this was
 committed, and hold: the lexical path matching of `--allow-fs-read` and its outward symlink leak; the
 `dist-ts` over-grant; that `getHostServices()` was handed to every in-process plugin unconditionally
-(**since fixed — Stage 2 landed; see §4.8**); [Removed: an open item tracked by the maintainer.] that
-`resolvePluginRoot` falls through to the extraction record;
+(**since fixed — Stage 2 landed; see §4.8**); [Removed: an open item tracked by the maintainer.];
 that a child-supplied `pattern` blocks the host event loop; and the central bet — [Removed: an open item tracked by the maintainer.] Individual line-number references throughout, the 608-grant
 supervisor transcript in §2, and §7's inventory of already-false documentation claims are the
 design process's own measurements and have NOT each been independently reproduced. Treat them as
@@ -149,8 +148,8 @@ denied. And it chains: a child spawned with **2** environment variables recovere
 variables, including `ZBX_TOKEN` and `FAKE_PASSWORD`, by reading `/proc/<ppid>/environ` through that
 link. Environment narrowing is worth exactly as much as the filesystem grant and not one bit more.
 
-The bet: **make the grant coextensive with the integrity check.** [Removed: an open item tracked by the maintainer.] Grant exactly those files,
-plus `mcp-plugin.json`, as exact-file grants. The result, measured against the real
+The bet: **make the grant coextensive with the integrity check.** [Removed: an open item tracked by the maintainer.] Grant exactly the files
+the integrity hash covers, plus `mcp-plugin.json`, as exact-file grants. The result, measured against the real
 `SandboxSupervisor` with a third-party bundle outside the deployment tree with two symlinks planted
 inside it (`sneaky.txt -> secret`, `rootlink -> /`):
 
@@ -170,11 +169,7 @@ ACTIVATE tools=1 prompts=1
 STOP OK
 ```
 
-Three properties fall out at once, and each closes a hit an adversarial reviewer landed:
-
-- **Symlink-immune.** [Removed: an open item tracked by the maintainer.]
-- **Never wider than what was verified.** [Removed: an open item tracked by the maintainer.]
-- **Not widenable by the bundle.** [Removed: an open item tracked by the maintainer.]
+[Removed: an open item tracked by the maintainer.]
 
 The last line of that transcript is the honest half of the bet. **`NETWORK: NET OK egress works`.**
 See §5.
@@ -186,7 +181,7 @@ See §5.
 ### Q1 — Grant derivation
 
 **Rule: the tier-3 grant is a pure function of `(EXTRACT_ROOT, pluginId, the verified dist hash)`.
-No manifest field, no DB path column, and no `is_builtin` bit is an input.**
+No manifest field and no DB path column is an input.**
 
 **The root.** A new export mirroring `findBuiltinPluginRoot` (`src/plugins/plugin-manager.ts:536-548`)
 against the other anchor:
@@ -238,14 +233,11 @@ Measured: a bundle outside the deployment tree cannot resolve _any_ host package
 `require('zod')` walks its own ancestor `node_modules` chain, finds nothing, reaches the global
 search path and gets `ERR_ACCESS_DENIED` from `node:internal/modules/package_json_reader:116`
 (rather than `ENOENT`), which throws. There is no `NODE_PATH` or `module.paths` injection anywhere in
-this repository. Vendoring into `<root>/node_modules` would put the dependency _outside_ the hash;
-vendoring into `<root>/dist/node_modules` puts it **inside** the hash and inside the grant.
-Measured with `zod` vendored there: `fileCount: 597`, and under 598 exact-file grants
-`require entry OK, exports: createPlugin`.
+this repository. [Removed: an open item tracked by the maintainer.]
+Measured with `zod` vendored under `dist/node_modules`: `fileCount: 597`, and under 598 exact-file
+grants `require entry OK, exports: createPlugin`.
 
-Design 1 concluded from the same evidence that "the grant therefore covers unhashed bytes… That is a
-real gap and I am not closing it." Vendoring under `dist/` closes it. This is the single most
-load-bearing difference between this document and its inputs.
+[Removed: an open item tracked by the maintainer.]
 
 **Argv cost.** 608 grants spawned fine. `getconf ARG_MAX` is 2,097,152 on this box; 608 paths at
 ~120 bytes is ~73 KB, about 3.5% of the limit. A bundle vendoring a large tree could approach it —
@@ -253,12 +245,11 @@ see §10.
 
 **What is deliberately _not_ an input, and why each is poison:**
 
-| Rejected input                                     | Why                                                                                                                                                                                                                                     |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plugin_extractions.extraction_path`               | Plain TEXT (`plugin-manager.ts:1790`), trusted with only `existsSync` (`:572-575`). Used **only** to detect disagreement: if it does not resolve to `installedBundleRootFor(id)`, refuse. It can say _no_; it can never produce a path. |
-| `manifest.name`                                    | `/^[a-z0-9-_]+$/` (`manifest-identity.ts:21`) lets a bundle call itself `credentials`. Key on the row's primary key `id`.                                                                                                               |
-| The whole manifest                                 | Unsigned (fact 3, §1). Read **only in the refusing direction** — see Q4.                                                                                                                                                                |
-| [Removed: an open item tracked by the maintainer.] |                                                                                                                                                                                                                                         |
+| Rejected input                       | Why                                                                                                                                                                                                                                     |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugin_extractions.extraction_path` | Plain TEXT (`plugin-manager.ts:1790`), trusted with only `existsSync` (`:572-575`). Used **only** to detect disagreement: if it does not resolve to `installedBundleRootFor(id)`, refuse. It can say _no_; it can never produce a path. |
+| `manifest.name`                      | `/^[a-z0-9-_]+$/` (`manifest-identity.ts:21`) lets a bundle call itself `credentials`. Key on the row's primary key `id`.                                                                                                               |
+| The whole manifest                   | Unsigned (fact 3, §1). Read **only in the refusing direction** — see Q4.                                                                                                                                                                |
 
 **Two supporting fixes, both small and both standing on their own:**
 
@@ -858,9 +849,8 @@ host path has the same latent collision.
    would mean trusting an unsigned manifest or executing bundle code during grant computation, i.e.
    before the boundary exists.
 4. **Plugin authors must vendor into `dist/`.** Measured: a bundle outside the deployment tree
-   resolves _nothing_ from the host tree. Vendoring into `<root>/node_modules` is not enough — it is
-   outside the hash and outside the grant. This is a documented authoring requirement and existing
-   third-party bundles will need repackaging.
+   resolves _nothing_ from the host tree. [Removed: an open item tracked by the maintainer.] This
+   is a documented authoring requirement and existing third-party bundles will need repackaging.
 5. **Directory installs cannot be contained.** Refused by construction (refusal 1). Anyone developing
    a plugin in place must re-install from an archive or set `MCPOD_UNTRUSTED_PLUGINS=host`. A real
    workflow regression.
@@ -1157,7 +1147,7 @@ under a busy host.
 | Alternative                                                                           | Why rejected                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | **Subtree grant on the bundle root** (all three input designs)                        | Measured broken: a symlink inside the granted subtree is a grant on its target — `/etc/passwd`, `data/plugin_store.db`, `/proc/<ppid>/environ`. Design 1 and Design 2 offered a realpath check on the **root**, which covers exactly one member of the class. `copyDirectory` now REFUSES an install whose staged bundle has a link, citing this row — when this table was written that was an undocumented effect of its `isFile`/`isDirectory` filter. It covers what a bundle ARRIVES with, not a link a plugin creates later using local filesystem write access, which a `host`-default rollout grants. |
-| **Post-install symlink walk + subtree grant**                                         | Sound but TOCTOU-able between the walk and the spawn, and it needs a new invariant with a new test. The exact-file grant gets the same property _for free_ from an enumeration that already exists.                                                                                                                                                                                                                                                                                                                                                                                                          |
+| **Post-install symlink walk + subtree grant**                                         | Sound but TOCTOU-able between the walk and the spawn, and it needs a new invariant with a new test. [Removed: an open item tracked by the maintainer.]                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | **Vendoring the child** (`docs/PLUGIN_SANDBOX_DESIGN.md:337-338`)                     | Unnecessary. Measured: `dist-ts/src/*` + nine package subtrees boots the real child, activates both routed builtins and serves tool calls. No build change.                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | **Making `gate()` throw on an unmapped id** (Design 3's "single most important line") | Measured worse than the no-op: `plugin-manager.ts:1544-1580` is row → gate → handles in one synchronous region, so a throw at `:1572` leaves the row _disabled_, the gate untouched and the handles **never disabled**. Replaced by resolving the cell before the DB write.                                                                                                                                                                                                                                                                                                                                  |
 | **Per-cell `reconcileChain`** (Designs 2 and 3)                                       | `plugin-manager.ts:1301-1308` states the reconciler takes no lifecycle claim _because_ reconciliations are serialised against each other. The reconciler mutates process-global host state. Kept global, with a per-entry deadline.                                                                                                                                                                                                                                                                                                                                                                          |
@@ -1221,7 +1211,7 @@ already registered`. `update()` now uses one order on every tier: install withou
    granted builtin tree"_, which is not what happened. **Maintainer call:** is bringing rule 5 into
    line a behaviour change to someone's working deployment?
 10. **Asymmetric symlink hardening on the builtin anchor.** `installedBundleRootFor` adds realpath
-    containment; `findBuiltinPluginRoot` (`plugin-manager.ts:536-548`) stays lexical, so a symlink at
-    `plugins/src/<name>` still mints a "builtin". This design leans _harder_ on the builtin/installed
+    containment; `findBuiltinPluginRoot` (`plugin-manager.ts:536-548`) stays lexical.
+    [Removed: an open item tracked by the maintainer.] This design leans _harder_ on the builtin/installed
     split than today's code does. **Maintainer call:** tighten the builtin anchor in the same change,
     or accept it as requiring host filesystem write and out of scope.

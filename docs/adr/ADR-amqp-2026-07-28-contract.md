@@ -252,10 +252,10 @@ the connector's re-architecture plan. The ones that need this server rather than
 
 ## 6. What must be true to ratify, and to land
 
-To ratify:
+To ratify, both of these hold, and the Status field records the ratification:
 
-1. The maintainer accepts §3 as the modern-era contract, and N = 1 (§4.2). **Done.**
-2. BINDING.md is merged as a draft in the connector repository. **Done.**
+1. The maintainer accepts §3 as the modern-era contract, and N = 1 (§4.2).
+2. BINDING.md is merged as a draft in the connector repository.
 
 To land, with the move to 2.x:
 
@@ -264,7 +264,6 @@ To land, with the move to 2.x:
    reply queue (§3.3). If it does not, legacy-era progress stays on broadcast until that client is
    fixed, and this ADR records the exception.
 5. The replaced pins (§4.4), mutation-verified.
-6. AMQP_SESSION_MODEL's pointer line to this ADR, added as "proposed" with this ADR, changes to
-   "ratified". **Done**, with the ratification rather than with the move to 2.x. §6 itself is not
-   edited: it stays the legacy-era contract, word for word, and its
-   pins keep citing it.
+6. AMQP_SESSION_MODEL's **Superseded in part** field names this ADR as ratified, from the
+   ratification rather than from the move to 2.x. §6 itself is not edited: it stays the legacy-era
+   contract, word for word, and its pins keep citing it.

@@ -399,7 +399,7 @@ its defaults block it in three ways that produce misleading errors.
 
 The installer applies all of this after the realm is live, via the admin API and
 idempotently; [Running the realm with compose alone](#running-the-realm-with-compose-alone) gives
-the same calls. It is not in `keycloak-realm.json` because `--import-realm` is a
+the same calls. It is not in `docker/keycloak-realm.json` because `--import-realm` is a
 no-op once the realm exists, so a change there would reach fresh installs only.
 
 ### Realm default client scopes
@@ -465,7 +465,10 @@ the scope ceiling is set where it is actually checked.
 ### What a connecting client must do
 
 The MCP authorization specification (revision `2026-07-28`) places three
-obligations on the client, not on the resource server or the realm:
+obligations on the client, not on the resource server or the realm. They govern
+the client's exchange with the authorization server, which comes before any MCP
+session, so they hold whatever protocol version the session then negotiates
+([Protocol Versions](TRANSPORT_ARCHITECTURE.md#protocol-versions)):
 
 - Validate the RFC 9207 `iss` parameter of an authorization response, when it is
   present, before redeeming the code.

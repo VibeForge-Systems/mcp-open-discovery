@@ -59,11 +59,12 @@ Normative statements of what the AMQP transport promises, all true of the curren
 
 ## 7. What must be true — status, and where each clause is now pinned
 
-1. **The maintainer ratifies §6.** Done: the Status field above records the ratification. §6 is
-   normative, and AMQP is a formal extension transport (Option 3 of the decision analysis).
-2. **No existing test changes.** Holds. Every assertion in `test_amqp_transport.js`,
-   `test_amqp_health_recovery.js`, `test_amqp_consumer_cancel.js` and `test_amqp_broker_smoke.js`
-   runs unmodified; the pins in item 3 are a file of their own.
+1. **§6 is ratified.** The Status field above records the ratification. §6 is normative, and AMQP
+   is a formal extension transport (Option 3 of the decision analysis).
+2. **The existing AMQP suites stay as written.** Every assertion in
+   `testing/test_amqp_transport.js`, `testing/test_amqp_health_recovery.js`,
+   `testing/test_amqp_consumer_cancel.js` and `testing/test_amqp_broker_smoke.js` stands as it is;
+   the pins in item 3 are a file of their own.
 
    **The cross-client leak guard is replaced, not deleted.**
    `testResponseRoutingRewritesIdAndAvoidsCollision` in `testing/test_amqp_transport.js` proves
@@ -92,10 +93,10 @@ Normative statements of what the AMQP transport promises, all true of the curren
 
 3. **Additive pins.** `testing/test_amqp_extension_contract.js`, in the contract group
    (`testing/suites/contract.txt`, run by `npm run test:policy:contract`), pins §6. It dials no
-   broker: it drives the transport through a mock channel in the style of `test_amqp_transport.js`,
-   and makes static assertions against the installed package's compiled declarations. It holds the
-   no-prior-`initialize` case (§6.3) and the broadcast-notification case (§6.4) alongside the rest
-   of §6:
+   broker: it drives the transport through a mock channel in the style of
+   `testing/test_amqp_transport.js`, and makes static assertions against the installed package's
+   compiled declarations. It holds the no-prior-`initialize` case (§6.3) and the
+   broadcast-notification case (§6.4) alongside the rest of §6:
 
    | §6 clause                    | Case                                                             | Example named assertion                                                                              |
    | ---------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -111,13 +112,12 @@ Normative statements of what the AMQP transport promises, all true of the curren
    | 6.6                          | `§6.6 declared delivery bounds`                                  | `the endpoint queue must declare no dead-letter exchange (§6.6)`                                     |
    | this document                | `§6 the contract document still declares the clauses`            | `§6.4 must still be "Notifications are broadcast." — the assertions in this file cite it by number`  |
 
-   Every row is mutation-verified: the protected behaviour broken, the named assertion seen to
-   fail, the tree restored. The mutations are the plausible half-migration edits rather than
-   arbitrary damage: publishing the internal id instead of rewriting it back to the client's (which
-   puts the endpoint-instance id on the wire), announcing the session id at endpoint start,
-   attaching an `mcp-session-id` header to the reply, gating requests on a prior `initialize`,
-   addressing a progress notification to the requester's `replyTo` (which also consumes the
-   correlation its response needs), giving server-initiated requests their own
+   Each row's assertion fails when the behaviour it protects is broken by a plausible half-migration
+   edit rather than by arbitrary damage: publishing the internal id instead of rewriting it back to
+   the client's (which puts the endpoint-instance id on the wire), announcing the session id at
+   endpoint start, attaching an `mcp-session-id` header to the reply, gating requests on a prior
+   `initialize`, addressing a progress notification to the requester's `replyTo` (which also
+   consumes the correlation its response needs), giving server-initiated requests their own
    `mcp.server-request.*` namespace, requeuing an oversize message, dead-lettering the drops, and
    binding the endpoint to its own notification namespace.
 
@@ -127,24 +127,24 @@ Normative statements of what the AMQP transport promises, all true of the curren
    - §6.6 broker-side expiry. The queue arguments (`x-message-ttl`, `x-expires`) are pinned as
      _declared_; whether the broker honours them is the broker's behaviour — item 4 below.
    - §6.6 _"on endpoint recovery, in-flight requests are never answered."_ Adapter-level
-     orchestration. `test_amqp_transport.js` pins the per-attach transport/server replacement the
-     property follows from (`recovery should request a distinct server per attach`), but nothing
-     asserts the unanswered in-flight request directly.
+     orchestration. `testing/test_amqp_transport.js` pins the per-attach transport/server
+     replacement the property follows from (`recovery should request a distinct server per attach`),
+     but nothing asserts the unanswered in-flight request directly.
    - §6.3 last-writer-wins on a second `initialize`. That state lives in the SDK `Server`, not in
      the transport; pinning it would be a test of the SDK.
 
-4. **`test_amqp_broker_smoke.js` becomes the contract's integration test** — **STILL OPEN**: no
-   merge-bar check starts a broker yet, so the suite runs only by hand, as
+4. **The broker-backed suite is outside the merge bar.** `testing/test_amqp_broker_smoke.js` runs
+   against a real broker, and no merge-bar check starts one, so it runs only by hand, as
    [Tests that need a live service](../CONTRIBUTING.md#tests-that-need-a-live-service) describes.
-   It is where the three unpinned clauses above become testable.
-5. **[TRANSPORT_ARCHITECTURE.md](./TRANSPORT_ARCHITECTURE.md) is updated** to link here for AMQP
-   semantics — **DONE.** Its [AMQP](./TRANSPORT_ARCHITECTURE.md#amqp) section names §6 as the
-   authoritative statement of AMQP semantics, and its design summary describes the per-session
-   servers.
-6. **A sessionless HTTP rework leaves the AMQP path alone:** nothing under `src/transports/amqp/`
-   changes, and nothing in `sendViaAmqp()` or `broadcast()` in `src/runtime/notifications.ts`
-   beyond the `http.sessions` iteration the rework removes. Open until such a rework lands. An
-   HTTP-shaped edit that reaches the AMQP publish path fails the §6.2 and §6.4 cases above by name.
+   A suite of that kind is where the first three clauses under "Deliberately not pinned" can be
+   tested; no suite asserts them.
+5. **The transport architecture defers to §6.** The [AMQP](./TRANSPORT_ARCHITECTURE.md#amqp)
+   section of [TRANSPORT_ARCHITECTURE.md](./TRANSPORT_ARCHITECTURE.md) names §6 as the authoritative
+   statement of AMQP semantics, and its design summary describes the per-session servers.
+6. **A sessionless HTTP rework leaves the AMQP path alone.** It changes nothing under
+   `src/transports/amqp/`, and nothing in `sendViaAmqp()` or `broadcast()` in
+   `src/runtime/notifications.ts` beyond the `http.sessions` iteration it removes. An HTTP-shaped
+   edit that reaches the AMQP publish path fails the §6.2 and §6.4 cases above by name.
 
 ## 8. Operating notes
 

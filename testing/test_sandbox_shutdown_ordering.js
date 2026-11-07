@@ -183,8 +183,9 @@ async function main() {
       assert.deepEqual(
         [...runtime.sandboxRoutedPluginIds()].sort(),
         ['openapi-bridge@0.1.0', 'prompts@1.0.0'],
-        'the shipped default no longer routes exactly the two plugins SECURITY.md and ' +
-          'PLUGIN_SANDBOXING.md name; update those documents in the same commit or restore the set',
+        'the shipped default no longer routes exactly the two plugins docs/SECURITY_MODEL.md ("Where the ' +
+          'boundary is, per plugin tier"), docs/PLUGIN_SANDBOXING.md and README.md ("How plugin code runs") ' +
+          'name; update those documents in the same commit or restore the set',
       );
       assert.equal(status.activePlugins, 2, 'activePlugins must count the routed set, and the routed set is two');
 

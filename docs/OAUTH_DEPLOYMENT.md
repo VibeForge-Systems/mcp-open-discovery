@@ -27,9 +27,10 @@ consequences:
 
 Token **identity** is validated in the request path:
 
-- `iss` is checked against `OAUTH_AUTHORIZATION_SERVER`. On by default; it needs
-  no upstream configuration because the issuer is whatever the AS already emits.
-  It checks nothing while `OAUTH_AUTHORIZATION_SERVER` is unset, and its entry under
+- `iss` is checked against `OAUTH_AUTHORIZATION_SERVER` whenever that is set,
+  because `OAUTH_VALIDATE_ISSUER` defaults to on. The check needs no upstream
+  configuration because the issuer is whatever the AS already emits. While
+  `OAUTH_AUTHORIZATION_SERVER` is unset it checks nothing, and its entry under
   [HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth) says how a token without `iss` fares.
 - `aud` is checked against `OAUTH_AUDIENCE`, and is **off unless that is set**.
   Keycloak does not put the resource URI in `aud` without an audience mapper, so
@@ -48,7 +49,9 @@ Deciding who can obtain a token with `mcp:read` is the access-control decision.
 The server logs which of these are in force at startup, and warns when the
 audience is not among them. Read `issuer: enforced (null)` as no issuer check:
 it means `OAUTH_AUTHORIZATION_SERVER` is unset. `scope: enforced per endpoint`
-is the one `mcp:read` check above.
+is the one `mcp:read` check above. No line warns that `OAUTH_INTROSPECTION_ENDPOINT`
+is unset; every token is then refused
+([`401` `Token is invalid or expired`](TROUBLESHOOTING.md#401-token-is-invalid-or-expired)).
 
 `docker/compose.yml` passes the server no `OAUTH_AUTHORIZATION_SERVER`, `OAUTH_AUDIENCE` or
 `OAUTH_RESOURCE_SERVER_URI`, so with OAuth on and nothing added the container checks neither `iss`
@@ -184,12 +187,12 @@ Publishing Keycloak needs the route allowlist in
 
 Because `cloudflared` reaches the server over loopback, `--bind 127.0.0.1` is
 enough for tunnel-only exposure **of the HTTP transport**. It does not close the
-LAN surface on its own. The AMQP transport is on by default, the installer
-leaves `rabbitmq-server` on its stock listener (port 5672 on every interface),
-and MCP sessions over AMQP are gated by the broker account, not by OAuth, which
-guards HTTP `/mcp` only. For a tunnel-only host, pass `--no-amqp`, or bind
-RabbitMQ to loopback and firewall 5672. The installer defaults `--bind` to
-`0.0.0.0` for direct LAN clients.
+LAN surface on its own. The AMQP transport is on by default, the installer's
+broker listens on every interface
+([What it sets up](INSTALL.md#what-it-sets-up)), and MCP sessions over AMQP are
+gated by the broker account, not by OAuth, which guards HTTP `/mcp` only. For a
+tunnel-only host, pass `--no-amqp`, or bind RabbitMQ to loopback and firewall
+port 5672. The installer defaults `--bind` to `0.0.0.0` for direct LAN clients.
 
 ### Re-running it
 
@@ -446,10 +449,14 @@ resources`.
 Express only honours `X-Forwarded-Proto` once a trust setting is configured. The default
 `TRUST_PROXY` is correct when `cloudflared` runs on the same host as a systemd install. Widen it to
 an address or CIDR for an off-box proxy, or for any proxy in front of the container
-([Docker Compose](#docker-compose)).
+([Docker Compose](#docker-compose)). A proxy on the same host is covered by the default only when it
+connects to `127.0.0.1`; one that connects to the host's LAN address arrives from that address,
+which `TRUST_PROXY` then has to name. On a systemd host,
+`ss -tn state established '( sport = :6270 )'` lists the address of each connection to the server's
+port, the proxy's among them while it holds one open.
 
-[Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime) defines the values it accepts, and why it is
-`false` when nothing fronts the server.
+[Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime) defines the values it accepts, and why to set
+it to `false` when nothing fronts the server.
 
 ### `OAUTH_RESOURCE_SERVER_URI`
 
@@ -476,7 +483,11 @@ curl -i -H "Authorization: Bearer $TOKEN" https://mcp.example.com/mcp
 ```
 
 Under Docker Compose the secret is `MCP_OAUTH_CLIENT_SECRET` in `docker/.env`
-([Steps](#steps)).
+([Steps](#steps)). From another machine, send the same request to the Keycloak URL clients reach,
+the `--keycloak-public-url` value or `KEYCLOAK_PUBLIC_URL`, in place of `http://127.0.0.1:8081`;
+the realm's paths are the ones
+[Publish an allowlist, not a blocklist](KEYCLOAK_PRODUCTION.md#publish-an-allowlist-not-a-blocklist)
+routes.
 
 An accepted token gets `400 Invalid or missing session ID`. The OAuth check runs first on every
 request to `/mcp`, and only a request it passes reaches the route behind it, which answers a `GET`

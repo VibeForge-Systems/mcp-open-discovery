@@ -125,8 +125,9 @@ launch without `TRANSPORT_MODE` serves HTTP as well
 ### Where the log goes
 
 The server writes its log to standard error and nowhere else. It writes no log file: the `logs`
-directory that the image creates, and that `docker/compose.yml` mounts from the repository's
-`logs/`, stays empty. Standard output carries the stdio transport's JSON-RPC and nothing else.
+directory that the image creates, and that `docker/compose.yml` mounts from `logs/` at the
+repository root, which Docker creates on first start and git ignores, stays empty. Standard output
+carries the stdio transport's JSON-RPC and nothing else.
 
 - **From source**, the log is in the terminal. A stdio client decides what to do with the standard
   error of a server it launches;
@@ -202,13 +203,14 @@ or an unhandled promise rejection (`installProcessHandlers` in `src/server.ts`):
 
 1. It logs `Received shutdown signal`, naming the signal, or `uncaughtException` or
    `unhandledRejection`.
-2. It stops the sandbox child before any transport, so no session can be handed a proxied call
-   whose child is gone (`stopPluginSandbox` in `src/plugins/plugin-tier-runtime.ts`). It closes the
-   child's pipe, waits up to 2 seconds, and then sends the child `SIGKILL`. A proxied call still
-   running ends with an unknown outcome. The log shows `Sandbox child exited` at `ERROR`, which is
-   normal here ([Troubleshooting](TROUBLESHOOTING.md#the-log-shows-sandbox-child-exited-at-error-after-received-shutdown-signal)),
-   then `Plugin sandbox stopped`, whose `stopSettled` and `killedByPid` say whether the child left by
-   itself. [4.4 Shutdown](PLUGIN_SANDBOX_DESIGN.md#44-shutdown) gives the details.
+2. It stops the sandbox child before any transport (`stopPluginSandbox` in
+   `src/plugins/plugin-tier-runtime.ts`), and kills a child that does not exit within a short bound;
+   [4.4 Shutdown](PLUGIN_SANDBOX_DESIGN.md#44-shutdown) gives the order and the bound. A proxied
+   call still running ends with an unknown outcome. The log shows `Sandbox child exited` at `ERROR`,
+   which is normal here
+   ([Troubleshooting](TROUBLESHOOTING.md#the-log-shows-sandbox-child-exited-at-error-after-received-shutdown-signal)),
+   then `Plugin sandbox stopped`, whose `stopSettled` and `killedByPid` say whether the child left
+   by itself or was killed.
 3. It stops the transports (`stopConfiguredTransports` in
    `src/transports/core/transport-manager.ts`), each one even if another fails:
    - HTTP: it closes every session, stops accepting connections and drops the open ones, waiting up
@@ -263,10 +265,10 @@ logs `Uncaught exception` with `write EPIPE` without pause, and `SIGKILL` stops 
 
 ### Stopping a server embedded in another process
 
-The package entry, `dist-ts/src/index.js`, exports `startServer` and `stopServer` from
-`src/server.ts`. `stopServer` performs steps 2 and 3 and does not exit. Code that starts the
-transports itself with `startConfiguredTransports` passes the `managed` field of the result to
-`stopConfiguredTransports`:
+The package entry, `dist-ts/src/index.js`, which the build compiles from `src/index.ts`, exports
+`startServer` and `stopServer` from `src/server.ts`. `stopServer` performs steps 2 and 3 and does
+not exit. Code that starts the transports itself with `startConfiguredTransports` passes the
+`managed` field of the result to `stopConfiguredTransports`:
 
 ```js
 const started = await startConfiguredTransports(serverFactory, config, options);
@@ -286,17 +288,20 @@ field. `testing/test_transport_shutdown_releases_port.js` checks that the HTTP p
 default `PLUGINS_ROOT` is the clone's `plugins/` directory, which also holds the built-in plugins'
 source; only its `.installed/` directory is state.
 
-| Path                                                              | What it is                                                                                                                                                  |
-| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATA_DIR/plugin_store.db`, with `plugin_store.db-wal` and `-shm` | The plugin database: install records, lifecycle states, per-capability gates, the trust store and the plugin audit log (`src/plugins/db/plugin-db.ts`).     |
-| `DATA_DIR/mcp_creds_store.json`                                   | The credential store, each secret encrypted, mode `0600`.                                                                                                   |
-| `DATA_DIR/mcp_creds_key`                                          | The credential store's key, written on first use while `MCP_CREDS_KEY` is unset, mode `0600`.                                                               |
-| `DATA_DIR/mcp_creds_audit.log`                                    | The credential audit log ([Audit logs](#audit-logs)).                                                                                                       |
-| `DATA_DIR/mcp_memory.db`, with `mcp_memory.db-wal` and `-shm`     | The memory-cmdb database, in plaintext, written on memory-cmdb's first use (`plugins/src/memory-cmdb/src/store.ts`).                                        |
-| `DATA_DIR/plugin-staging/`                                        | Where a plugin archive unpacks during an install. Transient and swept at startup, so a backup can leave it out.                                             |
-| `PLUGINS_ROOT/.installed/<name>@<version>/`                       | Each plugin installed from an archive, which runs from this copy ([Where An Installed Plugin Lives](PLUGIN_OPERATIONS.md#where-an-installed-plugin-lives)). |
-| `PLUGINS_ROOT/.installed/.claims/`                                | Claims the server takes on an install directory while it changes it. Transient.                                                                             |
-| a plugin installed from a directory                               | That directory, wherever it is. The plugin runs from it, so back it up with the rest.                                                                       |
+| Path                                                              | What it is                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATA_DIR/plugin_store.db`, with `plugin_store.db-wal` and `-shm` | The plugin database: install records, lifecycle states, per-capability gates, the trust store and the plugin audit log (`src/plugins/db/plugin-db.ts`).                                                                                                                                                                                                                                                                                                                             |
+| `DATA_DIR/mcp_creds_store.json`                                   | The credential store, each secret encrypted, mode `0600`.                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `DATA_DIR/mcp_creds_key`                                          | The credential store's key, written on first use while `MCP_CREDS_KEY` is unset, mode `0600`.                                                                                                                                                                                                                                                                                                                                                                                       |
+| `DATA_DIR/mcp_creds_audit.log`                                    | The credential audit log ([Audit logs](#audit-logs)).                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `DATA_DIR/mcp_memory.db`, with `mcp_memory.db-wal` and `-shm`     | The memory-cmdb database, in plaintext, opened and read into memory once, at memory-cmdb's first use. Every `mcp_od_memory_set` and `mcp_od_memory_merge` writes every key the process holds before it answers. `MEMORY_AUTO_SAVE`, on an interval, and `mcp_od_memory_save` repeat that write, so in one process neither saves anything a set or merge has not. `mcp_od_memory_clear` empties the database as well as the process's copy (`plugins/src/memory-cmdb/src/store.ts`). |
+| `DATA_DIR/plugin-staging/`                                        | Where a plugin archive unpacks during an install. Transient and swept at startup, so a backup can leave it out.                                                                                                                                                                                                                                                                                                                                                                     |
+| `PLUGINS_ROOT/.installed/<name>@<version>/`                       | Each plugin installed from an archive, which runs from this copy ([Where An Installed Plugin Lives](PLUGIN_OPERATIONS.md#where-an-installed-plugin-lives)).                                                                                                                                                                                                                                                                                                                         |
+| `PLUGINS_ROOT/.installed/.claims/`                                | Claims the server takes on an install directory while it changes it. Transient.                                                                                                                                                                                                                                                                                                                                                                                                     |
+| a plugin installed from a directory                               | That directory, wherever it is. The plugin runs from it, so back it up with the rest.                                                                                                                                                                                                                                                                                                                                                                                               |
+
+What the server holds only in memory, and loses at every restart, is listed under
+[The shutdown sequence](#the-shutdown-sequence).
 
 A variable can move the plugin database, the memory-cmdb database or the staging directory out of
 `DATA_DIR`; [Credential & persistence paths](ENVIRONMENT_VARIABLES.md#credential--persistence-paths)
@@ -544,7 +549,9 @@ SQLite addon.
   any built-in that has no row for its name and version, rewrites the stored manifest of one whose
   manifest changed, recorded as `builtin_refreshed` in the plugin audit log
   ([Auditing Installed Plugins](PLUGIN_OPERATIONS.md#auditing-installed-plugins)), and activates
-  each one that is not active.
+  each one that is not active. A built-in whose version changed therefore gets a row of its own
+  beside the earlier version's active row, and both activate: that is the startup failure
+  [Before you upgrade](#before-you-upgrade) warns of.
 - **Installed plugins** are not changed by a server upgrade. Their rows and directories stay, and
   they are activated at startup as at any restart; one that fails to activate does not stop the
   start. [Updating And Rolling Back](PLUGIN_OPERATIONS.md#updating-and-rolling-back) covers

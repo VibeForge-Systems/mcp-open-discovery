@@ -26,7 +26,7 @@ Every tool is served with the same `execution` value, `{"taskSupport":"forbidden
 
 ## Discovery-claim flags
 
-The server adds `dry_run`, `batch_id` and `action_id` to the input schema of every plugin tool that declares one (`withClaimFlags` in `src/plugins/plugin-loader.ts`); 81 tools on this page carry them. It takes them out of the arguments before the plugin's own handler runs. They control discovery-claim staging only: the tool runs either way, so `dry_run` does not turn a tool into a preview. [Findings as OpenTelemetry events](../../README.md#findings-as-opentelemetry-events) explains claims. Each tool below names them in one line, and its JSON schema shows them in full. As served:
+Every plugin tool that declares an input schema also takes `dry_run`, `batch_id` and `action_id`, which the server adds to that schema (`withClaimFlags` in `src/plugins/plugin-loader.ts`); 81 tools on this page carry them. It takes them out of the arguments before the plugin's own handler runs. They control discovery-claim staging only: the tool runs either way, so `dry_run` does not turn a tool into a preview, and a tool that changes or deletes data does so with `dry_run` set. [Findings as OpenTelemetry events](../../README.md#findings-as-opentelemetry-events) explains claims. Each tool below names them in one line, and its JSON schema shows them in full. As served:
 
 - `dry_run`: boolean. Extract discovery claims and return the preview, but stage nothing for assertion.
 - `batch_id`: string; minLength `1`, maxLength `128`. Stage this call claims into a named batch, so several probes accumulate into one set. Batches are process-wide and shared by every client of this server; a batch id is not a privacy boundary.

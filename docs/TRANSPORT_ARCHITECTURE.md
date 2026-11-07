@@ -21,45 +21,50 @@ The runtime does **not** bind one `McpServer` to every transport. It loads plugi
 template server that is never connected to anything, captures what they registered, and replays that
 captured set onto a **separate `McpServer` per connection**.
 
-- **One template server, never bound to a transport.** `mcpServerRef` in `plugin-manager.ts` holds
-  the canonical registration state. It is never connected: the MCP SDK refuses to connect one server
-  to two transports, which is the shared-instance reuse behind its cross-client data-leak advisory.
+- **One template server, never bound to a transport.** `mcpServerRef` in
+  `src/plugins/plugin-manager.ts` holds the canonical registration state. It is never connected: the
+  MCP SDK refuses to connect one server to a second transport (`Already connected to a transport`),
+  because one server instance shared by two connections can send one client's responses to the
+  other.
 - **One server per connection.** Every live connection gets its own instance from
-  `createSessionServer()` in `server.ts`, tracked in the `sessionServers` set in `plugin-manager.ts`
-  and dropped by `detachSessionServer()` when its transport closes.
+  `createSessionServer()` in `src/server.ts`, tracked in the `sessionServers` set in
+  `src/plugins/plugin-manager.ts` and dropped by `detachSessionServer()` when its transport closes.
 - **Load once, replay many.** A plugin is loaded and its registrations captured exactly once, into
-  the global `activeRegistrations` map in `plugin-manager.ts`, written by
+  the global `activeRegistrations` map in `src/plugins/plugin-manager.ts`, written by
   `activatePluginCapabilities()`. `attachSessionServer()` replays that same captured set onto each
   new session server; `fanOutCaptured()` pushes a newly activated plugin onto sessions that are
   already connected.
 - **Shared logging and shutdown handling** across all transports (`installProcessHandlers()` in
-  `server.ts`).
+  `src/server.ts`).
 
 ### What the per-session server is, and what it is not
 
 The per-session server exists for **SDK correctness** (one server may be bound to exactly one
-transport; see the comment on the stdio branch of `startConfiguredTransports()`) and for the
-**cross-client data-leak advisory** (the comment in `createSessionTransport()`,
-`streamable-http-transport.ts`). It is **not** a per-connection capability scope.
+transport; see the comment on the stdio branch of `startConfiguredTransports()`) and to keep **one
+client's responses from reaching another** (the comment in `createSessionTransport()`,
+`src/transports/core/streamable-http-transport.ts`). It is **not** a per-connection capability
+scope.
 
 - **Capabilities do not vary per connection.** One global `activeRegistrations` map is applied to
   every session server. The only filter applied on top is the operator's capability gate, and that
   gate is read from the database keyed by plugin alone: `getDisabledCapabilities()`
   (`src/plugins/db/plugin-db.ts`) selects by `plugin_id`, and `applyCapabilityGates()`
-  (`plugin-manager.ts`) consults it per plugin at every apply. There is no session, connection or
-  client column anywhere in that decision, so every session is served the same capability set.
+  (`src/plugins/plugin-manager.ts`) consults it per plugin at every apply. There is no session,
+  connection or client column anywhere in that decision, so every session is served the same
+  capability set.
 - **`Mcp-Session-Id` is transport routing only.** Over HTTP it is used solely as a lookup key into the
   `sessions` record to find the transport that owns the request, in `handlePostRequest()` and in the
   `GET` and `DELETE` handlers that `setupRoutes()` registers. No authorization or capability decision
   reads it.
 
-Handles are tracked per `(server, plugin)` pair in `appliedRegistrations` (`plugin-manager.ts`),
-because a registration handle only removes a capability from the server that issued it: the same
-plugin applied to three session servers yields three independent handle sets.
+Handles are tracked per `(server, plugin)` pair in `appliedRegistrations`
+(`src/plugins/plugin-manager.ts`), because a registration handle only removes a capability from the
+server that issued it: the same plugin applied to three session servers yields three independent
+handle sets.
 
 ## Startup Flow
 
-1. `src/main.ts` calls `createAppConfig()` and then `runServerAsMain()`, both in `server.ts`.
+1. `src/main.ts` calls `createAppConfig()` and then `runServerAsMain()`, both in `src/server.ts`.
 2. `createAppConfig()` first runs the boolean boot gate, `assertBooleanEnvFlags()` in
    `src/runtime/boolean-env.ts`. It parses every variable in that file's `BOOLEAN_ENV_FLAGS` table,
    plugin-owned ones included, among them `OAUTH_ENABLED` and the AMQP flags `AMQP_ENABLED`,
@@ -78,14 +83,14 @@ plugin applied to three session servers yields three independent handle sets.
 5. The typed plugin registry initialises and bootstraps built-in plugins onto that template:
    `initialize(server)` and `bootstrapBuiltinPlugins()` in `src/plugins/plugin-registry.ts`, both
    called from `createMcpServer()`. This is the one-time load whose output is captured.
-6. `startConfiguredTransports()` (`transport-manager.ts`) is handed a **server factory**, not the
-   template: `{ create: createSessionServer, release: releaseSessionServer }` in `startServer()`. It
-   starts the selected transports in the order `TRANSPORT_MODE` lists them, and each transport calls
-   `create()` to obtain its own server:
+6. `startConfiguredTransports()` (`src/transports/core/transport-manager.ts`) is handed a **server
+   factory**, not the template: `{ create: createSessionServer, release: releaseSessionServer }` in
+   `startServer()`. It starts the selected transports in the order `TRANSPORT_MODE` lists them, and
+   each transport calls `create()` to obtain its own server:
    - stdio: one server for the transport (the stdio branch of `startConfiguredTransports()`);
    - HTTP: one server per session, and one per stateless one-shot request (created, replayed and
      released within that request), both in `createSessionTransport()`
-     (`streamable-http-transport.ts`);
+     (`src/transports/core/streamable-http-transport.ts`);
    - AMQP: one server per transport attach (`AmqpServerRuntime.attachTransport()` in the
      `amqp-mcp-transport` package, exported as `NativeAmqpRuntimeAdapter`).
 7. `startConfiguredTransports()` logs `Transport startup complete` with the transports it enabled,
@@ -98,7 +103,7 @@ stops the sandbox child first and the transports after it, within a time limit, 
 ### When startup fails
 
 Two transport failures stop the boot. In each, `startServer()` stops the sandbox child and rethrows,
-and `main.ts` prints the error and exits with code `1`.
+and `src/main.ts` prints the error and exits with code `1`.
 
 - **No transport started.** When `startConfiguredTransports()` returns and no transport reports
   `started`, `startServer()` throws `No transports could be started`. That happens when
@@ -125,15 +130,15 @@ Troubleshooting also gives the fixes for
 
 ### stdio
 
-Used for CLI-style integrations and local agent workflows. Gets its own `McpServer` for the same
+Used for CLI-style integrations and local agents. Gets its own `McpServer` for the same
 reason HTTP sessions do (the stdio branch of `startConfiguredTransports()`).
 
 ### HTTP
 
 Uses the streamable HTTP transport from the MCP SDK, on Express. Paths come from
-`createHttpConfig()` (`transport-manager.ts`), which fixes `healthPath` to `/health` and `mcpPath` to
-`/mcp`; they are config fields, not literals, at every use site. Routes registered in `setupRoutes()`
-(`streamable-http-transport.ts`):
+`createHttpConfig()` (`src/transports/core/transport-manager.ts`), which fixes `healthPath` to
+`/health` and `mcpPath` to `/mcp`; they are config fields, not literals, at every use site. Routes
+registered in `setupRoutes()` (`src/transports/core/streamable-http-transport.ts`):
 
 - `GET /`: service descriptor: name, version, the two endpoint paths, and an OAuth summary.
 - `GET /health`: see [Health Model](#health-model).
@@ -192,20 +197,21 @@ The stateless transport is built with `sessionIdGenerator` **omitted** from its 
 ### AMQP
 
 Uses the typed AMQP runtime adapter (`startAmqpTransport()` and `createAmqpRuntime()` in
-`amqp-transport.ts`) and participates in the same server lifecycle as the other transports. It is
-configured from the same app config object built in `src/server.ts`, and runs only when
-`TRANSPORT_MODE` selects `amqp` and `AMQP_ENABLED` is not off.
+`src/transports/amqp/amqp-transport.ts`) and participates in the same server lifecycle as the other
+transports. It is configured from the same app config object built in `src/server.ts`, and runs only
+when `TRANSPORT_MODE` selects `amqp` and `AMQP_ENABLED` is not off.
 
 The transport and its recovery adapter are not in this tree. They are the `amqp-mcp-transport`
-package ([VibeForge-Systems/amqp-mcp-transport](https://github.com/VibeForge-Systems/amqp-mcp-transport)),
-pinned in `package.json` to the tarball attached to that repository's GitHub Release and installed by
-`npm ci`, so the installer, the Docker build and a developer checkout all get it with no extra step.
-The lockfile records the tarball's sha512 and `npm ci` refuses a mismatch (`EINTEGRITY`); nothing is
-built at install time. Upgrading is a one-line `package.json` change plus `npm install`. The installed
-copy holds only the compiled `dist/`. `amqp-transport.ts` supplies this server's logger and
-short-circuits a disabled transport; the mapping from app config to the package's options is
-`createAmqpConfig()` in `transport-manager.ts`. The remaining symbol citations in this section are to
-that package's source.
+package
+([VibeForge-Systems/amqp-mcp-transport](https://github.com/VibeForge-Systems/amqp-mcp-transport)),
+pinned in `package.json` to the tarball attached to that repository's GitHub Release and installed
+by `npm ci`, so the installer, the Docker build and a developer checkout all get it with no extra
+step. The lockfile records the tarball's sha512 and `npm ci` refuses a mismatch (`EINTEGRITY`);
+nothing is built at install time. Upgrading is a one-line `package.json` change plus `npm install`.
+The installed copy holds only the compiled `dist/`. `src/transports/amqp/amqp-transport.ts` supplies
+this server's logger and short-circuits a disabled transport; the mapping from app config to the
+package's options is `createAmqpConfig()` in `src/transports/core/transport-manager.ts`. The
+remaining symbol citations in this section are to that package's source.
 
 **AMQP's session model differs from HTTP's, and the difference matters.** Over HTTP a session is one
 per client connection. Over AMQP a "session" is **one per server endpoint and zero per client**:
@@ -252,10 +258,12 @@ The mode for IDEs, agents and other long-lived integrations:
    `406 Not Acceptable` and no session is created; the server does not supply the header on this
    path.
 2. Read the session id from the `Mcp-Session-Id` response header.
-3. Send that header on every later `POST`, `GET` and `DELETE`. `GET /mcp`, sent with
-   `Accept: text/event-stream`, opens the session's stream for messages the server initiates; one
-   such stream is allowed per session, and a second is answered `409`. `DELETE /mcp` ends the
-   session.
+3. Send that header on every later `POST`, `GET` and `DELETE`. The first `POST` is
+   `notifications/initialized`, which the MCP lifecycle asks of every client; the server answers it
+   `202` with no body, and answers the session's requests whether or not it has arrived.
+   `GET /mcp`, sent with `Accept: text/event-stream`, opens the session's stream for messages the
+   server initiates; one such stream is allowed per session, and a second is answered `409`.
+   `DELETE /mcp` ends the session.
 
 Notifications the server sends on its own, such as `notifications/tools/list_changed` and log
 messages, travel only on that `GET` stream: `broadcast()` in `src/runtime/notifications.ts` and
@@ -286,12 +294,12 @@ that once, so a client that makes repeated calls should open one.
 
 ### Browser clients
 
-The CORS layer (`setupCors()` in `streamable-http-transport.ts`) answers every request with
-`Access-Control-Allow-Origin: *`, allows the `GET`, `POST`, `DELETE` and `OPTIONS` methods and the
-`Content-Type`, `mcp-session-id`, `last-event-id` and `Authorization` request headers, and answers
-every preflight `200`. It exposes no response headers, so a browser client on another origin cannot
-read `Mcp-Session-Id`, and `MCP-Protocol-Version` is not an allowed request header. Such a client can
-make one-shot requests only.
+The CORS layer (`setupCors()` in `src/transports/core/streamable-http-transport.ts`) answers every
+request with `Access-Control-Allow-Origin: *`, allows the `GET`, `POST`, `DELETE` and `OPTIONS`
+methods and the `Content-Type`, `mcp-session-id`, `last-event-id` and `Authorization` request
+headers, and answers every preflight `200`. It exposes no response headers, so a browser client on
+another origin cannot read `Mcp-Session-Id`, and `MCP-Protocol-Version` is not an allowed request
+header. Such a client can make one-shot requests only.
 
 ### Responses are server-sent events
 
@@ -388,7 +396,7 @@ These defaults are implemented **twice**: once in `detectDefaultTransportModes()
 
 ## Health Model
 
-`GET /health` is assembled by `buildHealthResponse()` (`transport-manager.ts`);
+`GET /health` is assembled by `buildHealthResponse()` (`src/transports/core/transport-manager.ts`);
 [Health checks](OPERATIONS.md#health-checks) lists every field and what it means.
 
 Its `oauth` field carries **only** `enabled`, `realm` and `protectedEndpoints`: a narrowed subset,
@@ -415,6 +423,6 @@ Only the middleware depends on `config.oauth.enabled`. The runtime wires, in `se
 - `GET /.well-known/oauth-authorization-server`, always registered, which `302`-redirects to the
   configured authorization server's equivalent path and answers `404` when none is configured.
 
-`createOauthMiddlewareFactory()` (`runtime/oauth.ts`) never reads `config.protectedEndpoints`; what
-is protected is the mount point `config.mcpPath` plus the middleware's own skip set
+`createOauthMiddlewareFactory()` (`src/runtime/oauth.ts`) never reads `config.protectedEndpoints`;
+what is protected is the mount point `config.mcpPath` plus the middleware's own skip set
 ([`OAUTH_PROTECTED_ENDPOINTS`](ENVIRONMENT_VARIABLES.md#http-and-oauth)).

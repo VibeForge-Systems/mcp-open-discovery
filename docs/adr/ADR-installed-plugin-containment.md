@@ -213,8 +213,8 @@ exact-file grant leaves no such link to read through.
   plugin reaches every host the server reaches. The boundary covers filesystem reads and process
   spawning, and nothing else.
 - **Writes and outside reads.** Both fail at first tool call.
-- **Workflows.** Plugin authors vendor dependencies into `dist/`, and a plugin installed from a
-  directory cannot be contained.
+- **Authoring and install paths.** Plugin authors vendor dependencies into `dist/`, and a plugin
+  installed from a directory cannot be contained.
 - **Cost.** Each cell is one more Node process, and warm boot activates plugins one at a time
   (`initialize()`), so each cell adds its start-up time to boot. The archived design's
   [§5](../archive/PLUGIN_SANDBOX_TIER3_DESIGN.md#5-what-this-gives-up) records the per-cell

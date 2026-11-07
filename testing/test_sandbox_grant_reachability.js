@@ -154,7 +154,8 @@ check('KNOWN LIMIT: a symlink inside a granted subtree still reaches its target'
     assert.equal(
       readUnder([`${granted}/*`], path.join(granted, 'link_out')),
       'READ',
-      'the outward symlink leak is closed — update grants.ts and SECURITY.md, which both state it as open',
+      'the outward symlink leak is closed — update src/sandbox/grants.ts and docs/PLUGIN_SANDBOXING.md ' +
+        '("A symlink inside a granted directory reads through it"), which both state it as open',
     );
   });
 });

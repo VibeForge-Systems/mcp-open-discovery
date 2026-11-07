@@ -4,18 +4,17 @@
 // text; this file is the part of it that fails a build.
 //
 // WHY THIS FILE EXISTS. MCP 2026-07-28 removes protocol-level sessions and the HTTP path follows
-// it. AMQP is this project's own transport and the spec decides nothing for it, so on 2026-08-19
-// the maintainer ratified Option 3 of that document's decision analysis (archived as
+// it. AMQP is this project's own transport and the spec decides nothing for it, so the maintainer
+// ratified Option 3 of that document's decision analysis (archived as
 // docs/archive/AMQP_SESSION_MODEL_DECISION_ANALYSIS_2026-08.md): AMQP is a formal EXTENSION
-// TRANSPORT with its own session semantics. Nothing changed in the code, because the measured
-// finding (§1 of that analysis) was that AMQP is ALREADY sessionless per request at the wire
-// level — every message carries its own correlation context (`replyTo`, `correlationId`), and the
-// identifier the code calls `sessionId` never appears on the wire, is never negotiated, and gates
-// nothing.
+// TRANSPORT with its own session semantics. AMQP is sessionless per request at the wire level
+// (§1 of that analysis): every message carries its own correlation context (`replyTo`,
+// `correlationId`), and the identifier the code calls `sessionId` never appears on the wire, is
+// never negotiated, and gates nothing.
 //
 // The failure mode the decision exists to prevent is someone later reading the sessionless HTTP
-// path, assuming house style, and half-migrating AMQP — landing back in the window where the
-// cross-client response leak (`amqp-routing-store-id-collision`, fixed in `ebd5d3f`) was live.
+// path, assuming house style, and half-migrating AMQP — which reopens the cross-client response
+// leak, where a reply path keyed by the client's JSON-RPC id sends one client's response to another.
 // That someone is, by construction, a person who did not read the prose. So §7 of the document
 // asks for pins: a sessionless-by-assumption edit must fail a NAMED ASSERTION instead of shipping.
 // Every case below cites the §6 clause it carries; the last two cases pin the document itself, so
@@ -71,10 +70,9 @@ if (!fs.existsSync(path.join(DIST_AMQP, 'amqp-transport.d.ts'))) {
 // PRESENCE IS NOT FRESHNESS, and the difference is not cosmetic. tsc never cleans its outDir —
 // tsconfig.json sets no `incremental`, and neither package.json nor .vibeforge/gates.yaml has a
 // clean step — so a module removed from src/transports/amqp leaves its OLD dist-ts output behind
-// forever. That is not hypothetical here: the transport this file pins used to be compiled into
-// dist-ts/src/transports/amqp/amqp-server-transport.js and now ships in the amqp-mcp-transport
-// package, so a tree built before that move still holds a stale copy that nothing emits. Refuse to
-// run beside dead code: every compiled AMQP module must still have its source.
+// forever. A dist-ts/ built from an older tree can therefore hold a compiled copy of a module,
+// such as the transport the amqp-mcp-transport package provides, that nothing in src/ emits.
+// Refuse to run beside dead code: every compiled AMQP module must still have its source.
 const orphans = fs
   .readdirSync(DIST_AMQP)
   .filter((entry) => entry.endsWith('.js'))
@@ -716,14 +714,13 @@ const LEAK_GUARD_ASSERTION_FLOOR = 9;
 // the guard proves it, and §6.2 above pins it independently — it is a floor under the guard's
 // EXISTENCE, in the manner of testing/test_suite_coverage.js's MUST_EXIST list.
 //
-// What that floor has to be made of: this pin used to be `guard.includes(needle)` over four
-// literal strings, three of which were assertion MESSAGES. That is wrong in both directions. It
-// stayed green when the guard was dropped from main() and when its checks were replaced with
-// `assert.ok(true, '<the same message>')` — the message literals survive both edits — and it went
-// red on a pure reword, which is a real edit this project makes (commit 13cb711 on this very
-// branch fixed the grammar of two assertion messages). So read the guard's STRUCTURE instead: it
-// must still be declared, must still be run, must still assert as much as it did about values the
-// transport produced, and must still be the concurrent-clients scenario. Message text is free.
+// What that floor is made of: the guard's STRUCTURE, not its text. A search for literal strings,
+// most of them assertion MESSAGES, is wrong in both directions. It stays green when the guard is
+// dropped from main() and when its checks are replaced with `assert.ok(true, '<the same message>')`
+// — the message literals survive both edits — and it goes red on a pure reword of a message. So the
+// guard must still be declared, must still be run, must still carry at least
+// LEAK_GUARD_ASSERTION_FLOOR assertions about values the transport produced, and must still be the
+// concurrent-clients scenario. Message text is free.
 async function testCrossClientLeakGuardStillExists() {
   const GUARD = 'testResponseRoutingRewritesIdAndAvoidsCollision';
   const suite = stripComments(fs.readFileSync(LEAK_GUARD_SUITE, 'utf8'));

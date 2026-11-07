@@ -81,9 +81,10 @@ This bounds what any option can buy:
 - **It would not defend:** anything in the server process. Plugins run in the server's process
   ([SECURITY.md](../../SECURITY.md#security-model-and-operator-responsibilities): "Installing a
   plugin is equivalent to running its code as the server's user account"), and the whole CMDB also
-  sits decrypted on `globalThis.__MCP_OD_MEMORY_CMDB__` (`GLOBAL_KEY` in `store.ts`), where any
-  plugin in that process can read it. An attacker with live file read on the host can usually also
-  run the discovery tools and derive the data again.
+  sits decrypted on `globalThis.__MCP_OD_MEMORY_CMDB__` (`GLOBAL_KEY` in
+  `plugins/src/memory-cmdb/src/store.ts`), where any plugin in that process can read it. An attacker
+  with live file read on the host can usually also run the discovery tools and derive the data
+  again.
 
 So the threat model for this decision is **copies of the data at rest leaving custody**.
 
@@ -163,18 +164,18 @@ already gives this advice; Option D makes it the documented tier in
 
 ## 4. Key custody (if B or C were adopted)
 
-- **A second key, not `MCP_CREDS_KEY`.** Reusing the credential key looks free, because the installer
-  already preserves it across reinstalls (`install_ubuntu.sh` reuses the existing value, and
-  `scripts/lib/env_merge.sh` names it a protected key), but it couples the rotation of two stores to
-  one key. The credentials plugin's `rotateKey()` refuses when `MCP_CREDS_KEY` is set, since a
-  process cannot update its own environment, and when the key comes from the file it re-encrypts
-  only the credential store's `SECRET_FIELDS` and overwrites the shared key file, which would strand
-  every CMDB row under the old key. Making one rotation atomically re-encrypt two stores owned by two
-  plugins is a distributed transaction, and the header of `creds-crypto.ts` records what drift
-  between two consumers of shared cryptography has cost before. A second variable (for example
-  `MCP_MEMORY_KEY`) reuses the existing pattern (environment first, a generated key file as
-  fallback, and preservation by the installer, extended by one line) and keeps each store's rotation
-  self-contained.
+- **A second key, not `MCP_CREDS_KEY`.** Reusing the credential key looks free, because the
+  installer already preserves it across reinstalls (`scripts/install_ubuntu.sh` reuses the existing
+  value, and `scripts/lib/env_merge.sh` names it a protected key), but it couples the rotation of
+  two stores to one key. The credentials plugin's `rotateKey()` refuses when `MCP_CREDS_KEY` is set,
+  since a process cannot update its own environment, and when the key comes from the file it
+  re-encrypts only the credential store's `SECRET_FIELDS` and overwrites the shared key file, which
+  would strand every CMDB row under the old key. Making one rotation atomically re-encrypt two
+  stores owned by two plugins is a distributed transaction, and the header of
+  `plugins/scripts/creds-crypto-canonical.ts` records what drift between two consumers of shared
+  cryptography has cost before. A second variable (for example `MCP_MEMORY_KEY`) reuses the existing
+  pattern (environment first, a generated key file as fallback, and preservation by the installer,
+  extended by one line) and keeps each store's rotation self-contained.
 - **Rotation must be real.** The credential store's `rotateKey()` is the template: refuse under an
   environment key; otherwise decrypt everything, re-encrypt everything and write the key file, and
   audit the rotation. The claims test already demands it: its first branch fails as soon as cipher
@@ -186,18 +187,19 @@ already gives this advice; Option D makes it the documented tier in
 
 ## 5. Impact if an encryption option is adopted
 
-- **Manifest** (`plugins/src/memory-cmdb/mcp-plugin.json`): the description disclaims encryption and
-  discloses plaintext, and both halves must flip. Tests enforce this in both directions:
-  `test_memory_cmdb_claims.js` asserts that the description makes no affirmative claim of
-  encryption **and** that it discloses plaintext, and `test_manifest_capability_truth.js` holds the
-  rule that no manifest may advertise encryption its code does not perform over every built-in
-  manifest.
+- **Manifest** (`plugins/src/memory-cmdb/mcp-plugin.json`): the description disclaims encryption
+  and discloses plaintext, and both halves must flip. Tests enforce this in both directions:
+  `testing/test_memory_cmdb_claims.js` asserts that the description makes no affirmative claim of
+  encryption **and** that it discloses plaintext, and `testing/test_manifest_capability_truth.js`
+  holds the rule that no manifest may advertise encryption its code does not perform over every
+  built-in manifest.
 - **`testing/test_memory_cmdb_claims.js`** fails loudly on this transition by design: the `encrypts`
   branch trips on the first cipher call and prescribes its own replacement (a key round trip, a
   rotation, stored bytes that are not plaintext). The plaintext canary assertion inverts: the canary
   must not be findable on disk, in the WAL file included.
-- **`rotate_key`**: the refusal in `store.ts` becomes a real rotation; `RotateKeyInputShape` and
-  `MemoryRotateKeyResult` already exist in `types.ts`.
+- **`rotate_key`**: the refusal in `plugins/src/memory-cmdb/src/store.ts` becomes a real rotation;
+  `RotateKeyInputShape` and `MemoryRotateKeyResult` already exist in
+  `plugins/src/memory-cmdb/src/types.ts`.
 - **Docs**: [SECURITY_MODEL.md](../SECURITY_MODEL.md#credentials-and-data-at-rest) (the data-at-rest
   position), [PLUGIN_SANDBOXING.md](../PLUGIN_SANDBOXING.md#the-one-native-addon-memory-cmdb) (the
   memory-cmdb entry; Option C changes which addon the `--allow-addons` grant admits),
