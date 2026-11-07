@@ -1,0 +1,18 @@
+# Architecture decision records
+
+An ADR records one design decision: the question, the options and what was decided. To add one,
+create `docs/adr/ADR-<subject>.md` and open it with four fields:
+
+- **Status**: Proposed, Ratified, Superseded or Rejected. A new record starts as Proposed.
+- **Date**: the date of each change of status.
+- **Deciders**: a role, such as maintainer.
+- **Related**: repository paths and links. A pull request in this repository is cited by number;
+  any other is dropped, or cited by its merge commit where provenance matters.
+
+Then add a row to the table below. The [documentation index](../README.md) links this page rather
+than each record.
+
+| ADR                                                                       | Status   | In effect                                                                                                                                                                                                 | Summary                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [The AMQP contract under MCP 2026-07-28](ADR-amqp-2026-07-28-contract.md) | Ratified | No: ratified, not yet adopted. It takes effect when the server moves to `amqp-mcp-transport` 2.x on SDK v2. Until then §6 of the [AMQP session model](../AMQP_SESSION_MODEL.md) is the contract in force. | For MCP 2026-07-28 clients, replaces §6.1, §6.4 and §6.6 of the AMQP session model with a shared request queue (the binding allows a pool of consumers; this server runs one instance), progress and log messages sent only to the requester, list and resource changes only on listen streams, and error replies plus dead-lettering for undeliverable messages. Clients of earlier revisions stay on §6 with the narrower changes the ADR's clause table lists. |
+| [Should memory-cmdb encrypt at rest?](ADR-memory-cmdb-encryption.md)      | Proposed | No: proposed, and no decision is recorded. memory-cmdb stores plaintext JSON in SQLite, and `mcp_od_memory_rotate_key` reports that there is no key to rotate.                                            | Costs four options (status quo, field-level encryption, whole-file encryption, disk-level encryption) and recommends documenting plaintext as the tier and relying on volume and backup encryption.                                                                                                                                                                                                                                                               |
