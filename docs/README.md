@@ -21,18 +21,24 @@ For evaluating the server, installing it and connecting a client.
 
 ## Operate
 
-For running a server: configuration, OAuth and the identity provider. Installing it, from source,
-with Docker Compose or with the Ubuntu installer, is under Start.
+For running a server: configuration, day-to-day operation, OAuth and the identity provider.
+Installing it, from source, with Docker Compose or with the Ubuntu installer, is under Start.
 
 - [Environment variables](ENVIRONMENT_VARIABLES.md): every variable the runtime reads, grouped by
-  area, and the rule every boolean follows (an unrecognised value stops the boot).
-- [OAuth deployment](OAUTH_DEPLOYMENT.md): enforcing OAuth on a systemd install behind a Cloudflare
-  Tunnel: what the resource server checks, installing, getting a token, and a hardening checklist.
+  area: how variables reach the server under systemd, a shell, an MCP client and Docker Compose,
+  and the rule every boolean follows (an unrecognised value stops the boot).
+- [Operations](OPERATIONS.md): running an installed server: health checks, where the log goes and
+  its format, the shutdown sequence, backing up and restoring the state under `DATA_DIR` and
+  `PLUGINS_ROOT`, and upgrading from source, with Docker Compose or with the Ubuntu installer.
+- [OAuth deployment](OAUTH_DEPLOYMENT.md): enforcing OAuth on the systemd install or with Docker
+  Compose: what the resource server checks, token revocation, installing, getting a token, a
+  hardening checklist and an error decoder.
 - [Keycloak in production mode](KEYCLOAK_PRODUCTION.md): the `oauth` compose profile's Keycloak on
-  PostgreSQL, which the Ubuntu installer's `--with-oauth` also runs: first start, passwords,
+  PostgreSQL, which the Ubuntu installer's `--with-oauth` also runs: what the shipped files
+  configure, running the realm with compose alone, passwords, backup and restore, upgrading,
   keeping `/admin` off the internet, and onboarding MCP clients.
 - [ServiceNow as an OAuth client](SERVICENOW_OAUTH.md): registering a ServiceNow instance against
-  the Keycloak realm, verifying the token path, and decoding failures.
+  the Keycloak realm, verifying the token path, and decoding Keycloak-side failures.
 
 ## Secure
 
@@ -79,12 +85,13 @@ built-in plugin and what it does.
 
 For architects and integrators.
 
-- [Transport architecture](TRANSPORT_ARCHITECTURE.md): the runtime diagram, startup, how each
+- [Transport architecture](TRANSPORT_ARCHITECTURE.md): startup and when it fails, how each
   connection gets its own MCP server, the stdio, HTTP and AMQP transports, what an HTTP client can
-  rely on, protocol versions, health, and OAuth integration.
-- [AMQP session model](AMQP_SESSION_MODEL.md): how sessions and correlation work over AMQP. Its §6
-  is the ratified extension-transport contract the code is held to, and §7 says which test pins
-  each clause and which clauses no test reaches.
+  rely on and what it does not get, protocol versions, health, and OAuth integration.
+- [AMQP transport contract](AMQP_SESSION_MODEL.md): what the AMQP transport promises. Its §6 is
+  the ratified extension-transport contract the code is held to, §7 says which test pins each
+  clause and which clauses no test reaches, and §8 has the operating notes for running and
+  connecting to it.
 - [Architecture decision records](adr/README.md): each design decision, its status, and whether it
   is in effect.
 
@@ -92,6 +99,9 @@ For architects and integrators.
 
 For changing the code or the docs.
 
+- [Architecture](ARCHITECTURE.md): a map of the running server and the source tree for a reader new
+  to the codebase: the runtime diagram, the transports, the server core, the plugin manager and
+  registry, the plugin tiers, the stores under `DATA_DIR`, and what each `src/` directory holds.
 - [Contributing](../CONTRIBUTING.md): building and testing, making changes, the merge bar and its
   git hooks, changing a built-in plugin, dependency pins, tests that need a live service, pull
   requests, releasing, writing documentation, and the Developer Certificate of Origin.

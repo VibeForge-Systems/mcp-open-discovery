@@ -7,26 +7,19 @@ behaviour in full.
 
 ## Reading the server log
 
-- The server writes its log to standard error. Most lines take the form
-  `[<time>] [<LEVEL>] [<SCOPE>] <message> <JSON context>`. Some messages from the plugin loader and
-  the plugin database start with `[Plugin Loader]` or `[Plugin DB]` instead. Lines the sandbox
-  child writes are logged as warnings whose message starts with `[shared]`. Standard output carries
-  the stdio transport's JSON-RPC and nothing else.
-- A failure before the server is up is printed as an error with its stack trace, over several
-  lines, and the process exits with status 1.
+- [The line format](OPERATIONS.md#the-line-format) and
+  [Where the log goes](OPERATIONS.md#where-the-log-goes) describe the log, and the second gives the
+  command that reads it for each install.
 - A healthy start logs `Starting typed MCP Open Discovery runtime` first, with the transports and
   the directories it uses, then `Transport startup complete`, which lists the transports `enabled`,
   `started` and `failed`, and ends with `Typed MCP Open Discovery runtime started`. In the first
   line, `transportModes` lists the transports selected, and `amqpEnabled` echoes `AMQP_ENABLED`,
   which is on by default and only allows AMQP; `Transport startup complete` says what started.
-- Where to read it: the terminal for a server started there;
-  `journalctl -u mcp-open-discovery -n 50 --no-pager` for the systemd service;
-  `docker compose -f docker/compose.yml logs mcp-server` for the container. A stdio client decides
-  what to do with the log of a server it launches. To see it, run the client's command in a
-  terminal, such as `TRANSPORT_MODE=stdio node /path/to/mcp-open-discovery/dist-ts/src/main.js`:
-  the server waits for JSON-RPC on standard input and logs to the terminal until Ctrl-C.
-- `GET /health` answers without a token;
-  [Checking the connection](CLIENTS.md#checking-the-connection) describes its answer.
+- To see the log of a server that a stdio client launches, run the client's command in a terminal,
+  such as `TRANSPORT_MODE=stdio node /path/to/mcp-open-discovery/dist-ts/src/main.js`: the server
+  waits for JSON-RPC on standard input and logs to the terminal until Ctrl-C.
+- `GET /health` answers without a token; [Health checks](OPERATIONS.md#health-checks) lists its
+  fields.
 - A stop logs `Received shutdown signal`, and then an `ERROR` line when the sandbox child is running
   ([below](#the-log-shows-sandbox-child-exited-at-error-after-received-shutdown-signal)).
 
@@ -107,6 +100,26 @@ than `0.0.0.0` or `127.0.0.1` fails it while it serves on that address.
 **Fix.** Run the command the installer prints after the failure,
 `journalctl -u mcp-open-discovery -n 50 --no-pager`, and look up the first error on this page. For
 a server bound to one address, check `/health` on that address.
+
+### The installer stops with `Keycloak did not publish realm 'mcp-open-discovery-3' within 10 minutes.`
+
+Under Docker Compose the same failure shows as a `keycloak` container that keeps restarting.
+
+**Cause.** Keycloak did not start. Its log says why; the installer prints the command that reads
+it, `docker compose -f /opt/mcp-open-discovery/docker/compose.yml logs keycloak`. The usual causes:
+
+- **No hostname.** Keycloak runs in production mode, which does not start without a hostname while
+  its `hostname-strict` option is on, as it is by default; the log's error names `hostname`. The
+  installer gives Keycloak a hostname only with `--keycloak-public-url`, and compose only when
+  `docker/.env` sets `KEYCLOAK_PUBLIC_URL`.
+- **A database password that does not open the database.** The `keycloak_postgres_data` volume
+  keeps the `KEYCLOAK_DB_PASSWORD` it was created with
+  ([Passwords](KEYCLOAK_PRODUCTION.md#passwords)).
+
+**Fix.** Run the installer again with `--keycloak-public-url`
+([Install](OAUTH_DEPLOYMENT.md#install)), or set `KEYCLOAK_PUBLIC_URL` in `docker/.env` and start
+the profile again ([Steps](OAUTH_DEPLOYMENT.md#steps), which also covers a volume created with
+another password).
 
 ### On Windows, a `NAME=value npm run …` command fails with `is not recognized`
 
@@ -195,6 +208,17 @@ container stays on 6270):
 ss -ltnp 'sport = :6270'                # Linux
 lsof -nP -iTCP:6270 -sTCP:LISTEN        # macOS
 ```
+
+### After an upgrade, the server stops at startup with `Error: Tool <name> is already registered`
+
+**Cause.** The release changes the version of a built-in plugin, and the server starts on a plugin
+database that an earlier release wrote. The database still records the earlier version as active,
+so both versions activate and register the same tools. Every later start stops the same way, so
+under systemd or Docker the server restarts in a loop.
+
+**Fix.** No upgrade step avoids it, and the maintainer tracks it. Stop the server, and restore the
+backup taken before the upgrade with the earlier release's tree
+([Before you upgrade](OPERATIONS.md#before-you-upgrade)).
 
 ## stdio clients
 
@@ -317,9 +341,9 @@ JSON fails on it.
 ## OAuth
 
 With `OAUTH_ENABLED` on, every request to `/mcp` passes the checks below in this order. A refusal is
-a JSON body with `error` and `error_description`. A `401` or `403` also carries a
-`WWW-Authenticate: Bearer realm="<OAUTH_REALM>"` header, and every refusal except
-`Bearer token required` adds the same `error` and `error_description` to it.
+a JSON body with `error` and `error_description`, and a `401` or `403` also carries the
+`WWW-Authenticate` challenge that [What it publishes](OAUTH_DEPLOYMENT.md#what-it-publishes)
+describes.
 [What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)
 describes each check. `/health` answers without a token, and its `oauth.enabled` says whether the
 checks run.
@@ -364,7 +388,7 @@ discover the authorization server ([HTTP](CLIENTS.md#http),
   authorization server refused the server's own introspection request. A `401` means it rejected
   `OAUTH_CLIENT_ID` and `OAUTH_CLIENT_SECRET`. In the Docker Compose stack, the server's
   `OAUTH_CLIENT_SECRET` has to be set to the realm client's secret, as
-  [Docker Compose](INSTALL.md#docker-compose) describes. A `404` means `OAUTH_INTROSPECTION_ENDPOINT`
+  [What reaches the server](OAUTH_DEPLOYMENT.md#what-reaches-the-server) describes. A `404` means `OAUTH_INTROSPECTION_ENDPOINT`
   names the wrong path.
 - **`Token introspection failed {"error":"fetch failed"}`.** The server could not reach the
   introspection endpoint: a wrong host or port, or an authorization server that is not up yet
@@ -423,7 +447,7 @@ means `OAUTH_AUTHORIZATION_SERVER` is unset too, and the issuer is not checked e
 **Fix.** Set both, with an audience mapper that matches
 ([What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)).
 The Docker Compose stack passes the container neither; add them in an override file
-([Overrides](INSTALL.md#overrides)).
+([Docker Compose](OAUTH_DEPLOYMENT.md#docker-compose)).
 
 ## AMQP
 
@@ -466,7 +490,7 @@ That is the MCP TypeScript SDK client giving up on an answer.
 
 **Fix.** Match the client to the server's settings ([AMQP](CLIENTS.md#amqp)). The properties every
 request must carry are in the extension contract, §6 of
-[the AMQP session model](AMQP_SESSION_MODEL.md).
+[the AMQP transport contract](AMQP_SESSION_MODEL.md).
 
 ## Plugins and the sandbox
 
@@ -501,6 +525,15 @@ exception for unsigned URL installs is under
 or a superseded version whose files are gone.
 [Updating And Rolling Back](PLUGIN_OPERATIONS.md#updating-and-rolling-back) and
 [When An Operation Fails](PLUGIN_OPERATIONS.md#when-an-operation-fails) cover each one.
+
+### A credentials tool fails with `Unsupported state or unable to authenticate data`
+
+**Cause.** The server reads a different key from the one the credential store was written with: the
+store was restored without its key file, or `MCP_CREDS_KEY` was set, changed or removed after the
+secrets were stored.
+
+**Fix.** Give the server the key the store was written with
+([What `MCP_CREDS_KEY` changes](OPERATIONS.md#what-mcp_creds_key-changes)).
 
 ### A client lists only `mcp_od_claims_pending` and `mcp_od_claims_assert`
 
@@ -551,7 +584,7 @@ appear as warnings prefixed `[shared]`, followed by
 **Fix.** For an incomplete build, run `npm run build`. `MCPOD_SANDBOX_TIER=off` starts the server
 with every plugin in the server process, which removes the boundary, so use it only to get running
 while the cause is fixed
-([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging),
+([Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier),
 [The tiers](PLUGIN_SANDBOXING.md#the-tiers--what-is-built-and-what-is-not)).
 
 ### `<name> is not a shared-tier plugin. MCPOD_SANDBOX_TIER selects a subset of: <list>.`
@@ -566,7 +599,7 @@ not log it, and serves no plugins
 ([above](#a-client-lists-only-mcp_od_claims_pending-and-mcp_od_claims_assert)).
 
 **Fix.** Name only plugins the tier serves, or use one of its keywords
-([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)), and restart.
+([Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier)), and restart.
 
 ### A tool fails with `ERR_ACCESS_DENIED`
 
@@ -632,6 +665,8 @@ server is not answering there: it stops at startup and the restart policy starts
 
 **Fix.** Read `docker compose -f docker/compose.yml logs mcp-server` and look up the first error on
 this page. Leave `HTTP_PORT` at 6270 ([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)).
+[The container health check](OPERATIONS.md#the-container-health-check) shows how to read the last
+probes.
 
 ### A variable set in `docker/.env` has no effect
 
@@ -643,7 +678,8 @@ For example, `mcp_od_registry_list_available` answers
 read.
 
 **Fix.** Add the variable to `mcp-server` in an override file ([Overrides](INSTALL.md#overrides)).
-[Setting variables](INSTALL.md#setting-variables) lists the names Compose does pass.
+[Docker Compose](ENVIRONMENT_VARIABLES.md#docker-compose) in the variable reference lists the names
+Compose does pass.
 
 ### Containers are still running after `npm run docker:down`
 

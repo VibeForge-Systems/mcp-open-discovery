@@ -268,6 +268,9 @@ infer the rest from this page:
 - **Windows.** `npm run deploy:ps` rebuilds and redeploys the compose stack from PowerShell. See
   [Windows](docs/INSTALL.md#windows).
 
+Once it runs, [Operations](docs/OPERATIONS.md) covers health checks, the log, stopping, backing up
+and upgrading.
+
 **Before it leaves your desk:**
 
 - **Exposure.** Both the compose file and the installer expose port `6270` on every interface by

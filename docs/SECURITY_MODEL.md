@@ -16,7 +16,7 @@ accepts. Which transports run, and who can reach them, is the whole of the acces
 
 ### The HTTP transport
 
-`HTTP_HOST` defaults to `0.0.0.0` (`createAppConfig` in `src/server.ts`), and `.env.example`,
+`HTTP_HOST` defaults to `0.0.0.0` (`createAppConfig` in `src/server.ts`), and
 `docker/compose.yml` and `scripts/install_ubuntu.sh` set the same. OAuth is off unless
 `OAUTH_ENABLED` turns it on. With those defaults `/mcp` serves every tool to anyone who can reach
 the port.
@@ -27,9 +27,8 @@ one scope reaches every tool. While `OAUTH_AUDIENCE` is unset the token's audien
 so a token the same authorization server minted for another resource is accepted.
 [What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)
 lists every check and what turns it on. Never set `OAUTH_ALLOW_DEV_TOKENS` on a server anything
-else can reach: [Security-Sensitive Flags](ENVIRONMENT_VARIABLES.md#security-sensitive-flags) says
-what it accepts, and [HTTP And OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth) defines the other
-variables.
+else can reach: [HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth) says what it accepts
+and defines the other variables.
 
 ### Browsers and the loopback address
 
@@ -45,7 +44,7 @@ else the transport does not check.
 ### Which transports start
 
 With `TRANSPORT_MODE` unset, the server picks its transports from its environment
-([Transport Auto-Selection](TRANSPORT_ARCHITECTURE.md#transport-auto-selection)). An MCP client
+([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)). An MCP client
 that launches the server over stdio connects through pipes, not a terminal, so outside a container
 the server starts stdio **and** HTTP: the client gets its stdio session, and `/mcp` also listens on
 `HTTP_HOST` and `HTTP_PORT`, with OAuth off. Put `TRANSPORT_MODE=stdio` in the client's server
@@ -317,7 +316,7 @@ network as shipped:
 
 - **The `amqp` profile's broker** accepts `mcp` / `discovery` (`RABBITMQ_DEFAULT_USER` and
   `RABBITMQ_DEFAULT_PASS`) and publishes port `5672` on every host interface, and the server's
-  compose default `AMQP_URL` and `.env.example` carry the same login. Once the server runs its AMQP
+  compose default `AMQP_URL` carries the same login. Once the server runs its AMQP
   transport against that broker, anyone who reaches `5672` can call every tool. Replace the login
   before the first start, or publish the port on loopback; [Profiles](INSTALL.md#profiles) says
   how. `docker/compose.amqp-smoke.yml` writes the same login and

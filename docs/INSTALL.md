@@ -197,10 +197,9 @@ export DATA_DIR="$HOME/.local/share/mcp-open-discovery/data"
 export PLUGINS_ROOT="$HOME/.local/share/mcp-open-discovery/plugins"
 ```
 
-Back up `DATA_DIR` as a whole. It holds the key file that encrypts the credential store while
-`MCP_CREDS_KEY` is unset
-([Security-Sensitive Flags](ENVIRONMENT_VARIABLES.md#security-sensitive-flags)), and without that
-key the stored credentials cannot be decrypted.
+Back up `DATA_DIR` as a whole: it holds the credential store and, while `MCP_CREDS_KEY` is unset,
+the key file it cannot be decrypted without.
+[Backup and restore](OPERATIONS.md#backup-and-restore) says what to copy and how.
 
 The server reads no `.env` file. Set variables in the shell that starts it, or in the `env` block of
 the client that launches it.
@@ -298,14 +297,16 @@ A profile does not change what the server does. It stays HTTP-only with OAuth of
   `admin` / `admin` (`KEYCLOAK_ADMIN_USER` and `KEYCLOAK_ADMIN_PASSWORD`) and the database password
   `change_me_dev_only` (`KEYCLOAK_DB_PASSWORD`). The realm takes its client secret and the password
   of its `mcpuser` from `MCP_OAUTH_CLIENT_SECRET` and `MCP_REALM_USER_PASSWORD`, which default to
-  empty. Set all of these in `docker/.env` before the first start, and set the server's
+  empty. Keycloak does not start without a hostname, `KEYCLOAK_PUBLIC_URL`, which has no default:
+  `http://localhost:8081` for a lab on one machine
+  ([What the shipped files configure](KEYCLOAK_PRODUCTION.md#what-the-shipped-files-configure)).
+  Set all of these in `docker/.env` before the first start, and set the server's
   `OAUTH_CLIENT_SECRET` to the value of `MCP_OAUTH_CLIENT_SECRET` (compose ships `change_me`), since
   the server presents that secret when it introspects a token. With `OAUTH_ENABLED=true` the server
   then checks tokens, but compose passes it no `OAUTH_AUTHORIZATION_SERVER`, `OAUTH_AUDIENCE` or
-  `OAUTH_RESOURCE_SERVER_URI`;
-  [What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)
-  says what that leaves unchecked. [Keycloak in production mode](KEYCLOAK_PRODUCTION.md) covers the
-  Keycloak side, including its slow first start.
+  `OAUTH_RESOURCE_SERVER_URI`; [Docker Compose](OAUTH_DEPLOYMENT.md#docker-compose) in the OAuth
+  guide adds them with an override file. [Keycloak in production mode](KEYCLOAK_PRODUCTION.md)
+  covers the Keycloak side, including its slow first start.
 - **`snmp`.** Three Net-SNMP agents answering the read-only community `public`; `snmp-agent-3` also
   answers `testcommunity`. The server container reaches them by service name on the compose
   network, and the host reaches them on the UDP ports above.
@@ -318,21 +319,17 @@ A profile does not change what the server does. It stays HTTP-only with OAuth of
 
 ### Setting variables
 
-Compose reads `docker/.env`, the file beside `docker/compose.yml`, and the shell that runs it; a
-`.env` at the repository root is not read. Either one fills only the `${NAME:-default}` slots that
-`docker/compose.yml` declares. For `mcp-server` those are `NODE_ENV`, `TRANSPORT_MODE`, `HTTP_PORT`,
-`LOG_LEVEL`, `AMQP_ENABLED`, `AMQP_URL`, `AMQP_EXCHANGE`, `AMQP_QUEUE_PREFIX`,
-`AMQP_PREFETCH_COUNT`, `AMQP_RECONNECT_DELAY`, `AMQP_MAX_RETRY_ATTEMPTS`, `AMQP_MESSAGE_TTL`,
-`AMQP_QUEUE_TTL`, `OAUTH_ENABLED`, `OAUTH_REALM`, `OAUTH_INTROSPECTION_ENDPOINT`, `OAUTH_CLIENT_ID`,
-`OAUTH_CLIENT_SECRET`, `ZABBIX_BASE_URL`, `ZABBIX_USERNAME` and `ZABBIX_PASSWORD`. For the lab
-services they are the logins and passwords above, `RABBITMQ_DEFAULT_VHOST`, `KEYCLOAK_PUBLIC_URL`,
-`KEYCLOAK_ADMIN_URL`, and `MCP_NETWORK_PREFIX`, which moves the compose network off `10.253.0.0/24`
-when that range is taken. `.gitignore` keeps `docker/.env` out of git, and the Ubuntu installer's
-`--with-oauth` writes one of its own.
+Compose fills only the `${NAME:-default}` slots that `docker/compose.yml` declares, from
+`docker/.env` and the shell that runs it. [Docker Compose](ENVIRONMENT_VARIABLES.md#docker-compose)
+in the variable reference says which file it reads and lists the slots for `mcp-server`, with their
+defaults. For the lab services they are the logins and passwords above, `RABBITMQ_DEFAULT_VHOST`,
+`KEYCLOAK_PUBLIC_URL`, `KEYCLOAK_ADMIN_URL`, and `MCP_NETWORK_PREFIX`, which moves the compose
+network off `10.253.0.0/24` when that range is taken. `.gitignore` keeps `docker/.env` out of git,
+and the Ubuntu installer's `--with-oauth` writes one of its own.
 
-Any other server variable, such as `MCP_CREDS_KEY`, `MARKETPLACE_URL` or `OAUTH_AUDIENCE`, does not
-reach the container from `docker/.env` or the shell. Add it to the `mcp-server` service in an
-override file. [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md) defines every server variable.
+Any other server variable, such as `MCP_CREDS_KEY`, goes in an override file
+([Overrides](#overrides)). [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md) defines every server
+variable.
 
 ### Overrides
 
@@ -400,7 +397,7 @@ written for Ubuntu 26.04 LTS. On another distribution it warns and carries on, a
    ```
 
    For OAuth, follow [OAuth deployment](OAUTH_DEPLOYMENT.md#install) instead, which runs the
-   installer with `--with-oauth`, `--with-tunnel` and `--public-url`.
+   installer with `--with-oauth`, `--with-tunnel`, `--public-url` and `--keycloak-public-url`.
 
 3. Unless given `--no-start`, the installer finishes by waiting up to 30 seconds for `/health` on
    `127.0.0.1` and printing the answer. To check the service later:
@@ -428,24 +425,24 @@ With `--clone`, or when it is not run from a checkout, it makes a shallow clone 
 
 These are the options `scripts/install_ubuntu.sh --help` lists.
 
-| Option                      | Effect                                                                                                                                   | Default                                                       |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `--clone`                   | Clone from GitHub even when run inside a checkout                                                                                        | off                                                           |
-| `--repo URL`                | Repository to clone                                                                                                                      | `https://github.com/VibeForge-Systems/mcp-open-discovery.git` |
-| `--ref REF`                 | Branch or tag to check out                                                                                                               | `main`                                                        |
-| `--port N`                  | HTTP listen port                                                                                                                         | `6270`                                                        |
-| `--bind ADDR`               | HTTP bind address                                                                                                                        | `0.0.0.0`                                                     |
-| `--with-oauth`              | Install Keycloak (Docker) and enforce OAuth on `/mcp`                                                                                    | off                                                           |
-| `--with-tunnel`             | Install `cloudflared` for outbound-only exposure; it prints the commands that finish the tunnel                                          | off                                                           |
-| `--public-url URL`          | Public URL clients reach; sets `OAUTH_RESOURCE_SERVER_URI`                                                                               | none                                                          |
-| `--keycloak-public-url URL` | Public URL for Keycloak, when clients must reach it to obtain tokens; sets `KC_HOSTNAME` and the advertised `OAUTH_AUTHORIZATION_SERVER` | none: Keycloak stays on loopback                              |
-| `--docker-subnet-prefix P`  | `/24` prefix for the compose network, such as `10.199.0`                                                                                 | chosen automatically when the default collides                |
-| `--dcr-trusted-hosts H,H`   | Hosts whose redirect URIs may register OAuth clients                                                                                     | `claude.ai`                                                   |
-| `--node-env ENV`            | `production` enforces HTTPS on OAuth endpoints                                                                                           | `production` with `--public-url`, otherwise `development`     |
-| `--no-amqp`                 | Skip the RabbitMQ install and disable the AMQP transport                                                                                 | off                                                           |
-| `--overwrite-env`           | Rewrite `/etc/mcp-open-discovery/server.env` from the template, discarding settings edited by hand                                       | off                                                           |
-| `--no-start`                | Install the unit but leave it stopped and disabled                                                                                       | off                                                           |
-| `-h`, `--help`              | Show the help                                                                                                                            |                                                               |
+| Option                      | Effect                                                                                                                                                                                  | Default                                                       |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `--clone`                   | Clone from GitHub even when run inside a checkout                                                                                                                                       | off                                                           |
+| `--repo URL`                | Repository to clone                                                                                                                                                                     | `https://github.com/VibeForge-Systems/mcp-open-discovery.git` |
+| `--ref REF`                 | Branch or tag to check out                                                                                                                                                              | `main`                                                        |
+| `--port N`                  | HTTP listen port                                                                                                                                                                        | `6270`                                                        |
+| `--bind ADDR`               | HTTP bind address                                                                                                                                                                       | `0.0.0.0`                                                     |
+| `--with-oauth`              | Install Keycloak (Docker) and enforce OAuth on `/mcp`                                                                                                                                   | off                                                           |
+| `--with-tunnel`             | Install `cloudflared` for outbound-only exposure; it prints the commands that finish the tunnel                                                                                         | off                                                           |
+| `--public-url URL`          | Public URL clients reach; sets `OAUTH_RESOURCE_SERVER_URI`                                                                                                                              | none                                                          |
+| `--keycloak-public-url URL` | Keycloak's URL as its clients reach it; sets `KC_HOSTNAME` and the advertised `OAUTH_AUTHORIZATION_SERVER`. Keycloak does not start without it ([Install](OAUTH_DEPLOYMENT.md#install)) | none                                                          |
+| `--docker-subnet-prefix P`  | `/24` prefix for the compose network, such as `10.199.0`                                                                                                                                | chosen automatically when the default collides                |
+| `--dcr-trusted-hosts H,H`   | Hosts whose redirect URIs may register OAuth clients                                                                                                                                    | `claude.ai`                                                   |
+| `--node-env ENV`            | `production` enforces HTTPS on OAuth endpoints                                                                                                                                          | `production` with `--public-url`, otherwise `development`     |
+| `--no-amqp`                 | Skip the RabbitMQ install and disable the AMQP transport                                                                                                                                | off                                                           |
+| `--overwrite-env`           | Rewrite `/etc/mcp-open-discovery/server.env` from the template, discarding settings edited by hand                                                                                      | off                                                           |
+| `--no-start`                | Install the unit but leave it stopped and disabled                                                                                                                                      | off                                                           |
+| `-h`, `--help`              | Show the help                                                                                                                                                                           |                                                               |
 
 [OAuth deployment](OAUTH_DEPLOYMENT.md#install) explains the OAuth options, and
 [Keycloak in production mode](KEYCLOAK_PRODUCTION.md) the Keycloak ones, `--dcr-trusted-hosts` under

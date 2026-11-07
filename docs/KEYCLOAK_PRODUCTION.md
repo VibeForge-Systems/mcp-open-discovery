@@ -1,36 +1,47 @@
 # Keycloak in production mode
 
-The `oauth` compose profile runs Keycloak 26.3.2 (the image pinned in
-`docker/compose.yml`) in **production mode** against PostgreSQL. This document
-covers what changed, why, and how to migrate an existing `start-dev` instance
-without losing your realm.
+The `oauth` compose profile runs Keycloak 26.3.2 (the image pinned in `docker/compose.yml`) in
+**production mode** against PostgreSQL. The Ubuntu installer's `--with-oauth` starts the same two
+services from the same file. This page covers what the shipped files configure, starting and
+provisioning the realm, its secrets, backing it up, upgrading it, keeping its admin surface
+unpublished, and onboarding MCP clients. What the MCP server does with the tokens is in
+[OAuth deployment](OAUTH_DEPLOYMENT.md).
 
-## What changed
+## What the shipped files configure
 
-|          | Before                        | Now                                                     |
-| -------- | ----------------------------- | ------------------------------------------------------- |
-| Command  | `start-dev --import-realm`    | `start --import-realm --features-disabled=organization` |
-| Database | H2 file, inside the container | PostgreSQL 15, named volume                             |
-| Hostname | derived from the request      | `KC_HOSTNAME` when set                                  |
-| Proxy    | `KC_PROXY` (deprecated)       | `KC_PROXY_HEADERS: xforwarded`                          |
+| Item                          | Setting                                                                                                                                                                                                                                                                   | Set in                       |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| Image                         | `quay.io/keycloak/keycloak:26.3.2`                                                                                                                                                                                                                                        | `docker/compose.yml`         |
+| Command                       | `start --import-realm --features-disabled=organization`                                                                                                                                                                                                                   | `docker/compose.yml`         |
+| Database                      | `postgres:15-alpine` as `postgres-keycloak`, database and role `keycloak`, password `KEYCLOAK_DB_PASSWORD`, data in the `keycloak_postgres_data` volume                                                                                                                   | `docker/compose.yml`         |
+| Hostname                      | `KC_HOSTNAME` from `KEYCLOAK_PUBLIC_URL`, with no default. Production mode does not start without a hostname while its `hostname-strict` option is on, as it is by default, so set it even for a lab on one machine, to `http://localhost:8081`                           | `docker/compose.yml`         |
+| Admin console URL             | `KC_HOSTNAME_ADMIN` from `KEYCLOAK_ADMIN_URL`; empty by default                                                                                                                                                                                                           | `docker/compose.yml`         |
+| Proxy headers                 | `KC_PROXY_HEADERS: xforwarded`, so a proxy's `X-Forwarded-*` headers set the scheme and host                                                                                                                                                                              | `docker/compose.yml`         |
+| Port                          | `127.0.0.1:8081` on the host to `8080` in the container; the health check reads `/health/ready` on `9000` inside it                                                                                                                                                       | `docker/compose.yml`         |
+| Bootstrap admin               | `KEYCLOAK_ADMIN_USER` / `KEYCLOAK_ADMIN_PASSWORD`, applied only when the database is first created; [Profiles](INSTALL.md#profiles) gives the shipped login                                                                                                               | `docker/compose.yml`         |
+| Realm                         | `mcp-open-discovery-3`, imported from `docker/keycloak-realm.json`, mounted as `mcp-open-discovery-3-realm.json`                                                                                                                                                          | `docker/compose.yml`         |
+| Client `mcp-open-discovery-3` | confidential, secret `${MCP_OAUTH_CLIENT_SECRET}`; standard flow, direct access grants and service accounts on; redirect URI `http://localhost:6270/*`; default client scopes `web-origins`, `acr`, `profile`, `roles`, `email`, `mcp:read`, `mcp:tools`, `mcp:resources` | `docker/keycloak-realm.json` |
+| Client scopes                 | the eight above, and no `offline_access`                                                                                                                                                                                                                                  | `docker/keycloak-realm.json` |
+| User                          | `mcpuser`, password `${MCP_REALM_USER_PASSWORD}`                                                                                                                                                                                                                          | `docker/keycloak-realm.json` |
+| Added after import            | the realm default client scopes, the `mcp-audience` mapper on `mcp:read` (with `--public-url`), the Trusted Hosts policy, and no Allowed Client Scopes policy ([MCP client onboarding](#mcp-client-onboarding-dynamic-client-registration))                               | `scripts/install_ubuntu.sh`  |
 
 The realm file's `${MCP_OAUTH_CLIENT_SECRET}` and `${MCP_REALM_USER_PASSWORD}`
 are resolved from the container environment at import
 (`-Dkeycloak.import.replace-placeholders=true`), so both must be set before the
 first start.
 
-`start-dev` is a development mode. It stores everything in an H2 file inside
-the container's writable layer and relaxes hostname checks. That is fine for a
-loopback-only lab and unsuitable the moment Keycloak is reachable from the
-internet: the realm, its clients, and every user live in a file that vanishes
-if the container is recreated.
+`--import-realm` imports the realm only when the database does not hold it yet. Once it exists,
+neither a restart nor a changed `docker/keycloak-realm.json` touches it, so changes to a running
+realm go through the admin console or the Admin REST API. The realm, its clients and its users live
+in PostgreSQL and survive the container being recreated; Keycloak's `start-dev` mode, which keeps
+them in a file inside the container, is not used.
 
 ### Why not `--optimized`
 
 `--optimized` skips the startup build and is only valid for an image already
 built with `kc.sh build`. The stock `quay.io/keycloak/keycloak` image has not
 been, so `start` performs an implicit build instead. That costs startup time,
-not correctness. If startup time matters later, add a small Dockerfile:
+not correctness. If startup time matters, add a small Dockerfile:
 
 ```dockerfile
 FROM quay.io/keycloak/keycloak:26.3.2 AS builder
@@ -54,85 +65,102 @@ the realm. Expect several minutes on the first start; subsequent starts are
 quick. The installer waits up to 10 minutes and aborts rather than writing an
 OAuth config that cannot work.
 
-## Migrating an existing start-dev realm
+## Running the realm with compose alone
 
-`--import-realm` is a no-op once the realm exists in the target database, so it
-will not overwrite live state. Two paths:
+The Ubuntu installer writes the secrets, starts the two services and provisions the realm. Without
+it, those steps are yours. Run the commands below from the repository root: they name
+`docker/compose.yml` and read `docker/.env` by those paths. When the whole stack is already
+running, as after step 3 of [OAuth deployment's Docker steps](OAUTH_DEPLOYMENT.md#steps), start at
+step 3 here.
 
-### If you never changed anything through the admin console
+1. Set the secrets in `docker/.env` before the first start. The database takes
+   `KEYCLOAK_DB_PASSWORD` when its volume is created, and the realm import substitutes
+   `MCP_OAUTH_CLIENT_SECRET` and `MCP_REALM_USER_PASSWORD`; with nothing set, Compose falls back to
+   the defaults under [Profiles](INSTALL.md#profiles). Set `KEYCLOAK_PUBLIC_URL` too, since Keycloak
+   does not start without a hostname
+   ([What the shipped files configure](#what-the-shipped-files-configure)). Step 1 of
+   [OAuth deployment's Docker steps](OAUTH_DEPLOYMENT.md#steps) writes all of them, with the MCP
+   server's settings.
 
-Nothing to export. `docker/keycloak-realm.json` holds the client, its scopes and
-one seeded user (`mcpuser`), and it is re-imported into the fresh Postgres
-database automatically. It does **not** hold what the installer adds through the
-admin API: the realm default client scopes, the `mcp-audience` mapper and the
-client-registration policies. Re-run the installer afterwards to put them back.
-Without the mapper, a server with `OAUTH_AUDIENCE` set rejects every token.
+2. Start the two services, and wait until the realm publishes its discovery document:
 
-Run these from `/opt/mcp-open-discovery`, so Compose picks up `docker/.env`, which
-the installer writes with the Keycloak passwords and the realm secrets. Without
-that file, Compose falls back to `admin`/`admin`, `change_me_dev_only`, and empty
-values for `MCP_OAUTH_CLIENT_SECRET` and `MCP_REALM_USER_PASSWORD`.
+   ```bash
+   docker compose -f docker/compose.yml --profile oauth up -d postgres-keycloak keycloak
+   until curl -fsS http://127.0.0.1:8081/realms/mcp-open-discovery-3/.well-known/openid-configuration >/dev/null; do sleep 5; done
+   ```
+
+3. Sign in to the Admin REST API as the bootstrap admin, `admin`; replace it in the command when
+   `KEYCLOAK_ADMIN_USER` is set. The admin token is short-lived; request a new one when a later call
+   answers `401`.
+
+   ```bash
+   kc=http://127.0.0.1:8081
+   api=$kc/admin/realms/mcp-open-discovery-3
+   admin_token=$(curl -s -X POST "$kc/realms/master/protocol/openid-connect/token" \
+     -d grant_type=password -d client_id=admin-cli -d username=admin \
+     --data-urlencode password="$(sed -n 's/^KEYCLOAK_ADMIN_PASSWORD=//p' docker/.env)" \
+     | jq -r .access_token)
+   ```
+
+4. Add the `mcp-audience` mapper to the `mcp:read` client scope, with the server's public URL as
+   the audience, and read it back. This is the mapper the installer creates; `OAUTH_AUDIENCE` on the
+   server ([HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)) must name the same URL.
+
+   ```bash
+   mcp_read=$(curl -s "$api/client-scopes" -H "Authorization: Bearer $admin_token" \
+     | jq -r '.[] | select(.name == "mcp:read") | .id')
+   curl -s -o /dev/null -w '%{http_code}\n' -X POST "$api/client-scopes/$mcp_read/protocol-mappers/models" \
+     -H "Authorization: Bearer $admin_token" -H 'Content-Type: application/json' \
+     -d '{"name":"mcp-audience","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper",
+          "config":{"included.custom.audience":"https://mcp.example.com","access.token.claim":"true",
+                    "id.token.claim":"false","introspection.token.claim":"true"}}'
+   curl -s "$api/client-scopes/$mcp_read/protocol-mappers/models" -H "Authorization: Bearer $admin_token" \
+     | jq -r '.[] | select(.name == "mcp-audience") | .config["included.custom.audience"]'
+   ```
+
+   `201` means the mapper was created, and the read-back prints the URL. Tokens issued before the
+   mapper existed carry no such audience; request new ones.
+
+Machine clients that use the shipped client need nothing more: its default client scopes already
+include `mcp:read`. Clients that register themselves also need the three settings under
+[MCP client onboarding](#mcp-client-onboarding-dynamic-client-registration). These calls apply them
+as the installer does, with `claude.ai` as the trusted host:
 
 ```bash
-cd /opt/mcp-open-discovery
-sudo docker compose -f docker/compose.yml --profile oauth down
-sudo ./scripts/install_ubuntu.sh --with-oauth <the flags you installed with>
+for name in mcp:read mcp:tools mcp:resources profile email roles web-origins acr; do
+  id=$(curl -s "$api/client-scopes" -H "Authorization: Bearer $admin_token" \
+    | jq -r --arg n "$name" '.[] | select(.name == $n) | .id')
+  curl -s -o /dev/null -X PUT "$api/default-default-client-scopes/$id" -H "Authorization: Bearer $admin_token"
+done
+
+realm_id=$(curl -s "$api" -H "Authorization: Bearer $admin_token" | jq -r .id)
+policies=$(curl -s "$api/components?parent=$realm_id&type=org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy" \
+  -H "Authorization: Bearer $admin_token")
+
+trusted=$(jq -r '.[] | select(.subType == "anonymous" and .providerId == "trusted-hosts") | .id' <<<"$policies")
+curl -s "$api/components/$trusted" -H "Authorization: Bearer $admin_token" \
+  | jq '.config["trusted-hosts"] = ["claude.ai"]
+        | .config["host-sending-registration-request-must-match"] = ["false"]
+        | .config["client-uris-must-match"] = ["true"]' \
+  | curl -s -o /dev/null -w '%{http_code}\n' -X PUT "$api/components/$trusted" \
+      -H "Authorization: Bearer $admin_token" -H 'Content-Type: application/json' -d @-
+
+allowed=$(jq -r '.[] | select(.subType == "anonymous" and .providerId == "allowed-client-templates") | .id' <<<"$policies")
+curl -s -o /dev/null -w '%{http_code}\n' -X DELETE "$api/components/$allowed" -H "Authorization: Bearer $admin_token"
 ```
 
-The installer brings `postgres-keycloak` and `keycloak` back up itself. The old
-H2 data lived in the container layer, so `down` discards it. That is intended
-here: you are rebuilding from the realm JSON.
-
-### If you added users, clients, or rotated secrets in the console
-
-Export first, while the old container is still running. Export writes through
-the server, so do it before switching the database:
-
-```bash
-# 1. Export the realm, including users, from the running dev instance.
-docker compose -f docker/compose.yml --profile oauth exec keycloak \
-  /opt/keycloak/bin/kc.sh export \
-    --dir /tmp/kc-export \
-    --realm mcp-open-discovery-3 \
-    --users realm_file
-
-# 2. Copy it out of the container before the container is destroyed.
-docker compose -f docker/compose.yml --profile oauth cp \
-  keycloak:/tmp/kc-export ./keycloak-export
-
-# 3. Switch to the Postgres-backed stack. Run from /opt/mcp-open-discovery so
-#    Compose reads docker/.env (see above for what it falls back to otherwise).
-docker compose -f docker/compose.yml --profile oauth down
-docker compose -f docker/compose.yml --profile oauth up -d postgres-keycloak keycloak
-
-# 4. Import the export into the new database.
-docker compose -f docker/compose.yml --profile oauth cp \
-  ./keycloak-export keycloak:/tmp/kc-import
-docker compose -f docker/compose.yml --profile oauth exec keycloak \
-  /opt/keycloak/bin/kc.sh import --dir /tmp/kc-import --override true
-docker compose -f docker/compose.yml --profile oauth restart keycloak
-```
-
-Two cautions on step 4. `--override true` replaces the realm that
-`--import-realm` just created from the JSON, which is what you want when the
-export is newer — but it is destructive, so confirm the export is complete
-first. And the export contains **user credentials and client secrets in
-cleartext**: keep `./keycloak-export` out of version control and delete it once
-the import succeeds.
-
-If the export's client secret differs from `OAUTH_CLIENT_SECRET` in
-`/etc/mcp-open-discovery/server.env`, introspection will start failing closed
-with 401 on every request. Reconcile them after importing: `OAUTH_CLIENT_SECRET`
-in `server.env`, and `MCP_OAUTH_CLIENT_SECRET` in
-`/etc/mcp-open-discovery/keycloak-admin.env` and `docker/.env`, which the
-installer reads first on its next run. Then re-run the installer, which restores
-the realm provisioning the export may not carry.
+Add `localhost` to the trusted hosts for clients that use a loopback redirect, as
+[Trusted Hosts](#trusted-hosts) explains. These calls are safe to repeat. The mapper's `POST` is
+not: to change the audience, first delete the existing `mcp-audience` mapper, as the installer
+does, with a `DELETE` to `$api/client-scopes/$mcp_read/protocol-mappers/models/<id>`, where `<id>`
+is the mapper's `id` in the read-back list.
 
 ## Passwords
 
 The installer generates these and stores them in
 `/etc/mcp-open-discovery/keycloak-admin.env` (mode 0600), with a copy in
-`/opt/mcp-open-discovery/docker/.env` (0600) so Compose can be run without it:
+`/opt/mcp-open-discovery/docker/.env` (0600) so Compose can be run without it. Under Compose
+alone, `docker/.env` is the only copy.
 
 - `KEYCLOAK_ADMIN_PASSWORD` — the bootstrap admin account.
 - `KEYCLOAK_DB_PASSWORD` — the Postgres role.
@@ -140,11 +168,163 @@ The installer generates these and stores them in
   substituted into the realm at import.
 - `MCP_REALM_USER_PASSWORD` — the seeded `mcpuser` password, likewise.
 
-**Back that file up.** Unlike the dev setup, the database now holds real state,
-and without `KEYCLOAK_DB_PASSWORD` the volume cannot be opened. Re-running the
-installer reuses all four rather than rotating them, precisely because rotating the
-database password would leave Keycloak unable to open the database it already
-initialised.
+**Back that file up** with the database ([Backup and restore](#backup-and-restore)): without
+`KEYCLOAK_DB_PASSWORD` the volume cannot be opened. Re-running the installer reuses all four rather
+than rotating them, because rotating the database password would leave Keycloak unable to open the
+database it already initialised.
+
+### Rotating and recovering the admin
+
+Compose passes `KEYCLOAK_ADMIN_USER` and `KEYCLOAK_ADMIN_PASSWORD` to Keycloak as its bootstrap
+admin, which Keycloak creates only when it creates the `master` realm, on the first start against an
+empty database. Changing either variable later changes no account. To rotate the admin password,
+change it in Keycloak, then save the new value where the installer and the commands on this page
+read it. On an installer host, run these as root from `/opt/mcp-open-discovery`, since only root can
+read `docker/.env` there.
+
+1. Sign in as in step 3 of
+   [Running the realm with compose alone](#running-the-realm-with-compose-alone), then set the
+   password of the `admin` user in the `master` realm. `204` means it changed:
+
+   ```bash
+   new_password=$(openssl rand -hex 24)
+   admin_id=$(curl -s "$kc/admin/realms/master/users?username=admin&exact=true" \
+     -H "Authorization: Bearer $admin_token" | jq -r '.[0].id')
+   curl -s -o /dev/null -w '%{http_code}\n' -X PUT "$kc/admin/realms/master/users/$admin_id/reset-password" \
+     -H "Authorization: Bearer $admin_token" -H 'Content-Type: application/json' \
+     -d "$(jq -n --arg value "$new_password" '{type: "password", value: $value, temporary: false}')"
+   ```
+
+2. Save the new value as `KEYCLOAK_ADMIN_PASSWORD`. On an installer host it goes in
+   `/etc/mcp-open-discovery/keycloak-admin.env`, which each installer run reads and copies into
+   `docker/.env`, and in `docker/.env` for the commands on this page:
+
+   ```bash
+   sed -i "s/^KEYCLOAK_ADMIN_PASSWORD=.*/KEYCLOAK_ADMIN_PASSWORD=${new_password}/" \
+     /etc/mcp-open-discovery/keycloak-admin.env docker/.env
+   ```
+
+   Under Compose alone, `docker/.env` is the only file.
+
+When the saved value does not sign in and the current password is not known, follow Keycloak's
+server guide on admin bootstrap and recovery. Its `kc.sh bootstrap-admin user` command adds a
+temporary admin account to the existing database. Sign in with that account, set the `admin`
+password and save it as above, then delete the temporary account.
+
+## Backup and restore
+
+The realm's state is the PostgreSQL database `keycloak`: every realm, the `master` realm and its
+admin account among them, every client and user, and everything provisioned after import.
+`docker/keycloak-realm.json` is only the seed for the first start. The database lives in the
+`keycloak_postgres_data` volume, which Compose prefixes with its project name:
+`docker_keycloak_postgres_data` for the installer and the `npm run docker:*` scripts, and
+`mcp-open-discovery-3_keycloak_postgres_data` for the redeploy scripts
+([The redeploy scripts](INSTALL.md#the-redeploy-scripts)). `docker volume ls` lists it.
+
+A backup is a dump of that database plus the secrets file from [Passwords](#passwords). Take the
+dump while Keycloak runs; `pg_dump` reads a consistent snapshot. On an installer host, run the
+commands as root from `/opt/mcp-open-discovery`.
+
+```bash
+docker compose -f docker/compose.yml --profile oauth exec -T postgres-keycloak \
+  pg_dump -U keycloak -d keycloak --format=custom > keycloak.dump
+```
+
+The dump holds client secrets and password hashes. Store it as you store the secrets file.
+`kc.sh export` is not a substitute here: Keycloak's import and export guide requires the server to
+be stopped while it runs.
+
+To restore into the same stack, stop Keycloak, replace the database's contents, and start it again:
+
+```bash
+docker compose -f docker/compose.yml --profile oauth stop keycloak
+docker compose -f docker/compose.yml --profile oauth exec -T postgres-keycloak \
+  pg_restore -U keycloak -d keycloak --clean --if-exists < keycloak.dump
+docker compose -f docker/compose.yml --profile oauth start keycloak
+```
+
+To restore on a new host, put the saved secrets file in place first:
+`/etc/mcp-open-discovery/keycloak-admin.env` before running the installer, or `docker/.env` for
+Compose alone. The new volume then takes the same database password, and the server is configured
+with the client secret the restored realm holds. Once Keycloak has started, restore the dump as
+above. `--import-realm` leaves the restored realm alone, because it already exists.
+
+If the restored client secret differs from the server's `OAUTH_CLIENT_SECRET`
+([HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)), every request fails
+with `401 Token is invalid or expired`
+([Troubleshooting](OAUTH_DEPLOYMENT.md#troubleshooting)). Set the server's value to the realm's and
+restart it.
+
+## Upgrading Keycloak
+
+Keycloak migrates the database schema when a newer release first starts on it, so take a backup
+first ([Backup and restore](#backup-and-restore)); restoring that dump onto the old release is the
+way back. Read Keycloak's upgrading notes for every release between the two.
+
+1. Change the image tag. On an installer host, change it in `docker/compose.yml` of the checkout
+   you run the installer from: every installer run starts Keycloak from that file alone, and would
+   start it again on the old tag against a database the newer release has migrated. Under Compose
+   alone, an override file can set it instead:
+
+   ```yaml
+   services:
+     keycloak:
+       image: quay.io/keycloak/keycloak:<release>
+   ```
+
+   Keep the Dockerfile in [Why not `--optimized`](#why-not---optimized) on the same tag if you use
+   it.
+
+2. Recreate the container and wait for the realm, as in
+   [Running the realm with compose alone](#running-the-realm-with-compose-alone). Under Compose
+   alone, name the override file too:
+
+   ```bash
+   docker compose -f docker/compose.yml -f docker/docker-compose.override.yml --profile oauth up -d keycloak
+   ```
+
+   On an installer host, re-running the installer with the flags you installed with does this.
+
+3. Check that the issuer is unchanged
+   ([Changing a public URL or the authorization server](OAUTH_DEPLOYMENT.md#changing-a-public-url-or-the-authorization-server)),
+   and that a new token is accepted ([Getting a token](OAUTH_DEPLOYMENT.md#getting-a-token)).
+
+The command line keeps `--features-disabled=organization` and `--import-realm`; change it only after
+reading the upgrading notes of the release you move to.
+
+### Authorization server metadata at the root path
+
+An issuer with a path, such as `https://auth.example.com/realms/mcp-open-discovery-3`, has its RFC
+8414 metadata at the root of the host with the path appended:
+`https://auth.example.com/.well-known/oauth-authorization-server/realms/mcp-open-discovery-3`.
+Keycloak serves well-known documents at that root path from release 26.4. The pinned 26.3.2 serves
+the realm's metadata only under the realm path, such as
+`/realms/mcp-open-discovery-3/.well-known/openid-configuration`, so a client that looks for the
+issuer's metadata only at the root path finds nothing there.
+
+After moving to 26.4 or later, check three things:
+
+- **The route.** The allowlist under
+  [Publish an allowlist, not a blocklist](#publish-an-allowlist-not-a-blocklist) routes only
+  `/realms/mcp-open-discovery-3` and `/resources`, so the edge still answers `404` for the root
+  path. To publish it, add a route for
+  `^/\.well-known/(oauth-authorization-server|openid-configuration)/realms/mcp-open-discovery-3$`
+  to `http://127.0.0.1:8081`.
+- **The document.** It answers, and names the issuer the server checks:
+
+  ```bash
+  curl -s https://auth.example.com/.well-known/oauth-authorization-server/realms/mcp-open-discovery-3 \
+    | jq -r .issuer
+  ```
+
+- **The server's redirect.** The MCP server's `/.well-known/oauth-authorization-server` redirects
+  to `<OAUTH_AUTHORIZATION_SERVER>/.well-known/oauth-authorization-server`, under the realm path,
+  whatever Keycloak's release ([What it publishes](OAUTH_DEPLOYMENT.md#what-it-publishes)). Follow
+  it and confirm Keycloak answers there:
+
+  ```bash
+  curl -sL https://mcp.example.com/.well-known/oauth-authorization-server | jq -r .issuer
+  ```
 
 ## Keeping `/admin` off the internet
 
@@ -184,14 +364,15 @@ Everything else 404s, which covers two things rather than one:
 
 This does not affect MCP clients. End-user OIDC lives entirely under
 `/realms/mcp-open-discovery-3/*`, and the resource server introspects over
-`127.0.0.1:8081`, bypassing Cloudflare altogether.
+`127.0.0.1:8081` (or `keycloak:8080` under Compose), bypassing the proxy altogether.
 
 ### Reaching the console
 
 Because `/admin` is unpublished, the console is reached over SSH. The installer
 sets `KC_HOSTNAME_ADMIN` to a loopback URL whenever `--keycloak-public-url` is
 given; without it the console would redirect to the public hostname, which is
-not routed, and the forwarded session would land on a 404.
+not routed, and the forwarded session would land on a 404. Under Compose alone,
+`KEYCLOAK_ADMIN_URL=http://localhost:8081` in `docker/.env` does the same.
 
 ```bash
 ssh -L 8081:127.0.0.1:8081 <user>@<host>
@@ -217,9 +398,9 @@ Spec-compliant MCP clients register themselves with the authorization server
 its defaults block it in three ways that produce misleading errors.
 
 The installer applies all of this after the realm is live, via the admin API and
-idempotently. It is not in `keycloak-realm.json` because `--import-realm` is a
-no-op once the realm exists — a JSON-only fix would help fresh installs and
-leave every existing one to be repaired by hand.
+idempotently; [Running the realm with compose alone](#running-the-realm-with-compose-alone) gives
+the same calls. It is not in `keycloak-realm.json` because `--import-realm` is a
+no-op once the realm exists, so a change there would reach fresh installs only.
 
 ### Realm default client scopes
 
@@ -267,7 +448,7 @@ uses a loopback redirect rather than a hosted callback.
 This policy is removed. It rejects any registration that names a scope
 explicitly — with `Not permitted to use specified clientScope` — regardless of
 what its own allowlist contains, and regardless of whether the scope is a realm
-default or optional scope. Every combination was tested against a live server:
+default or optional scope. Keycloak 26.3.2 answers registrations under it as follows:
 
 ```
 scope="mcp:read"                    403
@@ -327,8 +508,9 @@ Trusted Hosts.
 Accepting CIMD clients is a Keycloak upgrade and configuration, with no change
 to the MCP server. Keycloak 26.8 ships CIMD as the experimental `cimd` feature:
 
-1. Move the image in `docker/compose.yml` to a release with the feature, keeping
-   the tag in [Why not `--optimized`](#why-not---optimized) in step, and add
+1. Move the image to a release with the feature, as
+   [Upgrading Keycloak](#upgrading-keycloak) describes, keeping the tag in
+   [Why not `--optimized`](#why-not---optimized) in step, and add
    `--features=cimd` to the service's `command:`.
 2. Create a client-policy profile with the `client-id-metadata-document`
    executor, and a client policy that applies it.
@@ -343,12 +525,11 @@ for those clients.
 
 ## Remaining hardening
 
-- [ ] Rotate the bootstrap admin password and create a named admin account.
-      Write the new password to `KEYCLOAK_ADMIN_PASSWORD` in
-      `/etc/mcp-open-discovery/keycloak-admin.env` and keep the `admin` user: the
-      installer signs in as `admin` with that saved value, and a re-run that
-      cannot do so skips realm provisioning with only a warning.
-- [ ] Back up the `keycloak_postgres_data` volume (`docker_keycloak_postgres_data`
-      under the default Compose project name) on a schedule.
+- [ ] Rotate the bootstrap admin password
+      ([Rotating and recovering the admin](#rotating-and-recovering-the-admin)) and create a named
+      admin account. Keep the `admin` user: the installer signs in as `admin` with the saved value,
+      and a re-run that cannot do so skips realm provisioning with only a warning.
+- [ ] Back up the database and the secrets file on a schedule
+      ([Backup and restore](#backup-and-restore)).
 - [ ] Confirm the tunnel routes match the allowlist above, and that requesting
       `https://<keycloak-host>/admin` returns 404 from the edge.

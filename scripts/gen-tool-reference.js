@@ -1698,7 +1698,7 @@ function renderTools(model) {
       ? `By default, tools from ${listing(sandboxed.map((plugin) => code(plugin.name)))} run in the sandbox child process and every other tool runs in the host process.`
       : 'By default, every tool runs in the host process.') +
       (routable.length > 0
-        ? ` [\`MCPOD_SANDBOX_TIER\`](../ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging) can also route the tools of ${listing(routable.map((plugin) => code(plugin.name)))} to the sandbox child.`
+        ? ` [\`MCPOD_SANDBOX_TIER\`](../ENVIRONMENT_VARIABLES.md#sandbox-tier) can also route the tools of ${listing(routable.map((plugin) => code(plugin.name)))} to the sandbox child.`
         : '') +
       ' [Plugin sandboxing](../PLUGIN_SANDBOXING.md) explains the tiers.',
   ];

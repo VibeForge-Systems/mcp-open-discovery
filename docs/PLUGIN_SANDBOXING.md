@@ -12,7 +12,7 @@ On a server that configures nothing, `prompts` and `openapi-bridge` (`DEFAULT_RO
 `src/plugins/plugin-tier.ts`) run inside one `node --permission` child and are served to clients
 through a host-side proxy, and every other plugin runs in the server process, outside Node's
 permission model. `MCPOD_SANDBOX_TIER` chooses which plugins are routed
-([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)).
+([Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier)).
 
 Sources of truth: `src/sandbox/`, `src/plugins/plugin-tier.ts`, `src/plugins/plugin-loader.ts`, each
 `plugins/src/<name>/mcp-plugin.json`, `docker/Dockerfile`, `docker/compose.yml` and the systemd unit
@@ -264,8 +264,7 @@ containment on every gated run.
 **Routed:** `prompts` and `openapi-bridge` by default, `zabbix` on request, and never
 `credentials` or `proxmox`, for the reasons below.
 [Which plugins route](PLUGIN_SANDBOX_DESIGN.md#41a-which-plugins-route) gives the posture of each,
-and [Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging) defines
-`MCPOD_SANDBOX_TIER`.
+and [Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier) defines `MCPOD_SANDBOX_TIER`.
 
 <!-- replicated-block: datadir-refusal -->
 

@@ -30,7 +30,7 @@ to run `npm run build`.
 
 ## Ubuntu With systemd
 
-- install: `sudo ./scripts/install_ubuntu.sh`; add `--with-oauth` for a local Keycloak with OAuth enforced, or `--bind 127.0.0.1` for loopback only; `--help` lists every option
+- install: `sudo ./scripts/install_ubuntu.sh`; add `--with-oauth` and `--keycloak-public-url` for a local Keycloak with OAuth enforced ([OAuth deployment](OAUTH_DEPLOYMENT.md#install)), or `--bind 127.0.0.1` for loopback only; `--help` lists every option
 - service: `systemctl status mcp-open-discovery`
 - logs: `journalctl -u mcp-open-discovery -f`
 - configuration: `/etc/mcp-open-discovery/server.env`
@@ -107,6 +107,7 @@ Then, for day-to-day work:
 - [CLIENTS.md](CLIENTS.md)
 - [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 - [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md)
+- [OPERATIONS.md](OPERATIONS.md)
 - [PLUGIN_OPERATIONS.md](PLUGIN_OPERATIONS.md)
 - [TRANSPORT_ARCHITECTURE.md](TRANSPORT_ARCHITECTURE.md)
 - [PLUGIN_AUTHORING.md](PLUGIN_AUTHORING.md)

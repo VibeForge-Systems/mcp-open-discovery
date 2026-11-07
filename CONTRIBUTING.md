@@ -372,8 +372,9 @@ moves, so a doc move or rewrite lands in the same commit as the test change it n
   designs, `docs/archive/PLUGIN_SANDBOX_DESIGN_2026-11.md` and
   `docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md`, so moving one changes the test.
 - `testing/test_env_docs_parity.js`: every upper-snake-case name with an underscore in
-  `docs/ENVIRONMENT_VARIABLES.md` is a variable the code reads or one the test exempts, and the page
-  documents each variable on the test's `SECURITY_SENSITIVE` list that the code reads, and every
+  `docs/ENVIRONMENT_VARIABLES.md`, other than a page name followed by `.md` such as
+  `OAUTH_DEPLOYMENT.md` in a link, is a variable the code reads or one the test exempts, and the
+  page documents each variable on the test's `SECURITY_SENSITIVE` list that the code reads, and every
   boolean the boot gate checks.
 - `testing/test_authoring_doc_sandbox_contract.js`: `docs/PLUGIN_AUTHORING.md` keeps its H1,
   `# Plugin Authoring And Packaging`, and the phrases "child process", "co-tenant",
