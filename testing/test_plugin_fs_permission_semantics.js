@@ -259,7 +259,8 @@ async function main() {
       scanReadOnly.wrote,
       true,
       'a bundle declaring only `fsRead` could not writeFileSync while registering. If `fs` has ' +
-        'been narrowed to a read-only surface that is a HARDENING, not a failure — but SECURITY.md, ' +
+        'been narrowed to a read-only surface that is a HARDENING, not a failure — but docs/SECURITY_MODEL.md ' +
+        '("The `permissions` block is a declaration"), ' +
         'docs/PLUGIN_AUTHORING.md and the schema all state plainly that fsRead admits writes, so ' +
         'update those in the same change that made this true.',
     );
@@ -321,7 +322,8 @@ async function main() {
     assert.equal(
       handlerResult && handlerResult.createSocket,
       'function',
-      'a tool handler could NOT reach dgram. That is a HARDENING, not a failure — but SECURITY.md ' +
+      'a tool handler could NOT reach dgram. That is a HARDENING, not a failure — but docs/SECURITY_MODEL.md ' +
+        '("The `permissions` block is a declaration") ' +
         'and docs/PLUGIN_AUTHORING.md both state that the load guard is gone by the time a handler ' +
         `runs, so update them in the same change. Handler error: ${handlerError}`,
     );

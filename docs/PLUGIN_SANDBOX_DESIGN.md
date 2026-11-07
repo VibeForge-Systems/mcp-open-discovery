@@ -122,7 +122,7 @@ a thrown error at error, because the child cannot write to the host's log.
 When the child exits, every pending proxied call settles with an outcome the host reports as
 unknown, and nothing is retried: a tool that had already performed a side effect would perform it
 twice, and the host cannot tell whether it had. The code is `ERR_SANDBOX_OUTCOME_UNKNOWN`
-(`SANDBOX_OUTCOME_UNKNOWN_CODE` in `protocol.ts`). It is not a refusal code, so
+(`SANDBOX_OUTCOME_UNKNOWN_CODE` in `src/sandbox/protocol.ts`). It is not a refusal code, so
 `describePermissionDenial` (`src/types/tool.types.ts`) never reads it as one; an operator who took
 it for a refusal would grant a permission to fix a process that died.
 
@@ -265,8 +265,8 @@ Node cannot widen a running process's permissions, so `computeSharedTierGrants`
 (`src/sandbox/grants.ts`) decides everything before spawn, from configuration rather than from
 activation. `buildNodeArgs` turns it into `--permission`, one `--allow-fs-read=` per read path and
 one `--allow-fs-write=` per write path, never a comma-joined list, so a path containing a comma
-cannot become two grants. `plugin-tier-runtime.ts` computes it for exactly the plugins this
-deployment routes, with the manager's own root resolver.
+cannot become two grants. `src/plugins/plugin-tier-runtime.ts` computes it for exactly the plugins
+this deployment routes, with the manager's own root resolver.
 
 | Component      | What it is                                                                                                               |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------ |
@@ -289,21 +289,22 @@ over-grant `deriveRequiredFsReads` exists to prevent.
 
 ### 4.2a The runtime grant
 
-A child granted only its plugins' bundles does not boot: `child-host.js` is part of the host's build
-and requires the MCP SDK from the host's `node_modules`, and Node grants the entry point implicitly
-but nothing it requires. `runtimePaths` holds `dist-ts/src`, not all of `dist-ts` (`dist-ts/plugins`
-is a second compiled copy of every built-in, which the child never reads), and one subtree per
-package in `CHILD_RUNTIME_PACKAGES`, the packages the child was measured to load.
-`testing/test_sandbox_runtime_packages.js` regenerates that list from the child's own
+A child granted only its plugins' bundles does not boot: `dist-ts/src/sandbox/child-host.js` is part
+of the host's build and requires the MCP SDK from the host's `node_modules`, and Node grants the
+entry point implicitly but nothing it requires. `runtimePaths` holds `dist-ts/src`, not all of
+`dist-ts` (`dist-ts/plugins` is a second compiled copy of every built-in, which the child never
+reads), and one subtree per package in `CHILD_RUNTIME_PACKAGES`, the packages the child was measured
+to load. `testing/test_sandbox_runtime_packages.js` regenerates that list from the child's own
 `require.cache` and fails in both directions; every listed package is reached at boot, so a list
 that is too short fails at boot, naming the package. A package that other `dist-ts/src` files name
-and the child does not load is not granted (the header of `grants.ts` names them), so a future
-require path into one is refused, at boot or at the first call. §9 accepts that co-tenants are not
-isolated, so every tenant can read `dist-ts/src` and those packages.
+and the child does not load is not granted (the header of `src/sandbox/grants.ts` names them), so a
+future require path into one is refused, at boot or at the first call. §9 accepts that co-tenants
+are not isolated, so every tenant can read `dist-ts/src` and those packages.
 
 **Symlinks.** The permission model matches paths lexically and resolves neither the grant nor the
 path, while the CommonJS resolver stats every prefix of the path it resolves (`realpathSync` in
-`Module._resolveFilename`). Three rules follow, implemented in `grants.ts` and measured on Node 22:
+`Module._resolveFilename`). Three rules follow, implemented in `src/sandbox/grants.ts` and measured
+on Node 22:
 
 - `addPath` grants every spelling along a symlink chain, up to `MAX_SYMLINK_HOPS` (40, the kernel's
   `ELOOP` limit). In a chain of two or more links the middle spelling is named by neither end;
@@ -353,9 +354,9 @@ re-issues `sandbox/activate` for every plugin that was active, and returns `reac
 and `capabilitiesChanged`. A restart is not transparent: calls in flight have already reported an
 unknown outcome and nothing is replayed for them.
 
-`runRestartReconciliation` hands the result to `reconcileAfterSandboxRestart` (`plugin-manager.ts`),
-one reconciliation at a time, and logs a failure rather than throwing it, because it runs inside
-another plugin's activation:
+`runRestartReconciliation` hands the result to `reconcileAfterSandboxRestart`
+(`src/plugins/plugin-manager.ts`), one reconciliation at a time, and logs a failure rather than
+throwing it, because it runs inside another plugin's activation:
 
 | What came back                     | What the host does                                                                    |
 | ---------------------------------- | ------------------------------------------------------------------------------------- |
@@ -380,7 +381,7 @@ during `createMcpServer()` reaches `stopServer` with a child and no transports. 
 the child on a failed boot too. `getLastShutdownTrace()` records the reap, and
 `testing/test_sandbox_shutdown_ordering.js` checks the order by wrapping `stopConfiguredTransports`.
 
-`stopPluginSandbox` (`plugin-tier-runtime.ts`):
+`stopPluginSandbox` (`src/plugins/plugin-tier-runtime.ts`):
 
 1. Increments `stopEpoch` and sets `sandboxShutdown`. A path that awaits a spawn captures the epoch
    first and reaps its child if the epoch moved (`reapIfStoppedDuring`). The latch is one-way: after
@@ -411,18 +412,19 @@ pid on that endpoint is a deliberate exposure (§11).
 
 ## 5. Capture and replay across the boundary
 
-Capture once and replay onto each session server still holds; what changes is what a handler is.
-`sandbox/activate` returns each capability's name and configuration (title, description,
-annotations, schemas as JSON Schema) as plain data, once per activation, so a new session costs no
-IPC. `sandboxCaptured` builds a `CapturedRegistrations` of the existing shape from it, with a
-host-side proxy closure as each handler, and the manager replays it with its own, unchanged
-`applyCapturedRegistrations`.
+A routed plugin is captured once and replayed onto each session server, as an in-process one is;
+across the boundary, each handler is a host-side proxy. `sandbox/activate` returns each capability's
+name and configuration (title, description, annotations, schemas as JSON Schema) as plain data, once
+per activation, so a new session costs no IPC. `sandboxCaptured` builds a `CapturedRegistrations` of
+the existing shape from it, with a host-side proxy closure as each handler, and the manager replays
+it with its own, unchanged `applyCapturedRegistrations`.
 
-Both activation paths pass through one funnel, `activatePluginCapabilities` (`plugin-manager.ts`),
-which applies a routed plugin to the template server too, so the removal and gate arithmetic is the
-same on both tiers. A session that connects during an activation is primed while still disconnected
-(`primeCapabilityHandlers`, `src/plugins/capability-priming.ts`), because the SDK refuses the first
-registration of a kind on a connected server; the child primes itself the same way.
+Both activation paths pass through one funnel, `activatePluginCapabilities`
+(`src/plugins/plugin-manager.ts`), which applies a routed plugin to the template server too, so the
+removal and gate arithmetic is the same on both tiers. A session that connects during an activation
+is primed while still disconnected (`primeCapabilityHandlers`, `src/plugins/capability-priming.ts`),
+because the SDK refuses the first registration of a kind on a connected server; the child primes
+itself the same way.
 
 ### 5.1 What a proxied handler is
 
@@ -443,7 +445,7 @@ registration of a kind on a connected server; the child primes itself the same w
    tool.
 
 The child reads the bundle itself, so the shared tier's `produce` verifies it first, with
-`verifyPluginBundle` (`plugin-loader.ts`, the checks the in-process path runs) and
+`verifyPluginBundle` (`src/plugins/plugin-loader.ts`, the checks the in-process path runs) and
 `assertNoHostDependencies`. The in-process `reconcileCapabilities` and `Module._load` lint are not
 repeated: the manager reconciles capability rows against the child's own advertisement, and
 `--permission` refuses in the child what the lint would only report. A tool's discovery-claim batch
@@ -465,7 +467,7 @@ message, nothing would be served regardless.
 
 [Security model](SECURITY_MODEL.md) describes the per-capability gate as an operator control. For a
 routed plugin, `SandboxSupervisor` keeps a second layer, its own set of withheld capabilities, and
-`plugin-manager.ts` drives it on every path:
+`src/plugins/plugin-manager.ts` drives it on every path:
 
 - **The proxy checks the gate before the connection.** `withholdReason` answers `deactivated` when
   the plugin is not active and `disabled` when the capability is gated, and a withheld call is never

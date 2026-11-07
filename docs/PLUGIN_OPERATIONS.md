@@ -18,8 +18,10 @@ the publisher's key comes first.
    ([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)), and
    restart the server. `mcp_od_registry_list_signing_keys` then lists that id as `active`, with the
    key's fingerprint, `sha256:` and the SHA-256 of its SPKI DER, which
-   `openssl pkey -pubin -outform DER | sha256sum` reproduces from the publisher's PEM. On a server
-   that set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`, `mcp_od_registry_add_signing_key` adds a key over MCP
+   `openssl pkey -pubin -outform DER | sha256sum` reproduces from the publisher's PEM. A key seeded
+   this way stays in the trust store when the variables change, so to trust another publisher as
+   well, restart with that publisher's id and PEM; both ids then list as `active`. On a server that
+   set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`, `mcp_od_registry_add_signing_key` adds a key over MCP
    instead.
 2. **Install.** Call `mcp_od_registry_install` with a `source`: a `.zip` path or a plugin directory
    on the server's host, or an HTTP(S) URL. `auto_activate` defaults to `false`.
@@ -74,8 +76,9 @@ inactive for review unless `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is on. Activate i
 
 Built-ins cannot be uninstalled. `mcp_od_store_remove` on a built-in is refused
 (`Cannot uninstall built-in plugin: <id>`), but only after the built-in has been withdrawn from every
-session, so it stops serving until the next restart. To stop serving one for good, disable its
-capabilities.
+session, so it stops serving until the next restart. To stop serving one across restarts, disable
+its capabilities, which any caller can enable again
+([The per-capability gate](SECURITY_MODEL.md#the-per-capability-gate)).
 
 Uninstall never deletes a directory it did not create. A plugin installed from a directory runs from
 the operator's own directory, so uninstalling it leaves that directory in place, and the audit log
@@ -86,7 +89,9 @@ or its claim could not be written, in which case the next boot's sweep removes i
 ## Updating And Rolling Back
 
 `mcp_od_registry_update` takes `plugin_name` and the new release's `source`, and replaces the version
-that is serving:
+that is serving. The new release carries a version that is not installed yet: the plugin id is
+`<name>@<version>`, so a source whose version is already installed fails at step 1 with
+`Plugin already installed: <id>`. The update runs in four steps:
 
 1. It installs the new version without activating it. A failed download, signature check, hash or
    extraction stops here and changes nothing.

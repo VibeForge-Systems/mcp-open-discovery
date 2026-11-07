@@ -101,7 +101,7 @@ Semantic version (no range specifiers).
 - **Required:** yes
 - **Constraints:** pattern `^dist/.+\.m?js$`
 
-Path of the bundle's entry module, relative to the bundle root. The server loads it with require(), so the entry is a CommonJS module or, on the Node.js versions package.json engines admits, an ES module with no top-level await. It exports a createPlugin function, directly or as a property of its default export. On each activation the server calls createPlugin(server) and awaits it; the plugin registers its tools, resources and prompts on the server object it is passed, through registerTool, registerResource and registerPrompt or tool, resource and prompt. Activation refuses an entry that is absolute, resolves outside dist/, does not exist, or exports no createPlugin (resolvePluginEntry and extractCreatePlugin in src/plugins/plugin-loader.ts).
+Path of the bundle's entry module, relative to the bundle root. The server loads it with require(), so the entry is a CommonJS module or, on the Node.js versions package.json engines admits, an ES module with no top-level await. It exports a createPlugin function, directly or as a property of its default export. On each activation the server calls createPlugin(server) and awaits it; the plugin registers its tools, resources and prompts on the server object it is passed, through registerTool, registerResource and registerPrompt. Activation refuses an entry that is absolute, resolves outside dist/, does not exist, or exports no createPlugin (resolvePluginEntry and extractCreatePlugin in src/plugins/plugin-loader.ts).
 
 ### `description`
 

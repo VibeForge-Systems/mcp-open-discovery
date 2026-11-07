@@ -1726,10 +1726,11 @@ function renderTools(model) {
     const names = listing(flags.names.map((name) => code(name)));
     out.push(
       `## ${CLAIM_FLAGS_HEADING}`,
-      `The server adds ${names} to the input schema of every plugin tool that declares one ` +
+      `Every plugin tool that declares an input schema also takes ${names}, which the server adds to that schema ` +
         `(\`withClaimFlags\` in \`src/plugins/plugin-loader.ts\`); ${flags.carriers} tools on this page carry them. ` +
         "It takes them out of the arguments before the plugin's own handler runs. They control discovery-claim " +
-        'staging only: the tool runs either way, so `dry_run` does not turn a tool into a preview. ' +
+        'staging only: the tool runs either way, so `dry_run` does not turn a tool into a preview, and a tool ' +
+        'that changes or deletes data does so with `dry_run` set. ' +
         '[Findings as OpenTelemetry events](../../README.md#findings-as-opentelemetry-events) explains claims. ' +
         'Each tool below names them in one line, and its JSON schema shows them in full. As served:',
       parameterItems({ type: 'object', properties: flags.properties }).join('\n'),

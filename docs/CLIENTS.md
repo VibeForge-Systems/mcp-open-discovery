@@ -46,7 +46,26 @@ Where the entry goes depends on the client:
   ```
 
 - **Claude Desktop** reads `claude_desktop_config.json`, in `~/Library/Application Support/Claude/`
-  on macOS, in `%APPDATA%\Claude\` on Windows, and in `~/.config/Claude/` on Linux builds.
+  on macOS, in `%APPDATA%\Claude\` on Windows, and in `~/.config/Claude/` on Linux. It reads the
+  file when it starts, so quit it fully and start it again after an edit: closing its window leaves
+  it running with the old configuration.
+- **VS Code** reads `.vscode/mcp.json` in the workspace, and an `mcp.json` in the user profile,
+  which the **MCP: Open User Configuration** command opens. It keeps its entries under a `servers`
+  key instead of `mcpServers`, and each stdio entry also needs `"type": "stdio"`:
+
+  ```json
+  {
+    "servers": {
+      "open-discovery": {
+        "type": "stdio",
+        "command": "node",
+        "args": ["/path/to/mcp-open-discovery/dist-ts/src/main.js"],
+        "env": { "TRANSPORT_MODE": "stdio" }
+      }
+    }
+  }
+  ```
+
 - **Other clients** that use the `mcpServers` shape take the same entry in their own configuration
   file.
 
@@ -62,9 +81,10 @@ The entry follows these rules:
   connection the same way. The server writes its own log to standard error.
   [Never Write To Stdout](PLUGIN_AUTHORING.md#never-write-to-stdout) states the same rule for
   plugin code.
-- **Give `args` the absolute path to `main.js`.** The server needs no working directory: it finds
-  its own tree from where `main.js` is
-  ([Paths and the working directory](ENVIRONMENT_VARIABLES.md#paths-and-the-working-directory)).
+- **Give `args` the absolute path to `dist-ts/src/main.js`.** The server needs no working directory:
+  it finds its own tree from where that file is.
+  [Paths and the working directory](ENVIRONMENT_VARIABLES.md#paths-and-the-working-directory) lists
+  the settings a working directory still affects.
 - **Give `command` the absolute path to `node` when the client does not inherit the shell's
   `PATH`.** That is common for desktop applications, and for a `node` installed by a version
   manager. `command -v node` prints the path in a POSIX shell, and `where node` in a Windows command
@@ -75,6 +95,10 @@ The entry follows these rules:
   own environment through. The stdio client in the MCP TypeScript SDK, for one, passes the server
   only a few of its variables, such as `HOME` and `PATH`, plus those named in `env`.
   [Environment variables](ENVIRONMENT_VARIABLES.md) defines every variable the server reads.
+- **Each client that launches the server runs a server of its own.** Claude Desktop and Claude Code
+  both launching one checkout's server run two servers on its `DATA_DIR`, and two servers on one
+  `DATA_DIR` do not stay in step ([Where server state lives](#where-server-state-lives)). To give
+  several clients one store, run one server and connect each client to it over [HTTP](#http).
 
 ### Where server state lives
 
@@ -82,9 +106,17 @@ A client-launched server keeps its state where [Where state goes](INSTALL.md#whe
 says: inside the checkout, unless `DATA_DIR` and `PLUGINS_ROOT` name other directories. Set both in
 `env` when the client runs as a user who cannot write to the checkout.
 
+Every client of one server shares its state: what one stores with the memory or credentials tools,
+any other client of that server reads, changes and can clear, on every transport.
+
 A stdio server is its own process. It shares no credentials, memory or installed plugins with an
-HTTP service on the same host unless both use the same directories. To work with the state of a
-server that is already running, connect to that server over HTTP.
+HTTP service on the same host unless both use the same directories, as two servers started from one
+checkout with the defaults do. Two running servers on one `DATA_DIR` do not stay in step:
+memory-cmdb reads its database once, at its first use, so neither server sees what the other stores
+later, and each save one of them makes writes its own copy of every key it holds over the other's
+newer value ([What the server keeps](OPERATIONS.md#what-the-server-keeps) says when memory-cmdb
+saves). To work with the state of a server that is already running, connect to that server over
+HTTP.
 
 ## HTTP
 
@@ -108,7 +140,8 @@ A client entry needs the URL. This is the shape Claude Code reads from `.mcp.jso
 ```
 
 `claude mcp add --scope project --transport http open-discovery http://127.0.0.1:6270/mcp` writes it
-there from the command line. Other clients name these fields their own way. For a server on another
+there from the command line. VS Code takes the same `type` and `url`, under the `servers` key of
+`.vscode/mcp.json`. Other clients name these fields their own way. For a server on another
 machine, put its address in place of `127.0.0.1`, such as `https://mcp.example.com/mcp` behind a TLS
 proxy.
 
@@ -180,7 +213,8 @@ says what the server checks in a token.
   }
   ```
 
-  With `curl`, add `-H "Authorization: Bearer $TOKEN"` to each request above.
+  VS Code takes the same `headers` field, and expands `${env:OD_TOKEN}` there. With `curl`, add
+  `-H "Authorization: Bearer $TOKEN"` to each request above.
 
 OAuth applies to the HTTP transport only
 ([OAuth Integration](TRANSPORT_ARCHITECTURE.md#oauth-integration)). Before the port is reachable

@@ -13,6 +13,8 @@ cost.
 The server authorizes no caller per tool. Every tool it serves, plugin installs and
 `mcp_od_credentials_get` with `reveal=true` among them, is open to every caller a transport
 accepts. Which transports run, and who can reach them, is the whole of the access control.
+[What an unauthenticated caller sees](OPERATIONS.md#what-an-unauthenticated-caller-sees) lists the
+HTTP routes that answer without a token whatever the transport's settings.
 
 ### The HTTP transport
 
@@ -26,7 +28,9 @@ With OAuth on, `/mcp` requires a bearer token that carries `mcp:read`
 one scope reaches every tool. While `OAUTH_AUDIENCE` is unset the token's audience is not checked,
 so a token the same authorization server minted for another resource is accepted.
 [What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)
-lists every check and what turns it on. Never set `OAUTH_ALLOW_DEV_TOKENS` on a server anything
+lists every check and what turns it on, and [Trusted Hosts](KEYCLOAK_PRODUCTION.md#trusted-hosts)
+says which clients the installer's realm lets register for such a token. Never set
+`OAUTH_ALLOW_DEV_TOKENS` on a server anything
 else can reach: [HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth) says what it accepts
 and defines the other variables.
 
@@ -63,7 +67,8 @@ available there. Publish the port on the host's loopback from an override file
 OAuth covers the HTTP `/mcp` route only. The AMQP transport (`src/transports/amqp/amqp-transport.ts`)
 checks no token, so anyone who can publish to the broker the server consumes from can call every
 tool. The broker's accounts and its network reach are the access control; the `amqp` compose
-profile's are under [Shipped default credentials](#shipped-default-credentials).
+profile's are under [Shipped default credentials](#shipped-default-credentials), and the Ubuntu
+installer's broker is under [What it sets up](INSTALL.md#what-it-sets-up).
 
 ## Where the boundary is, per plugin tier
 
@@ -280,13 +285,20 @@ external binaries, it is the one control the server itself offers
   `mcp:read`, can serve again what an operator disabled. The gate decides what is served, not who
   may change that. The audit log records each change under the caller's actor
   ([the audit trail](#the-audit-trail)).
+- **It covers registry-tools' own tools too.** With `mcp_od_registry_enable_capability` disabled, no
+  caller can serve a disabled capability again over MCP, across restarts as well. The decision is
+  stored in the plugin database, so undoing it means changing that database with the server
+  stopped.
 - **It is not a sandbox.** It does not constrain plugin code that is already loaded, and does
   nothing about a plugin acting on its own initiative.
 
 ## Credentials and data at rest
 
 - **The credential store** is `mcp_creds_store.json` in `DATA_DIR`, with each secret encrypted with
-  AES-256-GCM. The key is `MCP_CREDS_KEY` when it is set, and otherwise `mcp_creds_key` in the same
+  AES-256-GCM. The secrets are the `password`, `apiKey`, `sshKey`, `oauthToken` and `certificate`
+  fields (`SECRET_FIELDS` in `plugins/src/credentials/src/store.ts`); a credential's id, type,
+  `username`, `url`, `notes`, `realm` and `verify_ssl` are stored in plaintext beside them. The
+  key is `MCP_CREDS_KEY` when it is set, and otherwise `mcp_creds_key` in the same
   directory, generated on first use; the key file and the store are written with mode `0600`
   (`getCredsKey` in `plugins/src/credentials/src/creds-crypto.ts` for the key file,
   `saveCredsStore` in `plugins/src/credentials/src/store.ts` for the store). The encryption

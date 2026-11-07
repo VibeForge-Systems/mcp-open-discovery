@@ -7,8 +7,8 @@
 [![Version](https://img.shields.io/badge/version-1.0.0--beta.1-blue.svg)](CHANGELOG.md)
 
 Point an MCP client at it and ask what is on the network. It scans, resolves names, walks SNMP trees,
-queries Proxmox and Zabbix, and keeps what it finds in a CMDB-shaped memory that survives restarts —
-as ordinary MCP tools, over HTTP, stdio or AMQP.
+queries Proxmox and Zabbix, and gives the agent a CMDB-shaped memory that survives restarts — as
+ordinary MCP tools, over HTTP, stdio or AMQP.
 
 When the built-ins are not enough, install more plugins from an archive, a URL or a marketplace the
 server is connected to. The server checks each plugin's signature against its own trust store before
@@ -28,11 +28,15 @@ it runs anything.
 - **Signed before it runs.** By default, OD refuses a third-party package whose `dist/` signature
   does not verify against a key in its own trust store. A new server trusts no key, so nothing from
   outside loads until you decide whose key to trust.
-- **One memory.** Discovery results go into a CMDB-shaped store that survives restarts. What one run
-  learns is there for the next run, and for a different client.
+- **One memory.** What an agent records with the `memory-cmdb` tools goes into a CMDB-shaped store that
+  survives restarts, and every client of the same server reads it
+  ([Where server state lives](docs/CLIENTS.md#where-server-state-lives)). The probe tools store
+  nothing there themselves: the agent records what it wants kept.
 - **One credential store.** Secrets saved with the `credentials` tools are encrypted at rest
   (AES-256-GCM) in one store, not scattered across a dozen servers' environments. The key that seals
-  them is never logged and never handed to a sandboxed child.
+  them is never logged and never handed to a sandboxed child. Unless `MCP_CREDS_KEY` is set, it is a
+  file beside the store, so protect the data directory and its backups
+  ([Credentials and data at rest](docs/SECURITY_MODEL.md#credentials-and-data-at-rest)).
 
 ---
 
@@ -214,8 +218,9 @@ server.**
 - An installed bundle is `require()`d into the same process as the credential store, the plugin
   database and every transport.
 
-The sandbox that does exist carries **two built-in plugins by default and nothing else**.
-`DEFAULT_ROUTED` is `['prompts', 'openapi-bridge']`.
+By default, the sandbox that does exist carries **only the built-in plugins that
+`src/plugins/plugin-tier.ts` `DEFAULT_ROUTED` names**: `prompts` and `openapi-bridge`. The "Runs in"
+column of [the plugin reference](docs/reference/PLUGINS.md) is generated from the tier lists.
 
 - `zabbix` can be routed in with `MCPOD_SANDBOX_TIER`.
 - `credentials` and `proxmox` are refused by the same file with a `SandboxTierUnsupportedError`. That
@@ -227,8 +232,9 @@ the server's own trust store.
 
 - **Local path.** No environment variable re-opens that requirement.
 - **Marketplace URL.** The one exception is an operator who sets `PLUGIN_ALLOW_UNSIGNED_NETWORK=true`
-  without `REQUIRE_SIGNATURES`. Such an install is left inactive for review, unless
-  `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is also set.
+  without `REQUIRE_SIGNATURES` or its alias `PLUGIN_REQUIRE_SIGNED`
+  ([Plugin policy and packaging](docs/ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)). Such an
+  install is left inactive for review, unless `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is also set.
 - **No trusted key seeded, and no opt-out set.** The server refuses every third-party install
   outright.
 - **Built-in plugins.** They are exempt, because they are compiled from source in this repository.

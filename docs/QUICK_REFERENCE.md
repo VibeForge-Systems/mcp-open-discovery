@@ -16,7 +16,7 @@ to run `npm run build`.
 
 - build the image: `npm run docker:build`
 - `mcp-server` container alone: `npm run docker:up`
-- that container plus one profile: `npm run docker:up:amqp`, `npm run docker:up:oauth`
+- that container plus one profile: `npm run docker:up:amqp`, `npm run docker:up:oauth`; a profile leaves the server HTTP-only with OAuth off, so start AMQP with `TRANSPORT_MODE=http,amqp npm run docker:up:amqp`, and set `OAUTH_ENABLED=true` for OAuth ([Profiles](INSTALL.md#profiles))
 - that container plus the AMQP, OAuth, SNMP, and Zabbix profiles: `npm run docker:up:lab`
 - rebuild and restart only the server: `npm run docker:rebuild:server`
 - server logs: `docker compose -f docker/compose.yml logs -f mcp-server`
@@ -33,7 +33,7 @@ to run `npm run build`.
 - install: `sudo ./scripts/install_ubuntu.sh`; add `--with-oauth` and `--keycloak-public-url` for a local Keycloak with OAuth enforced ([OAuth deployment](OAUTH_DEPLOYMENT.md#install)), or `--bind 127.0.0.1` for loopback only; `--help` lists every option
 - service: `systemctl status mcp-open-discovery`
 - logs: `journalctl -u mcp-open-discovery -f`
-- configuration: `/etc/mcp-open-discovery/server.env`
+- configuration: `/etc/mcp-open-discovery/server.env`, which the installer writes
 
 [Ubuntu with systemd](INSTALL.md#ubuntu-with-systemd) covers the installer in full.
 
@@ -74,6 +74,9 @@ curl -X POST http://localhost:6270/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
+The answer is a server-sent event, with the JSON on its `data:` line
+([Responses are server-sent events](TRANSPORT_ARCHITECTURE.md#responses-are-server-sent-events)).
+
 ### Session-Based Initialize
 
 ```bash
@@ -96,8 +99,9 @@ Typechecking, the test suites, plugin rebuilds and the merge bar are contributor
 Before installing a plugin or exposing a transport:
 
 - [SECURITY.md](../SECURITY.md) — installing a plugin runs its code as the server's user account.
-  With `MCPOD_SANDBOX_TIER` unset, two built-ins are the only routed tenants; that variable changes
-  which built-ins get routed, but never routes an installed plugin.
+  With `MCPOD_SANDBOX_TIER` unset, the built-ins that `src/plugins/plugin-tier.ts` `DEFAULT_ROUTED`
+  names are the only routed tenants; that variable changes which built-ins get routed, but never
+  routes an installed plugin.
 - [PLUGIN_SANDBOXING.md](PLUGIN_SANDBOXING.md) — what the tiers are, what the sandbox child is and
   is not denied
 

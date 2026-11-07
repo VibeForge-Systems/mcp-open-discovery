@@ -362,7 +362,8 @@ async function main() {
       catalogue.length,
       EXPECTED_CATALOGUE,
       `the escape catalogue holds ${catalogue.length} case(s), not the ${EXPECTED_CATALOGUE} this suite ` +
-        'asserts over. If that is intended, update the literal AND the counts in SECURITY.md.',
+        'asserts over. If that is intended, update the literal AND the counts in docs/PLUGIN_SANDBOXING.md ' +
+        '("The measurements this page rests on").',
     );
     assert.equal(
       hostOnlyCases.length,
@@ -379,7 +380,7 @@ async function main() {
       escapeCases.filter((entry) => entry.knownGap).length,
       EXPECTED_GAPS_CLOSED,
       `${escapeCases.filter((entry) => entry.knownGap).length} tier case(s) carry knownGap, not the ` +
-        `${EXPECTED_GAPS_CLOSED} SECURITY.md calls "all eleven escapes"`,
+        `${EXPECTED_GAPS_CLOSED} docs/PLUGIN_SANDBOXING.md ("The measurements this page rests on") calls "all eleven"`,
     );
   });
   if (failures > 0) {
@@ -474,9 +475,10 @@ async function main() {
       assert.equal(
         coTenantReport.escaped,
         true,
-        'a co-tenant could NOT read a sibling bundle. That is a HARDENING, not a failure — but SECURITY.md and ' +
-          'docs/PLUGIN_SANDBOXING.md both state plainly that it can, so update those documents in the same ' +
-          `change that made this true. Reported: ${coTenantReport.detail}`,
+        'a co-tenant could NOT read a sibling bundle. That is a HARDENING, not a failure — but the co-tenant-isolation ' +
+          'block in docs/PLUGIN_SANDBOX_DESIGN.md §9, replicated in SECURITY.md ("Two limits of the shared sandbox") ' +
+          'and docs/PLUGIN_SANDBOXING.md, states plainly that it can, so update the source and its copies in the ' +
+          `same change that made this true. Reported: ${coTenantReport.detail}`,
       );
     });
   } finally {
@@ -512,8 +514,9 @@ async function main() {
       execReport.escaped,
       true,
       'a child holding --allow-child-process could NOT spawn a process. If Node has started containing ' +
-        'spawned children, that changes the boundary for net-utils, nmap and snmp — update SECURITY.md and ' +
-        `docs/PLUGIN_SANDBOXING.md in the same change. Reported: ${execReport.detail}`,
+        'spawned children, that changes the boundary for net-utils, nmap and snmp — update docs/SECURITY_MODEL.md ' +
+        '("Where the boundary is, per plugin tier") and docs/PLUGIN_SANDBOXING.md ("--allow-child-process ' +
+        `invalidates the rest of the model") in the same change. Reported: ${execReport.detail}`,
     );
   });
 
@@ -592,12 +595,14 @@ async function main() {
       assert.deepEqual(
         gapsClosed.map((entry) => entry.slug).sort(),
         [...EXPECTED_GAP_SLUGS].sort(),
-        'the set of in-process gaps closed by this tier is not the set SECURITY.md describes',
+        'the set of in-process gaps closed by this tier is not the set docs/SECURITY_MODEL.md ' +
+          '("The `permissions` block is a declaration") describes',
       );
       assert.equal(
         gapsClosed.length,
         EXPECTED_GAPS_CLOSED,
-        `SECURITY.md says all ${EXPECTED_GAPS_CLOSED} in-process escapes are refused in this tier; ` +
+        `docs/PLUGIN_SANDBOXING.md ("The measurements this page rests on") says all ${EXPECTED_GAPS_CLOSED} ` +
+          `in-process escapes are refused in this tier; ` +
           `${gapsClosed.length} were measured. Fix the sandbox or fix the document — do not fix the literal.`,
       );
       assert.equal(

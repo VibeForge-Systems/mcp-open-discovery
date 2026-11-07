@@ -129,7 +129,7 @@ function main() {
       declaredHash,
       'the dist hash moved when only mcp-plugin.json changed. If the hash walk was deliberately ' +
         'widened to the bundle root, that is a hash-format change: every committed manifest has to be ' +
-        'recomputed, and the SECURITY.md paragraph "a signature does not attest it" has to be rewritten ' +
+        'recomputed, and the docs/SECURITY_MODEL.md section "What a signature covers" has to be rewritten ' +
         'in the same commit.',
     );
   });
@@ -145,7 +145,7 @@ function main() {
       verifySignature(rewrittenHash, signature, publicKeyPem, 'Ed25519'),
       true,
       'the signature stopped verifying after a manifest-only edit. That would mean the signed payload ' +
-        'now covers the manifest — good news, and a documentation change: SECURITY.md and ' +
+        'now covers the manifest — good news, and a documentation change: docs/SECURITY_MODEL.md ("What a signature covers") and ' +
         'docs/PLUGIN_AUTHORING.md both state that it does not.',
     );
   });

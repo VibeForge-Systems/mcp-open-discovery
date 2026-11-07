@@ -408,8 +408,8 @@ written for Ubuntu 26.04 LTS. On another distribution it warns and carries on, a
    curl -s http://127.0.0.1:6270/health
    ```
 
-4. To change a setting, edit `/etc/mcp-open-discovery/server.env` and restart the service. The
-   format notes at the top of `scripts/server.env.template` apply to that file.
+4. To change a setting, edit `/etc/mcp-open-discovery/server.env` and restart the service.
+   [The systemd service](ENVIRONMENT_VARIABLES.md#the-systemd-service) gives the file's format.
 
    ```bash
    sudo systemctl restart mcp-open-discovery
@@ -462,8 +462,11 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
   `PLUGINS_ROOT` at its `plugins/`. Configuration in `/etc/mcp-open-discovery`.
 - **RabbitMQ**, unless `--no-amqp`: the `rabbitmq-server` package, a broker user `mcp` with a
   generated password on vhost `/`, and the server set to `TRANSPORT_MODE=http,amqp` against
-  `127.0.0.1:5672`. The broker keeps the package's own listener settings;
-  [OAuth deployment](OAUTH_DEPLOYMENT.md#install) says what that leaves reachable.
+  `127.0.0.1:5672`. The broker keeps the package's own listener settings, so it accepts
+  connections on port 5672 on every interface, and any machine that reaches that port with the
+  broker login can call every tool over AMQP
+  ([The AMQP transport](SECURITY_MODEL.md#the-amqp-transport)). On a host other machines can reach,
+  pass `--no-amqp`, or bind RabbitMQ to loopback and firewall 5672.
 - **The environment file** `/etc/mcp-open-discovery/server.env`, rendered from
   `scripts/server.env.template`, owned by `root` with group `mcpod` and mode 0640. It holds a
   generated `MCP_CREDS_KEY`. Keep a copy: the credential store cannot be decrypted without it.
@@ -485,15 +488,16 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
 
 - **With `--with-oauth`**: Docker, if it is missing, then Keycloak and its PostgreSQL from the
   `oauth` compose profile, with their secrets in `/etc/mcp-open-discovery/keycloak-admin.env` and
-  `/opt/mcp-open-discovery/docker/.env`, both mode 0600. Keep a copy of `keycloak-admin.env`: the
-  realm database cannot be opened without the password it holds.
+  `/opt/mcp-open-discovery/docker/.env`, both mode 0600. Keep a copy of
+  `/etc/mcp-open-discovery/keycloak-admin.env`: the realm database cannot be opened without the
+  password it holds.
 
 ### Running it again
 
-A re-run keeps every value already set in `server.env`, so an option passed on a re-run does not
-change a key the file already has, and the installer names each key it kept. Generated secrets are
-reused. [Re-running it](OAUTH_DEPLOYMENT.md#re-running-it) explains the rules, and `--overwrite-env`
-takes the template's values instead.
+A re-run keeps every value already set in `/etc/mcp-open-discovery/server.env`, so an option passed
+on a re-run does not change a key the file already has, and the installer names each key it kept.
+Generated secrets are reused. [Re-running it](OAUTH_DEPLOYMENT.md#re-running-it) explains the rules,
+and `--overwrite-env` takes the template's values instead.
 
 ## Windows
 

@@ -633,11 +633,13 @@ shape, or its fields mix zod 3 and zod 4. The plugin does not activate.
 The loader refuses a restricted core module the same way, with
 `Plugin '<plugin>' attempted to require restricted core module '<module>' (resolves to '<root>') without the matching permission`.
 
-**Cause.** A plugin that runs in the server process requires a package that is not vendored into its
-bundle, or a core module its manifest does not grant.
+**Cause.** A plugin that runs in the server process requires a package by name while `createPlugin`
+runs, which the load-time guard refuses whether or not the bundle vendors the package, or requires a
+core module its manifest does not grant.
 
-**Fix.** Vendor every runtime dependency into the bundle ([Packaging Rules](PLUGIN_AUTHORING.md#packaging-rules)),
-and declare the core modules the plugin needs
+**Fix.** Vendor every runtime dependency into the bundle and require it at the top level of a
+module, not inside `createPlugin` ([Packaging Rules](PLUGIN_AUTHORING.md#packaging-rules)), and
+declare the core modules the plugin needs
 ([What The Manifest `permissions` Block Means](PLUGIN_AUTHORING.md#what-the-manifest-permissions-block-means)).
 
 ### An `snmp` tool fails with `Unable to execute <command>`

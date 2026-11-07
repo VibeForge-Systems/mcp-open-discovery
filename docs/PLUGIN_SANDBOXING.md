@@ -193,7 +193,10 @@ the host build, is also what keeps their bundles self-contained.
 The shared tier is the rest of the self-contained set: `credentials`, `openapi-bridge`, `prompts`,
 `proxmox` and `zabbix`, which is `SHARED_TIER_PLUGINS` in `src/sandbox/grants.ts`.
 `testing/test_sandbox_grants.js` fails if that list stops agreeing with the self-contained set the
-measurement records, minus `marketplace` and `registry-tools`.
+measurement records, minus `marketplace` and `registry-tools`. The list is what the child's grants
+are computed for, not what may run there: `MCPOD_SANDBOX_TIER` can route `openapi-bridge`,
+`prompts` and `zabbix`, and refuses `credentials` and `proxmox`
+([The tiers](#the-tiers--what-is-built-and-what-is-not)).
 
 ### The plugins that run external binaries: the container — or the systemd unit — is the boundary
 

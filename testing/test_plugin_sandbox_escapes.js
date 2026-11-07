@@ -159,7 +159,8 @@ async function main() {
     console.log('SKIP test_plugin_sandbox_escapes (opt-in suite, MCPOD_SANDBOX_ESCAPES is not set)');
     console.log('');
     console.log('  This suite installs hostile plugins to prove which sandbox escapes are still');
-    console.log('  open IN-PROCESS. Those gaps are known and documented in SECURITY.md, so it is');
+    console.log('  open IN-PROCESS. Those gaps are known and documented in docs/SECURITY_MODEL.md');
+    console.log('  ("The `permissions` block is a declaration"), so it is');
     console.log('  kept out of test:policy until every plugin is routed through a sandbox rather');
     console.log('  than reporting the same standing failures on every build.');
     console.log('');

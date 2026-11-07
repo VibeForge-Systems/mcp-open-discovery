@@ -219,13 +219,15 @@ function main() {
   const capDrop = composeList(block, 'cap_drop');
   assert.ok(
     capDrop && capDrop.map(normalizeCap).includes('ALL'),
-    'compose.yml mcp-server: cap_drop ALL is gone; SECURITY.md states the lab container runs with ' +
-      '"every capability dropped except the three" — make the file true or fix the document',
+    'compose.yml mcp-server: cap_drop ALL is gone; docs/SECURITY_MODEL.md ("The container and the systemd unit") ' +
+      'states the mcp-server container runs with "every capability dropped except" the three it names — make ' +
+      'the file true or fix the document',
   );
   assert.ok(
     block.some((l) => /^ {4}read_only:\s*true\s*$/.test(l)),
-    'compose.yml mcp-server: read_only: true is gone; SECURITY.md states the lab container runs ' +
-      'with a read-only root filesystem — make the file true or fix the document',
+    'compose.yml mcp-server: read_only: true is gone; docs/SECURITY_MODEL.md ("The container and the systemd ' +
+      'unit") states the mcp-server container runs with a read-only root filesystem — make the file true or ' +
+      'fix the document',
   );
   const tmpfs = composeList(block, 'tmpfs') || [];
   assert.ok(
