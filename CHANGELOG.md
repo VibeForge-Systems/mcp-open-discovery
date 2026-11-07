@@ -55,7 +55,7 @@ The first public release.
   before it binds a port or loads a plugin. See
   [Boolean values](docs/ENVIRONMENT_VARIABLES.md#boolean-values).
 - An install bounds every step it takes before the bundle's signature is checked. See
-  [Before the signature is checked](SECURITY.md#before-the-signature-is-checked).
+  [Before the signature is checked](docs/SECURITY_MODEL.md#before-the-signature-is-checked).
 - The credential store is encrypted with AES-256-GCM, and its key file and store file are written
   with mode 0600.
 - The lockfile resolves `adm-zip` 0.6.1 and `follow-redirects` 1.16.2, which include the fixes for

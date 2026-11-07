@@ -38,26 +38,30 @@ with Docker Compose or with the Ubuntu installer, is under Start.
 
 For reviewing what the server enforces and what it leaves to the operator.
 
-- [Security policy](../SECURITY.md): supported versions, how to report a vulnerability, the
-  security model and operator responsibilities, known limitations, and what the plugin permission
-  model does and does not do.
+- [Security policy](../SECURITY.md): supported versions, how to report a vulnerability, what is in
+  scope, the operator's responsibilities, known limitations, and the two limits of the shared
+  sandbox.
+- [Security model](SECURITY_MODEL.md): who can call tools on each transport, how plugin code runs
+  and what the permission model and a signature cover, the shared sandbox and the boundary for each
+  plugin tier, the per-capability gate, credentials and data at rest, the shipped default logins,
+  and the audit trail.
 - [Plugin sandboxing](PLUGIN_SANDBOXING.md): per built-in plugin, what Node's permission model can
-  and cannot enforce, which plugins run in the sandbox child, the tiers, and their measured cost.
-- [Shared sandbox runtime](PLUGIN_SANDBOX_DESIGN.md): how the shared sandbox is built: the
-  host-to-child contract, grants, crash and restart, and shutdown. Its §9 states what the shared
-  tier does not protect.
-- [Contained cells for installed plugins](PLUGIN_SANDBOX_TIER3_DESIGN.md): a proposed design that
-  gives every installed plugin its own supervised child process. It is not built; an installed
-  plugin runs in the server process.
+  and cannot enforce, what the sandbox child is granted, which plugins run in it, and its measured
+  cost.
+- [Shared sandbox runtime](PLUGIN_SANDBOX_DESIGN.md): the as-built reference for the sandbox child:
+  the host-to-child contract, which plugins route, the grant, crash, restart and shutdown, capture
+  and replay, and the per-capability gate across the process boundary. Its §9 states what the
+  shared tier does not protect.
 
 ## Use and extend
 
 For using the plugins and writing new ones. The README's "What's in the box" section lists each
 built-in plugin and what it does.
 
-- [Plugin authoring and packaging](PLUGIN_AUTHORING.md): writing a typed plugin: source layout, tool
-  input schemas, where the plugin runs and its crash contract, bundle layout, what the installer
-  refuses, and what the manifest `permissions` block means.
+- [Plugin authoring and packaging](PLUGIN_AUTHORING.md): writing a typed plugin: source layout, the
+  `createPlugin` entry point, tool input schemas, where the plugin runs and its crash contract,
+  packaging and bundle layout, what the installer refuses, signing a bundle, the policy flags that
+  matter, and what the manifest `permissions` block means.
 - [Plugin manifest schema](mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json): the JSON
   Schema for a plugin's `mcp-plugin.json` (manifest v2).
 - [Plugin manifest reference](reference/PLUGIN_MANIFEST.md): every manifest field with its type,

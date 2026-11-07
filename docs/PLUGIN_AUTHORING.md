@@ -1,21 +1,135 @@
 # Plugin Authoring And Packaging
 
-This guide covers the authoring model this repository expects for typed built-in or marketplace-ready plugins.
-
-Package plugins as self-contained typed units: everything a plugin runs lives in its own package.
+This guide is for authors of an MCP Open Discovery plugin: a built-in under `plugins/src/`, or a
+bundle an operator installs from a path or URL. It covers the source layout, the entry point, where
+a plugin runs and what that asks of its code, how a bundle is packaged and signed, and what the
+server refuses. [Plugin Operations](PLUGIN_OPERATIONS.md) covers installing and running a plugin,
+and the [security model](SECURITY_MODEL.md) covers what the server enforces.
 
 ## Source Layout
 
-Use a package-local layout under `plugins/src/<plugin>/`.
+A plugin is a self-contained typed package: everything it runs lives in its own directory. The
+built-ins use this layout under `plugins/src/<plugin>/`:
 
-Recommended structure:
+- `package.json`
+- `tsconfig.json`, which compiles `src/` to CommonJS in `dist/`, and optionally
+  `tsconfig.strict.json` for a stricter typecheck
+- `mcp-plugin.json`, the manifest
+- `src/index.ts`, the entry point, with the plugin's other modules beside it under `src/`
 
-- `plugins/src/<plugin>/package.json`
-- `plugins/src/<plugin>/tsconfig.json`
-- `plugins/src/<plugin>/tsconfig.strict.json`
-- `plugins/src/<plugin>/mcp-plugin.json`
-- `plugins/src/<plugin>/src/index.ts`
-- package-local helper modules under `src/`
+[The plugin manifest reference](reference/PLUGIN_MANIFEST.md) lists every manifest field with its
+type, constraints and description. It is generated from
+`docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json`, which is the published contract
+for the format. The server does not validate a manifest against that schema as a whole: it reads
+the fields it uses and checks those in code, and each field's description says whether the server
+reads it.
+
+## The Entry Point
+
+`entry` in the manifest names the module the server loads. It is relative to the bundle root and
+must resolve inside `dist/`, and the schema's pattern is a `.js` or `.mjs` file under `dist/`. The
+server loads it with `require()` (`importPluginModule` in `src/plugins/plugin-loader.ts`, and
+`activatePlugin` in `src/sandbox/child-host.ts` for a built-in routed into the sandbox child), so
+the entry is a CommonJS module or an ES module with no top-level await; `require()` refuses an ES
+module graph that has one, with `ERR_REQUIRE_ASYNC_MODULE`. The built-ins compile TypeScript with
+`"module": "commonjs"`.
+
+The entry exports a function named `createPlugin`, either directly or as a property of its default
+export (`extractCreatePlugin` in `src/plugins/plugin-loader.ts`). An entry that exports neither
+fails activation with `Plugin entry does not export createPlugin(server)`.
+
+### What `createPlugin` Receives
+
+On each activation the server calls `createPlugin(server)` once and awaits it. `server` stands in
+for the SDK's `McpServer` (`createCaptureProxy` in `src/plugins/plugin-loader.ts`). Its
+registration methods record what the plugin registers rather than registering it, and every other
+property reaches the real server underneath it: in the server process the template server, which
+no client session uses, and in the sandbox child the child's own server, which only the host talks
+to. Use the object to register and for nothing else. Write `createPlugin` with one parameter: any further argument is `undefined` for an
+installed bundle and in the sandbox child.
+
+The recording methods are `registerTool(name, config, handler)`,
+`registerResource(name, uriOrTemplate, metadata, reader)` and `registerPrompt(name, config,
+handler)`, with `config` as the SDK defines it for each. `tool`, `resource` and `prompt` are
+recorded too, but only in the argument shapes `createCaptureProxy` reads, so use the `register`
+forms. Each recording method returns `true`, not the SDK's registration handle: a plugin cannot
+disable, update or remove what it registered. The host keeps the handles, and an operator's
+[per-capability gate](SECURITY_MODEL.md#the-per-capability-gate) acts through them.
+
+The SDK calls a tool handler as `(args, extra)` when the tool registers an `inputSchema` and as
+`(extra)` when it does not. [Tool Input Schemas](#tool-input-schemas) says what form the schema
+takes.
+
+### What Happens When It Settles
+
+When `createPlugin` returns, or its promise resolves, the server applies what was recorded. In the
+server process it registers the set on its template server and replays it onto every client session,
+sessions that connect later included (`applyCapturedRegistrations` in
+`src/plugins/plugin-loader.ts`, called from `src/plugins/plugin-manager.ts`). In the sandbox child
+it registers the set on the child's own server, and the host replays proxies of it
+([Capture and replay](PLUGIN_SANDBOX_DESIGN.md#5-capture-and-replay-across-the-boundary)). Either
+way `createPlugin` runs once per activation, not once per session: every session calls the same
+handler functions and shares whatever state they close over. Make every registration before
+`createPlugin` settles. Its return value is ignored.
+
+In the server process the server then compares the registered names with `capabilities` in the
+manifest and logs any difference (`reconcileCapabilities` in `src/plugins/plugin-loader.ts`). It
+refuses the activation for a difference only when the operator set `STRICT_CAPABILITIES` or
+`PLUGIN_STRICT_CAPABILITIES`. A routed plugin is not compared. Keep `capabilities` equal to what
+`createPlugin` registers.
+
+If `createPlugin` throws or its promise rejects, the activation fails with that error and nothing
+it recorded is served. [When An Operation Fails](PLUGIN_OPERATIONS.md#when-an-operation-fails)
+gives the state the plugin is left in.
+
+The loader drops only the entry module from `require.cache` before it loads it. The entry's top
+level therefore runs again at each activation, while the modules it requires keep their state for
+the life of the process. The load-time module guard is installed only while `createPlugin` runs
+([Packaging Rules](#packaging-rules) says what it refuses).
+
+### A Minimal Plugin
+
+`src/index.ts`, compiled to `dist/index.js` with a `tsconfig.json` like the built-ins':
+
+```ts
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+
+export async function createPlugin(server: McpServer): Promise<void> {
+  server.registerTool(
+    'example_echo',
+    {
+      title: 'Echo',
+      description: 'Return the text it is given.',
+      inputSchema: { text: z.string().describe('The text to return') },
+      annotations: { readOnlyHint: true, openWorldHint: false },
+    },
+    async ({ text }) => ({
+      content: [{ type: 'text', text }],
+      structuredContent: { text },
+    }),
+  );
+}
+```
+
+`mcp-plugin.json` beside it, before packaging; the packager adds the `dist` block
+([Distribution And Signing](#distribution-and-signing)):
+
+```json
+{
+  "manifestVersion": "2",
+  "name": "example-echo",
+  "version": "1.0.0",
+  "entry": "dist/index.js",
+  "description": "Echoes the text it is given",
+  "capabilities": { "tools": ["example_echo"], "resources": [], "prompts": [] },
+  "dependenciesPolicy": "bundled-only"
+}
+```
+
+The SDK is imported for its types only, and `zod` is vendored into the bundle when it is packaged
+([Packaging Rules](#packaging-rules)). The plugin declares no `permissions`, because it imports no
+restricted core module.
 
 ## Authoring Rules
 
@@ -24,6 +138,7 @@ Recommended structure:
 - keep operational logic package-local
 - do not import server-root implementation code into plugin business logic
 - if a plugin is intentionally host-coupled, isolate that dependency behind one adapter module
+- import `@modelcontextprotocol/sdk` with `import type` only
 - return structured content for tool calls
 - support `response_format` for read-oriented tools when practical
 
@@ -31,21 +146,21 @@ Recommended structure:
 
 A tool's `inputSchema` is a zod **raw shape**: a plain object whose values are zod types, such as
 `{}` for a tool that takes no arguments or `{ host: z.string() }` for one that does. Every built-in
-passes one. Two other forms fail, and neither reaches a client:
+passes one. Two other forms fail:
 
 - **A JSON Schema object is refused.** On the host path, where every installed bundle runs, nothing
   converts it, and the plugin does not activate:
   `registerTool` throws `inputSchema must be a Zod schema or raw shape, received an unrecognized object`.
 - **A `z.object(...)` does not survive the host's own extension.** The loader adds the
   discovery-claims flag fields to every tool's shape by object spread (`withClaimFlags` in
-  `src/plugins/plugin-loader.ts`), and only a raw shape survives the spread. A spread `z.object`
-  makes `registerTool` throw on every session server, with the misleading message
-  `Mixed Zod versions detected in object shape.`
+  `src/plugins/plugin-loader.ts`), and only a raw shape survives the spread. With a `z.object`, the
+  plugin activates, but on every client session the tool lists only the flag fields the loader
+  added, none of its own, and every call to it returns an error.
 
 **Build every field of one shape with one zod major.** The server runs zod 4. A bundle that vendors
 zod 3 must build all of a shape's fields with it, because the SDK refuses a shape that mixes the two
-with that same message. The loader matches the flag fields it adds to the shape's own version
-(`isZod3Shape` in `src/plugins/plugin-loader.ts`).
+with the message `Mixed Zod versions detected in object shape.` The loader matches the flag fields
+it adds to the shape's own version (`isZod3Shape` in `src/plugins/plugin-loader.ts`).
 
 ### Never Write To Stdout
 
@@ -53,8 +168,8 @@ When the server runs the stdio transport, its standard output carries newline-de
 and nothing else. An installed plugin runs in the server process, and nothing redirects its output:
 one `console.log`, or a dependency's `process.stdout.write`, lands in that stream and breaks the
 client. Send diagnostics to stderr (`console.error`), or return them in a tool result. The sandbox
-child sends a routed built-in's stdout to stderr (`isolateProtocolChannel` in
-`src/sandbox/child-host.ts`), and an installed plugin never runs there.
+child sends a routed built-in's stdout to stderr
+([§3.1](PLUGIN_SANDBOX_DESIGN.md#31-mcp-over-stdio)), and an installed plugin never runs there.
 `testing/test_stdio_boot_handshake.js` holds the server's boot, the built-ins' registration
 included, to this rule; nothing checks what a handler prints when it is called.
 
@@ -73,145 +188,129 @@ context, `authInfo` included, reaches it.
 
 ## Where Your Plugin Actually Runs
 
-There are two placements. The host decides which one you get, nothing you write in the manifest asks
-for either, and the same bundle behaves differently in each. What follows is only what changes for
-the author — `SECURITY.md` states what a running server enforces and `docs/PLUGIN_SANDBOXING.md` is
-the per-plugin account of what is and is not contained. Read those for the tier model; do not read
-the model back out of this file.
+There are two placements. The host decides which one a plugin gets, no manifest field asks for
+either, and the same bundle behaves differently in each. This section covers what changes for the
+author. [Where the boundary is, per plugin tier](SECURITY_MODEL.md#where-the-boundary-is-per-plugin-tier)
+states what a running server enforces, and [PLUGIN_SANDBOXING.md](PLUGIN_SANDBOXING.md) measures
+each built-in plugin against it.
 
-**Installed from the marketplace: the host process, with the host's privileges.** Tier resolution
-returns `host` for any bundle that is not a built-in: an installed bundle that is not in the shared
-tier gets the reason `not in the shared tier`, and `src/plugins/plugin-tier.ts:264` catches one
-that reuses a routed built-in's name, with the reason `installed bundles resolve outside the shared
-tier grant`. There are exactly two tier names
-(`plugin-tier.ts:67`) and no installed plugin ever reaches the second one. So there is no boundary
-between your code and the server: no separate process, no filesystem confinement, and the
-`permissions` you declared changes nothing about what you can reach at runtime. Write an installed
-plugin as if it were part of the server, because that is what it is.
+**Installed from a path or URL: the server process.** `resolvePluginTier`
+(`src/plugins/plugin-tier.ts`) returns `host` for every bundle that is not a built-in, so an
+installed plugin runs in the server process with the server's privileges, whatever its manifest
+declares. Write an installed plugin as if it were part of the server, because it is.
 
-**A routed built-in: a shared sandbox child process, alongside co-tenants.** Which built-ins are
-routed is `MCPOD_SANDBOX_TIER` — see the policy flags below. There is one supervisor and therefore
-one child (`src/plugins/plugin-tier-runtime.ts:101`), so every routed plugin in that deployment is a
-co-tenant of yours inside a single process. A co-tenant can:
-
-- **read your bundle.** The read grant is issued over each routed plugin's bundle **root**, not a
-  per-tenant slice — `src/sandbox/grants.ts:528`. Every tenant can read every other tenant's
-  `mcp-plugin.json` and `dist/`.
-- **patch your module graph.** The child `require()`s each entry into one module registry —
-  `src/sandbox/child-host.ts:332` — so a co-tenant loaded before you can replace anything you
-  resolve.
-- **read the environment you were started with.** Not the host's whole environment any more — the
-  child's is an allowlist, built with `selectChildEnv()` from a computed set
-  (`src/sandbox/supervisor.ts:460`; the `envSource` field doc at `:206-228` says why it is named
-  that and what it used to be). `MCP_CREDS_KEY` and `DATA_DIR` are subtracted from it. But the
-  allowlist is one union for the whole tier, so every name that crosses is readable by **every**
-  tenant: a value your plugin needs is a value your co-tenants get. `SECURITY.md` states the
-  narrowing and what it does not close.
+**A routed built-in: a shared sandbox child process, alongside co-tenants.** `MCPOD_SANDBOX_TIER`
+names the built-ins that run in the sandbox child
+([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)). The host runs
+one child for all of them (`ensureSupervisor` in `src/plugins/plugin-tier-runtime.ts`), so every
+other routed plugin is a co-tenant in the same process, with the access to your plugin that
+[Two limits of the shared sandbox](../SECURITY.md#two-limits-of-the-shared-sandbox) describes. A
+co-tenant also reads every environment variable the child receives, because the environment
+allowlist is one union for the whole tier
+([The child's environment](PLUGIN_SANDBOXING.md#the-childs-environment-is-an-allowlist-not-the-hosts)).
 
 **The sandbox boundary is between the child and the host. It is not between two tenants of the
-child.** Treat a co-tenant exactly as you would treat any other code running in your own process,
-because that is what it is. Do not ship a secret inside your bundle, and do not assume a value you
-read from `process.env` is yours alone.
+child.** Treat a co-tenant as you would any other code in your own process. Do not ship a secret
+inside your bundle, and do not assume a value you read from `process.env` is yours alone.
 
 ### Reads Are Granted, Writes Are Not Asked For, And Both Fail At First Tool Call
 
-`buildNodeArgs` (`src/sandbox/grants.ts:979-985`) emits `--permission` plus one `--allow-fs-read`
-per granted read path, then one `--allow-fs-write` per granted **write** path. A write grant is
-therefore a mechanism that exists — it is exact-file granular and measured by
-`testing/test_sandbox_write_grant.js`. What is true is that **nothing computes a write path in the
-shipped configuration**: `ComputeGrantsOptions.writePaths` is caller-supplied, both real callers
-compute one tier-wide grant at spawn with no manifest in scope, and the emitted argv accordingly
-carries no `--allow-fs-write` at all. There is also no `--allow-child-process` and no
-`--allow-worker`. So under a routed tier Node itself refuses at the syscall: a write anywhere, a
-read outside the grant, a `child_process` spawn, a `worker_threads` isolate.
+A routed plugin holds read grants and nothing else: no write, child-process or worker grant
+([What the child is granted](PLUGIN_SANDBOXING.md#what-the-child-is-granted)). No manifest field is an input to the
+grant set (`computeSharedTierGrants` in `src/sandbox/grants.ts`), and the set is fixed when the child
+starts ([§4.2](PLUGIN_SANDBOX_DESIGN.md#42-the-grant-set-fixed-at-spawn)). So Node refuses at the
+call: a write anywhere, a read outside the grant, a `child_process` spawn, a `worker_threads`
+worker. A package the plugin resolves from the server's `node_modules` that is not on the runtime
+grant is a read outside it ([§4.2a](PLUGIN_SANDBOX_DESIGN.md#42a-the-runtime-grant)). The child's
+TLS trust is also narrower than the server's ([TLS trust](PLUGIN_SANDBOXING.md#tls-trust)).
 
-Nothing in your manifest changes that. No `permissions` field is an input to the grant computation,
-and deliberately so — the block is not covered by the integrity hash, so reading it in the widening
-direction would let a bundle grant itself a write path.
+**None of that happens at load.** Registration builds handlers, and the refused call happens when a
+handler runs. The plugin activates, its tools list, the boot log is clean, and the first real tool
+call is where the refusal appears. A clean activation is not evidence that the grants fit.
 
-**None of that happens at load.** Registration builds handlers; the syscall happens when a handler
-runs. So the plugin activates, its tools list, the boot log is clean, and the first real tool call
-is where the author finds out.
-
-**Do not try to tell the four apart by their text.** On node v22.22.1 all four carry the same
-`code` — `ERR_ACCESS_DENIED` — and the same message shape, `Access to this API has been restricted.
-Use --allow-fs-read to manage permissions.`, with only the suggested flag differing
-(`--allow-fs-read`, `--allow-fs-write`, `--allow-child-process`, `--allow-worker`). That is also the
-reason to trust the code: the host classifies a runtime refusal on the error **code** alone
-(`src/types/tool.types.ts:185`), which catches all four — but only if you let the error propagate.
-
-What this asks of an author: keep whatever writable state a routed plugin needs out of the
-filesystem, and do not swallow a refusal into a generic error. A clean activation is not evidence
-that the grants fit.
+**Tell the refusals apart by code, not by text.** On Node.js 22 all four carry the `code`
+`ERR_ACCESS_DENIED`, and their messages differ only in the flag they name (`--allow-fs-read`,
+`--allow-fs-write`, `--allow-child-process`, `--allow-worker`). The host classifies a runtime refusal by its code alone
+(`describePermissionDenial` in `src/types/tool.types.ts`), which catches all four if the error
+propagates. Keep whatever writable state a routed plugin needs out of the filesystem, and do not
+turn a refusal into a generic error.
 
 ### The Load-Time Module Guard Does Not Run In A Routed Tier
 
-The load-time `require()` guard described under `permissions` below
-(`runCreatePluginWithRuntimeGuards` in `src/plugins/plugin-loader.ts`) runs **only on the
-in-process path**. The static scan is not one of the differences: the host runs it through
-`verifyPluginBundle`, in the same file, before it routes a bundle to the sandbox child, as it does
-before loading one in its own process. The child then requires the entry with no guard
-(`src/sandbox/child-host.ts` loads it with a bare `require()`) and reads `manifest.permissions`
-nowhere at all, because containment there is the operating system's job.
+The load-time `require()` guard (`runCreatePluginWithRuntimeGuards` in
+`src/plugins/plugin-loader.ts`) runs only in the server process. The static scan runs in both
+placements: the host runs it through `verifyPluginBundle`, in the same file, before it routes a
+bundle to the sandbox child, as it does before loading one in its own process. The child then
+requires the entry with no guard (`activatePlugin` in `src/sandbox/child-host.ts`) and reads
+`manifest.permissions` nowhere, because the permission model contains the plugin there.
 
 So the same manifest means different things in the two placements, and neither meaning is
-enforcement: in the host the `permissions` block widens the allowlists of both advisory checks, and
-for a routed plugin it widens only the static scan's, which runs in the host before the child sees
-the bundle. `SECURITY.md` states this from the other side.
+enforcement. In the server process the `permissions` block widens what both advisory checks admit;
+for a routed plugin it widens only the static scan's allowlist, and the scan runs in the host before
+the child sees the bundle
+([The permissions block is a declaration](SECURITY_MODEL.md#the-permissions-block-is-a-declaration)).
 
 ## The Crash Contract
 
-This is the one item here that changes how handler code is written.
+A routed plugin's calls cross a process boundary, and that changes how its handlers are written.
 
-- **No retry and no automatic respawn.** `src/sandbox/supervisor.ts:33-36` states it as a decision
-  rather than an omission: a tool that had already executed a side effect before the crash would
-  execute it twice, and the host cannot know whether it had. A restart is something a caller asks
-  for.
-- **In-flight calls report an outcome of `UNKNOWN`, not failure.** `SandboxOutcomeUnknownError`
-  (`supervisor.ts:88-93`) carries the wording exactly: the call "may have completed, and it has NOT
-  been retried". A tool call reports that as a result; `resources/read` and `prompts/get` throw it.
-  Both carry one machine-readable code.
-- **One tenant's crash takes down every co-tenant.** The child is one process. When it exits the
-  supervisor marks the sandbox dead and logs every plugin that was active in it
-  (`supervisor.ts:482-485`) — including yours, which did nothing wrong.
+- **No retry and no automatic respawn.** A tool that had performed a side effect before the child
+  died would perform it twice, and the host cannot tell whether it had (`SandboxSupervisor` in
+  `src/sandbox/supervisor.ts`). The child stays down until something restarts it
+  ([§4.3](PLUGIN_SANDBOX_DESIGN.md#43-crash-detection-and-restart)).
+- **In-flight calls report an unknown outcome, not a failure.** The code is
+  `ERR_SANDBOX_OUTCOME_UNKNOWN`, and the message says the call "may have completed, and it has NOT
+  been retried" (`SandboxOutcomeUnknownError` in `src/sandbox/supervisor.ts`).
+  [§3.5](PLUGIN_SANDBOX_DESIGN.md#35-in-flight-calls-when-the-child-dies-and-calls-that-time-out)
+  gives the shape a client receives on each path.
+- **A call that times out returns an ordinary error.** The host sends the child a cancellation and
+  stops waiting, and the handler runs on unless it watches `extra.signal` (§3.5).
+- **One tenant's crash takes down every co-tenant.** The child is one process. When it exits, the
+  supervisor marks the sandbox dead and logs every plugin that was active in it, yours included.
 
-Therefore: **write every handler to be idempotent, and put the side effect last.** A caller that
-sees `UNKNOWN` and calls again must not double-write, double-charge or double-enqueue. Where a tool
-genuinely cannot be made idempotent, give it an explicit caller-supplied key that a second call can
-be recognised by, and say so in the tool description — a caller cannot tell "never ran" from "ran
-and the answer was lost" on your behalf.
+Therefore: **write every handler to be idempotent, put the side effect last, and stop when
+`extra.signal` aborts.** A caller that sees an unknown outcome or a timeout and calls again must not
+double-write, double-charge or double-enqueue. Where a tool cannot be made idempotent, give it an
+explicit caller-supplied key that a second call can be recognised by, and say so in the tool
+description: a caller cannot tell "never ran" from "ran and the answer was lost".
 
 ## Packaging Rules
 
-- build the plugin before packaging
-- compute and maintain `dist.hash` against the packaged `dist/` tree
-- vendor every runtime dependency into the packaged `dist/` — except a native addon, which is never
-  vendored (see below)
-- ship no compiled code: a bundle that contains a `.node` file is refused at build
-- keep the manifest capabilities aligned with what the plugin actually registers
-- validate the packaged artifact, not only the source tree
+- build the plugin before packaging, and package it with the repository's packager
+  ([Distribution And Signing](#distribution-and-signing))
+- build, package and run on a Node.js build with full ICU, as official and distribution builds are
+- vendor every runtime dependency into the packaged `dist/node_modules/`, except a native addon,
+  which is never vendored (see below)
+- import `@modelcontextprotocol/sdk` for its types only: the packager does not vendor it
+- ship no compiled code: the packager refuses a bundle that contains a `.node` file
+- require dependencies at module top level, as compiled `import` statements do
+- keep the manifest's `capabilities` equal to what the plugin registers
+- validate the packaged archive, not only the source tree
 
-Vendoring is unconditional because both placements refuse the alternative, for different reasons. In
-the host, `PLUGIN_ALLOW_RUNTIME_DEPS` defaults to `false` and an un-vendored dependency is refused
-while the plugin registers. In a routed tier the refusal comes from Node: the child's read grant
-covers your bundle root plus **nine named packages**, measured from the shipped child's own
-`require.cache` (`CHILD_RUNTIME_PACKAGES`, `src/sandbox/grants.ts:346`), and nothing else under the
-server's `node_modules` is readable. A dependency that resolves there is `ERR_ACCESS_DENIED` — at
-module load that is a boot failure, but behind an error branch it is a refusal on the first call
-that takes the branch, hours later.
+Vendoring is unconditional for a distributed bundle. In the server process, a package the bundle
+does not carry resolves only if Node's directory walk from the plugin's install directory reaches
+one. Under the default `PLUGINS_ROOT` it reaches the server's own `node_modules`, while in the Docker
+image and under the systemd unit it reaches none, so a bundle that loads from a source checkout fails
+there with `MODULE_NOT_FOUND` ([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)). A routed
+built-in runs from its directory under `plugins/src/` and resolves packages from the server's
+`node_modules`, where the child's read grant covers only the packages in `CHILD_RUNTIME_PACKAGES`
+(`src/sandbox/grants.ts`). Any other package is `ERR_ACCESS_DENIED`: at module load the plugin fails
+to activate, and behind an error branch the first call that takes the branch is refused
+([§4.2a](PLUGIN_SANDBOX_DESIGN.md#42a-the-runtime-grant)).
+
+The load-time guard adds one more rule in the server process. A `require()` of a package by name
+made while `createPlugin` runs is refused, whether or not the bundle vendors the package, unless the
+operator set `PLUGIN_ALLOW_RUNTIME_DEPS` and the manifest's `dependenciesPolicy` admits external
+packages. A `require()` that runs while the entry module loads, at the top of the entry or of a
+module it imports, comes before the guard is installed.
 
 ### Native Addons Are Bound To The Host, Never Vendored
 
-A compiled addon (`.node`) is built for **one** Node ABI and **one** libc. A bundle is built once,
-committed, imported by the marketplace (`api/scripts/import-builtin-packages.js` in
-mcp-od-marketplace) and redistributed to hosts that differ, while `package.json` admits
-`engines.node "^22.15.0 || >=24"` — an open-ended range no set of prebuilt binaries can cover. That
-is not hypothetical. `memory-cmdb@1.0.0.zip` vendored better-sqlite3's
-`build/Release/better_sqlite3.node`, exporting `node_register_module_v127` (Node 22) and linked
-against glibc. The first CI run on Node 24 (ABI 137) failed
-`testing/test_blessed_build_is_content_addressed.js`, because the blessed build packed the runner's
-binary. Installed from the marketplace, the same bundle could not load on Node 24, on musl (the
-`node:24-alpine` image) or on arm64.
+A compiled addon (`.node`) is built for **one** Node.js ABI and **one** libc. A bundle is built once
+and installed on hosts that differ, and `package.json` admits `engines.node` `^22.15.0 || >=24`, an
+open range that no set of prebuilt binaries covers. A bundle that carried an addon would not load on
+a host with another Node.js major, on musl (the `node:24-alpine` image), or on another CPU
+architecture.
 
 So a plugin that needs a native package **declares** it, and carries none of it:
 
@@ -221,76 +320,51 @@ So a plugin that needs a native package **declares** it, and carries none of it:
 
 What each side does with that:
 
-- **The builder** (`build-blessed-plugins.js`) never vendors a host-bound package
-  (`HOST_BOUND_PACKAGES`), wherever the dependency closure meets it. It refuses the build if the code
-  requires one that the manifest does not declare. It also refuses a declaration nothing requires, a
-  declaration that this build host's own copy does not satisfy, and any staged bundle that still
-  contains a `.node` file.
+- **The packager** never vendors a host-bound package (`HOST_BOUND_PACKAGES` in
+  `plugins/scripts/build-blessed-plugins.js`), wherever the dependency closure meets it. It refuses
+  the build if the code requires one that the manifest does not declare. It also refuses a
+  declaration nothing requires, a declaration that the build host's own copy does not satisfy, and
+  any staged bundle that still contains a `.node` file.
 - **The host** (`src/plugins/host-dependencies.ts`) accepts only names on
-  `HOST_PROVIDED_DEPENDENCIES` (today: `better-sqlite3`). The admission test is that the server
-  itself loads the package at boot (`plugin-db.ts` opens the plugin store with it), so the host's
-  copy is correct for the running ABI and libc by construction. At verify, before any plugin code
-  runs, the host refuses an unknown name, a range its copy does not satisfy (`^MAJOR.MINOR.PATCH`,
-  `MAJOR >= 1`, npm caret semantics, a host prerelease never satisfies) and, **for an installed
-  plugin**, any declaration at all unless the operator set `PLUGIN_ALLOW_NATIVE=true`. Builtins are
-  exempt from the flag for the same reason they are exempt from the dist-hash and signature checks:
-  they are compiled from in-repo source. They have always resolved the host's copy by directory
-  walk.
-- **The binding** is a CommonJS resolve hook scoped by plugin root. A `require('better-sqlite3')`
-  from a file inside a root that declared it returns the host's own module, the same instance
-  `plugin-db` holds, so the addon is never loaded twice. A root that did not declare it resolves
-  exactly as before. In the Docker image (`PLUGINS_ROOT=/home/mcpuser/plugins`, beside
-  `/home/mcpuser/app`) and under systemd (`{{DATA_DIR}}/plugins`) that means `MODULE_NOT_FOUND`: the
-  hook never widens resolution for a plugin that did not ask, in a manifest the operator can read.
-- **The shared sandbox** cannot honour a host dependency. The child has no binding, so the routed
-  tier refuses such a bundle by name instead of letting it fail inside the child.
-- **The marketplace** accepts the declared import under `bundled-only` only for a name on its own
-  host-provided list. Its builtin importer refuses any archive that carries a compiled addon.
+  `HOST_PROVIDED_DEPENDENCIES`, which holds `better-sqlite3`. A name is admitted only when the
+  server itself loads the package at boot (`src/plugins/db/plugin-db.ts` opens the plugin database
+  with it), so the host's copy fits the running ABI and libc. At verify, before any plugin code
+  runs, the host refuses an unknown name, a range its copy does not satisfy (`^MAJOR.MINOR.PATCH`
+  with `MAJOR >= 1`, npm caret semantics, where a host prerelease never satisfies) and, **for an
+  installed plugin**, any declaration at all unless the operator set `PLUGIN_ALLOW_NATIVE`. Built-in
+  plugins are exempt from that flag.
+- **The binding** is a CommonJS resolve hook scoped by plugin root (`bindHostDependencies`, same
+  file). A `require('better-sqlite3')` from a file inside a root that declared it returns the host's
+  own module, the instance the plugin database holds, so the addon is never loaded twice. A root
+  that did not declare it resolves by Node's ordinary rules. In the Docker image
+  (`PLUGINS_ROOT=/home/mcpuser/plugins`, beside `/home/mcpuser/app`) and under systemd
+  (`{{DATA_DIR}}/plugins`) that means `MODULE_NOT_FOUND`: the hook never widens resolution for a
+  plugin that did not ask, in a manifest the operator can read.
+- **The shared sandbox** cannot honour a host dependency. The child has no binding, so the host
+  refuses to route such a bundle and names the cause (`assertNoHostDependencies`, same file),
+  instead of letting it fail inside the child.
 
-What the declaration costs: the plugin is coupled to the host's **major** version of the package.
-A host that moves better-sqlite3 to 13.x refuses every bundle declaring `^12` until the bundle is
+What the declaration costs: the plugin is coupled to the host's **major** version of the package. A
+host that moves better-sqlite3 to 13.x refuses every bundle declaring `^12` until the bundle is
 republished. The refusal happens at verify and names both versions, which is the failure you want.
-The builtins have always had this coupling.
+What it buys: the bundle is pure JavaScript, the same bytes on every Node.js and platform the host
+supports. `testing/test_host_dependencies.js` pins every part of this, including a signed install of
+the shipped `memory-cmdb` bundle into a `PLUGINS_ROOT` outside the application tree.
 
-What it buys: the bundle is pure JavaScript, so it is byte-identical on every Node and platform the
-host supports. memory-cmdb's bundle went from 4.6 MB to 0.8 MB, and the content-addressing suite
-means the same thing on every runner: a rebuild changes nothing.
-`testing/test_host_dependencies.js` pins every part of this, including a real signed install of
-the shipped bundle into a `PLUGINS_ROOT` outside the application tree.
-
-Do not put a pure-JavaScript package on the host-provided list. Sharing one couples every plugin
-to the host's version and buys no portability: vendor it.
-
-The repo-local packaging helper is:
-
-- `plugins/scripts/build-blessed-plugins.js`
-
-The schema contract lives at:
-
-- `docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json`
-
-[The plugin manifest reference](reference/PLUGIN_MANIFEST.md) lists every field that schema
-defines, with its type, constraints and description.
+Do not put a pure-JavaScript package on the host-provided list. Sharing one couples every plugin to
+the host's version and buys no portability: vendor it.
 
 ### Bundle Layout
 
 `dist.hash` covers the files under the bundle's top-level `dist/` and nothing else, and a signature
-covers only that hash
-([SECURITY.md](../SECURITY.md#plugin-execution-what-the-permission-model-does-and-does-not-do)).
-Lay the bundle out so that everything the plugin runs is inside it:
+covers only that hash ([What a signature covers](SECURITY_MODEL.md#what-a-signature-covers)). Lay
+the bundle out so that everything the plugin runs is inside it:
 
 - Ship `mcp-plugin.json` and a single `dist/` at the archive root, or both inside one top-level
   folder, and nothing else.
 - Put every file the plugin loads under that `dist/`, vendored dependencies included
   (`dist/node_modules/`). `manifest.entry` must resolve inside `dist/`.
 - Under `dist/`, ship no file or directory whose name starts with `.`, such as `.keep` or `.bin/`.
-  The packager and `mcp_od_store_verify` leave such names out of the hash and the install and
-  activation checks do not, so the bundle reads as a hash mismatch in one place or the other, with
-  no file named.
-- Build and hash on a Node.js with full ICU, as official and distribution builds are. The hash
-  orders paths with `Intl.Collator('en-US')` (`comparePluginPaths` in
-  `src/plugins/integrity/path-order.ts`), and a small-ICU build can order them differently: a bundle
-  hashed on one is refused elsewhere, and a server running on one can refuse a healthy bundle.
 - Keep the bundle inside the server's
   [archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits). They apply
   at install, to an archive or a directory, and to `dist/` again at every activation.
@@ -316,7 +390,7 @@ Each of these stops an install, with an error that names the rule:
 - **An archive with no `mcp-plugin.json`** at its root or inside its single top-level folder, or one
   over an [expansion limit](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits).
 - **A bundle without a signature the server trusts**, except where the operator has allowed unsigned
-  URL installs; [SECURITY.md](../SECURITY.md#plugin-execution-what-the-permission-model-does-and-does-not-do)
+  URL installs; [When an install needs a signature](SECURITY_MODEL.md#when-an-install-needs-a-signature)
   sets out exactly when.
 
 Activation then refuses a `dist/` whose hash does not match `dist.hash`, an `entry` that is absolute
@@ -325,134 +399,150 @@ or resolves outside `dist/` (`resolvePluginEntry` in `src/plugins/plugin-loader.
 [Native Addons Are Bound To The Host, Never Vendored](#native-addons-are-bound-to-the-host-never-vendored)).
 A bundle refused at activation stays installed and inactive.
 
-## Validation Expectations
+## Distribution And Signing
 
-Use the repo-local validation commands to verify lifecycle behavior.
+A distributed plugin is an archive that holds `mcp-plugin.json` and `dist/` as
+[Bundle Layout](#bundle-layout) describes, with a `dist` block written by the packager and a
+signature from a key the operator trusts.
 
-- `npm run validate:typed-plugin-manager`
-- `npm run validate:typed-plugin:<plugin>`
+### Packaging A Bundle
 
-Validation should cover:
+`npm run build:plugins:blessed` runs the repository's packager,
+`plugins/scripts/build-blessed-plugins.js`. For each directory under `plugins/src/` that has an
+`mcp-plugin.json` and a compiled `dist/`, it:
 
-- install
-- activate
-- deactivate
-- uninstall
-- capability capture
-- packaged dependency resolution
+- writes the `dist` block of the source manifest;
+- stages a copy of `dist/` with every package the compiled code requires vendored under
+  `dist/node_modules/`, resolved from the repository's own `node_modules`, apart from
+  `@modelcontextprotocol/sdk` and the host-bound packages;
+- refuses the build under the host-dependency rules above, or when the staged copy holds a `.node`
+  file;
+- writes `plugins/builtin/<name>@<version>.zip`, with a manifest whose `dist` block describes the
+  `dist/` in that archive, and leaves a bundle whose content has not changed untouched.
+
+Compile the plugin first: `node scripts/tsc-build.js -p plugins/src/<name>/tsconfig.json`, which is
+what `npm run build:plugin:<name>` runs for a built-in. The packager skips a directory with no
+`dist/`. To check the archive it wrote, run `npm run build:ts`, then
+`node dist-ts/src/validate-typed-plugin-manager.js <name>`, the command
+`npm run validate:typed-plugin:<name>` runs for a built-in; it installs the archive as a signed,
+non-built-in plugin in a temporary data directory.
+
+Every directory under `plugins/src/` is also a built-in plugin of a server run from that tree,
+installed and activated at boot.
+[Changing a built-in plugin](../CONTRIBUTING.md#changing-a-built-in-plugin) covers contributing
+one, what the validator checks, and the checks the merge bar runs.
+
+### Signing A Bundle
+
+The repository has no signing command. A signature is an entry in the manifest's `signatures`
+array, and the server reads two of its fields (`verifySignatures` in
+`src/plugins/integrity/signature-verifier.ts`):
+
+- `keyId`, the id the operator trusts the key under. A signature whose `keyId` names no active key
+  in the trust store does not verify, even when the key itself is trusted under another id.
+- `signature`, the base64-encoded signature of the manifest's `dist.hash` value, verified with the
+  algorithm the trust store records for that key: Ed25519 or RSA-SHA256. `alg` is informational.
+
+Sign the manifest inside the packaged archive, which is the one the server reads. With Node.js and
+an Ed25519 key:
+
+```js
+const crypto = require('node:crypto');
+
+// manifest: mcp-plugin.json from the packaged archive, parsed. privateKeyPem: the publisher's key.
+const signature = crypto.sign(null, Buffer.from(manifest.dist.hash, 'utf8'), privateKeyPem).toString('base64');
+manifest.signatures = [{ alg: 'Ed25519', keyId: 'example-publisher-1', signature }];
+```
+
+Then write `mcp-plugin.json` back into the archive. Nothing under `dist/` changes, so `dist.hash`
+still matches. `signBlessedBundleForValidation` in `src/validate-typed-plugin-manager.ts` signs a
+packaged archive the same way, with a throwaway key. The schema allows up to five signatures, and
+one that verifies is enough.
+
+### How An Operator Trusts Your Key
+
+Publish the public key as PEM, with the key id you sign under. The operator adds the key to the
+server's trust store as [Installing A Plugin](PLUGIN_OPERATIONS.md#installing-a-plugin) describes.
+The variables that seed the trust store at startup take an Ed25519 key only, and
+`mcp_od_registry_add_signing_key` takes Ed25519 or RSA-SHA256 on a server whose operator set
+`MCP_ALLOW_RUNTIME_TRUST_ANCHOR`
+([Security-Sensitive Flags](ENVIRONMENT_VARIABLES.md#security-sensitive-flags)). The operator then
+installs the archive from a path on the server's host or from an HTTP(S) URL.
+[When an install needs a signature](SECURITY_MODEL.md#when-an-install-needs-a-signature) sets out
+the installs that are accepted without one.
 
 ## Policy Flags That Matter
 
-These flags shape the runtime acceptance rules for packaged plugins.
+These operator flags change what the server accepts from a bundle.
+[Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging) and
+[Security-Sensitive Flags](ENVIRONMENT_VARIABLES.md#security-sensitive-flags) define each one, with
+its values and default.
 
-- `MCPOD_SANDBOX_TIER`
-- `PLUGIN_ALLOW_RUNTIME_DEPS`
-- `REQUIRE_SIGNATURES`
-- `PLUGIN_REQUIRE_SIGNED`
-- `STRICT_CAPABILITIES`
-- `STRICT_INTEGRITY`
-- `STRICT_SBOM` — enforces nothing; `mcp_od_store_list_policies` only displays it
-- `SANDBOX_AVAILABLE`
-- `PLUGIN_ALLOW_NATIVE`
-
-See `docs/ENVIRONMENT_VARIABLES.md` for what each one accepts and does.
-
-Three of these are easy to over-read, and the first two are easy to mistake for each other.
-`MCPOD_SANDBOX_TIER` is the one that decides host versus shared sandbox child for a built-in; it
-defaults to `prompts,openapi-bridge`, so routing is already **on** for those two on a server that
-configures nothing. `SANDBOX_AVAILABLE` is an operator assertion consumed only by the
-`sandbox-required` dependency policy; it creates no sandbox, and the `SANDBOX_AVAILABLE` entry in `docs/ENVIRONMENT_VARIABLES.md`
-warns in as many words that the two are unrelated and share no code. `PLUGIN_ALLOW_NATIVE` decides
-whether the static scan and the load-time guard refuse `.node` requires from plugin code, which they
-do by default; it is a review aid, not confinement. It also decides whether an **installed** plugin
-may declare `hostDependencies` at all, and that check is not advisory: it runs in
-`verifyPluginBundle`, before any plugin code is required, and refuses the bundle by name.
+- `MCPOD_SANDBOX_TIER`: which built-ins run in the shared sandbox child
+  ([Where Your Plugin Actually Runs](#where-your-plugin-actually-runs)). No installed plugin is
+  routed.
+- `PLUGIN_ALLOW_RUNTIME_DEPS`: whether `dependenciesPolicy` `external-allowed` and
+  `external-allowlist` activate, and whether a package required by name while `createPlugin` runs
+  is admitted ([Packaging Rules](#packaging-rules)).
+- `STRICT_INTEGRITY`: whether an `external-allowlist` plugin needs an `integrity` on each
+  `externalDependencies` entry, and whether an external package outside the server's dependency
+  allowlist is refused rather than logged.
+- `SANDBOX_AVAILABLE`: whether `dependenciesPolicy` `sandbox-required` activates. It is the
+  operator's assertion; it creates no sandbox and is unrelated to `MCPOD_SANDBOX_TIER`.
+- `PLUGIN_ALLOW_NATIVE`: whether the static scan and the load-time guard admit a `.node` require,
+  and whether an installed plugin may declare `hostDependencies`
+  ([Native Addons](#native-addons-are-bound-to-the-host-never-vendored)).
+- `STRICT_CAPABILITIES` and its alias `PLUGIN_STRICT_CAPABILITIES`: whether a difference between
+  `capabilities` and what `createPlugin` registers refuses the activation
+  ([What Happens When It Settles](#what-happens-when-it-settles)).
+- `REQUIRE_SIGNATURES` and its alias `PLUGIN_REQUIRE_SIGNED`, `PLUGIN_ALLOW_UNSIGNED_NETWORK` and
+  `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE`: whether a URL install needs a signature, and whether an
+  unsigned one activates
+  ([When an install needs a signature](SECURITY_MODEL.md#when-an-install-needs-a-signature)). A
+  local install needs one whatever they say.
+- `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`: whether a key can be added to the trust store over MCP
+  ([How An Operator Trusts Your Key](#how-an-operator-trusts-your-key)).
+- `STRICT_SBOM`: nothing. `sbom` is informational, and `mcp_od_store_list_policies` only displays the
+  flag.
 
 ## What The Manifest `permissions` Block Means
 
-`permissions` (`network`, `fsRead`, `exec`) is a declaration of intent, useful for review. Declare
-it accurately, and do not treat it as a boundary the runtime will hold for you.
+`permissions` (`network`, `fsRead`, `exec`) is a declaration for a human reviewer, and no boundary
+enforces it.
+[The permissions block is a declaration](SECURITY_MODEL.md#the-permissions-block-is-a-declaration)
+says what each field does and does not stop.
+Declare it accurately all the same, because two advisory checks read it and refuse a bundle that
+imports a restricted core module it did not declare:
 
-Concretely, it widens the allowlist of core modules two advisory checks admit: the static scan,
-which the host runs before every activation in either placement, and the load-time guard, which
-runs on the in-process path only and lets the plugin `require()` them while it registers. `network`
-admits `net`/`dns`/`http`/`https`/`tls`, `fsRead` admits `fs`, `exec` admits `child_process`. One function
-states that mapping and both mechanisms call it (`restrictedModulesAllowedBy`,
-`src/plugins/plugin-loader.ts:105`). It says nothing about what the plugin may reach once it is
-running.
+- `network` admits `net`, `dns`, `http`, `https` and `tls`, `fsRead` admits `fs`, and `exec` admits
+  `child_process` (`restrictedModulesAllowedBy` in `src/plugins/plugin-loader.ts`). The `node:` and
+  subpath forms, such as `node:fs/promises`, count as the module.
+- The static scan reads the code under `dist/`, vendored packages included, before every activation
+  in either placement. A vendored dependency that imports `http` needs `network` in your manifest.
 
-**There is ONE filesystem permission, and its name is narrower than what it grants.** `fsRead`
-admits the `fs` **module**, and that module carries `writeFileSync`, `appendFileSync`, `mkdirSync`
-and `rmSync`. So a plugin that declares `fsRead` can **write** — including into `$DATA_DIR`, where
-the encrypted credential store lives — because in the host tier it is the server's own process
-running as the server's own user, and there is no read-only `fs` to hand it instead. Declaring
-`fsRead` states that your plugin touches the filesystem at all, not that it only reads.
+`exec` is the broadest of the three. The shipped `snmp` plugin declares it to run `snmpget` and
+`snmpwalk`. If you declare it, say in review what the plugin spawns.
 
-`fsWrite` used to sit beside it and is **gone**: both booleans were ORed into the same single `fs`
-allowlist entry, so either one alone admitted the whole module and `{ fsRead: true, fsWrite: false }`
-told a reviewer something false. It was deleted rather than made real — `fs` is one module, the
-guard is torn down before any handler runs, and a fourth advisory flag that looked like a write
-boundary would have been worse than none. The manifest schema now refuses the key
-(`additionalProperties: false`), no shipped manifest declares it, and one that reaches the loader
-anyway grants nothing. Do not declare it.
+Treat the block as a request to a reviewer, never as an attested fact
+([What a signature covers](SECURITY_MODEL.md#what-a-signature-covers)), and never read a field of it
+in the direction that widens a grant:
+[the installed-plugin containment ADR](adr/ADR-installed-plugin-containment.md#per-plugin-refusal)
+reads `exec` only in the direction that refuses.
 
-**`network` gates those five imports and nothing else.** It constrains no egress, because Node has
-no network permission — and in particular it does not touch global `fetch`, which is not a module
-and so never reaches the guard. A plugin with `network` unset can call `fetch` freely. The shipped
-case makes the point: `zabbix` declares `network: true`, imports none of the five, and reaches the
-Zabbix API through global `fetch` (`plugins/src/zabbix/src/client.ts:70`). The declaration is honest
-about intent and still unrelated to the egress that actually happens.
+[PLUGIN_SANDBOXING.md](PLUGIN_SANDBOXING.md) is the per-plugin account of what is and is not
+enforced, including `net-utils`, `nmap` and `snmp`, which run external binaries and therefore
+cannot be constrained by Node at all.
 
-**No field grants `dgram`.** `dgram` is on the restricted list (`src/plugins/plugin-loader.ts:11`)
-and no boolean adds it to the allowlist — with every one of them set true, a plugin that requires
-`dgram` **while registering** is still refused. UDP is not expressible in this vocabulary.
+## Reference Plugins
 
-Keep that claim at its measured boundary: it is a statement about **load time**, not about reach. A
-tool handler that builds the specifier at call time — `require('dg' + 'ram')` — gets a working
-`dgram.createSocket`, measured, because the static scan matches quoted specifiers only and the
-`Module._load` patch is removed in a `finally` block the moment registration returns. The same
-handler gets a working `fs` from a bundle that declared no permissions at all. So "refused" here
-means "refused at registration", and that is the whole of what either mechanism can say.
+The built-ins under `plugins/src/` cover the common shapes; read the closest one before adding a new
+pattern. [The plugin reference](reference/PLUGINS.md) lists each one with its credentials, external
+binaries and sandbox tier.
 
-The shipped SNMP plugin does not open a UDP socket: it spawns `snmpget`/`snmpwalk` as external
-binaries (`plugins/src/snmp/src/tools.ts:1`, `:341`) and declares `exec: true`
-(`plugins/src/snmp/mcp-plugin.json:14-18`). That is the mechanism, and it is all the tree records —
-nothing in it says the missing `dgram` field is _why_ the plugin was written that way, so do not
-read this as a worked example of the trade. What it does show is the shape of the declaration you
-end up filing: `exec` is a broad permission, so if you reach for it, say in review what you are
-actually spawning.
-
-**`permissions` is outside the integrity hash and outside the signature.** `computeDistHash` walks
-`dist/**` only (`src/plugins/integrity/hash-utils.ts:121-139`), and the signature payload is that
-hash string and nothing more — `Buffer.from(distHash, 'utf8')`,
-`src/plugins/integrity/signature-verifier.ts:12`. `mcp-plugin.json` is a **sibling** of `dist/`, so
-`permissions`, `entry`, `capabilities`, `name` and `version` are covered by neither: flipping every
-permission boolean leaves the dist hash byte-identical and the signature still verifying. Treat the
-block as a request to a human reviewer, never as an attested fact, and never point at a valid
-signature as evidence that it has not changed.
-
-That is also the standing argument against ever turning one of these fields into a real grant. A
-field the author controls, that no integrity check covers, must never be read in the **widening**
-direction: a bundle could then widen its own grant by editing a file the signature does not reach.
-Read in the **refusing** direction it is sound — a bundle that lies is contained and fails later —
-which is why `docs/PLUGIN_SANDBOX_TIER3_DESIGN.md` keys a planned routing refusal on it.
-
-`docs/PLUGIN_SANDBOXING.md` is the per-plugin account of what is and is not enforced, including the
-three built-ins that run external binaries and therefore cannot be constrained by Node at all.
-
-## Current Reference Shapes
-
-This repository already contains several verified typed plugin shapes under `plugins/src/`.
-
-- command and network-backed tools
-- credential-backed API plugins
-- SQLite-backed stateful plugins
-- prompt-only plugins
-- host-coupled administrative plugins
-
-Use those existing plugin packages as the first reference point before adding new patterns.
-
-## What To Target
-
-New plugin work targets the typed plugin packages under `plugins/src/` and the typed plugin manager;
-there is no other host shape in this repository.
+- tools that run external binaries: `net-utils`, `nmap`, `snmp`
+- API clients with credentials: `proxmox`, `zabbix`, and `openapi-bridge`, which serves the APIs an
+  operator configures
+- the encrypted credential store, which `proxmox` also reads: `credentials`
+- a SQLite-backed stateful plugin with a host dependency: `memory-cmdb`
+- a prompt-only plugin: `prompts`
+- host-coupled administrative plugins: `marketplace`, `registry-tools`

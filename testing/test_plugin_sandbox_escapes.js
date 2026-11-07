@@ -42,7 +42,7 @@
  * process isolation, never by a Node flag.
  *
  * RUNNING IT. This suite is OPT-IN and is deliberately NOT part of `npm run test:policy`. It
- * documents holes that are already known and already disclosed in SECURITY.md, so running it on
+ * documents holes that are already known and already disclosed in docs/SECURITY_MODEL.md, so running it on
  * every build would re-derive a standing conclusion at the cost of installing eleven hostile
  * fixtures — and a suite that is always loud is a suite that stops being read.
  *
@@ -125,7 +125,7 @@ const {
 //
 // RUN decides whether the suite executes at all. It is OFF by default because the suite installs
 // and activates eleven hostile plugins, and because every gap it reports is already known and
-// documented in SECURITY.md — running it on every `npm test` would spend the time to re-derive a
+// documented in docs/SECURITY_MODEL.md — running it on every `npm test` would spend the time to re-derive a
 // conclusion nobody is acting on yet, and a permanently noisy suite is a suite people learn to
 // scroll past.
 //

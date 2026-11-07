@@ -9,7 +9,8 @@
 // process" (6b62b96:docs/PLUGIN_SANDBOX_DESIGN.md:782), and PLUGIN_SANDBOXING.md said "the design
 // gives untrusted plugins their own process" (6b62b96:docs/PLUGIN_SANDBOXING.md:433-434).
 // SECURITY.md was the only correct copy — "untrusted plugins are specified to get their own
-// process" (6b62b96:SECURITY.md:277). So a reader who followed TIER3_DESIGN.md:9 to the binding
+// process" (6b62b96:SECURITY.md:277). So a reader who followed
+// 6b62b96:docs/PLUGIN_SANDBOX_TIER3_DESIGN.md:9 to the binding
 // contract got the wrong answer, a second copy agreed with it, and nothing anywhere reddened.
 // Agreement between copies is not the property worth checking; agreement with the SOURCE is.
 //

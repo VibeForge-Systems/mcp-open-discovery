@@ -19,9 +19,8 @@
   adopts `amqp-mcp-transport` 2.x (Phase 3). Until then, §6 is the whole contract the code is held to,
   and nothing here changes.
 - **Deciders:** maintainer
-- **Related:** `5f4863c` (per-connection servers, SDK advisory), `ebd5d3f`
-  (`amqp-routing-store-id-collision` fix, see
-  [LAUNCH_READINESS_AUDIT_2026-07.md](./archive/LAUNCH_READINESS_AUDIT_2026-07.md), archived),
+- **Related:** `5f4863c` (per-connection servers, SDK advisory), `ebd5d3f` (the AMQP routing-store
+  id collision fix),
   [SDK_130_UPGRADE_SPIKE.md](./archive/SDK_130_UPGRADE_SPIKE.md) (archived; the stateless-HTTP
   repair this document costs options against),
   [TRANSPORT_ARCHITECTURE.md](./TRANSPORT_ARCHITECTURE.md)

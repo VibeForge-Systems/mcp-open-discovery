@@ -31,8 +31,9 @@
 //     (Docker grants ambient capabilities to nobody). If you have VERIFIED
 //     the interaction and want one of these, this test is the place you
 //     record that decision — update the assertion and say so in its message.
-//  5. SECURITY.md now states the compose posture in prose ("non-root with a
-//     read-only root filesystem, every capability dropped except..."). The
+//  5. docs/SECURITY_MODEL.md states the compose posture in prose ("runs as the
+//     non-root `mcpuser`, with a read-only root filesystem, every capability
+//     dropped except..."). The
 //     read_only/cap_drop assertions keep that sentence true — silently
 //     dropping them turns the security document into fiction.
 //
@@ -40,7 +41,8 @@
 // loss breaks nothing and whose presence this repo's docs do not claim.
 // Compose assertions are usually decorative; the ones above are kept because
 // each names a concrete failure (exec EPERM, unit refuses to start, scans
-// break at runtime, node dies, SECURITY.md lies) that no other check reaches.
+// break at runtime, node dies, docs/SECURITY_MODEL.md lies) that no other check
+// reaches.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -213,7 +215,7 @@ function main() {
       'then update this assertion to record the decision',
   );
 
-  // -- 5. The posture SECURITY.md states in prose ----------------------------
+  // -- 5. The posture docs/SECURITY_MODEL.md states in prose ----------------
   const capDrop = composeList(block, 'cap_drop');
   assert.ok(
     capDrop && capDrop.map(normalizeCap).includes('ALL'),

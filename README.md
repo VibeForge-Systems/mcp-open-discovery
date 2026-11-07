@@ -202,7 +202,7 @@ cannot safely skim.
 
 > **Installing a plugin is equivalent to running its code as the server's user account.**
 >
-> — [SECURITY.md](SECURITY.md), "Plugin execution: what the permission model does and does not do"
+> — [SECURITY.md](SECURITY.md), "Security Model and Operator Responsibilities"
 
 **A plugin you install runs in the host process, with no isolation boundary between it and the
 server.**
@@ -232,18 +232,23 @@ the server's own trust store.
 - **No trusted key seeded, and no opt-out set.** The server refuses every third-party install
   outright.
 - **Built-in plugins.** They are exempt, because they are compiled from source in this repository.
+- **The install tools.** Anyone who can call `mcp_od_registry_install` or `mcp_od_store_install` can
+  install any bundle a trusted key signed
+  ([When an install needs a signature](docs/SECURITY_MODEL.md#when-an-install-needs-a-signature)).
 
 The `permissions` block in a plugin's `mcp-plugin.json` is a **declaration by its author**, useful
 for review.
 
 - It is not a boundary.
 - A signature does not attest it. The signature covers the `dist/` hash and nothing else.
+- Nothing bounds a plugin's network access, in any tier
+  ([Network is not enforced](docs/SECURITY_MODEL.md#network-is-not-enforced)).
 
 Review a package's declared permissions as its author's claim, apart from its signature. Do not
 infer the rest from this page:
 
-- [SECURITY.md](SECURITY.md) — the threat model, the permission model's real reach, and what an
-  operator takes on by installing third-party code.
+- [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) — the threat model, the permission model's real
+  reach, and what an operator takes on by installing third-party code.
 - [docs/PLUGIN_SANDBOXING.md](docs/PLUGIN_SANDBOXING.md) — the tier model, what is routed, what the
   child process is and is not denied, and how to configure it.
 
@@ -272,7 +277,9 @@ infer the rest from this page:
   plugin your trust store accepts.
 - **Turn OAuth on.** Use [docs/OAUTH_DEPLOYMENT.md](docs/OAUTH_DEPLOYMENT.md), with
   [docs/KEYCLOAK_PRODUCTION.md](docs/KEYCLOAK_PRODUCTION.md) for the identity provider.
-- **Otherwise, stay on loopback.**
+- **Otherwise, stay on loopback**, and read
+  [Browsers and the loopback address](docs/SECURITY_MODEL.md#browsers-and-the-loopback-address) and
+  [Under Docker Compose](docs/SECURITY_MODEL.md#under-docker-compose).
 
 [Security Model and Operator Responsibilities](SECURITY.md#security-model-and-operator-responsibilities)
 lists the rest of what an operator takes on.

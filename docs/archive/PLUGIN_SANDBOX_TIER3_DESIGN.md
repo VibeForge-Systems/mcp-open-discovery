@@ -1,5 +1,8 @@
 # Tier 3 — Contained cells for installed plugins
 
+> **Archived 2026-11-07.** Historical record, not maintained; it may not describe the current code. Its decisions
+> now live in [the installed-plugin containment ADR](../adr/ADR-installed-plugin-containment.md). See the [archive index](README.md).
+
 **Status:** design, for implementation. **Base:** `c53fe27` (verified `git rev-parse HEAD`).
 
 > **STATUS CORRECTION 2026-09-09 — THIS DOCUMENT'S BASE IS 68 COMMITS OLD. READ THIS FIRST.**
@@ -17,7 +20,7 @@
 > - **Finding 5's contradiction was resolved.** Both documents it cites were rewritten; see the
 >   note at that finding.
 > - **Line citations drift.** This file carries ~26 stale `file.ts:N` references against today's
->   tree, tracked as Ballast `01M1NQVRPCDB242JB440YNX3KS`. Re-derive any citation before relying
+>   tree. Re-derive any citation before relying
 >   on it rather than quoting it forward.
 >
 > Every citation in this block was verified against `695f6c7` on 2026-09-09. What is NOT stale:
@@ -38,11 +41,9 @@ synthesis of three independently-authored designs, each attacked by a separate a
 (two were ruled _wounded_, one _fatal_). The following were re-measured independently before this was
 committed, and hold: the lexical path matching of `--allow-fs-read` and its outward symlink leak; the
 `dist-ts` over-grant; that `getHostServices()` was handed to every in-process plugin unconditionally
-(**since fixed — Stage 2 landed; see §4.8**); that `install()` accepts `isBuiltin` and
+(**since fixed — Stage 2 landed; see §4.8**); [Removed: an open item tracked by the maintainer.] that
 `resolvePluginRoot` falls through to the extraction record;
-that a child-supplied `pattern` blocks the host event loop; and the central bet — that
-`computeDistHashDetailed` returns a file list whose walk skips symlinks by construction, so a grant
-derived from it cannot contain one. Individual line-number references throughout, the 608-grant
+that a child-supplied `pattern` blocks the host event loop; and the central bet — [Removed: an open item tracked by the maintainer.] Individual line-number references throughout, the 608-grant
 supervisor transcript in §2, and §7's inventory of already-false documentation claims are the
 design process's own measurements and have NOT each been independently reproduced. Treat them as
 strong leads to check during implementation, not as settled fact.
@@ -86,15 +87,7 @@ Stronger still: **an operator cannot even ask for an installed plugin to be cont
 
 Five further facts that constrain any fix:
 
-1. **`is_builtin` is a mutable column a plugin can write.** It is `Boolean(plugin.is_builtin)` read
-   from SQLite (`src/plugins/plugin-manager.ts:1485`), written from a caller option
-   (`:1015`), and `isBuiltin` is a public field of the exported `PluginInstallOptions`
-   (`src/types/lifecycle.types.ts:46-48`). Every host-tier plugin used to be handed the raw
-   `plugin-manager` module including `install()`, by a `getHostServices()` called unconditionally.
-   **Stage 2 has landed (§4.8):** `hostServicesFor` hands those modules only to a bundle whose
-   directory IS `findBuiltinPluginRoot(manifest.name)`, so an installed plugin can no longer reach
-   `install()` that way. The column itself is unchanged and is still settable by anything that does
-   hold a manager reference — the predicate a tier-3 design keys trust on must still not be it.
+1. [Removed: an open item tracked by the maintainer.]
 2. **`extraction_path` is a plain TEXT column trusted with only `existsSync`.**
    `src/plugins/plugin-manager.ts:572-575` — no containment re-assertion, unlike the install-time
    guard at `:978`. And a **directory install** records the operator's own arbitrary absolute path
@@ -156,10 +149,7 @@ denied. And it chains: a child spawned with **2** environment variables recovere
 variables, including `ZBX_TOKEN` and `FAKE_PASSWORD`, by reading `/proc/<ppid>/environ` through that
 link. Environment narrowing is worth exactly as much as the filesystem grant and not one bit more.
 
-The bet: **make the grant coextensive with the integrity check.** `computeDistHashDetailed`
-(`src/plugins/integrity/hash-utils.ts:121-134`) already returns `files: string[]` — the exact
-relative paths the hash covers — and `collectOrderedFiles` (`:63-79`) **skips anything that is not
-`entry.isFile()`**, so the hashed set is symlink-free _by construction_. Grant exactly those files,
+The bet: **make the grant coextensive with the integrity check.** [Removed: an open item tracked by the maintainer.] Grant exactly those files,
 plus `mcp-plugin.json`, as exact-file grants. The result, measured against the real
 `SandboxSupervisor` with a third-party bundle outside the deployment tree with two symlinks planted
 inside it (`sneaky.txt -> secret`, `rootlink -> /`):
@@ -182,12 +172,9 @@ STOP OK
 
 Three properties fall out at once, and each closes a hit an adversarial reviewer landed:
 
-- **Symlink-immune.** The grant enumerates files, not directories; the enumeration skips symlinks.
-- **Never wider than what was verified.** All three input designs conceded "unhashed bytes sit
-  inside the grant" (`assets/`, a vendored `node_modules`, `install.lock.json`). Here the granted set
-  _is_ the hashed set. That concession is gone.
-- **Not widenable by the bundle.** Adding a file changes the hash, and `verifyDistHash`
-  (`src/plugins/integrity/hash-utils.ts:351-353`) runs before the spawn.
+- **Symlink-immune.** [Removed: an open item tracked by the maintainer.]
+- **Never wider than what was verified.** [Removed: an open item tracked by the maintainer.]
+- **Not widenable by the bundle.** [Removed: an open item tracked by the maintainer.]
 
 The last line of that transcript is the honest half of the bet. **`NETWORK: NET OK egress works`.**
 See §5.
@@ -240,14 +227,7 @@ does not pass for base `/a/b`.
 **The grant.** One call gives both the integrity verdict and the grant, from one enumeration, so
 they cannot diverge:
 
-```ts
-const det = computeDistHashDetailed(path.join(root, 'dist'));
-if (det.hash.toLowerCase() !== manifest.dist.hash.toLowerCase()) refuse('dist hash mismatch');
-const bundlePaths = [
-  path.join(root, 'mcp-plugin.json'), // exact file
-  ...det.files.map((f) => path.join(root, 'dist', f)), // exact files, symlink-free by construction
-];
-```
+[Removed: an open item tracked by the maintainer.]
 
 `manifest.entry` is already forced inside `dist/` (`src/plugins/plugin-loader.ts:587-609`: _"The
 integrity hash only covers `<rootDir>/dist`. The manifest.entry must therefore resolve to a file
@@ -273,18 +253,16 @@ see §10.
 
 **What is deliberately _not_ an input, and why each is poison:**
 
-| Rejected input                       | Why                                                                                                                                                                                                                                     |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plugin_extractions.extraction_path` | Plain TEXT (`plugin-manager.ts:1790`), trusted with only `existsSync` (`:572-575`). Used **only** to detect disagreement: if it does not resolve to `installedBundleRootFor(id)`, refuse. It can say _no_; it can never produce a path. |
-| `manifest.name`                      | `/^[a-z0-9-_]+$/` (`manifest-identity.ts:21`) lets a bundle call itself `credentials`. Key on the row's primary key `id`.                                                                                                               |
-| The whole manifest                   | Unsigned (fact 3, §1). Read **only in the refusing direction** — see Q4.                                                                                                                                                                |
-| `is_builtin`                         | Fact 1, §1. Never consulted affirmatively.                                                                                                                                                                                              |
+| Rejected input                                     | Why                                                                                                                                                                                                                                     |
+| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `plugin_extractions.extraction_path`               | Plain TEXT (`plugin-manager.ts:1790`), trusted with only `existsSync` (`:572-575`). Used **only** to detect disagreement: if it does not resolve to `installedBundleRootFor(id)`, refuse. It can say _no_; it can never produce a path. |
+| `manifest.name`                                    | `/^[a-z0-9-_]+$/` (`manifest-identity.ts:21`) lets a bundle call itself `credentials`. Key on the row's primary key `id`.                                                                                                               |
+| The whole manifest                                 | Unsigned (fact 3, §1). Read **only in the refusing direction** — see Q4.                                                                                                                                                                |
+| [Removed: an open item tracked by the maintainer.] |                                                                                                                                                                                                                                         |
 
 **Two supporting fixes, both small and both standing on their own:**
 
-- `performInstall` rejects `isBuiltin: true` unless `artifact.extractedPath` is contained in
-  `BUILTIN_SOURCE_ROOT`. Three lines; makes "is a builtin" a property of where the bytes are rather
-  than of what the caller asked for.
+- [Removed: an open item tracked by the maintainer.]
 - A module-load assertion that `EXTRACT_ROOT` and `BUILTIN_SOURCE_ROOT` do not contain one another.
   `PLUGINS_ROOT` is env-overridable (`plugin-manager.ts:97`) and `BUILTIN_SOURCE_ROOT` is not
   (`:99`); setting `PLUGINS_ROOT=<cwd>/plugins/src` puts `.installed` inside the builtin tree, where
@@ -546,7 +524,7 @@ pluginIdValue)` and rethrows (`:1110-1113`), so a refusal cleanly reverses the t
 | 1   | `installedBundleRootFor(id) === null`                                                                                                                                                                             | Not under `EXTRACT_ROOT`, or realpath escapes. **This is the directory-install case** — `local-import.ts:80-88` records the operator's own path and copies nothing, and `plugin-manager.ts:931-933` says outright _"the extraction record for a directory install points AT THE SOURCE, which the plugin executes from forever after."_ Granting a subtree of a developer's home directory is not containment. |
 | 2   | `getCurrentExtraction(id).extraction_path` disagrees with the computed root                                                                                                                                       | The TEXT column used only to say no.                                                                                                                                                                                                                                                                                                                                                                           |
 | 3   | `resolvePluginRoot`'s fall-through fired                                                                                                                                                                          | A non-builtin whose extraction directory was deleted resolving to `plugins/src/<name>` (`plugin-manager.ts:577-580`). Today rule 4 stops this by **demoting**; tier 3 stops it by **refusing**. The tier-3 arm is placed _after_ the `!isBuiltin` split so the ordering hazard cannot reopen.                                                                                                                  |
-| 4   | `computeDistHashDetailed(...).hash !== manifest.dist.hash`                                                                                                                                                        | Tier 3 is the **first routed path where the hash is actually checked** — today `verifyHash` is `!isBuiltin` (`plugin-loader.ts:644`) and everything routed is a builtin, so nothing routed is ever hash-verified.                                                                                                                                                                                              |
+| 4   | `computeDistHashDetailed(...).hash !== manifest.dist.hash`                                                                                                                                                        | [Removed: an open item tracked by the maintainer.]                                                                                                                                                                                                                                                                                                                                                             |
 | 5   | `manifest.permissions.fsWrite === true` or `exec === true` — **`fsWrite` was RETIRED after this was written; there is one filesystem permission and `fsRead` is it, so this rule now reduces to `exec === true`** | Sound **only because the field is used in the refusing direction**: a bundle that lies `false` is contained and fails later; one that tells the truth fails now. **Not** `network: true` — Node 22 enforces nothing there and refusing on it would imply an enforcement that does not exist.                                                                                                                   |
 | 6   | `dependenciesPolicy: 'sandbox-required'` that did not get a cell                                                                                                                                                  | Today satisfied by `SANDBOX_AVAILABLE`, whose own docs say it _"creates no sandbox and changes no enforcement"_ (`docs/ENVIRONMENT_VARIABLES.md:169-173`; `plugin-loader.ts:117-119`). Once cells exist that flag becomes a lie in the _opposite_ direction.                                                                                                                                                   |
 
@@ -818,8 +796,7 @@ differs from this section's plan in one way worth recording: there is no `plugin
 `trustOf`. Trust is one question asked of the function that already answers it —
 `findBuiltinPluginRoot(manifest.name)`, compared against the root about to be executed, which is
 `plugin-tier.ts` rule 5's test applied to a second decision. A new module would have had to either
-re-state that rule or import the manager anyway, and `isBuiltin` is deliberately never consulted:
-gating on the column would hand the modules to precisely the plugin that lied about it. When tier 3
+re-state that rule or import the manager anyway. [Removed: an open item tracked by the maintainer.] When tier 3
 needs a richer trust verdict than first-party-or-not, `plugin-trust.ts` is still the right home and
 this function is its first case. Measured by `testing/test_host_services_withholding.js`, which
 drives the loader end to end in a synthetic deployment rather than asserting on the gate alone.
@@ -989,7 +966,7 @@ host path has the same latent collision.
 - Wrong-child withdraw (`:535-538`).
 - `ensureSupervisor` handing plugin B plugin A's child under A's grant (`:397-401`).
 - A symlink inside a bundle reading the filesystem — the measurement in §2, now `ERR_ACCESS_DENIED`.
-- Unhashed bytes inside the grant — the granted set _is_ the hashed set.
+- [Removed: an open item tracked by the maintainer.]
 
 **Degraded but reported:** a failed respawn reporting `'deactivated'` (§5.14); a leaked child, now
 attributable via `--cell=`.
@@ -1052,7 +1029,7 @@ thought of yet, and this section should not be read as one.
 **Stage 5 — the tier and the refusal, defaulting to `host`.** `PluginTierName` gains `plugin-cell`;
 `CellPlan`; `installedBundleRootFor`; `establishCellBundle`; the exact-file grant;
 `refusingCellRuntime`; `MCPOD_UNTRUSTED_PLUGINS` **defaulting to `host`**, parsed eagerly; the
-`activateInner` warm-branch demotion; the `install({isBuiltin:true})` containment check; the
+`activateInner` warm-branch demotion; [Removed: an open item tracked by the maintainer.]; the
 `EXTRACT_ROOT`/`BUILTIN_SOURCE_ROOT` disjointness assertion; `mcp_od_store_security_report` reporting
 per-plugin tier, trust and reason. _Merge bar: with the variable unset, the only executed difference
 per non-builtin activation is one lazy env read and one extra reason string — the same inertness
@@ -1101,9 +1078,7 @@ repo today.
 4. **`dist_ts_src_narrowing_serves_the_real_shared_tier`** — spawn on the narrowed set, activate
    `prompts` and `openapi-bridge`, call `openapi_bridge_status` and `openapi_bridge_list_specs`.
    Assert the prompt count against the literal **6** and the two tool names against literals.
-5. **`grant_set_equals_hash_set`** — compute the cell grant, then independently walk `<root>/dist`
-   and `deepEqual` the granted bundle files against `computeDistHashDetailed(...).files` mapped to
-   absolute paths. Then add an unhashed file to the bundle and assert activation **refuses**.
+5. [Removed: an open item tracked by the maintainer.]
 6. **`cell_grant_ignores_the_manifest`** — compute a grant, mutate `permissions`, `entry`,
    `capabilities` and `dependenciesPolicy` in the fixture manifest, recompute, assert the fingerprint
    is byte-identical. _(Not an arity check and not a TypeScript-key check — Design 1's test 6 was
@@ -1150,8 +1125,7 @@ repo today.
     ask for — a schema that spends the host loop with no `pattern` in it at all — with a 965-byte
     advertisement asserted under a wall-clock deadline in a child, and a node budget asserted
     separately from it. See §4.6 item 3._
-17. **`install_cannot_mint_a_builtin`** — `install(dir, {isBuiltin:true})` with `dir` outside
-    `plugins/src`. Assert it throws and no `is_builtin=1` row was written.
+17. [Removed: an open item tracked by the maintainer.]
 18. **`extract_root_and_builtin_root_are_disjoint`** — `PLUGINS_ROOT=<cwd>/plugins/src`; assert the
     named boot error.
 19. **`tier_decision_is_total`** — over a matrix of `{isBuiltin} × {root inside/outside each anchor} ×

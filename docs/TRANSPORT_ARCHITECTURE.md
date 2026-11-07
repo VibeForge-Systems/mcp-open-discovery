@@ -126,7 +126,7 @@ flowchart TB
 
 The tier decision is made per plugin, at activation. Only the built-ins a deployment routes cross into the
 sandbox child, `prompts` and `openapi-bridge` by default; every installed plugin, and every other built-in,
-runs in the server process. [SECURITY.md](../SECURITY.md#where-the-boundary-is-per-plugin-tier) states what
+runs in the server process. [SECURITY_MODEL.md](SECURITY_MODEL.md#where-the-boundary-is-per-plugin-tier) states what
 that means for an operator, and [PLUGIN_SANDBOXING.md](PLUGIN_SANDBOXING.md#the-tiers--what-is-built-and-what-is-not)
 describes the tiers and how routing is configured. The rest of this document covers the server, its
 factory and the transports.
@@ -387,7 +387,7 @@ read timeout shorter than 15 seconds still closes an idle stream between keepali
 - **Origin and Host validation.** Neither header is checked: the SDK's DNS-rebinding protection is not
   enabled, and CORS answers `*`. What that means for an exposed or browser-reachable server, and what an
   operator does about it, is in
-  [SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities).
+  [SECURITY_MODEL.md](SECURITY_MODEL.md#browsers-and-the-loopback-address).
 
 ## Protocol Versions
 

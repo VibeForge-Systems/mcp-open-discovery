@@ -535,8 +535,9 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  *     resolves lexically and a pre-existing link at its target still redirects a write, and its
  *     stated reason for not caring is that a bundle cannot deliver one;
  *   - it is what makes "grant an installed tree as a subtree" a change somebody CAN make later.
- *     docs/PLUGIN_SANDBOX_TIER3_DESIGN.md §9 rejects exactly that alternative on exactly this
- *     ground, and per-file grants are chosen instead precisely because a subtree grant inherits it.
+ *     docs/adr/ADR-installed-plugin-containment.md (option C) rejects exactly that alternative on
+ *     exactly this ground, and per-file grants are chosen instead precisely because a subtree
+ *     grant inherits it.
  * It is NOT the filesystem boundary of a tier that has no tenant in this tree. Do not promote it
  * to one in a comment before some code promotes it in fact.
  *
@@ -1326,8 +1327,8 @@ async function activatePluginCapabilities(
   //
   // BOTH DIRECTIONS, NOT JUST `false`. This seed used to iterate `getDisabledCapabilities` alone
   // and could only ever gate OFF, which made the supervisor's gate a RATCHET: it never opened
-  // again. §6.1 says "the database stays the authority once the manager is wired: it re-asserts
-  // every gate at activation" — and a seed that can only close is not re-asserting, it is
+  // again. §6.1 says "the database is the authority: the manager re-asserts every gate at
+  // activation" — and a seed that can only close is not re-asserting, it is
   // accumulating.
   //
   // THE STUCK-CLOSED SEQUENCE, REPRODUCED. Disable a routed capability, deactivate the plugin,

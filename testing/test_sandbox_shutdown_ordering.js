@@ -2,8 +2,8 @@
 
 // §4.4: THE CONTAINED CHILD IS ALREADY DEAD WHEN THE TRANSPORTS ARE ASKED TO STOP.
 //
-// docs/PLUGIN_SANDBOX_DESIGN.md §4.4 fixes an ORDER, not an outcome: "Host shuts the child BEFORE
-// its own transports, so no session can receive a proxied call whose child is already gone." An
+// docs/PLUGIN_SANDBOX_DESIGN.md §4.4 fixes an ORDER, not an outcome: "The host shuts the child down
+// before its own transports, so no session can receive a proxied call whose child is already gone." An
 // outcome test — is the child dead afterwards? — passes for either order. So does a timestamp
 // comparison at millisecond resolution, which is what the first attempt at this suite did: the
 // real shutdown puts both events in the same millisecond, and `<=` on two equal numbers is not a
@@ -260,8 +260,8 @@ async function main() {
      * Poll until `pid` is gone, or the deadline expires. Returns whether it went.
      *
      * DELIBERATELY DECLARED HERE, HALFWAY DOWN main(), AND THAT IS NOT AN ACCIDENT.
-     * docs/PLUGIN_SANDBOX_TIER3_DESIGN.md cites THIS FILE BY LINE NUMBER in three places — `:193-195`
-     * at doc line 769, and `:209` and `:245-247` at doc lines 752 and 984, where they are named as
+     * docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md cites THIS FILE BY LINE NUMBER — `:193-195` and
+     * `:209` in its §4.7, and `:209` and `:245-247` in its §7 stage 3, where they are named as
      * the pinned literals a future Tier-3 commit must change. A helper added beside `processAlive` at
      * the top would shift all four, in a document that is not this task's to repair. So every edit in
      * this file stays BELOW line 247, and this sits next to its first caller instead.

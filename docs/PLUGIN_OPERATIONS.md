@@ -2,20 +2,22 @@
 
 Installing plugins and running them once they are installed: how to install a signed plugin, where
 an installed plugin lives, how to update, roll back and remove one, how to read the audit tools, and
-what to do when an operation fails. Read [SECURITY.md](../SECURITY.md) before you install a plugin
-you did not write.
+what to do when an operation fails. Before you install a plugin you did not write, read
+[Plugin execution](SECURITY_MODEL.md#plugin-execution-what-the-permission-model-does-and-does-not-do):
+an installed plugin runs in the server process with everything that process can reach.
 
 ## Installing A Plugin
 
-Every tool on this page is called from an MCP client connected to the server. The server installs a
-plugin only under a signature from a key in its own trust store, with the one exception under
-[Reading An Install Result](#reading-an-install-result), so the publisher's key comes first.
+Every tool on this page is called from an MCP client connected to the server. An install needs a
+signature that verifies against the server's own trust store, apart from the exceptions
+[When an install needs a signature](SECURITY_MODEL.md#when-an-install-needs-a-signature) lists, so
+the publisher's key comes first.
 
 1. **Trust the publisher's key.** Set `VIBEFORGE_PUBLIC_KEY_PEM` and `VIBEFORGE_PUBLIC_KEY_ID` to
    the publisher's public key and the id it signs under
    ([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)), and
    restart the server. `mcp_od_registry_list_signing_keys` then lists that id as `active`, with the
-   key's SHA-256 fingerprint over its SPKI DER, which
+   key's fingerprint, `sha256:` and the SHA-256 of its SPKI DER, which
    `openssl pkey -pubin -outform DER | sha256sum` reproduces from the publisher's PEM. On a server
    that set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`, `mcp_od_registry_add_signing_key` adds a key over MCP
    instead.
@@ -27,7 +29,8 @@ plugin only under a signature from a key in its own trust store, with the one ex
    ```
 
    `mcp_od_store_install` does the same with the source as `url` or `filePath`, and activates the
-   plugin when `autoLoad` is `true`.
+   plugin when `autoLoad` is `true`. Its optional `checksum` and `signature` (with `publicKey`) check
+   the downloaded or local archive itself, and are refused for a directory.
 
 3. **Check the result** ([Reading An Install Result](#reading-an-install-result)). A plugin installed
    without automatic activation is not served until `mcp_od_registry_activate` is called with its
@@ -37,17 +40,14 @@ plugin only under a signature from a key in its own trust store, with the one ex
 
 - **An archive**, from a URL or a `.zip` path on this host, is unpacked in the staging directory
   ([`PLUGIN_STAGING_DIR`](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits)), verified, and
-  copied to
-  `<PLUGINS_ROOT>/.installed/<name>@<version>/`. The plugin runs from that copy. The staging
-  directory is released whatever the outcome.
+  copied to `<PLUGINS_ROOT>/.installed/<name>@<version>/`. The plugin runs from that copy. The
+  staging directory is released whatever the outcome.
 - **A directory** on this host is verified where it is and never copied. The plugin runs from that
   directory for as long as it is installed, so do not move or edit it.
 - **A built-in** loads from `<app>/plugins/src`. It is installed on the first boot and activated at
   every boot. Built-ins carry no signature, so they always read as unsigned.
 
-Every other install is signature-checked against the server's trust store, with the one exception
-[SECURITY.md](../SECURITY.md#plugin-execution-what-the-permission-model-does-and-does-not-do) sets
-out. What a bundle must pass is under
+What a bundle must pass is under
 [What The Installer Refuses](PLUGIN_AUTHORING.md#what-the-installer-refuses), and the size limits
 under [Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits).
 
@@ -56,8 +56,9 @@ under [Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-
 `mcp_od_registry_install` and `mcp_od_store_install` return `signatureVerified`, the verdict against
 the trust store, which is what decided the install. `payloadChecksumVerified` reports a `checksum`
 passed in the same `mcp_od_store_install` call. `payloadSignatureVerified` is true only for a local
-archive whose caller-supplied signature and key match, and is always false for a URL install.
-Neither says anything about trust.
+archive whose caller-supplied signature and key match, and is always false for a URL install. A
+checksum or signature that does not match fails the install. Neither field says anything about
+trust.
 
 An unsigned URL install, which only `PLUGIN_ALLOW_UNSIGNED_NETWORK` allows, is left installed and
 inactive for review unless `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is on. Activate it with
@@ -65,21 +66,22 @@ inactive for review unless `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is on. Activate i
 
 ## Stopping A Plugin
 
-| To                                        | Call                                          | What it does                                                                                                                                                                                         |
-| ----------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| stop serving a plugin, and keep it        | `mcp_od_registry_deactivate` with `plugin_id` | Removes its tools, resources and prompts from every connected session at once. An installed plugin stays inactive across restarts; a built-in is activated again at the next boot.                   |
-| stop serving one tool, prompt or resource | `mcp_od_registry_disable_capability`          | Persists across restarts, for built-ins too. [The per-capability gate](../SECURITY.md#the-control-that-exists-today-the-per-capability-gate) states what it covers. `enable_capability` reverses it. |
-| uninstall                                 | `mcp_od_store_remove` with `pluginId`         | Removes the plugin's database rows and `<PLUGINS_ROOT>/.installed/<id>`, and nothing else.                                                                                                           |
+| To                                        | Call                                                                     | What it does                                                                                                                                                                              |
+| ----------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| stop serving a plugin, and keep it        | `mcp_od_registry_deactivate` with `plugin_id`                            | Removes its tools, resources and prompts from every connected session at once. An installed plugin stays inactive across restarts; a built-in is activated again at the next boot.        |
+| stop serving one tool, prompt or resource | `mcp_od_registry_disable_capability` with `plugin_id`, `name` and `kind` | Persists across restarts, for built-ins too. [The per-capability gate](SECURITY_MODEL.md#the-per-capability-gate) states what it covers. `mcp_od_registry_enable_capability` reverses it. |
+| uninstall                                 | `mcp_od_store_remove` with `pluginId`                                    | Removes the plugin's database rows and `<PLUGINS_ROOT>/.installed/<id>`, and nothing else.                                                                                                |
 
-Built-ins cannot be uninstalled. `mcp_od_store_remove` on a built-in is refused, but only after the
-built-in has been withdrawn from every session, so it stops serving until the next restart. To stop
-serving one for good, disable its capabilities.
+Built-ins cannot be uninstalled. `mcp_od_store_remove` on a built-in is refused
+(`Cannot uninstall built-in plugin: <id>`), but only after the built-in has been withdrawn from every
+session, so it stops serving until the next restart. To stop serving one for good, disable its
+capabilities.
 
 Uninstall never deletes a directory it did not create. A plugin installed from a directory runs from
 the operator's own directory, so uninstalling it leaves that directory in place, and the audit log
 records `extractionReclaimed: "not-owned"`. The other outcomes are `removed`; `none`, when there was
-nothing on disk to reclaim; and `in-use`, when another operation held the directory at that moment,
-in which case the next boot's sweep removes it.
+nothing on disk to reclaim; and `in-use`, when another operation held the directory at that moment
+or its claim could not be written, in which case the next boot's sweep removes it.
 
 ## Updating And Rolling Back
 
@@ -93,14 +95,16 @@ that is serving:
 4. It removes the superseded version's install directory, unless that version was installed from a
    directory. The superseded version's row stays, inactive, as a record.
 
-If the new version fails to activate, the old one is activated again and the new one is removed.
-Either failure is audited as `hot_swap_failed`. An unsigned URL release waiting for review is left
-installed and inactive while the old version keeps serving.
+If the new version fails to activate, the old one is activated again if it was serving, and the new
+one is removed. An unsigned URL release waiting for review is left installed and inactive while the
+old version keeps serving. In each of these cases, and when step 1 fails, the update call returns an
+error, and the old version's audit log records `hot_swap_failed` with the `stage` that failed:
+`install`, `review` or `activate`.
 
 **To roll back**, update to the older release again. Activating the superseded id does not work,
 unless it was installed from a directory: its files are gone, so activation fails with
-`No plugin root available for <id>`. Its row still blocks a
-reinstall of the same id (`Plugin already installed: <id>`), so remove it first:
+`No plugin root available for <id>`. Its row still blocks a reinstall of the same id
+(`Plugin already installed: <id>`), so remove it first:
 
 1. `mcp_od_store_remove` with the superseded id, for example `example@1.0.0`.
 2. `mcp_od_registry_update` with `plugin_name` and the older release's `source`.
@@ -146,9 +150,15 @@ plugin does. That is the expected answer, not a fault.
 
 ## Withdrawing Trust In A Key
 
-Run `node scripts/revoke-signing-key.js <key-id> "<reason>"` on the host, with the same `DATA_DIR`
-or `PLUGIN_DB_PATH` the server uses. `mcp_od_registry_revoke_signing_key` does the same over MCP, on
-a server that set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`.
+Run `node scripts/revoke-signing-key.js <key-id> "<reason>"` on the host, from the application
+directory of a built tree, with the same `DATA_DIR` or `PLUGIN_DB_PATH` the server uses; against any
+other database it revokes a key nothing reads. `mcp_od_registry_revoke_signing_key` does the same
+over MCP, on a server that set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`.
+
+A key is revoked by id. If the same public key is trusted under another id, signatures naming that
+id still verify, so revoke every id it is held under. A revoked id stays revoked across restarts,
+the one seeded from `VIBEFORGE_PUBLIC_KEY_ID` included, because the server never overwrites an id
+already in the trust store.
 
 Revocation decides what verifies from then on. Signatures are checked at install, so a plugin
 already installed under the key stays installed and keeps activating at boot.

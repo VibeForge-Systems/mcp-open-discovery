@@ -1,6 +1,6 @@
 'use strict';
 
-// WHAT A PLUGIN SIGNATURE ATTESTS, MEASURED — because SECURITY.md now tells operators, and a
+// WHAT A PLUGIN SIGNATURE ATTESTS, MEASURED — because docs/SECURITY_MODEL.md tells operators, and a
 // sentence about a cryptographic scope that nothing re-measures is the kind that quietly stops
 // being true.
 //
