@@ -278,8 +278,18 @@ convention `v<version>`, such as `v1.0.0-beta.1`.
 ### Where pages go
 
 - `docs/` is flat: one page per topic. The exceptions are `docs/adr/` for architecture decision
-  records (see [the ADR index](docs/adr/README.md)), `docs/archive/` for historical records, and
-  `docs/mcp-od-marketplace/specs/schemas/` for the plugin manifest schema.
+  records (see [the ADR index](docs/adr/README.md)), `docs/archive/` for historical records,
+  `docs/reference/` for the generated reference, and `docs/mcp-od-marketplace/specs/schemas/` for
+  the plugin manifest schema.
+- `docs/reference/` is generated. `scripts/gen-tool-reference.js` writes `TOOLS.md`, `PLUGINS.md`
+  and `PLUGIN_MANIFEST.md` from the built server, the built-in plugin manifests and sources, and
+  the manifest schema. Do not edit those pages by hand: change the code, manifest or schema, run
+  `npm run docs:reference`, and commit the regenerated pages in the same commit.
+  `testing/test_generated_reference_fresh.js` regenerates them in the push stage and fails on any
+  difference; `npm run docs:reference:check` runs the same check on its own. Text a page copies
+  from a served tool or prompt, or from a manifest or the schema, is fixed at its source in
+  `plugins/src/`, `src/` or the schema and then regenerated; the [writing rules](#writing-rules)
+  apply to that source.
 - Project policy files live at the repository root, where GitHub looks for them: `SECURITY.md`,
   `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, this file, and any new one such as a support policy.
 - Add every new page to [the documentation index](docs/README.md) once, under the reader it serves.
@@ -330,7 +340,7 @@ copy is not edited afterwards.
 
 ### Tests that read the docs
 
-Seven suites read documentation. The merge bar fails when a path, heading or sentence they pin
+The suites below read documentation. The merge bar fails when a path, heading or sentence they pin
 moves, so a doc move or rewrite lands in the same commit as the test change it needs.
 
 - `testing/test_doc_links_resolve.js`: every relative link in every Markdown file outside `plugins/`
@@ -368,10 +378,20 @@ moves, so a doc move or rewrite lands in the same commit as the test change it n
 - `testing/test_manifest_identity.js`: the manifest schema keeps its path, and its name and version
   patterns and length limits match `src/plugins/manifest-identity.ts`. `package.json` `files`,
   `docker/Dockerfile` and `scripts/server.env.template` also depend on that path.
+- `testing/test_generated_reference_fresh.js`: each page under `docs/reference/` is byte for byte
+  what `scripts/gen-tool-reference.js` generates from the current build. `TOOLS.md` has one heading
+  per tool the server serves, `PLUGINS.md` one entry per `plugins/src/` directory, and
+  `PLUGIN_MANIFEST.md` a heading for every top-level schema property and every `$defs` entry, and
+  git does not ignore the pages. A change to a tool (the server's own included), a built-in
+  manifest, a plugin's source, the tier lists in `src/plugins/plugin-tier.ts` or
+  `SHARED_TIER_PLUGINS` in `src/sandbox/grants.ts`, the claim flags in
+  `src/discovery-claims/sink.ts`, or the schema needs `npm run docs:reference` in the same commit.
+  The suite also fails when a variable `PLUGINS.md` lists is missing from
+  [the environment variable reference](docs/ENVIRONMENT_VARIABLES.md).
 
 They run in the `contract` and `integrity` policy groups. To run one alone, use
 `node testing/<suite>.js`; the AMQP and manifest suites read `dist-ts/`, so run `npm run build:ts`
-first.
+first, and the reference suite boots the built server and plugins, so run `npm run build` first.
 
 ## Security
 

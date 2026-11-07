@@ -37,20 +37,39 @@ function walk(dir, out = []) {
  * So a computed read counts too, resolved from a string-literal constant in the SAME file. That is
  * deliberately the whole of the resolution: no cross-module tracking, no expression evaluation. A
  * name assembled at runtime is out of reach of any static scan and would need its own answer.
+ *
+ * Two more shapes resolve the same way, both still from literals in the same file. A constant array
+ * of literals walked by a for-of loop (`const KEYS = ['A', 'B']` and `for (const key of KEYS)
+ * process.env[key]`, how the SNMP plugin reads its two container-name variables) counts each
+ * element. And the environment read through an object that holds it under `env`
+ * (`probes.env[CONTAINER_OVERRIDE_ENV_KEY]`, the SNMP container override) counts like
+ * `process.env[...]`. Over-counting only weakens the ghost check for that one name; missing a read
+ * makes its variable impossible to document.
  */
 function computedEnvReads(text) {
   const literals = new Map();
   for (const m of text.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*['"]([A-Z][A-Z0-9_]+)['"]/g)) {
-    literals.set(m[1], m[2]);
+    literals.set(m[1], [m[2]]);
+  }
+  const lists = new Map();
+  for (const m of text.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*\[([^\]]*)\]/g)) {
+    const elements = m[2]
+      .split(',')
+      .map((element) => element.trim())
+      .filter(Boolean);
+    const names = elements.map((element) => /^['"]([A-Z][A-Z0-9_]+)['"]$/.exec(element)?.[1]);
+    if (names.length > 0 && names.every(Boolean)) lists.set(m[1], names);
+  }
+  for (const m of text.matchAll(/for\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+of\s+([A-Za-z_$][\w$]*)\s*\)/g)) {
+    if (lists.has(m[2])) literals.set(m[1], lists.get(m[2]));
   }
   const found = [];
-  for (const m of text.matchAll(/process\.env\[\s*(?:['"]([A-Z][A-Z0-9_]+)['"]|([A-Za-z_$][\w$]*))\s*\]/g)) {
+  for (const m of text.matchAll(/\.env\[\s*(?:['"]([A-Z][A-Z0-9_]+)['"]|([A-Za-z_$][\w$]*))\s*\]/g)) {
     if (m[1]) {
       found.push(m[1]);
       continue;
     }
-    const resolved = literals.get(m[2]);
-    if (resolved) found.push(resolved);
+    found.push(...(literals.get(m[2]) ?? []));
   }
   return found;
 }

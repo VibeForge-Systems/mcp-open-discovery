@@ -20,3 +20,8 @@
 # Union is safe here ONLY because these files are line-independent sets. Do not
 # extend this pattern to anything with syntax.
 testing/suites/*.txt merge=union
+
+# The pages under docs/reference/ are written by scripts/gen-tool-reference.js; edit the code,
+# manifests or schema they come from and run `npm run docs:reference`, never the pages themselves.
+# Marked generated so a pull request collapses their diff and language stats leave them out.
+docs/reference/*.md linguist-generated=true

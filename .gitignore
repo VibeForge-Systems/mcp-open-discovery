@@ -47,7 +47,7 @@ npm-debug.log*
 *.swp
 
 # Reference material (not needed in repo)
-reference/
+/reference/
 
 proxmox_credentials.json
 /archive/
@@ -55,7 +55,7 @@ proxmox_credentials.json
 vscode-mcp-config.json
 
 backup_current/*
-reference/*
+/reference/*
 
 # Internal roadmap / planning docs — not for the public tree
 docs/EDGE_RUNTIME_PLAN.md
@@ -67,7 +67,6 @@ docs/mcp-od-deployment-architecture.drawio
 docs/*.drawio.bkp
 docs/.$*.drawio.bkp
 
- 
 # Compiled TypeScript output
 dist-ts/
 
