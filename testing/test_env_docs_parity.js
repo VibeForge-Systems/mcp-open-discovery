@@ -120,7 +120,8 @@ function collectReadVars() {
 function collectDocumentedVars() {
   const doc = fs.readFileSync(path.join(REPO, 'docs', 'ENVIRONMENT_VARIABLES.md'), 'utf8');
   const vars = new Set();
-  for (const m of doc.matchAll(/\b([A-Z][A-Z0-9_]{3,})\b/g)) {
+  // A name followed by `.md`, such as OAUTH_DEPLOYMENT.md in a link, is a page, not a variable.
+  for (const m of doc.matchAll(/\b([A-Z][A-Z0-9_]{3,})\b(?!\.md\b)/g)) {
     vars.add(m[1]);
   }
   return vars;

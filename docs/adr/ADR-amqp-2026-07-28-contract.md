@@ -1,31 +1,31 @@
 # ADR: The AMQP contract under MCP 2026-07-28 — superseding AMQP_SESSION_MODEL §6.1, §6.4 and §6.6
 
-- **Status:** Ratified 2026-10-28 by the maintainer. It is decision D-1 of the connector's
-  re-architecture plan, and Ballast task `01M5JK7W5QYGTG03YTTR9X1CQH` tracks it. Proposed
-  2026-10-25, PR #135.
+- **Status:** Ratified 2026-10-28 by the maintainer; proposed 2026-10-25.
+  - **At 1.0.0-beta.1:** not in effect. The server runs `amqp-mcp-transport` 1.2.0, and §6 of the
+    [AMQP transport contract](../AMQP_SESSION_MODEL.md) governs every AMQP client.
   - **Changes now:** nothing. Ratifying this ADR changed no code and no test.
-  - **Changes later:** the superseding clauses take effect for this server when it adopts
-    `amqp-mcp-transport` 2.x on SDK v2 (plan Phase 3).
+  - **Changes later:** the superseding clauses take effect for this server when it moves to
+    `amqp-mcp-transport` 2.x on SDK v2 (the move to 2.x, §4.1).
   - **Until then:** [AMQP_SESSION_MODEL.md](../AMQP_SESSION_MODEL.md) §6 stays the contract the code
     is held to, and its pins stay green.
 - **Date:** 2026-10-25 (proposed); ratified 2026-10-28
 - **Deciders:** maintainer
 - **Related:**
-  - [AMQP_SESSION_MODEL.md](../AMQP_SESSION_MODEL.md): the contract this supersedes in part,
-    ratified 2026-08-19, Recall decision `01M0EDDDM9EN6S10WB8XC098Q2`.
+  - [AMQP_SESSION_MODEL.md](../AMQP_SESSION_MODEL.md), the AMQP transport contract this supersedes
+    in part.
   - `amqp-mcp-transport`:
     [`docs/BINDING.md`](https://github.com/VibeForge-Systems/amqp-mcp-transport/blob/main/docs/BINDING.md),
     the draft binding specification that holds the normative wire text this ADR adopts;
     [`docs/REARCHITECTURE_PLAN_2026-07-28.md`](https://github.com/VibeForge-Systems/amqp-mcp-transport/blob/main/docs/REARCHITECTURE_PLAN_2026-07-28.md),
     whose §7 is the clause-by-clause analysis and §10 the decision list.
   - [TRANSPORT_ARCHITECTURE.md](../TRANSPORT_ARCHITECTURE.md).
-  - PR #133 (`8e42353`, audit actor identity).
-  - OASIS _MCP over AMQP 1.0_ CSD01 and _JSON-RPC 2.0 over AMQP 1.0_ CSD01 (15 Oct 2026; public review
-    closes 18 Nov 2026).
+  - `8e42353` (audit actor identity).
+  - OASIS _MCP over AMQP 1.0_ and _JSON-RPC 2.0 over AMQP 1.0_, Committee Specification Draft 01 of
+    each (CSD01).
 
 ## The question, compressed
 
-§6 was ratified on 2026-08-19 as a description of the code. It was a deliberate choice: AMQP became
+§6 was ratified as a description of the code. It was a deliberate choice: AMQP became
 an extension transport with its own semantics, so that the stateless HTTP rework could not
 half-migrate it by accident. That reasoning was sound, and it still holds for every 2025-era client
 this server has.
@@ -50,7 +50,7 @@ supersede §6.1, §6.4 and §6.6 for that era, while §6 continues to govern the
 - Supersede §6.1, §6.4 and §6.6 **for the 2026-07-28 era only**, with the text in §3.
 - Keep §6.2 and strengthen it.
 - Keep §6.3 and §6.5. Each is now what the spec itself requires.
-- Run this server as a **single instance** on the new binding (D-8). Scaling out is a separate
+- Run this server as a **single instance** on the new binding. Scaling out is a separate
   decision, because this server's state is per-process (§4.2).
 - Map the AMQP principal into `authInfo` as an **AMQP** identity, never as an OAuth one (§4.3).
 - Keep the legacy era on §6 until the VS Code bridge and every other known 1.x client has migrated.
@@ -59,14 +59,14 @@ supersede §6.1, §6.4 and §6.6 for that era, while §6 continues to govern the
 
 Each finding below was checked against the code at `1c92e1a` or against the spec text.
 
-| Change                                                                                                                                 | Where it lands in this server                                                                                                                                                                                                                                 |
-| -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No `initialize` and no protocol session. Every request carries `_meta` `protocolVersion` and `clientCapabilities`.                     | Nothing to change. §6.3 already serves a request with no prior `initialize`.                                                                                                                                                                                  |
-| Request-scoped notifications. `notifications/message` only when the request's `_meta` carries `logLevel`.                              | `src/runtime/logging.ts` `emitLog()` sends a **server-wide**, unscoped `notifications/message` to every AMQP subscriber through `sendViaAmqp()`. A modern-era client has nowhere legal to receive it. Progress also broadcasts today; that is §6.4 as pinned. |
-| `*/list_changed` and `resources/updated` arrive only on a `subscriptions/listen` stream.                                               | `src/runtime/notifications.ts` `broadcast()` → `sendViaAmqp()` publishes `*/list_changed` on the broadcast namespace. A modern-era client never sees it unless it is routed into its listen stream.                                                           |
-| MRTR replaces server-to-client requests. `InputRequiredResult`, then a retry with `inputResponses` and `requestState`, under a new id. | §6.5's rule (no server-initiated request path) is now the spec's own design. Its consequence ("sampling and elicitation are not available") stops being true for modern clients: they can use both through MRTR, with no change to the transport.             |
-| A custom transport that mirrors body fields into its envelope must define how mismatches are rejected.                                 | 1.x mirrors nothing. 2.x mirrors `method`, the tool name and the protocol version, and checks them all (BINDING §8).                                                                                                                                          |
-| Cancellation is per binding. On AMQP it is a `notifications/cancelled`, and OASIS makes it a MUST on client timeout.                   | §6.1's single exclusive queue makes cancellation exact today, but only because there is one consumer. Under competing consumers it needs the affinity mechanism in BINDING §6.4.                                                                              |
+| Change                                                                                                                                 | Where it lands in this server                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No `initialize` and no protocol session. Every request carries `_meta` `protocolVersion` and `clientCapabilities`.                     | Nothing to change. §6.3 already serves a request with no prior `initialize`.                                                                                                                                                                                                                                                                                                                                                 |
+| Request-scoped notifications. `notifications/message` only when the request's `_meta` carries `logLevel`.                              | `src/runtime/logging.ts` `emitLog()` sends a **server-wide**, unscoped `notifications/message` to every AMQP subscriber through `sendViaAmqp()`. A modern-era client has nowhere legal to receive it. Progress also broadcasts today; that is §6.4 as pinned.                                                                                                                                                                |
+| `*/list_changed` and `resources/updated` arrive only on a `subscriptions/listen` stream.                                               | `src/runtime/notifications.ts` `broadcast()` → `sendViaAmqp()` publishes `*/list_changed` on the broadcast namespace. A modern-era client never sees it unless it is routed into its listen stream.                                                                                                                                                                                                                          |
+| MRTR replaces server-to-client requests. `InputRequiredResult`, then a retry with `inputResponses` and `requestState`, under a new id. | §6.5's rule (no server-initiated request path) is now the spec's own design. Its consequence ("sampling and elicitation are not available") stops being true for modern clients: they can use both through MRTR, with no change to the transport.                                                                                                                                                                            |
+| A custom transport that mirrors body fields into its envelope must define how mismatches are rejected.                                 | 1.x mirrors nothing. 2.x mirrors `method`, the tool name and the protocol version, and checks them all (BINDING §8).                                                                                                                                                                                                                                                                                                         |
+| Cancellation is per binding. On AMQP it is a `notifications/cancelled`, and OASIS makes it a MUST on client timeout.                   | Over 1.2.0 a `notifications/cancelled` stops no correlated request: the transport hands the server each one under an internal id, and the cancellation names the client's id ([§8](../AMQP_SESSION_MODEL.md#8-operating-notes) of the AMQP transport contract). 2.x never rewrites the body (§3.2), which removes that mismatch. Under competing consumers a cancellation also needs the affinity mechanism in BINDING §6.4. |
 
 ## 2. Clause by clause
 
@@ -124,7 +124,7 @@ detail lives in BINDING.md, and where the two differ, BINDING.md governs the wir
   - A 1.2.0 client passes a notification that arrives on its reply queue to the SDK unchanged, so
     it keeps working. The side effect is that the notification clears that request's
     transport-level timer early. The SDK's own request timeout still applies.
-  - This must be verified against the VS Code bridge before Phase 3 ships (§6, item 4).
+  - This must be verified against the VS Code bridge before the move to 2.x ships (§6, item 4).
 
 ### 3.4 (supersedes 6.6) Delivery bounds
 
@@ -145,7 +145,7 @@ detail lives in BINDING.md, and where the two differ, BINDING.md governs the wir
 
 ## 4. Consequences for this server
 
-### 4.1 Nothing changes until Phase 3
+### 4.1 Nothing changes until the move to 2.x
 
 Ratifying this ADR moves no code. The modern era arrives when three things happen together:
 
@@ -156,15 +156,17 @@ Ratifying this ADR moves no code. The modern era arrives when three things happe
 
 Until then, every §6 pin in `testing/test_amqp_extension_contract.js` stays as it is.
 
-### 4.2 Single instance (D-8), and why a pool is a separate decision
+### 4.2 Single instance, and why a pool is a separate decision
 
 The binding is conformant with N = 1. Running N ≥ 2 would also be conformant at the wire. It would
 break this server's own semantics, because its state is per-process:
 
 - **Per-process stores.** These are all local files:
-  - the plugin registry and audit log (`src/plugins/db/plugin-db.ts`), memory-cmdb
-    (`plugins/src/memory-cmdb/src/store.ts`) and sandbox grants (`src/sandbox/grants.ts`), which
-    are `better-sqlite3` files;
+  - the plugin registry, its signing-key trust store and its audit log
+    (`src/plugins/db/plugin-db.ts`), and memory-cmdb (`plugins/src/memory-cmdb/src/store.ts`),
+    which are `better-sqlite3` files;
+  - the installed plugin bundles, unpacked under `<PLUGINS_ROOT>/.installed/`
+    (`src/plugins/plugin-manager.ts` `EXTRACT_ROOT`);
   - the credential store, which is a JSON file (`plugins/src/credentials/src/creds-crypto.ts`).
   - A plugin installed through instance A would not exist on instance B, so `tools/list` would vary
     by instance. BINDING §4.1 forbids that.
@@ -181,19 +183,19 @@ It gets its own ADR if it is ever wanted.
 
 ### 4.3 Caller identity: an AMQP principal is not an OAuth principal
 
-Since PR #133, handlers learn who called them from `extra.authInfo`, which `attachCallerIdentity()`
-sets on HTTP. On AMQP today, `authInfo` is absent, so `actorFrom()` records `unauthenticated`.
+Handlers learn who called them from `extra.authInfo`, which `attachCallerIdentity()` sets on HTTP.
+On AMQP today, `authInfo` is absent, so `actorFrom()` records `unauthenticated`.
 
 The 2.x binding takes a broker-validated principal from `user_id` and hands it to the SDK as
 `AuthInfo` (BINDING §9.2):
 `{token: '[redacted]', clientId: user_id, scopes, extra: {sub: user_id, iss: 'amqp://…', transport: 'amqp'}}`.
 
-**This interacts with `actorFrom()`, and it must be handled before Phase 3 ships.** As written,
+**This interacts with `actorFrom()`, and it must be handled before the move to 2.x ships.** As written,
 `actorFrom()` turns any `authInfo` with `extra.sub` into `oauth:<sub>`. An AMQP user `guest` would
 therefore be audited as the OAuth subject `oauth:guest`. The audit record would be wrong, and it
 would be wrong in the direction that misleads an investigator.
 
-Required with Phase 3:
+Required with the move to 2.x:
 
 - `actorFrom()` gains an AMQP branch keyed on `authInfo.extra.transport === 'amqp'` and yielding
   `amqp:<user_id>`. The change goes in the canonical `plugins/scripts/caller-canonical.ts` and is
@@ -204,7 +206,8 @@ Required with Phase 3:
 
 ### 4.4 The pins are replaced, not deleted
 
-`testing/test_amqp_extension_contract.js` follows the rule in AMQP_SESSION_MODEL §2. In Phase 3:
+`testing/test_amqp_extension_contract.js` follows the rule in AMQP_SESSION_MODEL §7.2. With the move
+to 2.x:
 
 - **§6.2, §6.3 and §6.5 cases:** stay, and run against the legacy era.
 - **§6.1, §6.4 and §6.6 cases:** each gains a modern-era counterpart that asserts the superseding
@@ -212,15 +215,15 @@ Required with Phase 3:
 - **The `§6 the contract document still declares the clauses` case:** extended to require this ADR
   to exist with Status `Ratified`, and to name §6.1, §6.4 and §6.6 as superseded.
 
-Every new case is mutation-verified, as the existing ones were. The new pins follow the connector
-plan's P1–P12. The ones that need this server rather than the package:
+Every new case is mutation-verified, as the existing ones were. The new pins follow the pin list in
+the connector's re-architecture plan. The ones that need this server rather than the package:
 
-| Pin | What it asserts                                                                                                           |
-| --- | ------------------------------------------------------------------------------------------------------------------------- |
-| P1  | Two clients each send `id: 1` concurrently, and each gets only its own response. This is the leak guard in its new shape. |
-| P4  | No `notifications/message` without `logLevel`, and no `emitLog()` output reaching a modern-era reply address.             |
-| P12 | The existing broker smoke flow passes unchanged for a 1.x client.                                                         |
-| new | `actorFrom()` yields `amqp:<user>` for an AMQP principal, and never `oauth:…`.                                            |
+- Two clients each send `id: 1` concurrently, and each gets only its own response. This is the
+  leak guard in its new shape.
+- No `notifications/message` without `logLevel`, and no `emitLog()` output reaching a modern-era
+  reply address.
+- The existing broker smoke flow passes unchanged for a 1.x client.
+- `actorFrom()` yields `amqp:<user>` for an AMQP principal, and never `oauth:…`.
 
 ## 5. Alternatives considered
 
@@ -241,21 +244,20 @@ plan's P1–P12. The ones that need this server rather than the package:
      correctness regression bought for a scaling benefit this server does not need today.
    - Rejected for now. It stays open as its own ADR.
 4. **Ratify after OASIS CSD02.**
-   - The OASIS comments filed by 18 Nov 2026 may change header names or the error code.
-   - BINDING.md already lists those as open items (O-1, O-3, O-4), with a migration rule.
+   - Comments from the CSD01 public review may change header names or the error code.
+   - BINDING.md already lists those as open items, with a migration rule.
    - Nothing in this ADR depends on how they are resolved.
-   - Waiting would only delay Phase 2 design work that does not depend on them either.
+   - Waiting would only delay design work on the 2.x binding, which does not depend on them either.
    - Rejected.
 
 ## 6. What must be true to ratify, and to land
 
 To ratify:
 
-1. The maintainer accepts §3 as the modern-era contract, and N = 1 (§4.2). **DONE 2026-10-28.**
-2. BINDING.md is merged as a draft in the connector repository. **DONE 2026-10-25**
-   (VibeForge-Systems/amqp-mcp-transport#7).
+1. The maintainer accepts §3 as the modern-era contract, and N = 1 (§4.2). **Done.**
+2. BINDING.md is merged as a draft in the connector repository. **Done.**
 
-To land, with Phase 3:
+To land, with the move to 2.x:
 
 3. The `actorFrom()` AMQP branch and its pin (§4.3).
 4. A check that the VS Code bridge, and any other known 1.x client, tolerates notifications on its
@@ -263,6 +265,6 @@ To land, with Phase 3:
    fixed, and this ADR records the exception.
 5. The replaced pins (§4.4), mutation-verified.
 6. AMQP_SESSION_MODEL's pointer line to this ADR, added as "proposed" with this ADR, changes to
-   "ratified". **DONE 2026-10-28**, with the ratification rather than with Phase 3. §6 itself is not
+   "ratified". **Done**, with the ratification rather than with the move to 2.x. §6 itself is not
    edited: it stays the legacy-era contract, word for word, and its
    pins keep citing it.

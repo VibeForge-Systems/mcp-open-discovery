@@ -239,9 +239,11 @@ Run it with `AMQP_URL`, `AMQP_EXCHANGE` and `AMQP_QUEUE_PREFIX` set to the serve
 prints how many tools the server serves.
 
 AMQP has a session model of its own. What a client can rely on over it, and what it cannot, is the
-extension contract, §6 of [the AMQP session model](AMQP_SESSION_MODEL.md); a client in another
-language publishes requests as that section describes. The AMQP transport has
-no token check, so the broker account is the access control
+extension contract, §6 of [the AMQP transport contract](AMQP_SESSION_MODEL.md), and its
+[operating notes](AMQP_SESSION_MODEL.md#8-operating-notes) say what an uncorrelated request and a
+cancellation do. A client in another language publishes requests as §6 and the names on the broker
+in the operating notes describe. The AMQP transport has no token check, so the broker account is
+the access control
 ([Security Model and Operator Responsibilities](../SECURITY.md#security-model-and-operator-responsibilities)).
 
 ## Checking the connection
@@ -280,8 +282,9 @@ curl -s http://127.0.0.1:6270/health
 ```
 
 A running server answers with `"status":"healthy"`, its `version`, and a `registry` field that
-counts the active plugins and tools. A one-shot request then counts the tools a client is served,
-normally `registry.activeTools` plus two:
+counts the active plugins and tools; [`GET /health`](OPERATIONS.md#get-health) lists every field.
+A one-shot request then counts the tools a client is served, normally `registry.activeTools` plus
+two:
 
 ```bash
 curl -s -X POST http://127.0.0.1:6270/mcp \

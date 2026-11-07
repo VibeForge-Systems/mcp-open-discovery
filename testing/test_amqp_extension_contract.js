@@ -5,11 +5,13 @@
 //
 // WHY THIS FILE EXISTS. MCP 2026-07-28 removes protocol-level sessions and the HTTP path follows
 // it. AMQP is this project's own transport and the spec decides nothing for it, so on 2026-08-19
-// the maintainer ratified Option 3 of that document: AMQP is a formal EXTENSION TRANSPORT with its
-// own session semantics. Nothing changed in the code, because the measured finding (§1) was that
-// AMQP is ALREADY sessionless per request at the wire level — every message carries its own
-// correlation context (`replyTo`, `correlationId`), and the identifier the code calls `sessionId`
-// never appears on the wire, is never negotiated, and gates nothing.
+// the maintainer ratified Option 3 of that document's decision analysis (archived as
+// docs/archive/AMQP_SESSION_MODEL_DECISION_ANALYSIS_2026-08.md): AMQP is a formal EXTENSION
+// TRANSPORT with its own session semantics. Nothing changed in the code, because the measured
+// finding (§1 of that analysis) was that AMQP is ALREADY sessionless per request at the wire
+// level — every message carries its own correlation context (`replyTo`, `correlationId`), and the
+// identifier the code calls `sessionId` never appears on the wire, is never negotiated, and gates
+// nothing.
 //
 // The failure mode the decision exists to prevent is someone later reading the sessionless HTTP
 // path, assuming house style, and half-migrating AMQP — landing back in the window where the
@@ -262,7 +264,7 @@ async function testEndpointShapeIsOneExclusiveQueue() {
   }
 }
 
-// --- §6.2 / §1 the central finding: sessionId is server-internal --------------------------------
+// --- §6.2 / analysis §1 the central finding: sessionId is server-internal -----------------------
 
 // THE pin. `sessionId` names the queue and prefixes the internal correlation id, and neither of
 // those may reach a client: the response path rewrites the internal id back to the client's own id
@@ -346,7 +348,7 @@ async function testResponseCarriesOnlyPerRequestCorrelation() {
 // §6.2 tail: "Requests without both properties receive no response." The request is still served —
 // there is no gate — but the endpoint has nowhere to send the answer and says so instead of
 // guessing. Guessing is what a shared reply channel keyed by client id would do, and that is the
-// leak of §2 rebuilt.
+// cross-client leak §7.2 guards against, rebuilt.
 async function testUncorrelatedRequestIsNeverAnswered() {
   const { transport, channel, queueName } = await startTransport();
   try {
@@ -410,8 +412,7 @@ async function testRoutingEntryIsConsumedExactlyOnce() {
 // --- §6.3 no protocol session -------------------------------------------------------------------
 
 // The whole point of the ratification, stated as behaviour: the endpoint negotiates nothing at
-// start, and serves a request that no `initialize` preceded. §7.3 names this as currently true and
-// untested.
+// start, and serves a request that no `initialize` preceded. §7.3 lists this case among the pins.
 async function testRequestIsServedWithNoPriorInitialize() {
   const { transport, channel, queueName } = await startTransport();
   try {
@@ -709,8 +710,8 @@ const VACUOUS_SUBJECT = /^(?:true|false|null|undefined|-?\d+(?:\.\d+)?|'[^']*'|"
 // needs to change the guard has one number to move, in the same commit that amends §7.2.
 const LEAK_GUARD_ASSERTION_FLOOR = 9;
 
-// §7.2: "Any future PR that must edit testResponseRoutingRewritesIdAndAvoidsCollision is prima
-// facie the half-migration this document forbids and needs this file amended first." That sentence
+// §7.2: "A change that must edit it [testResponseRoutingRewritesIdAndAvoidsCollision] is presumed
+// to be the half-migration this contract forbids, and amends this section first." That sentence
 // is unenforceable as prose, so it is enforced here. This is not a second copy of the behaviour —
 // the guard proves it, and §6.2 above pins it independently — it is a floor under the guard's
 // EXISTENCE, in the manner of testing/test_suite_coverage.js's MUST_EXIST list.
@@ -784,7 +785,11 @@ async function testContractDocumentStillDeclaresTheClauses() {
   const doc = fs.readFileSync(CONTRACT_DOC, 'utf8');
   const header = doc.slice(0, doc.indexOf('## The question'));
   assert.match(header, /\*\*Status:\*\*\s*Ratified/, 'docs/AMQP_SESSION_MODEL.md must record the ratified status');
-  assert.match(header, /extension transport/i, 'the document must declare AMQP a formal extension transport (§5)');
+  assert.match(
+    header,
+    /extension transport/i,
+    'the document must declare AMQP a formal extension transport (its Status line)',
+  );
 
   const start = doc.indexOf('## 6. The extension contract');
   assert.notEqual(start, -1, 'docs/AMQP_SESSION_MODEL.md must still contain §6, the extension contract');

@@ -466,17 +466,16 @@ server's trust store as [Installing A Plugin](PLUGIN_OPERATIONS.md#installing-a-
 The variables that seed the trust store at startup take an Ed25519 key only, and
 `mcp_od_registry_add_signing_key` takes Ed25519 or RSA-SHA256 on a server whose operator set
 `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`
-([Security-Sensitive Flags](ENVIRONMENT_VARIABLES.md#security-sensitive-flags)). The operator then
-installs the archive from a path on the server's host or from an HTTP(S) URL.
+([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)). The operator
+then installs the archive from a path on the server's host or from an HTTP(S) URL.
 [When an install needs a signature](SECURITY_MODEL.md#when-an-install-needs-a-signature) sets out
 the installs that are accepted without one.
 
 ## Policy Flags That Matter
 
 These operator flags change what the server accepts from a bundle.
-[Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging) and
-[Security-Sensitive Flags](ENVIRONMENT_VARIABLES.md#security-sensitive-flags) define each one, with
-its values and default.
+[Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging) defines each
+one, with its values and default.
 
 - `MCPOD_SANDBOX_TIER`: which built-ins run in the shared sandbox child
   ([Where Your Plugin Actually Runs](#where-your-plugin-actually-runs)). No installed plugin is

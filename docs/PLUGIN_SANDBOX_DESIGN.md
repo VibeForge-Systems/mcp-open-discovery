@@ -211,7 +211,7 @@ root sent to the child equals the root the grant was computed from; the manager 
 resolver, `findBuiltinPluginRoot`, to both. Routing a plugin whose row resolves elsewhere would
 produce an `ERR_ACCESS_DENIED` on `mcp-plugin.json` that reads like a sandbox fault.
 
-`MCPOD_SANDBOX_TIER` ([reference](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)) selects the
+`MCPOD_SANDBOX_TIER` ([reference](ENVIRONMENT_VARIABLES.md#sandbox-tier)) selects the
 tenants. `routedPluginNames` memoises the answer on the raw value, because the grant is computed from
 it and fixed at spawn; an illegal name throws on every call.
 

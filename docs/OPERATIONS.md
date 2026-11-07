@@ -1,0 +1,551 @@
+# Operations
+
+Running a server that is installed: checking that it is up, reading its log, stopping it, backing up
+and restoring its state, and upgrading it. [Installing MCP Open Discovery](INSTALL.md) covers the
+install itself. The commands below use the default port, `6270`; on another port, use the one
+`HTTP_PORT` sets ([Core runtime](ENVIRONMENT_VARIABLES.md#core-runtime)).
+
+|                | [From source](INSTALL.md#from-source)                  | [Docker Compose](INSTALL.md#docker-compose)                                            | [Ubuntu with systemd](INSTALL.md#ubuntu-with-systemd)      |
+| -------------- | ------------------------------------------------------ | -------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| Health         | `curl -s http://127.0.0.1:6270/health`, when HTTP runs | the container's health check, and the same `curl`                                      | `systemctl status mcp-open-discovery`, and the same `curl` |
+| Log            | the terminal that started it, or the stdio client      | `docker compose -f docker/compose.yml logs -f mcp-server`                              | `journalctl -u mcp-open-discovery -f`                      |
+| Stop           | Ctrl-C, or the client closes the connection            | `docker compose -f docker/compose.yml stop mcp-server`                                 | `sudo systemctl stop mcp-open-discovery`                   |
+| `DATA_DIR`     | `data/` in the clone, unless set                       | the volume `docker_mcp_data`, at `/home/mcpuser/app/data`                              | `/var/lib/mcp-open-discovery`                              |
+| `PLUGINS_ROOT` | `plugins/` in the clone, unless set                    | the volume `docker_mcp_plugins`, at `/home/mcpuser/plugins`                            | `/var/lib/mcp-open-discovery/plugins`                      |
+| Credential key | `mcp_creds_key` in `DATA_DIR`                          | `mcp_creds_key` in the `docker_mcp_data` volume                                        | `MCP_CREDS_KEY` in `/etc/mcp-open-discovery/server.env`    |
+| Settings       | the shell or the client's `env` block                  | `docker/.env` and an override file ([Setting variables](INSTALL.md#setting-variables)) | `/etc/mcp-open-discovery/server.env`                       |
+
+The volume names carry the Compose project name, `docker` for the `npm run docker:*` scripts. A stack
+that the redeploy scripts started uses the project `mcp-open-discovery-3`, so its volumes are
+`mcp-open-discovery-3_mcp_data` and `mcp-open-discovery-3_mcp_plugins`
+([The redeploy scripts](INSTALL.md#the-redeploy-scripts)). `docker volume ls` lists them.
+
+## Health checks
+
+### `GET /health`
+
+The HTTP transport answers `GET /health` (and `HEAD`) with `200` and a JSON body whenever it is
+listening. It answers without a token, with OAuth on or off: the route is registered outside the
+OAuth middleware, which guards `/mcp` only (`setupRoutes` in
+`src/transports/core/streamable-http-transport.ts`). There is no failing answer. `status` is always
+`healthy`, so a `200` says that the HTTP listener answered, and the fields below say the rest. The
+body is built by `buildHealthResponse` in `src/transports/core/transport-manager.ts`, to the
+`HealthResponse` type in `src/types/health.types.ts`.
+
+| Field                                                      | Meaning                                                                                                                                                                                                                                                                                                                                |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `status`                                                   | Always `healthy`. The type also admits `degraded` and `unhealthy`, and nothing sets them.                                                                                                                                                                                                                                              |
+| `version`                                                  | The server's version, `APP_VERSION` in `src/runtime/metadata.ts`.                                                                                                                                                                                                                                                                      |
+| `registry.totalPlugins`                                    | Plugin rows in the plugin database: every plugin and version installed, active or not.                                                                                                                                                                                                                                                 |
+| `registry.activePlugins`                                   | Rows whose lifecycle state is active. After a restart this can count a plugin that failed to activate ([Checking the connection](CLIENTS.md#checking-the-connection)).                                                                                                                                                                 |
+| `registry.activeTools`, `activeResources`, `activePrompts` | The tools, resources and prompts served: those of active plugins, less any the [per-capability gate](SECURITY_MODEL.md#the-per-capability-gate) turned off. A client's `tools/list` also carries the two tools the server registers itself.                                                                                            |
+| `uptime`                                                   | Seconds since the process started.                                                                                                                                                                                                                                                                                                     |
+| `timestamp`                                                | When this answer was built, in ISO 8601 UTC.                                                                                                                                                                                                                                                                                           |
+| `oauth.enabled`                                            | Whether `/mcp` requires a token (`OAUTH_ENABLED`).                                                                                                                                                                                                                                                                                     |
+| `oauth.realm`, `oauth.protectedEndpoints`                  | The values of `OAUTH_REALM` and `OAUTH_PROTECTED_ENDPOINTS`, echoed. Neither changes what is protected ([HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)).                                                                                                                                                                    |
+| `amqp.enabled`                                             | Whether the server runs the AMQP transport, connected or not. `false` when `TRANSPORT_MODE` does not select `amqp` or `AMQP_ENABLED` is off.                                                                                                                                                                                           |
+| `amqp.connected`                                           | Whether the server holds a broker connection at that moment.                                                                                                                                                                                                                                                                           |
+| `amqp.exchange`, `amqp.queuePrefix`, `amqp.error`          | Once the transport has reached the broker: the exchange and queue prefix it uses, and its last connection error. A start that never reached the broker reports its error under `recovery.lastError` while `AMQP_AUTO_RECOVERY` is on; with it off, the error appears only under `failed` in the `Transport startup complete` log line. |
+| `amqp.recovery`                                            | The reconnect loop: `enabled`, `state` (`disabled`, `idle`, `waiting`, `attempting` or `stopped`), `retryCount`, and, when set, `nextRetryAt`, `lastAttemptAt`, `lastError` and the loop's settings (`AmqpRecoveryStatus`).                                                                                                            |
+| `sandbox.running`                                          | Whether a sandbox child process is alive. `false` when the deployment routes no plugin to it ([The tiers](PLUGIN_SANDBOXING.md#the-tiers--what-is-built-and-what-is-not)).                                                                                                                                                             |
+| `sandbox.pid`                                              | The child's process id, or `null`.                                                                                                                                                                                                                                                                                                     |
+| `sandbox.activePlugins`                                    | How many plugins the server is proxying into the child.                                                                                                                                                                                                                                                                                |
+
+`/health` reads the plugin database and three in-process getters. It never calls into the sandbox
+child, so a probe cannot make a request of a plugin
+([4.4 Shutdown](PLUGIN_SANDBOX_DESIGN.md#44-shutdown)).
+
+A check that needs more than a listening port tests the fields. `jq -e` exits non-zero when the
+expression is `false` or `null`:
+
+```bash
+curl -fsS http://127.0.0.1:6270/health | jq -e '.registry.activeTools > 0'
+curl -fsS http://127.0.0.1:6270/health | jq -e '.amqp.connected'
+```
+
+The second line suits a deployment that runs the AMQP transport; on any other it always fails.
+
+### What an unauthenticated caller sees
+
+Anyone who can reach the port can read `/health`: the version, the plugin and capability counts,
+whether OAuth is on, the AMQP exchange, queue prefix and last broker error, and the sandbox child's
+pid. It never carries the OAuth client id, client secret or introspection endpoint. `GET /` also
+answers without a token, with the service name, the version, the paths of `/health` and `/mcp`,
+whether OAuth is on and the authorization server. A tunnel or proxy that publishes `/mcp` publishes
+these paths too unless it limits the paths it forwards.
+[Who can call tools](SECURITY_MODEL.md#who-can-call-tools) says who can reach the port, and
+[Known limits](PLUGIN_SANDBOX_DESIGN.md#11-known-limits) lists the pid as a deliberate exposure.
+
+### The container health check
+
+`docker/Dockerfile` declares a `HEALTHCHECK`, and `docker/compose.yml` gives `mcp-server` the same
+check: `wget --quiet --tries=1 --spider http://localhost:6270/health` inside the container, every 30
+seconds, with a 10-second timeout, a 5-second start period and 3 retries. The container is
+therefore `healthy` whenever the HTTP transport answers on port `6270` inside it, which is why
+`HTTP_PORT` stays at `6270` in a container.
+
+```bash
+docker compose -f docker/compose.yml ps
+docker inspect --format '{{json .State.Health}}' "$(docker compose -f docker/compose.yml ps -q mcp-server)"
+```
+
+`ps` shows `healthy` or `unhealthy` in the status column, and `inspect` shows the last probes and
+their output. Docker does not restart a container for being unhealthy. `restart: unless-stopped`
+restarts it when the server process exits, so a server that fails at startup shows as `Restarting`
+([Troubleshooting](TROUBLESHOOTING.md#docker-compose-ps-shows-mcp-server-as-unhealthy-or-restarting)).
+
+### The systemd unit
+
+The unit that `scripts/install_ubuntu.sh` writes has no health check of its own. With
+`Restart=on-failure` and `RestartSec=5`, systemd starts the server again 5 seconds after it exits
+with a non-zero status, as a failed start or an uncaught exception does, or is killed, as the
+unit's `MemoryMax=1G` limit kills it. A server that is running but not answering is not restarted.
+A start whose HTTP port is already taken logs `HTTP transport listening` and, with no other
+transport, exits with status 0, so systemd does not start it again
+([Troubleshooting](TROUBLESHOOTING.md#the-log-says-http-transport-listening-but-another-process-answers-on-the-port)).
+
+```bash
+systemctl status mcp-open-discovery
+curl -s http://127.0.0.1:6270/health
+```
+
+The installer itself waits for `/health` at the end of a run
+([Ubuntu with systemd](INSTALL.md#ubuntu-with-systemd)).
+
+### Over stdio
+
+A server that runs only the stdio transport has no HTTP endpoint. Its health is what its client
+reports, such as the client's server list, and
+[Checking the connection](CLIENTS.md#checking-the-connection) gives a check from a shell. A stdio
+launch without `TRANSPORT_MODE` serves HTTP as well
+([Which transports start](SECURITY_MODEL.md#which-transports-start)).
+
+## Logging
+
+### Where the log goes
+
+The server writes its log to standard error and nowhere else. It writes no log file: the `logs`
+directory that the image creates, and that `docker/compose.yml` mounts from the repository's
+`logs/`, stays empty. Standard output carries the stdio transport's JSON-RPC and nothing else.
+
+- **From source**, the log is in the terminal. A stdio client decides what to do with the standard
+  error of a server it launches;
+  [Reading the server log](TROUBLESHOOTING.md#reading-the-server-log) shows how to run the client's
+  command in a terminal to see it.
+- **Under systemd**, the unit sends standard output and standard error to the journal, under the
+  identifier `mcp-open-discovery`. journald stores every line at the same priority, whatever level
+  the line names, so filter on the level text:
+
+  ```bash
+  journalctl -u mcp-open-discovery -f
+  journalctl -u mcp-open-discovery --since "1 hour ago" --no-pager | grep -F '[ERROR]'
+  ```
+
+- **Under Docker**, the container's output goes to Docker's log driver.
+  `docker/compose.yml` sets no `logging:` options, so the Docker daemon's default driver and its
+  rotation settings apply.
+
+  ```bash
+  docker compose -f docker/compose.yml logs -f mcp-server
+  ```
+
+### The line format
+
+Most lines take the form `[<time>] [<LEVEL>] [<SCOPE>] <message> <JSON context>` (`writeLog` in
+`src/utils/logger.ts`):
+
+- `<time>` is ISO 8601 UTC with milliseconds.
+- `<LEVEL>` is `DEBUG`, `INFO`, `WARN` or `ERROR`. Every level is written: no setting filters the
+  standard error log, `LOG_LEVEL` included.
+- `<SCOPE>` names the component, such as `SERVER`, `HTTP`, `TRANSPORT_MANAGER`, `PLUGIN_MANAGER`,
+  `SANDBOX` or `OAUTH`.
+- `<JSON context>`, when present, is one line of JSON.
+
+Some lines start with a bracketed component name instead, such as `[Plugin Loader]`, `[Plugin DB]`
+or `[credentials]`. Lines the sandbox child writes to its standard error appear as `WARN` lines
+under `SANDBOX` whose message starts with `[shared]`. A failure before the server is up is printed
+as a stack trace over several lines, and the process exits with status 1.
+[Reading the server log](TROUBLESHOOTING.md#reading-the-server-log) says what a healthy start logs.
+
+### Log notifications to clients
+
+The lines that `src/server.ts` logs under `SERVER`, which cover startup, shutdown and uncaught
+errors, are also sent to connected clients as MCP `notifications/message`, `WARN` as `warning`.
+Other components log to standard error only. A client receives the notifications at or above a
+level that `LOG_LEVEL` sets for the whole process
+([Core runtime](ENVIRONMENT_VARIABLES.md#core-runtime) defines it and its values), and a client's
+`logging/setLevel` request replaces that level for every client
+([Known limitations](../SECURITY.md#known-limitations)). The server reads no other logging variable.
+
+### Audit logs
+
+- **Plugin operations.** Installs, activations, deactivations, updates, capability gates,
+  uninstalls and trust-store changes are recorded in the plugin database, under the caller's actor.
+  `mcp_od_registry_audit_log` reads them
+  ([Auditing Installed Plugins](PLUGIN_OPERATIONS.md#auditing-installed-plugins)), and
+  [The audit trail](SECURITY_MODEL.md#the-audit-trail) says what an actor can and cannot tell you.
+- **The credential store.** `mcp_creds_audit.log` in `DATA_DIR` gets one JSON line per operation,
+  with `timestamp`, `action`, `id`, `type` and `pid`. The credentials plugin writes `add`,
+  `add-failed`, `get`, `get-reveal`, `update`, `remove` and `rotate`, and the proxmox plugin writes
+  `get` when it reads a credential. The line names no caller
+  ([Credentials and data at rest](SECURITY_MODEL.md#credentials-and-data-at-rest)). The file is
+  appended to and never rotated. A line that cannot be written is reported on standard error as
+  `AUDIT WRITE FAILED`, and a reveal whose line cannot be written is refused.
+- **memory-cmdb** records each write and clear in a `memory_audit` table in its own database.
+
+## Shutting down
+
+### The shutdown sequence
+
+The server stops on `SIGINT` and `SIGTERM`, and runs the same sequence after an uncaught exception
+or an unhandled promise rejection (`installProcessHandlers` in `src/server.ts`):
+
+1. It logs `Received shutdown signal`, naming the signal, or `uncaughtException` or
+   `unhandledRejection`.
+2. It stops the sandbox child before any transport, so no session can be handed a proxied call
+   whose child is gone (`stopPluginSandbox` in `src/plugins/plugin-tier-runtime.ts`). It closes the
+   child's pipe, waits up to 2 seconds, and then sends the child `SIGKILL`. A proxied call still
+   running ends with an unknown outcome. The log shows `Sandbox child exited` at `ERROR`, which is
+   normal here ([Troubleshooting](TROUBLESHOOTING.md#the-log-shows-sandbox-child-exited-at-error-after-received-shutdown-signal)),
+   then `Plugin sandbox stopped`, whose `stopSettled` and `killedByPid` say whether the child left by
+   itself. [4.4 Shutdown](PLUGIN_SANDBOX_DESIGN.md#44-shutdown) gives the details.
+3. It stops the transports (`stopConfiguredTransports` in
+   `src/transports/core/transport-manager.ts`), each one even if another fails:
+   - HTTP: it closes every session, stops accepting connections and drops the open ones, waiting up
+     to 5 seconds. Past that it logs `HTTP transport close timed out; proceeding with shutdown`. If
+     the port is still bound afterwards, it logs
+     `HTTP transport still bound after close; the port remains open` at `ERROR`.
+   - stdio: it closes the transport.
+   - AMQP: it closes the broker connection. This step has no time limit of its own.
+4. It exits: with status 0 after `SIGINT` or `SIGTERM`, and with status 1 after an uncaught
+   exception, an unhandled rejection, or an error during the stop.
+
+The whole sequence is limited to 10 seconds (`SHUTDOWN_TIMEOUT_MS`). When the limit is reached, the
+server logs `Graceful shutdown timed out; exiting anyway` and exits with the same status.
+
+Calls in flight are not drained, and plugins are not deactivated: their rows stay active, and the
+next start activates them again. The databases are not closed, so their `-wal` files stay beside
+them, and SQLite applies them when the database is next opened. What the server holds only in
+memory is lost: HTTP sessions, discovery claims staged and not asserted, the OAuth token-verdict
+cache, and a log level a client set. A signal that arrives during startup runs the same sequence,
+and a child already started is stopped with it.
+
+### Under Docker
+
+`docker compose stop`, `docker compose down` and `npm run docker:down` send `SIGTERM` to the
+server, which is the container's main process (the image's `CMD` is in exec form). Docker sends
+`SIGKILL` 10 seconds later, because `docker/compose.yml` sets no `stop_grace_period`, and that is
+the same length as the server's own limit. To give the server's limit room to expire first, set a
+longer `stop_grace_period` on `mcp-server` in an override file ([Overrides](INSTALL.md#overrides)):
+
+```yaml
+services:
+  mcp-server:
+    stop_grace_period: 30s
+```
+
+### Under systemd
+
+The unit sets neither `KillMode` nor `TimeoutStopSec`, so systemd's defaults apply.
+`systemctl stop` sends `SIGTERM` to every process in the unit's control group at once: the server,
+its sandbox child and any command a plugin is running. The server's sequence runs as above. systemd
+sends `SIGKILL` once its default stop timeout passes (`DefaultTimeoutStopSec`, 90 seconds unless the
+host sets another), long after the server's own limit. A server stopped by a signal exits with
+status 0, and `Restart=on-failure` does not start it again.
+
+### A stdio server
+
+With `TRANSPORT_MODE=stdio`, the server exits with status 0 when its client closes standard input,
+without the sequence above and without its log line, and the sandbox child exits when its pipe
+closes. When HTTP or AMQP runs as well, the end of standard input does not stop the server. A
+stdio server whose standard output closes while its standard input stays open does not exit: it
+logs `Uncaught exception` with `write EPIPE` without pause, and `SIGKILL` stops it.
+
+### Stopping a server embedded in another process
+
+The package entry, `dist-ts/src/index.js`, exports `startServer` and `stopServer` from
+`src/server.ts`. `stopServer` performs steps 2 and 3 and does not exit. Code that starts the
+transports itself with `startConfiguredTransports` passes the `managed` field of the result to
+`stopConfiguredTransports`:
+
+```js
+const started = await startConfiguredTransports(serverFactory, config, options);
+await stopConfiguredTransports(started.managed);
+```
+
+Given the whole result instead, `stopConfiguredTransports` logs a warning and uses its `managed`
+field. `testing/test_transport_shutdown_releases_port.js` checks that the HTTP port is released, and
+`testing/test_sandbox_shutdown_ordering.js` that the child stops before the transports.
+
+## Backup and restore
+
+### What the server keeps
+
+`DATA_DIR` and `PLUGINS_ROOT` hold everything the server writes
+([Paths and the working directory](ENVIRONMENT_VARIABLES.md#paths-and-the-working-directory)). By
+default `PLUGINS_ROOT` is the clone's `plugins/` directory, which also holds the built-in plugins'
+source; only its `.installed/` directory is state.
+
+| Path                                                              | What it is                                                                                                                                                  |
+| ----------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATA_DIR/plugin_store.db`, with `plugin_store.db-wal` and `-shm` | The plugin database: install records, lifecycle states, per-capability gates, the trust store and the plugin audit log (`src/plugins/db/plugin-db.ts`).     |
+| `DATA_DIR/mcp_creds_store.json`                                   | The credential store, each secret encrypted, mode `0600`.                                                                                                   |
+| `DATA_DIR/mcp_creds_key`                                          | The credential store's key, written on first use while `MCP_CREDS_KEY` is unset, mode `0600`.                                                               |
+| `DATA_DIR/mcp_creds_audit.log`                                    | The credential audit log ([Audit logs](#audit-logs)).                                                                                                       |
+| `DATA_DIR/mcp_memory.db`, with `mcp_memory.db-wal` and `-shm`     | The memory-cmdb database, in plaintext, written on memory-cmdb's first use (`plugins/src/memory-cmdb/src/store.ts`).                                        |
+| `DATA_DIR/plugin-staging/`                                        | Where a plugin archive unpacks during an install. Transient and swept at startup, so a backup can leave it out.                                             |
+| `PLUGINS_ROOT/.installed/<name>@<version>/`                       | Each plugin installed from an archive, which runs from this copy ([Where An Installed Plugin Lives](PLUGIN_OPERATIONS.md#where-an-installed-plugin-lives)). |
+| `PLUGINS_ROOT/.installed/.claims/`                                | Claims the server takes on an install directory while it changes it. Transient.                                                                             |
+| a plugin installed from a directory                               | That directory, wherever it is. The plugin runs from it, so back it up with the rest.                                                                       |
+
+A variable can move the plugin database, the memory-cmdb database or the staging directory out of
+`DATA_DIR`; [Credential & persistence paths](ENVIRONMENT_VARIABLES.md#credential--persistence-paths)
+lists which moves what, and a moved file is backed up from where it is. A backup also needs the
+settings that live outside these directories:
+
+- **systemd**: `/etc/mcp-open-discovery/server.env`, which holds `MCP_CREDS_KEY`, the broker
+  password in `AMQP_URL` and the OAuth client secret. With `--with-oauth`, also
+  `/etc/mcp-open-discovery/keycloak-admin.env`, which holds the Keycloak admin, database, client and
+  realm-user passwords that the installer generated. Keycloak's own database has a backup of its
+  own ([Backup and restore](KEYCLOAK_PRODUCTION.md#backup-and-restore) in the Keycloak guide).
+  `DATA_DIR` is also the home directory of the `mcpod` account, so it holds npm's cache, `.npm`,
+  from the installer's builds, which a backup can leave out.
+- **Docker**: `docker/.env` and `docker/docker-compose.override.yml`, which `.gitignore` keeps out
+  of the repository. The override file holds `MCP_CREDS_KEY` when you set it there. With the
+  `oauth` profile, `docker/.env` also holds the Keycloak secrets, and Keycloak's database is backed
+  up on its own ([Backup and restore](KEYCLOAK_PRODUCTION.md#backup-and-restore) in the Keycloak
+  guide).
+
+### What `MCP_CREDS_KEY` changes
+
+The credential store's key is `MCP_CREDS_KEY` when it is set, and otherwise the key file
+`mcp_creds_key` beside the store
+([Credential & persistence paths](ENVIRONMENT_VARIABLES.md#credential--persistence-paths)).
+
+- **Unset**, as from source and under Docker by default, the key file sits in `DATA_DIR` with the
+  store. A backup that holds both `mcp_creds_store.json` and `mcp_creds_key` holds the secrets in
+  effect: anyone with the backup can decrypt every credential. Protect it as you would the
+  credentials.
+- **Set**, as the Ubuntu installer does in `server.env`, there is no key file. A backup of
+  `DATA_DIR` alone cannot decrypt the store, and losing `server.env` loses every secret in it.
+  Re-running the installer without that file generates a new key.
+- **To move from the key file to `MCP_CREDS_KEY`**, set `MCP_CREDS_KEY` to the base64 encoding of
+  the key file's contents (`base64 -w0 mcp_creds_key`). The store stays readable, and the server
+  does not read the key file while `MCP_CREDS_KEY` is set. `mcp_od_credentials_rotate_key` then
+  refuses to run.
+- **A store restored without its key** cannot be decrypted. With `MCP_CREDS_KEY` unset, the server
+  writes a new key file the first time it encrypts or decrypts a secret, and every read of a secret
+  then fails with `Unsupported state or unable to authenticate data`. Restore the matching key file
+  over the new one, or set the matching `MCP_CREDS_KEY`.
+
+### Files that must be restored together
+
+- **The credential store and its key, from the same backup.** `mcp_od_credentials_rotate_key`
+  rewrites both, so a store from after a rotation does not open with a key from before it.
+- **The plugin database and `PLUGINS_ROOT/.installed/`, to the same paths.** The database records
+  the path of each installed plugin's directory. A row whose directory is missing fails to
+  activate with `No plugin root available for <id>`, and at startup the server deletes every
+  directory under `.installed/` that the database does not account for
+  ([Disk Use And Cleanup](PLUGIN_OPERATIONS.md#disk-use-and-cleanup)).
+- **Each database with its own `-wal` file.** Both databases run in SQLite's write-ahead-log mode,
+  and recent changes can sit in the `-wal` file rather than the database file. Never combine a
+  database file with a `-wal` file from another moment: restore into an emptied directory, so no
+  `-wal` file from the replaced state is left behind.
+
+A plugin database restored from before a signing key was revoked trusts that key again; revoke it
+again ([Withdrawing Trust In A Key](PLUGIN_OPERATIONS.md#withdrawing-trust-in-a-key)). The
+memory-cmdb database can be restored on its own.
+
+### Taking a consistent copy
+
+The simplest consistent copy is taken with the server stopped. Stopping leaves each database and
+its `-wal` file in a matching state, and a copy of the directory takes both.
+
+**systemd.**
+
+```bash
+sudo systemctl stop mcp-open-discovery
+sudo tar -C / --exclude=var/lib/mcp-open-discovery/.npm -cpf /var/backups/mcp-open-discovery.tar \
+  var/lib/mcp-open-discovery etc/mcp-open-discovery
+sudo systemctl start mcp-open-discovery
+```
+
+**Docker.** The server container stops, and a short-lived container copies the two volumes into the
+current directory:
+
+```bash
+docker compose -f docker/compose.yml stop mcp-server
+docker run --rm -v docker_mcp_data:/data -v docker_mcp_plugins:/plugins -v "$PWD":/backup ubuntu \
+  tar -cpf /backup/mcp-open-discovery-state.tar -C / data plugins
+docker compose -f docker/compose.yml start mcp-server
+```
+
+**From source.** Stop the server, then copy `DATA_DIR` and `PLUGINS_ROOT/.installed/`, by default:
+
+```bash
+tar -cpf ~/mcp-open-discovery-state.tar -C /path/to/mcp-open-discovery data plugins/.installed
+```
+
+### Copying while the server runs
+
+A plain file copy of a running server can take a database and its `-wal` file at different moments.
+To copy without stopping, take the two databases with SQLite's online backup and copy the other
+files as files. The `better-sqlite3` module in the application tree can take the online backup. Run
+it from the application directory, as the account the server runs as, with the data directory and
+a destination directory that account can write. Under systemd:
+
+```bash
+cd /opt/mcp-open-discovery
+sudo install -d -o mcpod -m 0700 /var/backups/mcp-open-discovery
+sudo -u mcpod node -e "const D=require('better-sqlite3');(async()=>{for(const f of ['plugin_store.db','mcp_memory.db']){const db=new D(process.argv[1]+'/'+f,{fileMustExist:true});await db.backup(process.argv[2]+'/'+f);db.close()}})()" \
+  /var/lib/mcp-open-discovery /var/backups/mcp-open-discovery
+```
+
+From source, run the `node` line from the clone with your own `DATA_DIR` and destination. Each copy
+is a complete database file with no `-wal` file. Drop `mcp_memory.db` from the list on a server
+where memory-cmdb has never written. Then copy `mcp_creds_store.json`, `mcp_creds_key` when it
+exists, `mcp_creds_audit.log` and `PLUGINS_ROOT/.installed/`, while no one rotates the credential
+key.
+
+### Restoring
+
+Restore into emptied directories, with the server stopped, then start it.
+
+**systemd, on the same host.**
+
+```bash
+sudo systemctl stop mcp-open-discovery
+sudo rm -rf /var/lib/mcp-open-discovery
+sudo tar -C / -xpf /var/backups/mcp-open-discovery.tar
+sudo systemctl start mcp-open-discovery
+```
+
+**systemd, on a new host.** Copy the archive to `/var/backups/mcp-open-discovery.tar`. With
+`--with-oauth`, first put back the Keycloak secrets file: every installer run, `--no-start`
+included, starts Keycloak, and its first start creates Keycloak's database with the password in
+that file, or with a new one when the file is missing:
+
+```bash
+sudo tar -C / -xpf /var/backups/mcp-open-discovery.tar etc/mcp-open-discovery/keycloak-admin.env
+```
+
+Then run the installer with the options of the original install and `--no-start`, extract the
+archive as above, and run the installer again with the original options. The second run keeps the
+restored `server.env` and its key, sets the broker account's password from its `AMQP_URL`, gives
+`DATA_DIR` back to `mcpod`, and starts the service
+([Running it again](INSTALL.md#running-it-again)). With `--with-oauth`, restore Keycloak's database
+dump once Keycloak is up ([Backup and restore](KEYCLOAK_PRODUCTION.md#backup-and-restore)).
+
+**Docker.**
+
+```bash
+docker compose -f docker/compose.yml stop mcp-server
+docker run --rm -v docker_mcp_data:/data -v docker_mcp_plugins:/plugins -v "$PWD":/backup ubuntu \
+  bash -c 'shopt -s dotglob && rm -rf /data/* /plugins/* && tar -xpf /backup/mcp-open-discovery-state.tar -C /'
+docker compose -f docker/compose.yml start mcp-server
+```
+
+On a new host, start the stack once with `npm run docker:up` to create the volumes, then run the
+three commands above.
+
+After a restore, `/health` should count the plugins and tools you expect. Reading one stored
+credential with `mcp_od_credentials_get` and `reveal=true` confirms that the key matches the store;
+the call returns the secret to the caller and is audited as `get-reveal`.
+
+## Upgrading
+
+### Before you upgrade
+
+- **Take a backup** ([Taking a consistent copy](#taking-a-consistent-copy)). The server changes the
+  plugin database in place and has no way back to an earlier schema, so returning to an earlier
+  release means restoring that backup with the earlier release's tree.
+- **Read what changed.** [CHANGELOG.md](../CHANGELOG.md) describes each release. The generated
+  [tool reference](reference/TOOLS.md) and [plugin reference](reference/PLUGINS.md) describe the
+  tree they are in, so `git diff <current> <new> -- docs/reference/` lists every tool, plugin and
+  plugin variable that changed between two versions of the repository.
+- **Compare the built-in plugins' versions.** The plugin reference gives each built-in's version,
+  and `mcp_od_registry_list_plugins` gives the running server's. A release that changes a
+  built-in's version cannot start on an existing plugin database: it stops at startup with an
+  `… is already registered` error, such as `Error: Tool <name> is already registered`. No upgrade
+  step avoids that, and the maintainer tracks it. Stay on the current release; a server already
+  upgraded goes back to it by restoring the backup.
+
+The server's version is `version` in `/health`, and `serverInfo.version` in the answer to a stdio
+client's `initialize`. Keycloak, under the `oauth` profile or the installer's `--with-oauth`, is
+upgraded on its own, with a backup of its database first
+([Upgrading Keycloak](KEYCLOAK_PRODUCTION.md#upgrading-keycloak)).
+
+### From source
+
+```bash
+git pull
+npm ci
+npm run build
+```
+
+Stop the server before `npm ci`, which replaces `node_modules`, and start it again after the build.
+`npm run build` also rebuilds the built-in plugins, which the `start*` scripts do not
+([From source](INSTALL.md#from-source)). A client that launches the server over stdio starts the
+new build at its next connection. After a Node.js upgrade, run `npm ci` again so the native SQLite
+addon matches
+([Troubleshooting](TROUBLESHOOTING.md#the-server-stops-at-startup-with-node_module_version-or-could-not-locate-the-bindings-file)).
+
+### Docker Compose
+
+The image is built from the repository, so an upgrade is a new checkout and a rebuild:
+
+```bash
+git pull
+npm run docker:rebuild:server
+```
+
+`docker:rebuild:server` rebuilds the image and recreates only `mcp-server`. The volumes, and with
+them `DATA_DIR` and `PLUGINS_ROOT`, carry over. With an override file, name both files instead
+([Overrides](INSTALL.md#overrides)):
+
+```bash
+docker compose -f docker/compose.yml -f docker/docker-compose.override.yml up -d --build --no-deps mcp-server
+```
+
+### Ubuntu with systemd
+
+Update the checkout the installer runs from, and run it again with the options of the original
+install:
+
+```bash
+git pull
+sudo ./scripts/install_ubuntu.sh <original options>
+```
+
+With `--clone`, the installer fetches `--ref` from `--repo` instead of copying the checkout
+([Options](INSTALL.md#options)). A run:
+
+- **replaces the application tree** in `/opt/mcp-open-discovery`. From a checkout it copies the
+  working tree with `rsync --delete`, leaving out `.git`, `node_modules` and build output, so
+  anything else added to `/opt/mcp-open-discovery` by hand is removed. From a clone it fetches and
+  checks out `--ref`. It then runs `npm ci`, `npm run build` and `npm prune --omit=dev`;
+- **keeps every value already in `server.env`**, generated secrets included, and names each key it
+  kept ([Running it again](INSTALL.md#running-it-again));
+- **leaves `DATA_DIR`'s contents alone**: it creates the directories it needs and gives
+  `/var/lib/mcp-open-discovery` to `mcpod` with mode `0750`;
+- **rewrites the unit file** from the script. Local changes belong in a drop-in
+  (`sudo systemctl edit mcp-open-discovery`), which a run leaves in place;
+- **restarts the service** and waits for `/health`, unless given `--no-start`.
+
+After an `apt` upgrade of `nodejs`, run the installer again so that `npm ci` rebuilds the native
+SQLite addon.
+
+### What happens to the plugin database and the plugins
+
+- **The plugin database** is opened at each start. Tables that do not exist are created, and
+  columns a release adds are added to existing tables (`getDb` in `src/plugins/db/plugin-db.ts`).
+  Nothing is dropped.
+- **Built-in plugins** load from the new tree's `plugins/src`. At each start the server installs
+  any built-in that has no row for its name and version, rewrites the stored manifest of one whose
+  manifest changed, recorded as `builtin_refreshed` in the plugin audit log
+  ([Auditing Installed Plugins](PLUGIN_OPERATIONS.md#auditing-installed-plugins)), and activates
+  each one that is not active.
+- **Installed plugins** are not changed by a server upgrade. Their rows and directories stay, and
+  they are activated at startup as at any restart; one that fails to activate does not stop the
+  start. [Updating And Rolling Back](PLUGIN_OPERATIONS.md#updating-and-rolling-back) covers
+  updating them.
