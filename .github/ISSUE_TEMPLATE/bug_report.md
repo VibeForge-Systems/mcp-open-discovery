@@ -19,10 +19,11 @@ What actually happened (include error output / logs).
 
 **Environment**
 
-- Transport mode (`TRANSPORT_MODE`): <stdio | http | amqp | combo>
+- MCP Open Discovery version (the `version` field of `GET /health` or of `package.json`, such as `1.0.0-beta.1`):
+- Transport mode (`TRANSPORT_MODE`, such as `stdio`, `http` or `http,amqp`):
 - Node version (`node --version`):
 - OS:
-- Deployment (local / Docker / other):
+- Deployment (local / Docker / Ubuntu installer / other):
 
 **Additional context**
 Anything else that helps diagnose the issue.

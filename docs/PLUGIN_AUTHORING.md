@@ -58,6 +58,19 @@ child sends a routed built-in's stdout to stderr (`isolateProtocolChannel` in
 `testing/test_stdio_boot_handshake.js` holds the server's boot, the built-ins' registration
 included, to this rule; nothing checks what a handler prints when it is called.
 
+### Caller Identity
+
+A handler running in the server process receives the caller's identity as `extra.authInfo` when the
+request arrived over HTTP with an accepted OAuth token: `clientId`, `scopes`, `expiresAt`, and `sub`
+and `iss` under `extra` when token introspection returned them (`attachCallerIdentity` in
+`src/runtime/oauth.ts`). Its `token` is always `[redacted]`. The HTTP transport withholds the
+`Authorization`, `Proxy-Authorization` and `Cookie` headers from the MCP layer whether or not OAuth
+is on (`withholdCredentialHeaders` in `src/transports/core/streamable-http-transport.ts`), so
+`extra.requestInfo.headers` never carries them. Over stdio, AMQP, or HTTP with OAuth off,
+`extra.authInfo` is undefined. A plugin routed into the sandbox child is called with the caller's
+arguments only (`callTool` in `src/sandbox/supervisor.ts`); nothing from the caller's request
+context, `authInfo` included, reaches it.
+
 ## Where Your Plugin Actually Runs
 
 There are two placements. The host decides which one you get, nothing you write in the manifest asks

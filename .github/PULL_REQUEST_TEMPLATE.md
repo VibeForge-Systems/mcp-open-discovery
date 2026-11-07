@@ -6,15 +6,12 @@ Describe what this PR changes and why.
 
 Closes #
 
-## Testing
+## Checks
 
-- [ ] `npm run build` passes (typed runtime + plugins)
-- [ ] `npm test` passes (smoke + policy)
-- [ ] `npm run lint` passes
-- [ ] Added/updated tests for behavior changes (security-relevant changes include a regression test)
+- [ ] `.vibeforge/gate.sh` passed at commit and push
+- [ ] Added/updated tests for behavior changes (a security-relevant change includes a regression test that fails with the fix reverted)
+- [ ] Updated the docs and the `[Unreleased]` section of `CHANGELOG.md` for any change a user or operator would notice
+- [ ] Every commit is signed off under the Developer Certificate of Origin (`git commit -s`)
+- [ ] This change does not introduce new committed secrets or weaken auth/plugin-integrity
 
-## Notes
-
-- [ ] This change does not introduce new committed secrets or weaken auth/plugin-integrity.
-- Strict typecheck (`npm run typecheck:strict`) is blocking at the push stage — a strict error refuses the push, so there is no pre-existing backlog to excuse one.
-- These boxes are self-reported. `.vibeforge/gate.sh` is the only thing that actually checks this code; see the NOT COVERED block at the top of `.vibeforge/gates.yaml`.
+These boxes are self-reported. Once armed, the git hooks run `.vibeforge/gate.sh` at commit and push, and the `CI` workflow runs it again on this pull request. The [NOT COVERED block](https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/.vibeforge/gates.yaml) at the top of `.vibeforge/gates.yaml` lists what the bar does not check. [CONTRIBUTING.md](https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/CONTRIBUTING.md#the-merge-bar) describes it.

@@ -2,18 +2,40 @@
 
 ## Start Modes
 
-Run `npm run build` once after cloning, and again after any change under `plugins/src/`. Every
-`start*` script below runs only `build:ts`; the built-in plugins are compiled by `build:plugins`
-into gitignored `plugins/src/*/dist`, and a boot without them fails with
-`Error: dist directory missing for plugin credentials`.
+The `start*` scripts below compile only the runtime; [From source](INSTALL.md#from-source) says when
+to run `npm run build`.
 
-- local typed runtime: `npm start`
+- local typed runtime: `npm start` (no `TRANSPORT_MODE`; see [Transport Selection](#transport-selection))
 - stdio only: `npm run start:stdio`
 - HTTP only: `npm run start:http`
 - HTTP plus AMQP: `npm run start:amqp`
-- Docker, `mcp-server` container alone: `npm run docker:up`
-- Docker, that container plus the AMQP, OAuth, SNMP, and Zabbix profiles: `npm run docker:up:lab` (the server stays HTTP-only with OAuth off unless you set `TRANSPORT_MODE=http,amqp` / `OAUTH_ENABLED=true`)
-- Windows rebuild and redeploy: `npm run deploy:ps`
+
+[Connecting a client](CLIENTS.md) covers the client side.
+
+## Docker
+
+- build the image: `npm run docker:build`
+- `mcp-server` container alone: `npm run docker:up`
+- that container plus one profile: `npm run docker:up:amqp`, `npm run docker:up:oauth`
+- that container plus the AMQP, OAuth, SNMP, and Zabbix profiles: `npm run docker:up:lab`
+- rebuild and restart only the server: `npm run docker:rebuild:server`
+- server logs: `docker compose -f docker/compose.yml logs -f mcp-server`
+- stop `mcp-server`: `npm run docker:down`
+- stop a lab stack: `docker compose -f docker/compose.yml --profile amqp --profile oauth --profile snmp --profile zabbix down --remove-orphans`
+- rebuild and redeploy: `npm run deploy:sh` from bash, `npm run deploy:ps` from PowerShell
+
+[Docker Compose](INSTALL.md#docker-compose) covers the profiles and what each needs, why
+`docker:down` stops only `mcp-server`, and the separate Compose project the redeploy scripts use
+([The redeploy scripts](INSTALL.md#the-redeploy-scripts)).
+
+## Ubuntu With systemd
+
+- install: `sudo ./scripts/install_ubuntu.sh`; add `--with-oauth` for a local Keycloak with OAuth enforced, or `--bind 127.0.0.1` for loopback only; `--help` lists every option
+- service: `systemctl status mcp-open-discovery`
+- logs: `journalctl -u mcp-open-discovery -f`
+- configuration: `/etc/mcp-open-discovery/server.env`
+
+[Ubuntu with systemd](INSTALL.md#ubuntu-with-systemd) covers the installer in full.
 
 ## Default Runtime Conventions
 
@@ -26,10 +48,9 @@ into gitignored `plugins/src/*/dist`, and a boot without them fails with
 
 ## Transport Selection
 
-- explicit: `TRANSPORT_MODE=stdio,http,amqp`
-- container default: `http` (`docker/Dockerfile` and `docker/compose.yml` set it); a container with `TRANSPORT_MODE` unset gets `http,amqp`
-- interactive local shell default: `stdio`
-- non-interactive host default: `stdio,http`
+- explicit: `TRANSPORT_MODE=stdio,http,amqp`, or any subset
+- unset: the server picks from where it runs; [`TRANSPORT_MODE`](ENVIRONMENT_VARIABLES.md#core-runtime) lists the rules
+- containers: `http`, which `docker/Dockerfile` and `docker/compose.yml` set ([What the container runs](INSTALL.md#what-the-container-runs))
 
 ## Fast Checks
 
@@ -59,32 +80,36 @@ curl -X POST http://localhost:6270/mcp \
 curl -i -X POST http://localhost:6270/mcp \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"1.0.0"}}}'
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"smoke","version":"1.0.0"}}}'
 ```
 
-## Key Build And Validation Commands
+`2025-11-25` is the newest protocol version the server negotiates;
+[Protocol Versions](TRANSPORT_ARCHITECTURE.md#protocol-versions) lists the others.
 
-- typecheck: `npm run typecheck`
-- default test suite: `npm test`
-- policy tests: `npm run test:policy`
-- typed plugin manager validation: `npm run validate:typed-plugin-manager`
-- blessed plugin packaging: `npm run build:plugins:blessed`
+## Building And Testing
+
+Typechecking, the test suites, plugin rebuilds and the merge bar are contributor commands, in
+[CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Docs To Read First
 
 Before installing a plugin or exposing a transport:
 
-- `SECURITY.md` — installing a plugin runs its code as the server's user account. With
-  `MCPOD_SANDBOX_TIER` unset, two built-ins are the only routed tenants; that variable changes
+- [SECURITY.md](../SECURITY.md) — installing a plugin runs its code as the server's user account.
+  With `MCPOD_SANDBOX_TIER` unset, two built-ins are the only routed tenants; that variable changes
   which built-ins get routed, but never routes an installed plugin.
-- `docs/PLUGIN_SANDBOXING.md` — what the tiers are, what the sandbox child is and is not denied
+- [PLUGIN_SANDBOXING.md](PLUGIN_SANDBOXING.md) — what the tiers are, what the sandbox child is and
+  is not denied
 
 Then, for day-to-day work:
 
-- `docs/ENVIRONMENT_VARIABLES.md`
-- `docs/PLUGIN_OPERATIONS.md`
-- `docs/TRANSPORT_ARCHITECTURE.md`
-- `docs/PLUGIN_AUTHORING.md`
+- [INSTALL.md](INSTALL.md)
+- [CLIENTS.md](CLIENTS.md)
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
+- [ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md)
+- [PLUGIN_OPERATIONS.md](PLUGIN_OPERATIONS.md)
+- [TRANSPORT_ARCHITECTURE.md](TRANSPORT_ARCHITECTURE.md)
+- [PLUGIN_AUTHORING.md](PLUGIN_AUTHORING.md)
 
 ## Important Caveat
 
