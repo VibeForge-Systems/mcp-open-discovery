@@ -1,5 +1,13 @@
 # HTTP Client Compatibility
 
+> **Archived 2026-11-06.** Historical record, not maintained; it may not
+> describe the current code. Its live content now lives in
+> [HTTP Client Compatibility](../TRANSPORT_ARCHITECTURE.md#http-client-compatibility)
+> and [Protocol Versions](../TRANSPORT_ARCHITECTURE.md#protocol-versions), and
+> its operator note in
+> [SECURITY.md](../../SECURITY.md#security-model-and-operator-responsibilities).
+> See the [archive index](README.md).
+
 This document describes the compatibility surface of the HTTP transport as it exists today. The
 goal is accuracy about what the typed runtime implements.
 

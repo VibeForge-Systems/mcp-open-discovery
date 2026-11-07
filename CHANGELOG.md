@@ -282,6 +282,34 @@ already registered`. `update()` activated the new version while the old one was 
   `dist/` directory, runtime signing-key insertion is no longer exposed as an MCP tool by
   default (gated behind `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`), and zip dist-hash computation is
   prefix-aware and rejects an empty file set instead of returning the empty-set hash.
+- **Plugin archives and installs are hardened against an untrusted bundle.** An install reads,
+  hashes and extracts a bundle before its signature is checked, so each of those steps now bounds
+  what the bundle can make it do:
+  - Archive entry names that are empty, absolute, drive-prefixed, contain a backslash, climb out
+    with `..`, or differ from another entry only in case are refused before extraction.
+  - `manifest.name` and `manifest.version` must match the manifest schema's patterns before they
+    build the install path, so a manifest cannot place an install outside the install root.
+  - Decompression is bounded at the manifest read, the dist-hash pass and extraction, by limits this
+    server hands to zlib, and the entry count and path shape are bounded before the entry list is
+    built. adm-zip `^0.6.0` fixes GHSA-xcpc-8h2w-3j85 / CVE-2026-39244, allocation driven by a
+    forged declared size, but still inflates an entry that declares size 0 without a cap, so the
+    bound is this server's own. See `docs/ENVIRONMENT_VARIABLES.md`, "Plugin archive expansion
+    limits".
+  - A plugin installed from a directory, and every installed plugin at activation, is hashed under
+    the same bounds.
+  - Staging directories are released whatever the install's outcome and swept at boot. Uninstall and
+    update reclaim the install directory they own and refuse to delete one they do not, and the
+    install root is swept at boot.
+  - A symbolic link in a staged bundle refuses the install.
+  - `mcp_od_store_verify` refuses a checksum path outside the plugin's `dist/`, and the marketplace
+    tools take signature status from the plugin database, never from a file inside the bundle.
+  - The dist-hash path order is pinned to one collator, so the hash no longer depends on the host
+    locale.
+  - Deactivate and uninstall remove a plugin's tools, resources and prompts from every connected
+    session.
+  - Credential values are AES-256-GCM, and the key file and store are written with mode 0600. They
+    were AES-256-CBC with no authentication; old values are still read, and are re-encrypted on the
+    next write or key rotation.
 - Removed committed secrets and weak defaults from the Docker realm/compose files and
   `.env.example`; the privileged Zabbix lab agent no longer mounts the Docker socket or runs
   with `privileged`/`pid: host`.

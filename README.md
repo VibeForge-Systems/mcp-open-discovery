@@ -42,7 +42,8 @@ it runs anything.
 
 ## Quick start
 
-You need Node.js `^22.15` or `>=24`.
+You need Node.js `^22.15` or `>=24`, built with full ICU as official and distribution builds are;
+plugin hashes depend on it (see [Bundle Layout](docs/PLUGIN_AUTHORING.md#bundle-layout)).
 
 ```bash
 git clone https://github.com/VibeForge-Systems/mcp-open-discovery
@@ -100,6 +101,9 @@ also answers stateless JSON-RPC POSTs.
   [Paths and the working directory](docs/ENVIRONMENT_VARIABLES.md#paths-and-the-working-directory).
 - If the client does not inherit your shell's `PATH` (common with version managers), give `command`
   the absolute path to `node`.
+
+The newest MCP protocol version the server negotiates is `2025-11-25`; the full list is under
+[Protocol Versions](docs/TRANSPORT_ARCHITECTURE.md#protocol-versions).
 
 ### Pick a transport
 
@@ -225,7 +229,8 @@ under the wrong id verifies nothing.
 | withdraw trust in a key    | `scripts/revoke-signing-key.js` on the host                                                         |
 
 `mcp_od_store_verify` reports the signer key's current state: `active`, `revoked`, `absent` or
-`unknown`.
+`unknown`. [docs/PLUGIN_OPERATIONS.md](docs/PLUGIN_OPERATIONS.md) covers what each of these calls
+does on disk, how to roll back an update, and what to do when one fails.
 
 One variable lets the trust store change at runtime, and it is off by default:
 
@@ -322,6 +327,11 @@ npm run docker:up:lab    # plus the AMQP, OAuth, SNMP and Zabbix profiles
   machine.
 - Even with the lab profiles, the server stays HTTP-only with OAuth off unless you set
   `TRANSPORT_MODE` and `OAUTH_ENABLED`.
+- Building the image needs network access. The build downloads five SNMP MIB files from the
+  LibreNMS repository's `master` branch, which is not pinned, so two builds of one commit can ship
+  different MIB contents. When a download fails the build leaves an empty file and still succeeds,
+  so an image built offline translates fewer SNMP names. The `snmp` profile's agents install Net-SNMP each time they start, so that
+  profile needs network access too.
 
 **Bare metal, Ubuntu 26.04 LTS.** `scripts/install_ubuntu.sh` sets up a dedicated unprivileged user,
 a systemd service and a local RabbitMQ broker. `--with-oauth` adds a local Keycloak and enforces
@@ -411,23 +421,26 @@ install a plugin.
 | [docs/PLUGIN_SANDBOXING.md](docs/PLUGIN_SANDBOXING.md)           | Tier model, routing, what the child is denied                                   |
 | [docs/QUICK_REFERENCE.md](docs/QUICK_REFERENCE.md)               | Commands and day-to-day operation                                               |
 | [docs/ENVIRONMENT_VARIABLES.md](docs/ENVIRONMENT_VARIABLES.md)   | Every variable the runtime reads, the marketplace and trust-store ones included |
+| [docs/PLUGIN_OPERATIONS.md](docs/PLUGIN_OPERATIONS.md)           | Updating, rolling back, removing and auditing installed plugins                 |
 | [docs/PLUGIN_AUTHORING.md](docs/PLUGIN_AUTHORING.md)             | Writing and packaging a typed plugin for the marketplace                        |
-| [docs/TRANSPORT_ARCHITECTURE.md](docs/TRANSPORT_ARCHITECTURE.md) | HTTP and stdio internals, and the adapter to `amqp-mcp-transport`               |
-| [docs/BACKWARD_COMPATIBILITY.md](docs/BACKWARD_COMPATIBILITY.md) | HTTP client compatibility                                                       |
+| [docs/TRANSPORT_ARCHITECTURE.md](docs/TRANSPORT_ARCHITECTURE.md) | Runtime diagram, HTTP and stdio internals, HTTP clients, the AMQP adapter       |
 | [docs/OAUTH_DEPLOYMENT.md](docs/OAUTH_DEPLOYMENT.md)             | Putting an identity provider in front                                           |
 | [docs/KEYCLOAK_PRODUCTION.md](docs/KEYCLOAK_PRODUCTION.md)       | Running the bundled Keycloak on Postgres, and keeping `/admin` private          |
 | [docs/SERVICENOW_OAUTH.md](docs/SERVICENOW_OAUTH.md)             | Registering a ServiceNow instance as an OAuth client                            |
 
-The rest of `docs/` are dated records:
+Contracts and designs, each headed by a status line that says how far it binds:
 
-- the sandbox and tier-3 designs;
-- the AMQP session model;
-- the ADRs in `docs/adr/`;
-- the SDK upgrade spike;
-- the OAuth scope record;
-- the July 2026 launch audit.
+- [docs/AMQP_SESSION_MODEL.md](docs/AMQP_SESSION_MODEL.md): the AMQP session model. Its §6 is the
+  ratified extension-transport contract, and a suite on the merge bar holds the code to it.
+- [docs/adr/](docs/adr/): decision records. The AMQP contract under MCP `2026-07-28` is ratified and
+  takes effect with the move to SDK v2; memory-cmdb encryption at rest is proposed.
+- [docs/PLUGIN_SANDBOX_DESIGN.md](docs/PLUGIN_SANDBOX_DESIGN.md): the shared sandbox as built. Its §9
+  is the contract for the shared tier.
+- [docs/PLUGIN_SANDBOX_TIER3_DESIGN.md](docs/PLUGIN_SANDBOX_TIER3_DESIGN.md): contained cells for
+  installed plugins, designed and not built.
 
-Each one carries its date or status, and describes the code as it was then.
+Historical records, kept for provenance and no longer maintained, are listed in the
+[archive index](docs/archive/README.md), the pre-release launch audit among them.
 
 ### Repo layout
 

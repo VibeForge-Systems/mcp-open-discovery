@@ -25,8 +25,9 @@ Token **identity** is validated in the request path:
 
 - `iss` is checked against `OAUTH_AUTHORIZATION_SERVER`. On by default; it needs
   no upstream configuration because the issuer is whatever the AS already emits.
-  An _absent_ `iss` is tolerated — RFC 7662 makes it optional — but a present and
-  wrong one is refused.
+  It checks nothing while `OAUTH_AUTHORIZATION_SERVER` is unset. An _absent_ `iss`
+  is tolerated — RFC 7662 makes it optional — but a present and wrong one is
+  refused.
 - `aud` is checked against `OAUTH_AUDIENCE`, and is **off unless that is set**.
   Keycloak does not put the resource URI in `aud` without an audience mapper, so
   enabling this without one rejects every token. `scripts/install_ubuntu.sh`
@@ -34,8 +35,63 @@ Token **identity** is validated in the request path:
   it by reading it back, and only then writes `OAUTH_AUDIENCE`. Without
   `--public-url` it leaves the check off.
 
+Permission is a single scope check. The middleware is mounted once on `/mcp` and
+requires `mcp:read`. `mcp:tools` and `mcp:resources` are advertised, in
+`scopes_supported` and in the `insufficient_scope` challenge, but no code checks
+them, so a token carrying `mcp:read` reaches every tool, as
+[SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities) states.
+Deciding who can obtain a token with `mcp:read` is the access-control decision.
+
 The server logs which of these are in force at startup, and warns when the
-audience is not among them.
+audience is not among them. Read `issuer: enforced (null)` as no issuer check:
+it means `OAUTH_AUTHORIZATION_SERVER` is unset. `scope: enforced per endpoint`
+is the one `mcp:read` check above.
+
+The Docker lab profile leaves these checks off. The `mcp-server` service in
+`docker/compose.yml` passes no `OAUTH_AUTHORIZATION_SERVER`, `OAUTH_AUDIENCE` or
+`OAUTH_RESOURCE_SERVER_URI`, so with OAuth on it checks neither `iss` nor `aud`
+and advertises no authorization server. Add them in a local Compose
+override file before any client but a lab one connects. The installer sets the
+first and third itself, and the second when given `--public-url`.
+
+### Not an authorization server, and not an OAuth client
+
+There is no `/authorize`, `/token` or `/register` endpoint. Keycloak is the
+authorization server, so the authorization-server side of the MCP authorization
+specification (client registration, the RFC 9207 `iss` response parameter) is
+Keycloak configuration: see
+[MCP client onboarding](KEYCLOAK_PRODUCTION.md#mcp-client-onboarding-dynamic-client-registration).
+
+The server never runs an authorization-code flow and never registers with
+anyone. Its authorization layer holds one OAuth credential, the introspection
+client (`OAUTH_CLIENT_ID` / `OAUTH_CLIENT_SECRET`), used only for its own
+introspection calls. Credentials that plugins hold for the systems they reach
+are not part of this layer.
+
+One instance trusts one authorization server: there is one
+`OAUTH_AUTHORIZATION_SERVER`, one introspection endpoint and one introspection
+credential, and the metadata lists a single authorization server. With issuer
+validation on, a token whose `iss` names any other issuer is refused. Several
+realms or identity providers in front of one instance are not supported.
+
+### What it publishes
+
+- `/.well-known/oauth-protected-resource`, also served at `/oauth-metadata`, is
+  the RFC 9728 protected-resource metadata: `resource` is
+  `OAUTH_RESOURCE_SERVER_URI`, `authorization_servers` holds
+  `OAUTH_AUTHORIZATION_SERVER` (empty when unset), and `scopes_supported` is
+  `OAUTH_SUPPORTED_SCOPES`. It is sent with `Cache-Control: public, max-age=3600`.
+- `401` and `403` responses carry `WWW-Authenticate: Bearer realm="<OAUTH_REALM>"`
+  with `error` and `error_description`, plus `scope` on `insufficient_scope`.
+  The challenge has no `resource_metadata` parameter. Clients find the metadata
+  at the root well-known path, the other discovery mechanism the MCP
+  specification allows.
+
+Clients learn where to authenticate only from that metadata, so
+`OAUTH_AUTHORIZATION_SERVER` has to be an address they can reach (see
+[Install](#install)). How the routes are wired, including that they are served
+with OAuth off, is in
+[TRANSPORT_ARCHITECTURE.md](TRANSPORT_ARCHITECTURE.md#oauth-integration).
 
 ### Why Cloudflare Access is not the authorization server
 
@@ -140,6 +196,47 @@ means a previous run was killed part-way through writing the file, and the value
 it just preserved for the named setting may be a truncated fragment (`6270` cut
 down to `62`). It is kept rather than discarded — a short value you meant and a
 short value left by a dead process look identical — so check the one it names.
+
+### Changing a public URL or the authorization server
+
+A re-run keeps `OAUTH_AUTHORIZATION_SERVER` and `OAUTH_AUDIENCE` in `server.env`,
+but it rewrites the Keycloak side from that run's flags, so the two can fall out
+of step:
+
+- **`--keycloak-public-url` added or changed.** `docker/.env` is rewritten on
+  every OAuth run, so `KC_HOSTNAME`, and with it the `iss` in every token,
+  follows the new URL. `OAUTH_AUTHORIZATION_SERVER` does not. Every request then
+  fails with `401 Token issuer not accepted`, and the journal logs
+  `Rejecting a token minted by an unexpected issuer` with the expected and
+  received values.
+- **`--public-url` changed or left off.** The `mcp-audience` mapper is deleted and
+  recreated from that run's `--public-url`, while `OAUTH_AUDIENCE` keeps the old
+  value. Every request then fails with `401 Token audience not accepted`.
+
+The installer names both keys among the settings it kept. Act on that line: set
+`OAUTH_AUTHORIZATION_SERVER` to `<keycloak public URL>/realms/mcp-open-discovery-3`
+and `OAUTH_AUDIENCE` to the `--public-url` value in
+`/etc/mcp-open-discovery/server.env`, or re-run with `--overwrite-env`, then
+`systemctl restart mcp-open-discovery`. The restart also empties the in-process
+verdict cache.
+
+To confirm the issuer is aligned, compare what Keycloak publishes with what the
+server expects (use `http://127.0.0.1:8081` as the base when Keycloak is not
+published):
+
+```bash
+curl -s https://auth.example.com/realms/mcp-open-discovery-3/.well-known/openid-configuration \
+  | jq -r .issuer
+sudo sed -n 's/^OAUTH_AUTHORIZATION_SERVER=//p' /etc/mcp-open-discovery/server.env
+```
+
+MCP clients see a change of authorization server too. Clients and proxies may
+hold the old protected-resource metadata for up to an hour (`max-age=3600`). A
+client that follows the MCP specification and notices a different authorization
+server must not reuse its old registration and must register again, so expect
+every dynamically registered client to re-register, and keep
+[Trusted Hosts](KEYCLOAK_PRODUCTION.md#trusted-hosts) admitting it.
+Registrations left in a realm that is no longer used stay there, orphaned.
 
 ## Two settings that are easy to get wrong
 

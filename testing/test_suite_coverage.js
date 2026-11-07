@@ -70,9 +70,9 @@ const BAR_CHECK_ID = 'ci-suite';
 // longer present, fails, so the list cannot quietly become fiction.
 const NOT_GATED = {
   'test_amqp_broker_smoke.js':
-    'dials a real RabbitMQ (the only file in testing/ that does); needs `npm run docker:up:amqp`, ' +
-    'so it cannot run on a bare checkout. Tracked as smoke-tests-excluded-from-npm-test in ' +
-    'docs/LAUNCH_READINESS_AUDIT_2026-07.md.',
+    'dials a real RabbitMQ (the only file in testing/ that does); needs a broker and a server ' +
+    'running AMQP (`TRANSPORT_MODE=http,amqp npm run docker:up:amqp`), so it cannot run on a bare ' +
+    'checkout. CONTRIBUTING.md, "Tests that need a live service", says how to run it by hand.',
   'test_plugin_sandbox_escapes.js':
     'the sandbox SPECIFICATION rather than a passing suite — 11 of its 15 cases escape on the ' +
     "IN-PROCESS path, which is every plugin's path until plugin-manager routes activation through " +

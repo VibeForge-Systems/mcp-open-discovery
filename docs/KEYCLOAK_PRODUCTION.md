@@ -1,8 +1,9 @@
 # Keycloak in production mode
 
-The `oauth` compose profile runs Keycloak in **production mode** against
-PostgreSQL. This document covers what changed, why, and how to migrate an
-existing `start-dev` instance without losing your realm.
+The `oauth` compose profile runs Keycloak 26.3.2 (the image pinned in
+`docker/compose.yml`) in **production mode** against PostgreSQL. This document
+covers what changed, why, and how to migrate an existing `start-dev` instance
+without losing your realm.
 
 ## What changed
 
@@ -279,6 +280,66 @@ Since every spec-compliant MCP client sends `scope`, the policy blocks all of
 them. Trusted Hosts remains the boundary on who may register, and the resource
 server independently enforces `mcp:read` on `/mcp` at introspection time, so
 the scope ceiling is set where it is actually checked.
+
+### What a connecting client must do
+
+The MCP authorization specification (revision `2026-07-28`) places three
+obligations on the client, not on the resource server or the realm:
+
+- Validate the RFC 9207 `iss` parameter of an authorization response, when it is
+  present, before redeeming the code.
+- Send `application_type` in its registration request: `native` for a loopback
+  redirect, `web` for a hosted callback. Left out, OIDC registration assumes
+  `web`, which can conflict with a loopback redirect URI.
+- Key its registration by the authorization server's issuer, and register again
+  when that changes (see
+  [Changing a public URL or the authorization server](OAUTH_DEPLOYMENT.md#changing-a-public-url-or-the-authorization-server)).
+
+Keycloak has put `iss` in authorization responses since release 23, and the
+shipped `mcp-open-discovery-3` client does not turn it off. To confirm on a
+running realm:
+
+```bash
+curl -s http://127.0.0.1:8081/realms/mcp-open-discovery-3/.well-known/openid-configuration \
+  | jq .authorization_response_iss_parameter_supported
+```
+
+`true` means the realm advertises it. That flag is realm-wide, but the switch
+that removes `iss` is per client: **Exclude Issuer From Authentication
+Response**, under the client's OpenID Connect Compatibility Modes. If a client
+reports a missing `iss`, check that switch on the client it registered as.
+
+### Client ID Metadata Documents
+
+The MCP specification deprecates dynamic registration in favour of Client ID
+Metadata Documents (CIMD), where the `client_id` is an HTTPS URL that the
+authorization server fetches, and keeps dynamic registration for authorization
+servers without CIMD. Keycloak 26.3.2 has no CIMD support, so dynamic
+registration is the onboarding path here. A client that presents a URL
+`client_id` and cannot fall back to registering is refused as an unknown
+client.
+
+No CIMD proxy sits in front of Keycloak, by design. It would make this host
+fetch client-supplied URLs, a server-side request forgery surface on a machine
+that holds network credentials, to serve clients that already register through
+Trusted Hosts.
+
+Accepting CIMD clients is a Keycloak upgrade and configuration, with no change
+to the MCP server. Keycloak 26.8 ships CIMD as the experimental `cimd` feature:
+
+1. Move the image in `docker/compose.yml` to a release with the feature, keeping
+   the tag in [Why not `--optimized`](#why-not---optimized) in step, and add
+   `--features=cimd` to the service's `command:`.
+2. Create a client-policy profile with the `client-id-metadata-document`
+   executor, and a client policy that applies it.
+3. Set the executor's **Trusted domains** to the client domains you onboard (an
+   empty list denies every domain) and keep **Allow http scheme** off.
+
+Keycloak then does the fetching, bounded by that list. With the optional
+`resource-indicators` feature (RFC 8707) also enabled, the executor's
+**Resource indicator allow list** adds an accepted `resource` value to the
+client's `aud`, which can do the job of the installer's `mcp-audience` mapper
+for those clients.
 
 ## Remaining hardening
 

@@ -146,7 +146,7 @@ function main() {
       true,
       'the signature stopped verifying after a manifest-only edit. That would mean the signed payload ' +
         'now covers the manifest — good news, and a documentation change: SECURITY.md and ' +
-        'docs/LAUNCH_READINESS_AUDIT_2026-07.md both state that it does not.',
+        'docs/PLUGIN_AUTHORING.md both state that it does not.',
     );
   });
 

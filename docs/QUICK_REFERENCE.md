@@ -82,9 +82,10 @@ Before installing a plugin or exposing a transport:
 Then, for day-to-day work:
 
 - `docs/ENVIRONMENT_VARIABLES.md`
+- `docs/PLUGIN_OPERATIONS.md`
 - `docs/TRANSPORT_ARCHITECTURE.md`
 - `docs/PLUGIN_AUTHORING.md`
 
 ## Important Caveat
 
-The HTTP transport has no configurable session TTL, no `Last-Event-ID` resumability and no Origin allowlist, and it answers CORS with `Access-Control-Allow-Origin: *`. See `docs/BACKWARD_COMPATIBILITY.md` for what it does support.
+The HTTP transport has no session expiry, no `Last-Event-ID` resumability and no Origin validation, and it answers CORS with `Access-Control-Allow-Origin: *`. [HTTP Client Compatibility](TRANSPORT_ARCHITECTURE.md#http-client-compatibility) covers what a client does get; read the operator responsibilities in [SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities) before exposing the port.

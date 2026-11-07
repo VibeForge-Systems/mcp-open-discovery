@@ -1,5 +1,15 @@
 # SDK 1.26.0 → 1.30.0 upgrade spike: `incoming.on is not a function`
 
+> **Archived 2026-11-06.** Historical record, not maintained; it may not
+> describe the current code. Its live content now lives in
+> [TRANSPORT_ARCHITECTURE.md](../TRANSPORT_ARCHITECTURE.md#http) and its
+> [Protocol Versions](../TRANSPORT_ARCHITECTURE.md#protocol-versions) and
+> [Responses are server-sent events](../TRANSPORT_ARCHITECTURE.md#responses-are-server-sent-events)
+> sections,
+> [PLUGIN_AUTHORING.md](../PLUGIN_AUTHORING.md#tool-input-schemas) and
+> [CONTRIBUTING.md](../../CONTRIBUTING.md#dependencies-and-pins). See the
+> [archive index](README.md).
+
 **Date:** 2026-08-16 · **Branch:** `spike/sdk-130-transport-breakage`
 
 **Verdict:** root cause found and measured; the fix is small and ships on this
@@ -192,17 +202,16 @@ schema validation at `registerTool`.
 
 ## 7. What was NOT verified
 
-- The whole `test:smoke` / `test:ci` scripts were not run as single commands
-  (forbidden while other agents share this machine); every suite they contain
-  was run individually in the isolated 1.30 clone instead.
+- The whole `test:smoke` / `test:ci` scripts were not run as single commands;
+  every suite they contain was run individually in the isolated 1.30 clone
+  instead.
 - Behavior under `@hono/node-server` 2.x was verified for the transport
   harness paths and the fixed stateless path, but the full suite battery ran
   against the lockfile's hono 1.19.17 (what actually ships). If the lockfile
   is regenerated to hono 2.x, rerun the transport suites.
 - SSE keep-alive frames were not exercised against real long-lived clients
-  (Claude clients, the deployed .210 host) — comments are legal SSE and
-  eventsource parsers ignore them, but that is spec-reasoning, not a
-  measurement.
+  (Claude clients) — comments are legal SSE and eventsource parsers ignore
+  them, but that is spec-reasoning, not a measurement.
 - Third-party marketplace plugins with non-zod inputSchemas (section 4) —
   no such plugin exists in this repo to test against.
 - Windows: GHSA-frvp-7c67-39w9 is Windows-only `serve-static` behavior; this

@@ -1,5 +1,12 @@
 # OAuth 2026-07-28 spec upgrade — scope determination
 
+> **Archived 2026-11-06.** Historical record, not maintained; it may not
+> describe the current code. Its live content now lives in
+> [OAUTH_DEPLOYMENT.md](../OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)
+> and
+> [KEYCLOAK_PRODUCTION.md](../KEYCLOAK_PRODUCTION.md#mcp-client-onboarding-dynamic-client-registration).
+> See the [archive index](README.md).
+
 > **Point-in-time record.** Written 2026-08-23 against commit `88764bf`; every
 > `file:line` citation refers to that revision, and some have since moved. It
 > records a scoping decision for the MCP 2026-07-28 spec upgrade and is not kept
@@ -7,15 +14,13 @@
 
 **Question answered here:** which of the four OAuth changes in the MCP 2026-07-28
 revision are obligations on THIS codebase, and which fall on the connecting
-client or the authorization server. The task's own instruction was to establish
-scope before assuming work exists. This document is that check.
+client or the authorization server.
 
 **Conclusion up front:** none of the four changes require a code change in this
 repository. Three are obligations on the MCP _client_; the fourth (RFC 9207
 `iss`) is an obligation on the _authorization server_, which in this deployment
 is Keycloak, not this codebase. The residual work is one realm check the
-maintainer can run in one command, plus this document. That is the answer the
-task explicitly invited: mostly documentation plus one realm check.
+maintainer can run in one command, plus this document.
 
 ---
 

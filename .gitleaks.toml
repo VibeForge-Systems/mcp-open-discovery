@@ -17,7 +17,7 @@ description = """
 PLUGIN_TRUSTED_KEY_IDS holds credential IDENTIFIERS, not key material — the
 runtime looks each one up through the credentials manager, so the value in
 .env.example is a lookup name. (That variable is also inert in the current
-runtime; see docs/LAUNCH_READINESS_AUDIT_2026-07.md.) generic-api-key fires on
+runtime; docs/ENVIRONMENT_VARIABLES.md lists it as reserved.) generic-api-key fires on
 it because 'prod-signing-key-1,prod-signing-key-2' has the shape of a secret
 assigned to a key-ish identifier.
 
