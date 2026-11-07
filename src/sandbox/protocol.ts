@@ -44,7 +44,7 @@ export const SANDBOX_DEACTIVATE_METHOD = 'sandbox/deactivate';
  *
  * Input schemas are zod objects in-process and cannot cross a process boundary, so the child
  * converts with the SDK's own converter (zod-to-json-schema underneath) and the host reconstitutes
- * — §5's open question, ratified 2026-08-19. The ratified TWO-LAYER property holds and is what
+ * — §10 question 1, ratified 2026-08-19. The ratified TWO-LAYER property holds and is what
  * makes this shape safe: the host's copy exists so the SDK will accept the registration and is NOT
  * the enforcement, while the CHILD re-validates with the real zod schema at execution.
  *

@@ -2,10 +2,11 @@
 
 // THE WRITE GRANT, MEASURED IN THREE ARMS — AND THE THIRD ARM IS WHY THE OTHER TWO MEAN ANYTHING.
 //
-// docs/PLUGIN_SANDBOX_TIER3_DESIGN.md §"still no write grant" calls the missing write grant "the
-// largest remaining 3am failure" and records the symptom — every write returns ERR_ACCESS_DENIED at
-// first tool call — without saying whether that is Node's limit or this server's omission. It is
-// the omission: `buildNodeArgs` emitted `--permission` plus `--allow-fs-read=` and nothing else.
+// docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md §5 ("still no write grant") calls the missing write
+// grant "the largest remaining 3am failure" and records the symptom — every write returns
+// ERR_ACCESS_DENIED at first tool call — without saying whether that is Node's limit or this
+// server's omission. It is the omission: `buildNodeArgs` emitted `--permission` plus
+// `--allow-fs-read=` and nothing else.
 //
 // A ONE-ARM TEST HERE WOULD BE WORTHLESS, which is the whole design of this file. "A write inside
 // the grant succeeds" passes just as well with no permission model at all, and "a write outside is

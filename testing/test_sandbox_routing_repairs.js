@@ -16,8 +16,8 @@
 //   3. The same seed in the OPENING direction, which did not exist at all. Re-enabling a capability
 //      while its plugin was deactivated left the supervisor's gate stuck CLOSED forever: the
 //      database said enabled, every client could see the tool, and every call to it returned
-//      ERR_SANDBOX_CAPABILITY_WITHHELD. §6.1 claims "the database stays the authority once the
-//      manager is wired: it re-asserts every gate at activation" — a seed that can only close is
+//      ERR_SANDBOX_CAPABILITY_WITHHELD. §6.1 claims "the database is the authority: the manager
+//      re-asserts every gate at activation" — a seed that can only close is
 //      not re-asserting.
 //   4. Session priming. A session that connects DURING an activation permanently lacked every
 //      capability KIND the activating plugin was the sole provider of, and routing widened that

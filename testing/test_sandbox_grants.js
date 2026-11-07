@@ -19,7 +19,8 @@
 //      plugins are not granted at all.
 //   3. A CONFIG CHANGE IS A RESTART, NOT AN AMENDMENT (§4.2). The fingerprint is what the supervisor
 //      keys that off, so it must move when the derived set moves and hold still when it does not.
-//   4. THE CHILD CANNOT BOOT ON THE GRANT SET THE DESIGN DESCRIBES. This is the finding: §4.2 says
+//   4. THE CHILD CANNOT BOOT ON THE GRANT SET THE DESIGN DESCRIBES. This is the finding: the
+//      archived design's §4.2 (docs/archive/PLUGIN_SANDBOX_DESIGN_2026-11.md) says
 //      "one --allow-fs-read per plugin bundle directory" and that child dies before it reads a
 //      manifest, because the sandbox host is a file in the host's own build that requires the MCP
 //      SDK out of node_modules. Asserted by SPAWNING it, because a claim about the permission model
@@ -322,7 +323,8 @@ function main() {
   });
 
   check('the child gets the host build and node_modules, named as their own component', () => {
-    // NOT a tidy-up of §4.2 — a correction to it. See the next check for the measurement.
+    // NOT a tidy-up of the archived design's §4.2 — a correction to it, which the live page records
+    // as §4.2a. See the next check for the measurement.
     const grants = withBridgeConfig(undefined, () => computeSharedTierGrants({ repoRoot: REPO_ROOT }));
     assert.ok(
       grants.runtimePaths.some((granted) => granted.includes(`${path.sep}dist-ts${path.sep}`)),
@@ -349,7 +351,8 @@ function main() {
     }
     const grants = withBridgeConfig(undefined, () => computeSharedTierGrants({ repoRoot: REPO_ROOT }));
 
-    // Exactly what §4.2 specifies and nothing else: --permission plus one read per bundle directory.
+    // Exactly what the archived design's §4.2 specifies and nothing else: --permission plus one read
+    // per bundle directory.
     const designOnly = spawnSync(process.execPath, [...buildNodeArgs(grants.pluginPaths), CHILD_ENTRY], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],

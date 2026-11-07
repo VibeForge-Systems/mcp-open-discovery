@@ -39,7 +39,7 @@ Permission is a single scope check. The middleware is mounted once on `/mcp` and
 requires `mcp:read`. `mcp:tools` and `mcp:resources` are advertised, in
 `scopes_supported` and in the `insufficient_scope` challenge, but no code checks
 them, so a token carrying `mcp:read` reaches every tool, as
-[SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities) states.
+[The HTTP transport](SECURITY_MODEL.md#the-http-transport) states.
 Deciding who can obtain a token with `mcp:read` is the access-control decision.
 
 The server logs which of these are in force at startup, and warns when the

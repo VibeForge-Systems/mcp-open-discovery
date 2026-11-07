@@ -8,7 +8,7 @@
 // validation. The comment that justified it was not careless; it was a correct argument with an
 // expiring precondition ("the plugin has always chosen the regex the host validates with"), true
 // while every routed plugin is a first-party builtin and false for the untrusted tier
-// docs/PLUGIN_SANDBOX_TIER3_DESIGN.md §4.6 designs.
+// docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md §4.6 designs.
 //
 // THE THING BEING PREVENTED, MEASURED BEFORE THE FIX:
 //   z.object({q: z.string().regex(/^(a+)+$/)}).parse({q: 'a'.repeat(40) + '!'})

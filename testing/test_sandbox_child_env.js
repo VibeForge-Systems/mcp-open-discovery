@@ -557,7 +557,7 @@ async function main() {
       // NOT a claim this repository can make or unmake: StdioClientTransport spreads
       // `getDefaultEnvironment()` under whatever env it is handed. Asserted so the narrowing is
       // never described as going further than it does — and asserted POPULATED because
-      // docs/PLUGIN_SANDBOX_TIER3_DESIGN.md §5.6 says these arrive "present but empty" and the
+      // docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md §5.6 says these arrive "present but empty" and the
       // measurement says otherwise.
       //
       // THE EXAMINED SET IS ASSERTED NON-EMPTY FIRST. A loop that skips every name whose value is

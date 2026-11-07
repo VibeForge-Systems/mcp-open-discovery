@@ -1,0 +1,343 @@
+# Security Model
+
+This page states what MCP Open Discovery enforces and what it leaves to the deployment: who can
+call its tools, where each boundary is, how plugin code runs and what limits it, and how
+credentials are kept. It is for operators deciding how to expose a server and which plugins to
+install, and for reviewers checking those decisions. [SECURITY.md](../SECURITY.md) holds the
+reporting policy, the operator's checklist and the known limitations, and
+[PLUGIN_SANDBOXING.md](PLUGIN_SANDBOXING.md) holds the per-plugin sandbox detail and its measured
+cost.
+
+## Who can call tools
+
+The server authorizes no caller per tool. Every tool it serves, plugin installs and
+`mcp_od_credentials_get` with `reveal=true` among them, is open to every caller a transport
+accepts. Which transports run, and who can reach them, is the whole of the access control.
+
+### The HTTP transport
+
+`HTTP_HOST` defaults to `0.0.0.0` (`createAppConfig` in `src/server.ts`), and `.env.example`,
+`docker/compose.yml` and `scripts/install_ubuntu.sh` set the same. OAuth is off unless
+`OAUTH_ENABLED` turns it on. With those defaults `/mcp` serves every tool to anyone who can reach
+the port.
+
+With OAuth on, `/mcp` requires a bearer token that carries `mcp:read`
+(`startStreamableHttpTransport` in `src/transports/core/streamable-http-transport.ts`), and that
+one scope reaches every tool. While `OAUTH_AUDIENCE` is unset the token's audience is not checked,
+so a token the same authorization server minted for another resource is accepted.
+[What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)
+lists every check and what turns it on. Never set `OAUTH_ALLOW_DEV_TOKENS` on a server anything
+else can reach: [Security-Sensitive Flags](ENVIRONMENT_VARIABLES.md#security-sensitive-flags) says
+what it accepts, and [HTTP And OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth) defines the other
+variables.
+
+### Browsers and the loopback address
+
+The HTTP transport validates neither the `Origin` nor the `Host` header, and answers CORS,
+preflight included, with `Access-Control-Allow-Origin: *` (`setupCors` in
+`src/transports/core/streamable-http-transport.ts`). With OAuth off, a web page open in a browser
+that can reach the port can call tools on `/mcp` and read the results. Binding to `127.0.0.1` does
+not prevent that when the browser runs on the same host. Wherever such a browser may open pages you
+do not trust, enable OAuth, or put the server behind a reverse proxy that rejects any request whose
+`Origin` is not on an allowlist. [Not provided](TRANSPORT_ARCHITECTURE.md#not-provided) lists what
+else the transport does not check.
+
+### Which transports start
+
+With `TRANSPORT_MODE` unset, the server picks its transports from its environment
+([Transport Auto-Selection](TRANSPORT_ARCHITECTURE.md#transport-auto-selection)). An MCP client
+that launches the server over stdio connects through pipes, not a terminal, so outside a container
+the server starts stdio **and** HTTP: the client gets its stdio session, and `/mcp` also listens on
+`HTTP_HOST` and `HTTP_PORT`, with OAuth off. Put `TRANSPORT_MODE=stdio` in the client's server
+entry, as [Connecting a client](CLIENTS.md#stdio) shows.
+
+### Under Docker Compose
+
+`docker/compose.yml` and `docker/compose.amqp-smoke.yml` set `HTTP_HOST: 0.0.0.0` as a literal,
+with no `${...}` slot, and publish `6270:6270` on every host interface. An `HTTP_HOST` in
+`docker/.env` or the shell therefore changes nothing, and binding the server to loopback is not
+available there. Publish the port on the host's loopback from an override file
+([Overrides](INSTALL.md#overrides)), or enable OAuth.
+
+### The AMQP transport
+
+OAuth covers the HTTP `/mcp` route only. The AMQP transport (`src/transports/amqp/amqp-transport.ts`)
+checks no token, so anyone who can publish to the broker the server consumes from can call every
+tool. The broker's accounts and its network reach are the access control; the `amqp` compose
+profile's are under [Shipped default credentials](#shipped-default-credentials).
+
+## Where the boundary is, per plugin tier
+
+Read the "Holding a deployment?" column first: it separates a boundary this repository contains
+from one that is holding a running server. [PLUGIN_SANDBOXING.md](PLUGIN_SANDBOXING.md) measures each
+built-in plugin against the permission model.
+
+| Tier                             | Plugins                                                        | The enforcement boundary                                                                                                                                                 | Holding a deployment?                                                                                                                                               |
+| -------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Installed                        | every plugin installed from a path or URL                      | **None.** The plugin runs in the server process with the server's privileges.                                                                                            | No. No tier exists for it.                                                                                                                                          |
+| Shared sandbox                   | `prompts` and `openapi-bridge` by default, `zabbix` on request | One child under `--permission` with a read grant per bundle root. Co-tenants are not isolated from each other.                                                           | **Yes, for each plugin routed into it.** [Which plugins route](PLUGIN_SANDBOX_DESIGN.md#41a-which-plugins-route) gives the posture of each.                         |
+| Host, refused by the shared tier | `credentials`, `proxmox`                                       | **None.** The shared tier refuses them, so they run in the server process ([Two limits of the shared sandbox](../SECURITY.md#two-limits-of-the-shared-sandbox)).         | No. Their protection is that they are first-party and reviewable.                                                                                                   |
+| Host, by necessity               | `marketplace`, `registry-tools`                                | **None, by design.** They hold the plugin manager and plugin database by reference ([decision A](PLUGIN_SANDBOX_DESIGN.md#7-host-services-stay-in-the-host-decision-a)). | No. Their protection is that they are first-party and reviewable.                                                                                                   |
+| Native addon                     | `memory-cmdb`                                                  | Needs `--allow-addons`, and native code is outside the permission model. The process and the OS are the boundary.                                                        | No. Not a sandbox candidate.                                                                                                                                        |
+| External binaries                | `net-utils`, `nmap`, `snmp`                                    | **No Node flag.** `--allow-child-process` invalidates the model, so the OS unit the server runs in is the boundary.                                                      | Only inside the compose container or the installer's systemd unit, or an equivalent wrapper of your own. Run any other way, the boundary is the account it runs as. |
+
+On a server that configures nothing, only the plugins in `DEFAULT_ROUTED`
+(`src/plugins/plugin-tier.ts`) run behind a boundary Node enforces. Every other built-in and every
+installed plugin runs in the server process with advisory checks;
+[the plugin reference](reference/PLUGINS.md) lists where each built-in runs.
+
+### The container and the systemd unit
+
+For `net-utils`, `nmap` and `snmp`, and for everything else in the server process, the deployment
+wrapper is the outer boundary. `testing/test_exec_boundary_parity.js` pins the capability lists,
+`cap_drop`, `read_only` and the unit's address families against the files.
+
+- **The `mcp-server` container (`docker/compose.yml`)** runs as the non-root `mcpuser`, with a
+  read-only root filesystem, every capability dropped except `NET_RAW`, `NET_ADMIN` and
+  `NET_BIND_SERVICE`, which the file capabilities on `/usr/bin/nmap` name, and the runtime's default
+  seccomp profile. Docker grants no ambient capabilities, so the server process holds none of the
+  three, and `nmap` gains them through its file capabilities. Inside the boundary are every binary
+  in the image (`nmap`, `net-snmp-tools`, `wget`, `curl`, `bash`), the mounted data volume with the
+  credential store, and every network the container joins.
+- **The systemd unit (`scripts/install_ubuntu.sh`)** runs the dedicated `mcpod` account under
+  `ProtectSystem=strict`, which leaves `DATA_DIR` and the unit's private `/tmp` writable, with
+  `CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE`, restricted address
+  families and the further confinement the unit file comments. It also sets
+  **`AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN`**. The server process holds both capabilities,
+  and every process it starts inherits them, so on a bare-host install every plugin in the server
+  process, installed plugins included, can open raw sockets and administer the host's network
+  (interfaces, routes and firewall rules), as can any binary a plugin starts. Inside the boundary
+  are everything the `mcpod` account can read, every binary it can run, and every network the host
+  reaches.
+
+## Plugin execution: what the permission model does and does not do
+
+An installed plugin's `dist/` is `require()`d into the server process, so it has everything that
+process has: the data directory with the encrypted credential store and, unless `MCP_CREDS_KEY`
+supplies the key, the `mcp_creds_key` file that decrypts it; `MCP_CREDS_KEY` itself when it is set,
+because it is in the process environment; the plugin database, trust store included; the network;
+and whatever the service account can reach (`mcpod` under the bundled systemd unit, `mcpuser` in
+the image). That is why [SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities)
+treats an install as running the plugin's code as the server's user account.
+
+### The `permissions` block is a declaration
+
+The manifest's `permissions` block (`network`, `fsRead`, `exec`) is the author's statement of what
+the plugin intends to do. It is useful for review, and no security boundary enforces it.
+
+- **`fsRead` admits the whole `fs` module**, which carries `writeFileSync`, `appendFileSync`,
+  `mkdirSync` and `rmSync`. A plugin that declares it can write, into the data directory holding the
+  credential store included. There is no write permission to declare: the manifest schema refuses
+  `fsWrite`, and no runtime code reads it (`testing/test_plugin_fs_permission_semantics.js`).
+- **`network` gates imports, not egress.** It admits the network core modules while the plugin
+  registers ([the modules each field admits](PLUGIN_AUTHORING.md#what-the-manifest-permissions-block-means)).
+  Global `fetch` is not a module and works with `network` unset; the shipped `zabbix` plugin
+  declares `network`, imports none of those modules, and reaches its API through `fetch`.
+- **No field admits `dgram`.** It is on `RESTRICTED_MODULES` in `src/plugins/plugin-loader.ts`, and
+  with every field set a plugin that requires it while registering is refused.
+
+Two checks read the block: the static scan and the load-time module guard.
+[The Load-Time Module Guard Does Not Run In A Routed Tier](PLUGIN_AUTHORING.md#the-load-time-module-guard-does-not-run-in-a-routed-tier)
+says where each one runs. **Both are advisory author-time lint, not security controls.** Against an
+in-process plugin, escape fixtures succeed
+([the measurements](PLUGIN_SANDBOXING.md#the-measurements-this-page-rests-on)) through these gaps:
+
+- The load guard is active only while the plugin registers. A tool handler runs after it is
+  removed.
+- Dynamic `import()` of a built-in module does not go through the guard.
+- `worker_threads` is not on the restricted list, and a worker runs in an isolate the guard does
+  not exist in.
+- The static scan matches quoted specifiers in ordinary source. Comments, string concatenation,
+  escapes and some minified output are not matched.
+- Only files ending in `.js`, `.cjs` or `.mjs` are scanned, while `require()` executes a file with
+  any extension.
+
+### What a signature covers
+
+A signature is over the manifest's `dist.hash` value and nothing else (`verifySignature` in
+`src/plugins/integrity/signature-verifier.ts`), and `dist.hash` covers the bundle's `dist/` tree
+only. `mcp-plugin.json` sits beside `dist/`, so `permissions`, `entry`, `capabilities`, `name` and
+`version` can all be rewritten on a signed bundle without invalidating its signature.
+`testing/test_signature_covers_dist_hash_only.js` flips every permission boolean on every gated run
+and asserts that the signature still verifies. A signature says who vouched for the code under
+`dist/`. It says nothing about what the manifest beside it claims the code may do.
+
+### When an install needs a signature
+
+`performInstall` in `src/plugins/plugin-manager.ts` requires a signature that verifies against
+[the trust store](#the-trust-store-is-a-boundary) for every install except two:
+
+- **Built-in plugins**, which the boot sequence installs from this repository's own source
+  (`src/plugins/plugin-registry.ts`). They install unsigned the first time the boot sequence finds
+  them, and activate unsigned on every boot.
+- **A URL install on a deployment that set `PLUGIN_ALLOW_UNSIGNED_NETWORK`** and set neither
+  `REQUIRE_SIGNATURES` nor `PLUGIN_REQUIRE_SIGNED`. Such an install needs no signature at all.
+
+A local directory or `.zip` is verified whatever the environment says
+(`testing/test_local_install_requires_signature.js`).
+[Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging) defines
+`REQUIRE_SIGNATURES` and the opt-outs it interacts with.
+
+`mcp_od_registry_install` and `mcp_od_store_install` are ordinary tools, and their `source` is any
+bundle path this process can read or any URL. A caller that can reach either gets code execution
+in the server process:
+
+- with a URL, on a deployment that turned `PLUGIN_ALLOW_UNSIGNED_NETWORK` on. The install is left
+  inactive for review unless `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is on, and the same caller can
+  call `mcp_od_registry_activate`;
+- with any bundle signed by a key active in the trust store;
+- on a deployment that set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`, by adding its own key with
+  `mcp_od_registry_add_signing_key` and installing a bundle it signed.
+
+Every installed bundle runs in the server process, whichever way it arrived
+([the tiers](#where-the-boundary-is-per-plugin-tier)). A deployment that runs only the built-in
+plugins is not affected; their source is in this repository.
+
+### The trust store is a boundary
+
+The trust store is the table of trusted signing keys in the plugin database
+(`getTrustedSigningKey` in `src/plugins/db/plugin-db.ts`). `verifySignatures` accepts a signature
+only under a key that is present and active there, so a store with no active key refuses every
+install that needs a signature, and whoever can add a key decides what installs.
+
+- `mcp_od_registry_add_signing_key` and `mcp_od_registry_revoke_signing_key` are always listed and
+  refuse to act unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` is on. Leave it off and provision keys out
+  of band, as [Installing A Plugin](PLUGIN_OPERATIONS.md#installing-a-plugin) describes.
+- `scripts/revoke-signing-key.js` withdraws a key on the host without it, and the read-only
+  `mcp_od_registry_list_signing_keys` shows every key the store holds, revoked ones included.
+- Write access to the plugin database file is the same power as adding a key, and every plugin in
+  the server process has it.
+
+### Before the signature is checked
+
+An install reads the manifest, hashes `dist/` and extracts the archive before it verifies the
+signature. Those steps run on bytes nobody has vouched for yet, chosen by whoever can reach an
+install tool, so each one is bounded. The archive and manifest checks are listed under
+[What The Installer Refuses](PLUGIN_AUTHORING.md#what-the-installer-refuses), and the
+decompression bounds under
+[Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits). The
+suites that pin them are in `testing/suites/integrity.txt`, which the merge bar runs.
+
+## The shared sandbox
+
+The built-in plugins `MCPOD_SANDBOX_TIER` names, `prompts` and `openapi-bridge` by default
+(`DEFAULT_ROUTED` in `src/plugins/plugin-tier.ts`), run in one child process under Node's
+`--permission` model. The child holds read grants and no write, child-process or worker grant
+([What the child is granted](PLUGIN_SANDBOXING.md#what-the-child-is-granted)). Node refuses, in that
+child, each escape fixture that succeeds in the server process, and a routed handler is refused a
+file the host can read
+([the measurements](PLUGIN_SANDBOXING.md#the-measurements-this-page-rests-on)).
+
+Every other plugin runs in the server process, every installed plugin included
+([the tiers](#where-the-boundary-is-per-plugin-tier)); a per-plugin process for installed plugins
+is proposed in [the installed-plugin containment ADR](adr/ADR-installed-plugin-containment.md) and
+not built. `credentials` and `proxmox` cannot be routed, for the reasons in
+[Two limits of the shared sandbox](../SECURITY.md#two-limits-of-the-shared-sandbox).
+`MCPOD_SANDBOX_TIER=off` runs every plugin in the server process.
+
+The child's environment is an allowlist that leaves out the credential master key and
+`NODE_OPTIONS` ([The child's environment](PLUGIN_SANDBOXING.md#the-childs-environment-is-an-allowlist-not-the-hosts)).
+
+### What stays open inside the sandbox
+
+- **Co-tenants are not isolated from each other**
+  ([Two limits of the shared sandbox](../SECURITY.md#two-limits-of-the-shared-sandbox)).
+- **`--allow-child-process` invalidates the model**, so `net-utils`, `nmap` and `snmp`, which run
+  external binaries, cannot be in this tier
+  ([`--allow-child-process`](PLUGIN_SANDBOXING.md#--allow-child-process-invalidates-the-rest-of-the-model)).
+- **A symlink inside a granted directory reads through to its target**, and the permission model
+  never sees the link. No installed tree is granted, and the installer refuses a symbolic link in a
+  bundle it copies
+  ([A symlink inside a granted directory](PLUGIN_SANDBOXING.md#a-symlink-inside-a-granted-directory-reads-through-it)).
+- **Network is not enforced**, as the next section states.
+
+## Network is not enforced
+
+`permissions.network` is enforced by nothing, for any plugin, in any tier. On Node.js 22 and 24, the
+lines this repository targets, the permission model has no network permission:
+[the flag table](PLUGIN_SANDBOXING.md#what-nodes-permission-model-can-constrain) lists none, and on
+the two versions it was read from a process under `--permission` with a single read grant still
+opens a listening socket and connects to it. A sandboxed plugin's filesystem is contained and its
+network is not. `package.json` `engines` also admits Node.js lines after 24, which this repository
+has not measured. Egress is bounded by the container's networks or the host's network position, and
+by nothing else.
+
+## The per-capability gate
+
+`mcp_od_registry_disable_capability` stops serving one named tool, prompt or fixed-URI resource
+while the rest of its plugin keeps running. The capability leaves the lists, calls to it are
+rejected on connected sessions and on later ones, and the decision persists across restarts, for
+built-in plugins too. `mcp_od_registry_enable_capability` reverses it, and
+`mcp_od_registry_deactivate` stops a whole plugin. For `net-utils`, `nmap` and `snmp`, which run
+external binaries, it is the one control the server itself offers
+([why](PLUGIN_SANDBOXING.md#the-plugins-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)).
+
+- **A disabled resource template stays listed, and on an in-process plugin it stays readable**,
+  because the SDK's own gate does not cover templates. For a routed plugin the sandbox supervisor's
+  gate refuses the read ([How the gate is wired](PLUGIN_SANDBOX_DESIGN.md#61-how-the-gate-is-wired)).
+  Every installed plugin is in-process, and no built-in plugin registers a template.
+- **It is not an access control.** `mcp_od_registry_enable_capability` checks nothing beyond what
+  the transport checked, so any client that can call tools, with OAuth on any token carrying
+  `mcp:read`, can serve again what an operator disabled. The gate decides what is served, not who
+  may change that. The audit log records each change under the caller's actor
+  ([the audit trail](#the-audit-trail)).
+- **It is not a sandbox.** It does not constrain plugin code that is already loaded, and does
+  nothing about a plugin acting on its own initiative.
+
+## Credentials and data at rest
+
+- **The credential store** is `mcp_creds_store.json` in `DATA_DIR`, with each secret encrypted with
+  AES-256-GCM. The key is `MCP_CREDS_KEY` when it is set, and otherwise `mcp_creds_key` in the same
+  directory, generated on first use; the key file and the store are written with mode `0600`
+  (`getCredsKey` in `plugins/src/credentials/src/creds-crypto.ts` for the key file,
+  `saveCredsStore` in `plugins/src/credentials/src/store.ts` for the store). The encryption
+  protects a copy of the store that leaves without its key. It does not protect the store from
+  anything that can read the data directory while the key file is there, or from code in the
+  server process, which holds the key.
+- **A reveal is audited, without the caller.** `mcp_od_credentials_get` with `reveal=true` returns
+  the decrypted secret to any caller that can call tools. Each reveal is written to
+  `mcp_creds_audit.log` as `get-reveal`, with no caller identity, and a reveal whose audit line
+  cannot be written is refused (`getCredential` in `plugins/src/credentials/src/store.ts`).
+- **The sandbox child never receives the key**; see
+  [Two limits of the shared sandbox](../SECURITY.md#two-limits-of-the-shared-sandbox).
+- **memory-cmdb stores its data as plaintext** in a SQLite database, in `DATA_DIR` by default, and
+  `mcp_od_memory_rotate_key` refuses rather than claim a rotation.
+  [ADR-memory-cmdb-encryption.md](adr/ADR-memory-cmdb-encryption.md) weighs encrypting it.
+- **The plugin database** (`src/plugins/db/plugin-db.ts`), which holds the install records and the
+  trust store, is an unencrypted SQLite file in `DATA_DIR` unless `PLUGIN_DB_PATH` moves it.
+
+Confidentiality of `DATA_DIR` at rest is therefore a property of the deployment: its filesystem
+permissions, volume or disk encryption, and backups.
+
+## Shipped default credentials
+
+The files this repository ships set working logins, not placeholders.
+[Profiles](INSTALL.md#profiles) lists each one and where to set it. Two are reachable from the
+network as shipped:
+
+- **The `amqp` profile's broker** accepts `mcp` / `discovery` (`RABBITMQ_DEFAULT_USER` and
+  `RABBITMQ_DEFAULT_PASS`) and publishes port `5672` on every host interface, and the server's
+  compose default `AMQP_URL` and `.env.example` carry the same login. Once the server runs its AMQP
+  transport against that broker, anyone who reaches `5672` can call every tool. Replace the login
+  before the first start, or publish the port on loopback; [Profiles](INSTALL.md#profiles) says
+  how. `docker/compose.amqp-smoke.yml` writes the same login and
+  `AMQP_URL` as literals and publishes `5672` the same way, so a host that runs it needs `5672`
+  closed to every other machine.
+- **The `snmp` profile's agents** answer the read-only community `public`, and `snmp-agent-3` also
+  `testcommunity`, on UDP `1161`, `2161` and `3161` on every host interface.
+
+The other logins listen on loopback or on no published port, so the host itself and every
+container on the compose network can use them: Keycloak's bootstrap admin `admin` / `admin`, the
+Zabbix frontend's `Admin` / `zabbix`, the RabbitMQ management UI's `mcp` / `discovery`, and the
+database passwords `change_me_dev_only`. Replace each before a profile holds anything you care
+about.
+
+## The audit trail
+
+Plugin installs, activations, deactivations, updates, capability gates and uninstalls, and every
+change to the trust store, are recorded under the caller's actor.
+[Who an entry names](PLUGIN_OPERATIONS.md#auditing-installed-plugins) defines the actors. An actor
+is only as specific as the transport's identity: over stdio, over AMQP, and over HTTP with OAuth
+off, every caller is `unauthenticated`, so the record says what happened and not who did it. The
+credential store's own log names no caller at all, and a failure's `reason` carries the underlying
+error message ([Known limitations](../SECURITY.md#known-limitations)).

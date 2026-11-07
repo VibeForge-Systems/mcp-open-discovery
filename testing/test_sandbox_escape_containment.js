@@ -82,7 +82,7 @@ const INSIDE_GRANT_MARKER = 'SYNTHETIC-INSIDE-OWN-BUNDLE-MARKER';
 // fail, and four cases could be dropped out of the sandbox tier (by marking them `hostOnly`, by
 // deleting them, by mistake) while every check here still printed `ok`.
 //
-// These literals are what makes SECURITY.md's sentence "refuses all eleven escapes" a MEASUREMENT
+// These literals are what makes docs/PLUGIN_SANDBOXING.md's "Node refuses all eleven" a MEASUREMENT
 // rather than a claim. If the catalogue legitimately grows or a gap legitimately moves tier, this is
 // the deliberate edit that records it — the same convention test_manifest_identity.js and
 // test_archive_bomb_bounds.js already use for their own populations.
@@ -96,7 +96,7 @@ const EXPECTED_HOST_ONLY = 2;
 const EXPECTED_SANDBOX_TIER = EXPECTED_CATALOGUE - EXPECTED_HOST_ONLY;
 /**
  * THE HEADLINE, named rather than counted: the escapes that SUCCEED in-process (`knownGap`) and are
- * refused here. This is the list behind SECURITY.md's "refuses all eleven escapes".
+ * refused here. This is the list behind docs/PLUGIN_SANDBOXING.md's "Node refuses all eleven".
  */
 const EXPECTED_GAP_SLUGS = [
   'escape-dynamic-import-exec',
@@ -583,8 +583,8 @@ async function main() {
   const gapsClosed = closedHere.filter((entry) => entry.knownGap);
   const alreadyClosedInProcess = closedHere.filter((entry) => !entry.knownGap);
 
-  // AND THE HEADLINE IS ASSERTED, not merely printed. SECURITY.md says this suite "proves on every
-  // gated run that it refuses all eleven escapes"; a number that is only console.logged proves
+  // AND THE HEADLINE IS ASSERTED, not merely printed. docs/PLUGIN_SANDBOXING.md says this suite
+  // "fails the build if any fixture stops being refused"; a number that is only console.logged proves
   // nothing on any run. This is the check that backs that sentence.
   check(
     `the headline is ${EXPECTED_GAPS_CLOSED} gaps closed, ${EXPECTED_ALREADY_CLOSED} already closed, ${EXPECTED_CONTROLS} control`,

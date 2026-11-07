@@ -23,8 +23,10 @@
  *                 build under dist-ts/src, plus the NINE packages the child was measured to load.
  *                 See below for both the measurement and what it gives up.
  *
- * THE GRANT THE DESIGN DID NOT COUNT. §4.2 says the child is spawned with "one --allow-fs-read per
- * plugin bundle directory" and stops there. Measured, that child does not boot: the sandbox host is
+ * THE GRANT THE DESIGN DID NOT COUNT. The archived design
+ * (docs/archive/PLUGIN_SANDBOX_DESIGN_2026-11.md §4.2) says the child is spawned with "one
+ * --allow-fs-read per plugin bundle directory" and stops there; §4.2a of
+ * docs/PLUGIN_SANDBOX_DESIGN.md records the rest. Measured, that child does not boot: the sandbox host is
  * a real file in the host's own build and it requires the MCP SDK out of the host's node_modules,
  * so `node --permission dist-ts/src/sandbox/child-host.js` dies on
  * `ERR_ACCESS_DENIED … @modelcontextprotocol/sdk/package.json` before a single plugin is named. The
@@ -32,7 +34,7 @@
  *
  * So the real union grant necessarily includes the host build and the child's dependencies, and —
  * because §9 accepts that co-tenants in the shared sandbox are not isolated from each other — every
- * plugin in the tier can read both. That is a genuine weakening against what §4.2 describes, it is
+ * plugin in the tier can read both. That is a genuine weakening against what that §4.2 describes, it is
  * NOT what testing/test_bundle_self_containment.js measures (that suite loads a bundle with `-e`, so
  * the harness needs no grant of its own), and it is recorded here as its own named component rather
  * than folded quietly into the total.
@@ -229,9 +231,9 @@
  * derived from the integrity hash does not, because the hashed set skips symlinks by construction.
  *
  * THE WRITE GRANT, AND THE THREE-WAY CONTROL THAT SAID WHOSE FAULT IT WAS.
- * docs/PLUGIN_SANDBOX_TIER3_DESIGN.md calls the missing write grant "the largest remaining 3am
- * failure" and records the symptom — every write returns ERR_ACCESS_DENIED at first tool call —
- * without settling whether that is a limit of Node's permission model or a flag this server never
+ * docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md §5 calls the missing write grant "the largest
+ * remaining 3am failure" and records the symptom — every write returns ERR_ACCESS_DENIED at first
+ * tool call — without settling whether that is a limit of Node's permission model or a flag this server never
  * emitted. It is the second, and one probe with three arms is what says so. Measured on node
  * v22.22.1:
  *

@@ -246,8 +246,9 @@ A non-`amqp://`/`amqps://` URL, or a value below the minimums stated below, make
     `PLUGIN_ALLOW_UNSIGNED_NETWORK`: a network install then requires a verified signature even on
     a deployment that turned that opt-out on. With `PLUGIN_ALLOW_UNSIGNED_NETWORK` off — the
     default — network installs already require one, so setting this changes nothing.
-  - Built-in first-party plugins are exempt on every path. They are compiled from in-repo source
-    and the eleven install unsigned at each boot; enforcement must not brick their bootstrap.
+  - Built-in first-party plugins are exempt on every path. They are compiled from in-repo source,
+    install unsigned at the first boot that finds them and activate at every boot; enforcement must
+    not brick their bootstrap.
   - `PLUGIN_REQUIRE_SIGNED` is an alias read at the same place; either being truthy is enough.
     `mcp_od_store_security_report` reports the same effective value under `REQUIRE_SIGNATURES`.
 
@@ -296,9 +297,9 @@ A non-`amqp://`/`amqps://` URL, or a value below the minimums stated below, make
     path, which the shipped grant does not cover, so routing either is an outage of credential
     storage that surfaces at first tool call. The plugin sandboxing guide under docs/ carries the
     full reason and the measurement behind it.
-  - `zabbix` is accepted but **unmeasured**: the child does not inherit the host's
-    `--use-system-ca`, so an internal CA the host trusts may be refused inside the child, and that
-    also lands at first tool call rather than at activation.
+  - `zabbix` is accepted. The child trusts only Node's built-in CA store, so an endpoint whose CA
+    only the host trusts fails at the first tool call; "TLS trust" in the plugin sandboxing guide
+    under docs/ says how to run such a plugin.
   - Changing this changes the child's grant set, which is fixed at spawn, so it takes effect at
     the next start (or an explicit grant refresh) — never on a running child.
   - **If the child cannot start, a server starting for the first time does not start.** That is deliberate: a routed plugin
@@ -379,7 +380,7 @@ Additional Proxmox, SNMP, or other integration-specific values should be treated
 
 These control authentication, credential storage, and plugin-trust behavior. Review them before any non-local deployment.
 
-- `MCPOD_SANDBOX_TIER` — Documented in full under "Plugin Policy And Packaging" above. It is listed here because it decides which plugins run behind a boundary Node enforces and which run in the server process: `off` puts all eleven built-ins back in-process, which is a reduction in enforcement, not a tuning knob.
+- `MCPOD_SANDBOX_TIER` — Documented in full under "Plugin Policy And Packaging" above. It is listed here because it decides which plugins run behind a boundary Node enforces and which run in the server process: `off` puts every built-in back in-process, which is a reduction in enforcement, not a tuning knob.
 - `OAUTH_ALLOW_DEV_TOKENS` — Off by default. When on **and `OAUTH_INTROSPECTION_ENDPOINT` is unset**, any bearer token prefixed `mcp_` is accepted as a full-scope development token. NEVER enable this in an exposed or production environment (read at `src/runtime/oauth.ts`).
 - `MCP_CREDS_KEY` — Base64-encoded 32-byte master key used to encrypt the credentials and Proxmox credential stores (AES-256-GCM). If unset, a key file is generated at `<DATA_DIR>/mcp_creds_key` (mode 0600). When set it must decode to exactly 32 bytes, and `mcp_od_credentials_rotate_key` refuses to run. Values stored by older releases in AES-256-CBC are still read, and are re-encrypted as GCM when written again or when `mcp_od_credentials_rotate_key` rotates the key file. Read at `plugins/src/credentials/src/creds-crypto.ts` (and its copy `plugins/src/proxmox/src/creds-crypto.ts`).
 - `REQUIRE_SIGNATURES` / `PLUGIN_REQUIRE_SIGNED` — **Network (URL) installs only.** Documented in full under "Plugin Policy And Packaging" above; this entry is a pointer, not a second definition. A truthy value overrides `PLUGIN_ALLOW_UNSIGNED_NETWORK`, so a network install requires a verified trusted-key signature even on a deployment that turned that opt-out on. It is NOT the control over local-path installs, and leaving it off does not accept them unsigned: a plugin installed from a directory or an archive on this host is signature-verified unconditionally, with these unset, `false`, or absent. Built-in first-party plugins are exempt on every path.

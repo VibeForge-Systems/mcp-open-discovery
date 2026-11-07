@@ -22,9 +22,8 @@ operator takes on. Once the server runs, [Connecting a client](CLIENTS.md) is th
   The image in `docker/Dockerfile` and the CI workflow in `.github/workflows/ci.yml` use Node 24.
   The systemd unit and the image start Node with `--use-system-ca`, which the 22.x line has from
   22.15.0.
-- A build with full ICU, as the official Node.js builds are. Plugin hashes depend on it (see
-  [Bundle Layout](PLUGIN_AUTHORING.md#bundle-layout)). This prints `enero` when the full locale
-  data is present:
+- A build with full ICU, as the official Node.js builds are. This prints `enero` when the full
+  locale data is present:
 
   ```bash
   node -p "new Intl.DateTimeFormat('es', { month: 'long' }).format(new Date(9e8))"
@@ -70,7 +69,7 @@ its Alpine base, which already provides the `net-utils` binaries.
 
   On a from-source install, run the same against your `nmap`, or do without those two scans. The
   grant lets every local user who can run nmap send raw packets.
-  [The three that run external binaries](PLUGIN_SANDBOXING.md#the-three-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)
+  [The plugins that run external binaries](PLUGIN_SANDBOXING.md#the-plugins-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)
   describes the boundary each deployment draws around these plugins.
 
 - **MIB files.** The image and the installer download five MIBs (`SNMPv2-MIB`, `IF-MIB`, `IP-MIB`,
@@ -257,7 +256,7 @@ can run the same commands directly.
   filesystem, every capability dropped except `NET_RAW`, `NET_ADMIN` and `NET_BIND_SERVICE`, and the
   runtime's default seccomp profile. For the plugins that run system binaries, this container is
   the security boundary (see
-  [The three that run external binaries](PLUGIN_SANDBOXING.md#the-three-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)).
+  [The plugins that run external binaries](PLUGIN_SANDBOXING.md#the-plugins-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)).
 
 ### Profiles
 
@@ -286,7 +285,7 @@ A profile does not change what the server does. It stays HTTP-only with OAuth of
 - **`amqp`.** RabbitMQ 3.13 with the management plugin. It ships the login `mcp` / `discovery`
   (`RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`), and the server's compose default `AMQP_URL`
   is `amqp://mcp:discovery@rabbitmq:5672`. Port `5672` is published on every interface
-  ([SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities) says what that
+  ([Shipped default credentials](SECURITY_MODEL.md#shipped-default-credentials) says what that
   exposes). Before the first start, set both in `docker/.env` with `AMQP_URL` to match, or publish
   the port on loopback ([Overrides](#overrides)). To run the server's AMQP transport against it:
 
@@ -484,7 +483,7 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
 
   Comments in the unit give the reasons for its confinement settings and for the ones it leaves
   out.
-  [The three that run external binaries](PLUGIN_SANDBOXING.md#the-three-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)
+  [The plugins that run external binaries](PLUGIN_SANDBOXING.md#the-plugins-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)
   explains why the unit is the boundary for the `nmap`, `snmp` and `net-utils` plugins.
 
 - **With `--with-oauth`**: Docker, if it is missing, then Keycloak and its PostgreSQL from the

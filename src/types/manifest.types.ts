@@ -62,7 +62,8 @@ export interface PluginCapabilities {
  *   here admits it. But "cannot be granted" is not "cannot be reached", and with every boolean set
  *   true both refusals are escapable, because both only run at load: the static scan matches a
  *   QUOTED specifier anywhere in dist/ (:265), and the `Module._load` patch is removed in a finally
- *   block the moment registration returns (:418) — the same window SECURITY.md:133-134 documents.
+ *   block the moment registration returns (:418) — the same window docs/SECURITY_MODEL.md
+ *   ("The permissions block is a declaration") documents.
  *   So `require('dgram')` is refused wherever it is written, at registration or in a handler; but a
  *   handler that builds the specifier by concatenation gets a working `dgram`. MEASURED: so does a
  *   handler that builds `'f'+'s'`, from a bundle declaring no permissions at all. Neither mechanism
@@ -79,7 +80,8 @@ export interface PluginCapabilities {
  *   field in the widening direction would let a bundle widen its own grant by editing a file no
  *   integrity check covers.
  *
- * docs/PLUGIN_AUTHORING.md carries the author-facing form, SECURITY.md the enforcement position.
+ * docs/PLUGIN_AUTHORING.md carries the author-facing form, docs/SECURITY_MODEL.md the enforcement
+ * position.
  */
 export interface PluginPermissions {
   network?: boolean;

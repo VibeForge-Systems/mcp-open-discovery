@@ -20,8 +20,8 @@
 // side, whatever is granted under node_modules on the other. So this refusal (a) is the precondition
 // src/plugins/manifest-identity.ts states out loud for its containment guard, today, and (b) is what
 // makes granting an installed tree as a subtree a change somebody could later make —
-// docs/PLUGIN_SANDBOX_TIER3_DESIGN.md §9 rejects that alternative on exactly this ground. It is not
-// the filesystem boundary of a tier that does not grant this tree.
+// docs/adr/ADR-installed-plugin-containment.md (option C) rejects that alternative on exactly this
+// ground. It is not the filesystem boundary of a tier that does not grant this tree.
 //
 // WHAT THIS REPLACES. That invariant was pinned STRUCTURALLY — a regex over the copy loop's source
 // asserting it had no symlink branch — because copyDirectory is not exported and driving it end to

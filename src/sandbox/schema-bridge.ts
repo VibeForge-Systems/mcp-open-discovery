@@ -65,7 +65,7 @@
  * WHO WROTE THE SCHEMA DECIDES HOW MUCH OF IT THE HOST WILL RUN — see `SchemaProfile` below. Every
  * routed plugin today is a first-party builtin, so `trusted` is what actually executes; the
  * `untrusted` profile exists for the tier that does not exist yet
- * (docs/PLUGIN_SANDBOX_TIER3_DESIGN.md §4.6, stage 4) and has no caller in this tree.
+ * (docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md §4.6, stage 4) and has no caller in this tree.
  */
 
 import { z } from 'zod';
@@ -91,8 +91,8 @@ export type UnsupportedReporter = (note: string) => void;
  * profile gives byte-identical output and zero notes — so nothing in this tree moves, but "no
  * schema in this tree" is not the same sentence as "byte-for-byte", and this file is the wrong
  * place to blur them. `untrusted` is the profile named by `CellPlan.schemaProfile` in
- * docs/PLUGIN_SANDBOX_TIER3_DESIGN.md §4.2 for a tenant whose whole premise is that nobody read its
- * code. Nothing selects it yet. It lands before the tier it protects rather than with it, so that
+ * docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md §4.2 for a tenant whose whole premise is that nobody
+ * read its code. Nothing selects it yet. It lands before the tier it protects rather than with it, so that
  * the tier is a routing change against a mechanism already measured, not a mechanism and a routing
  * change measured together.
  *

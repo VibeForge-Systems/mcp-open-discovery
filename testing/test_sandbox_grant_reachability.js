@@ -144,7 +144,7 @@ check('the match is lexical: the GRANTED path is not resolved either', () => {
 check('KNOWN LIMIT: a symlink inside a granted subtree still reaches its target', () => {
   withFixture(({ granted, outside }) => {
     // The same bytes, refused at their real path and served through the link. If this ever starts
-    // failing, Node changed its matching rule and grants.ts's header — and SECURITY.md — get to
+    // failing, Node changed its matching rule and grants.ts's header — and docs/PLUGIN_SANDBOXING.md — get to
     // make a stronger promise than they do today. Read the header before weakening this.
     assert.equal(
       readUnder([`${granted}/*`], path.join(outside, 'secret.txt')),

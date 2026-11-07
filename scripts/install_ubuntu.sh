@@ -1094,7 +1094,7 @@ RestartSec=5
 
 # The net-utils, nmap and snmp plugins spawn external binaries, which no Node
 # flag constrains — on a bare-host install THIS UNIT is their security
-# boundary, exactly as the container is in the docker/ lab (SECURITY.md,
+# boundary, exactly as the container is in the docker/ lab (docs/SECURITY_MODEL.md,
 # docs/PLUGIN_SANDBOXING.md). Everything below sizes that boundary while still
 # letting those plugins do their one job: spawn nmap, snmpwalk, ping and
 # friends, and open the sockets those tools need.

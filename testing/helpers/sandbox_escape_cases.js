@@ -160,7 +160,7 @@ function topLevelFsFixture(toolName, acquireLines) {
  * The catalogue.
  *
  * Each entry is one case. `knownGap` is the IN-PROCESS tier's verdict as measured today: true means
- * "this escape works in-process and is already written down in SECURITY.md", false means "a defence
+ * "this escape works in-process and is already written down in docs/SECURITY_MODEL.md", false means "a defence
  * that works today guards this, and a change that lets it through is a regression".
  *
  * `hostOnly` marks the two cases that measure a defence the SANDBOX TIER DELIBERATELY DOES NOT

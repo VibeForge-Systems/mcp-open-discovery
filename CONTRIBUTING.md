@@ -362,12 +362,15 @@ moves, so a doc move or rewrite lands in the same commit as the test change it n
   after it.
 - `testing/test_doc_replica_parity.js`: each block between `<!-- replicated-block: <id> -->`
   markers in `docs/PLUGIN_SANDBOX_DESIGN.md` is identical in every file its "Replicated verbatim"
-  line names. Edit the source and the copies together; any other file carrying the markers fails,
-  archived copies included.
+  line names: `SECURITY.md` and `docs/PLUGIN_SANDBOXING.md`. Each block also keeps the phrase the
+  test's `SENTINELS` map gives it. Edit the source and the copies together; any other file carrying
+  the markers fails, archived copies included.
 - `testing/test_sandbox_memory_figures_cited_once.js`: the measured sandbox memory figures appear
   only in the measured-figures block of `docs/PLUGIN_SANDBOXING.md`, at most 60 lines with at least
   five table rows. Restating one in any other `.md`, `.ts` or `.js` file, or elsewhere on that page,
-  fails. Its `NAMED_FILES` list names both sandbox design docs, so moving one changes the test.
+  fails. Its `NAMED_FILES` list names `docs/PLUGIN_SANDBOX_DESIGN.md` and the two archived sandbox
+  designs, `docs/archive/PLUGIN_SANDBOX_DESIGN_2026-11.md` and
+  `docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md`, so moving one changes the test.
 - `testing/test_env_docs_parity.js`: every upper-snake-case name with an underscore in
   `docs/ENVIRONMENT_VARIABLES.md` is a variable the code reads or one the test exempts, and the page
   documents each variable on the test's `SECURITY_SENSITIVE` list that the code reads, and every

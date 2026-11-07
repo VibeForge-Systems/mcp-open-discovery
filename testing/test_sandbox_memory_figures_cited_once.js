@@ -49,13 +49,14 @@
 // WHAT THIS CANNOT SEE, stated rather than implied:
 //   1. A restatement that drops the unit ("costs 87.6 for three tenants"). Every pattern is
 //      anchored on ` MB` or the `x` of a ratio, because 0.6 and 4.9 are short enough to collide
-//      with section numbers and unrelated prose otherwise — docs/PLUGIN_SANDBOX_TIER3_DESIGN.md
-//      has a "### 4.9 Cell teardown" that must not redden this.
+//      with section numbers and unrelated prose otherwise —
+//      docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md has a "### 4.9 Cell teardown" that must not
+//      redden this.
 //   2. A PARAPHRASE ("about ninety megabytes"). Nothing here reads English.
-//   3. A DIFFERENT, legitimate memory measurement. TIER3_DESIGN §Memory measures four separate
-//      cells with `ps -o rss=` and states its own method; those figures are not the shared tier's
-//      and are deliberately not in the forbidden set. Forbidding "all memory figures" would
-//      pressure someone into deleting real evidence.
+//   3. A DIFFERENT, legitimate memory measurement. The archived Tier 3 design's §5 item 7 (Memory)
+//      measures four separate cells with `ps -o rss=` and states its own method; those figures are
+//      not the shared tier's and are deliberately not in the forbidden set. Forbidding "all memory
+//      figures" would pressure someone into deleting real evidence.
 //   4. This file itself, which necessarily contains the strings it forbids and is exempted by path.
 //   5. ANY FILE THIS DOES NOT WALK. Both (a) and (b) see only EXTENSIONS (.md, .ts, .js) outside
 //      SKIP_DIRS. A figure restated in .env.example, a JSON file, a Dockerfile or a shell script
@@ -123,11 +124,18 @@ const SELF = path.join('testing', path.basename(__filename));
  * Control (iii). Named because these are the files the restatements actually lived in: a walk that
  * stops reaching them has gone dormant, whatever else it found. MIN_FILES_WALKED is a hand-written
  * floor, independent of the walk, so it is not a count checked against the collection it came from.
+ *
+ * The Tier 3 design is named at its ARCHIVED path, and so is the snapshot of the full shared-tier
+ * design that docs/PLUGIN_SANDBOX_DESIGN.md was rewritten from. Archived copies are frozen but still
+ * public, and no archived copy may restate a figure, so the walk must keep entering docs/archive/;
+ * naming the archived designs is what makes a SKIP_DIRS entry or a walk that stopped descending
+ * there fail here by name instead of exempting every archived record in silence.
  */
 const NAMED_FILES = [
   CANONICAL_DOC,
   path.join('docs', 'PLUGIN_SANDBOX_DESIGN.md'),
-  path.join('docs', 'PLUGIN_SANDBOX_TIER3_DESIGN.md'),
+  path.join('docs', 'archive', 'PLUGIN_SANDBOX_DESIGN_2026-11.md'),
+  path.join('docs', 'archive', 'PLUGIN_SANDBOX_TIER3_DESIGN.md'),
   path.join('src', 'plugins', 'plugin-tier-runtime.ts'),
   ARCHAEOLOGY_HOME,
 ];

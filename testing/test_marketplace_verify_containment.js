@@ -19,7 +19,7 @@
 // GENUINELY SIGNED, genuinely trusted plugin without invalidating anything. Widening the signature
 // payload is a hash-format change and out of scope for this round; containment at the sink is not.
 // Recorded as `signature-covers-only-dist-hash` in docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md;
-// SECURITY.md ("a signature does not attest it") states the limit as it stands.
+// docs/SECURITY_MODEL.md ("What a signature covers") states the limit as it stands.
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
