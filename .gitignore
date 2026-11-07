@@ -50,7 +50,7 @@ npm-debug.log*
 reference/
 
 proxmox_credentials.json
-archive/
+/archive/
 
 vscode-mcp-config.json
 

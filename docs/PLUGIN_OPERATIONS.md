@@ -1,0 +1,154 @@
+# Plugin Operations
+
+Running plugins once they are installed: where an installed plugin lives, how to update, roll back
+and remove one, how to read the audit tools, and what to do when an operation fails. The README's
+[Run what you installed](../README.md#run-what-you-installed) lists the tools. Read
+[SECURITY.md](../SECURITY.md) before you install a plugin you did not write.
+
+## Where An Installed Plugin Lives
+
+- **An archive**, from a URL or a `.zip` path on this host, is unpacked in the staging directory
+  ([`PLUGIN_STAGING_DIR`](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits)), verified, and
+  copied to
+  `<PLUGINS_ROOT>/.installed/<name>@<version>/`. The plugin runs from that copy. The staging
+  directory is released whatever the outcome.
+- **A directory** on this host is verified where it is and never copied. The plugin runs from that
+  directory for as long as it is installed, so do not move or edit it.
+- **A built-in** loads from `<app>/plugins/src`. It is installed on the first boot and activated at
+  every boot. Built-ins carry no signature, so they always read as unsigned.
+
+Every other install is signature-checked against the server's trust store, with the one exception
+[SECURITY.md](../SECURITY.md#plugin-execution-what-the-permission-model-does-and-does-not-do) sets
+out. What a bundle must pass is under
+[What The Installer Refuses](PLUGIN_AUTHORING.md#what-the-installer-refuses), and the size limits
+under [Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits).
+
+### Reading An Install Result
+
+`mcp_od_registry_install` and `mcp_od_store_install` return `signatureVerified`, the verdict against
+the trust store, which is what decided the install. `payloadChecksumVerified` reports a `checksum`
+passed in the same `mcp_od_store_install` call. `payloadSignatureVerified` is true only for a local
+archive whose caller-supplied signature and key match, and is always false for a URL install.
+Neither says anything about trust.
+
+An unsigned URL install, which only `PLUGIN_ALLOW_UNSIGNED_NETWORK` allows, is left installed and
+inactive for review unless `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is on. Activate it with
+`mcp_od_registry_activate` once you have reviewed it.
+
+## Stopping A Plugin
+
+| To                                        | Call                                          | What it does                                                                                                                                                                                         |
+| ----------------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| stop serving a plugin, and keep it        | `mcp_od_registry_deactivate` with `plugin_id` | Removes its tools, resources and prompts from every connected session at once. An installed plugin stays inactive across restarts; a built-in is activated again at the next boot.                   |
+| stop serving one tool, prompt or resource | `mcp_od_registry_disable_capability`          | Persists across restarts, for built-ins too. [The per-capability gate](../SECURITY.md#the-control-that-exists-today-the-per-capability-gate) states what it covers. `enable_capability` reverses it. |
+| uninstall                                 | `mcp_od_store_remove` with `pluginId`         | Removes the plugin's database rows and `<PLUGINS_ROOT>/.installed/<id>`, and nothing else.                                                                                                           |
+
+Built-ins cannot be uninstalled. `mcp_od_store_remove` on a built-in is refused, but only after the
+built-in has been withdrawn from every session, so it stops serving until the next restart. To stop
+serving one for good, disable its capabilities.
+
+Uninstall never deletes a directory it did not create. A plugin installed from a directory runs from
+the operator's own directory, so uninstalling it leaves that directory in place, and the audit log
+records `extractionReclaimed: "not-owned"`. The other outcomes are `removed`; `none`, when there was
+nothing on disk to reclaim; and `in-use`, when another operation held the directory at that moment,
+in which case the next boot's sweep removes it.
+
+## Updating And Rolling Back
+
+`mcp_od_registry_update` takes `plugin_name` and the new release's `source`, and replaces the version
+that is serving:
+
+1. It installs the new version without activating it. A failed download, signature check, hash or
+   extraction stops here and changes nothing.
+2. It withdraws the serving version.
+3. It activates the new version. The plugin's capabilities are absent only between steps 2 and 3.
+4. It removes the superseded version's install directory, unless that version was installed from a
+   directory. The superseded version's row stays, inactive, as a record.
+
+If the new version fails to activate, the old one is activated again and the new one is removed.
+Either failure is audited as `hot_swap_failed`. An unsigned URL release waiting for review is left
+installed and inactive while the old version keeps serving.
+
+**To roll back**, update to the older release again. Activating the superseded id does not work,
+unless it was installed from a directory: its files are gone, so activation fails with
+`No plugin root available for <id>`. Its row still blocks a
+reinstall of the same id (`Plugin already installed: <id>`), so remove it first:
+
+1. `mcp_od_store_remove` with the superseded id, for example `example@1.0.0`.
+2. `mcp_od_registry_update` with `plugin_name` and the older release's `source`.
+
+## Auditing Installed Plugins
+
+- **`mcp_od_store_verify`** recomputes the hash of the plugin's `dist/` on disk and compares it with
+  the manifest's `dist.hash`, checks the per-file checksums the manifest declares, and reports the
+  signature verdict and where the signer's key stands now (`active`, `revoked`, `absent` or
+  `unknown`). Every problem it finds is listed under `issues`. `mcp_od_store_rescan` recomputes the
+  hash alone.
+- **`mcp_od_store_security_report`** summarises every installed plugin: effective policies,
+  `unsignedPlugins`, `pluginsWithUntrustedSigner` (signed under a key the trust store no longer
+  holds active), and the two lock-file counts below.
+- **`mcp_od_registry_audit_log`** with `plugin_id` returns that plugin's lifecycle history: install,
+  activation, deactivation, update, capability gates and uninstall, each with the caller who made
+  it and the outcome. The reclaim outcomes of uninstall and update never carry a path. A failure's
+  `reason` is the underlying error message and can name one (see
+  [Known limitations](../SECURITY.md#known-limitations)).
+
+**Signature status comes from the plugin database**, written when the install verified the
+signature, and every readout says so (`source: "database"`). It never comes from the plugin's own
+files. Nothing in the server writes an `install.lock.json`. If a plugin's install directory holds
+one, it came from the bundle: `mcp_od_store_verify` lists it under `issues`, as tampering when its
+claims contradict the database, and `mcp_od_store_security_report` counts it under
+`pluginsWithUnexpectedInstallLock` and `pluginsWithContradictoryInstallLock`. Its claims appear only
+as `claimed*` fields beside the database verdict. Treat a contradicting one as a sign the bundle was
+altered to look signed.
+
+Built-ins read as unsigned on every server, and on a server whose trust store holds no key every
+plugin does. That is the expected answer, not a fault.
+
+## Withdrawing Trust In A Key
+
+Run `node scripts/revoke-signing-key.js <key-id> "<reason>"` on the host, with the same `DATA_DIR`
+or `PLUGIN_DB_PATH` the server uses. `mcp_od_registry_revoke_signing_key` does the same over MCP, on
+a server that set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`.
+
+Revocation decides what verifies from then on. Signatures are checked at install, so a plugin
+already installed under the key stays installed and keeps activating at boot.
+`mcp_od_store_verify` lists its signer as revoked under `issues`, and the security report counts it
+under `pluginsWithUntrustedSigner`. Assess each one, and deactivate or remove what you no longer
+trust. To rotate the marketplace key rather than withdraw it, see `VIBEFORGE_PUBLIC_KEY_ID` in
+[ENVIRONMENT_VARIABLES.md](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging).
+
+## When An Operation Fails
+
+- **`<id> is busy: ... is already in flight`.** An install takes a claim on its install directory,
+  and fails at once if another operation holds it: another install of the same id, an uninstall or
+  update removing that directory, a second server sharing `PLUGINS_ROOT`, or a booting server's
+  sweep. Retry when that operation finishes. Within one server, activate, deactivate, update and
+  uninstall of the same plugin queue behind each other instead of failing.
+- **A claim left by a process that died.** It is broken as soon as its process is gone, when both
+  ran on the same host. After a container restart the host name changes and the old process cannot
+  be checked, so the claim is honoured for up to 15 minutes, and a claim file still being written is
+  honoured for a minute. Wait it out. Deleting a claim file under
+  `<PLUGINS_ROOT>/.installed/.claims/` by hand can break an operation that is still running.
+- **An install that failed part way through copying**, a symbolic link refused at copy time among
+  the causes, leaves its plugin row and a partial directory behind. An install is not transactional.
+  Remove it with `mcp_od_store_remove`, then install again.
+- **A plugin stuck in `uninstalling`** after a crash keeps its directory, and the boot sweep leaves
+  it alone because the database still accounts for it. Run `mcp_od_store_remove` on it again.
+- **A plugin that no longer activates after a limit was lowered.** Activation hashes `dist/` under
+  the archive limits, so a limit below the plugin's size refuses it, naming the variable. Raise the
+  limit, or remove the plugin.
+
+## Disk Use And Cleanup
+
+At boot the server sweeps two places, and neither sweep can stop the boot:
+
+- **Staging** (`PLUGIN_STAGING_DIR`): staging directories, recognised by the name prefix the server
+  gives them, left by an install the process did not finish, a crash or an out-of-memory kill among
+  the causes.
+- **The install root** (`<PLUGINS_ROOT>/.installed/`): every real directory the database no longer
+  accounts for, such as one an uninstall or update had to leave as `in-use`. Keep nothing of your
+  own as a directory there.
+
+Each sweep deletes only under a claim. A directory whose claim it cannot take, or cannot write, is
+skipped rather than deleted. Files, symbolic links and names starting with `.` are left alone.

@@ -57,6 +57,14 @@ deployment security is a shared responsibility. Operators should:
   every tool. The `mcp_` development-token shortcut is consulted only when no introspection
   endpoint is set, and is disabled unless `OAUTH_ALLOW_DEV_TOKENS` is on (`1`, `true`, `yes` or
   `on`) — never set it in an exposed or production environment.
+- Know that loopback does not keep browsers out. The HTTP transport validates neither the `Origin`
+  nor the `Host` header and answers CORS with `Access-Control-Allow-Origin: *`, so with OAuth off a
+  web page open in a browser that can reach the port can call tools on `/mcp` and read the results.
+  Binding to `127.0.0.1` does not prevent that when the browser runs on the same host. Wherever such
+  a browser may open pages you do not trust, enable OAuth, or put the server behind a reverse proxy
+  that rejects any request whose `Origin` is not on an allowlist.
+  [TRANSPORT_ARCHITECTURE.md](docs/TRANSPORT_ARCHITECTURE.md#not-provided) lists what the transport
+  does not check.
 - Keep real secrets out of version control. `.env` and `data/` are gitignored; the
   committed `.env.example` and `docker/` files contain placeholders only.
 - Provision plugin signing trust anchors out of band. The MCP tools that add and revoke trust
@@ -81,7 +89,51 @@ deployment security is a shared responsibility. Operators should:
   all be rewritten on a genuinely signed, genuinely trusted plugin without invalidating the
   signature. See "a signature does not attest it" below.
 - Run the Docker lab profiles (AMQP, OAuth, SNMP, Zabbix) on trusted networks only; the
-  bundled realm/compose credentials are placeholders and must be replaced.
+  bundled realm/compose credentials are placeholders and must be replaced. The `amqp` profile
+  publishes the broker's port `5672` on every host interface with the compose default login, so
+  once the server runs AMQP, anyone who reaches that port can call every tool. Before starting it,
+  set `RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`, and `AMQP_URL` to match, or publish the
+  port on loopback from a local compose override.
+
+## Known limitations
+
+Each of these is a gap the server does not close today, with what an operator does about it. The
+operator responsibilities above mitigate most of them.
+
+- **Installs of different plugins are not bounded as a group.** Each install is held to the
+  [archive expansion limits](docs/ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits), and an
+  install of a plugin id is refused while another operation on that id is in flight. Installs of
+  different plugins run side by side, each with its own staging disk and memory, so many at once
+  cost many times one. Restrict who can call `mcp_od_registry_install` and `mcp_od_store_install`
+  (OAuth, network position), and keep a memory limit on the server process; the notes under those
+  limits give the peak memory of one install.
+- **HTTP sessions have no idle timeout and no cap.** A session lasts until the client deletes it or
+  the server stops, and nothing limits how many are open, so a client that keeps opening sessions
+  keeps growing the server's memory. A session that sets its log level also leaves an entry behind
+  that is not removed when the session ends. With OAuth on, opening a session needs a valid token. Enable
+  OAuth, or keep the port on loopback or behind a proxy that limits connections per client.
+  [Not provided](docs/TRANSPORT_ARCHITECTURE.md#not-provided) lists what else the HTTP transport
+  leaves out.
+- **Any client can change the log notification level for every client.** A `logging/setLevel`
+  request replaces the process-wide default that `LOG_LEVEL` seeds, as well as the caller's own
+  level, so one client can silence or flood the log notifications every other client receives. The
+  server's stderr log is unaffected. Restrict who can connect.
+- **SNMP secrets are visible in the process table.** The snmp plugin passes community strings and
+  SNMPv3 authentication and privacy keys to the Net-SNMP commands as arguments, so a local user can
+  read them with `ps` while a request runs. Run the server on a host without untrusted local users.
+  Hiding other users' processes (`ProtectProc=invisible`, or `/proc` mounted with `hidepid`) closes
+  this, but it also hides `/proc` entries the snmp and net-utils plugins read, which is why the
+  bundled systemd unit does not set it.
+- **Tool errors pass the underlying message through.** A failed command's stderr (net-utils, nmap)
+  or an exception's message reaches the client as the tool error, and can name filesystem paths and
+  internal hosts. The failure reasons `mcp_od_registry_audit_log` returns carry the same messages.
+  Give a tool error the same trust as a tool result, and restrict who can connect.
+- **A Proxmox credential's notes can turn off TLS verification.** A Proxmox credential has explicit
+  `verify_ssl` and `realm` fields. When `verify_ssl` is unset, notes containing `verify_ssl:false`
+  still disable certificate verification, so that credentials written before the field existed keep
+  working; `realm` falls back to `realm:<name>` in the notes the same way, and then to `pam`. Set
+  `verify_ssl` explicitly on every Proxmox credential, and restrict who can call
+  `mcp_od_credentials_add` and `mcp_od_credentials_update`.
 
 ## Plugin execution: what the permission model does and does not do
 
@@ -222,6 +274,16 @@ store is itself a security
 boundary: whoever can add a key to it decides what installs. None of this affects a deployment
 running only the built-in plugins shipped in this repository — their source is here and
 reviewable. It matters the moment you install a plugin you did not write and do not trust.
+
+### Before the signature is checked
+
+An install reads the manifest, hashes `dist/` and extracts the archive before it verifies the
+signature. Those steps run on bytes nobody has vouched for yet, chosen by whoever can reach an
+install tool, so each one is bounded. The archive and manifest checks are listed under
+[What The Installer Refuses](docs/PLUGIN_AUTHORING.md#what-the-installer-refuses), and the
+decompression bounds under
+[Plugin archive expansion limits](docs/ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits).
+The suites that pin them are in `testing/suites/integrity.txt`, which the merge bar runs.
 
 ### The sandbox: built, measured, and now on two plugins' path
 

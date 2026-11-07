@@ -21,9 +21,9 @@
 - **Deciders:** maintainer
 - **Related:** `5f4863c` (per-connection servers, SDK advisory), `ebd5d3f`
   (`amqp-routing-store-id-collision` fix, see
-  [LAUNCH_READINESS_AUDIT_2026-07.md](./LAUNCH_READINESS_AUDIT_2026-07.md)),
-  [SDK_130_UPGRADE_SPIKE.md](./SDK_130_UPGRADE_SPIKE.md) (on `spike/sdk-130-transport-breakage`;
-  the stateless-HTTP repair this document costs options against),
+  [LAUNCH_READINESS_AUDIT_2026-07.md](./archive/LAUNCH_READINESS_AUDIT_2026-07.md), archived),
+  [SDK_130_UPGRADE_SPIKE.md](./archive/SDK_130_UPGRADE_SPIKE.md) (archived; the stateless-HTTP
+  repair this document costs options against),
   [TRANSPORT_ARCHITECTURE.md](./TRANSPORT_ARCHITECTURE.md)
 
 ## The question, compressed
@@ -377,17 +377,14 @@ Normative statements of what the AMQP transport promises, all true of the curren
    - §6.3 last-writer-wins on a second `initialize`. That state lives in the SDK `Server`, not in
      the transport; pinning it would be a test of the SDK.
 
-4. **`test_amqp_broker_smoke.js` becomes the contract's integration test** — **STILL OPEN**, via
-   the compose-gated broker job tracked in
-   [LAUNCH_READINESS_AUDIT_2026-07.md](./LAUNCH_READINESS_AUDIT_2026-07.md)
-   (`smoke-tests-excluded-from-npm-test`, narrowed but open for exactly this file). It is where the
-   three unpinned clauses above become testable.
+4. **`test_amqp_broker_smoke.js` becomes the contract's integration test** — **STILL OPEN**: no
+   merge-bar check starts a broker yet, so the suite runs only by hand, as
+   [Tests that need a live service](../CONTRIBUTING.md#tests-that-need-a-live-service) describes.
+   It is where the three unpinned clauses above become testable.
 5. **[TRANSPORT_ARCHITECTURE.md](./TRANSPORT_ARCHITECTURE.md) is updated** to link here for AMQP
-   semantics — **STILL OPEN.** The change that landed the pins touched only `testing/` and this
-   file, so the cross-link is unwritten and that document's "one server instance" design summary is
-   still stale (it predates `5f4863c`, independently of this decision). Until it is written, a
-   reader who starts from the transport overview does not learn that AMQP is an extension transport
-   with a normative contract; the pins do not fix that, they only keep the contract true.
+   semantics — **DONE.** Its [AMQP](./TRANSPORT_ARCHITECTURE.md#amqp) section names §6 as the
+   authoritative statement of AMQP semantics, and its design summary describes the per-session
+   servers.
 6. **The HTTP rework does not touch `src/transports/amqp/`** or `sendViaAmqp`/`broadcast` in
    `runtime/notifications.ts` beyond the `http.sessions` iteration it removes — **STILL OPEN**, and
    now partly self-defending: an HTTP-shaped edit that reaches the AMQP publish path fails the

@@ -27,6 +27,37 @@ Recommended structure:
 - return structured content for tool calls
 - support `response_format` for read-oriented tools when practical
 
+### Tool Input Schemas
+
+A tool's `inputSchema` is a zod **raw shape**: a plain object whose values are zod types, such as
+`{}` for a tool that takes no arguments or `{ host: z.string() }` for one that does. Every built-in
+passes one. Two other forms fail, and neither reaches a client:
+
+- **A JSON Schema object is refused.** On the host path, where every installed bundle runs, nothing
+  converts it, and the plugin does not activate:
+  `registerTool` throws `inputSchema must be a Zod schema or raw shape, received an unrecognized object`.
+- **A `z.object(...)` does not survive the host's own extension.** The loader adds the
+  discovery-claims flag fields to every tool's shape by object spread (`withClaimFlags` in
+  `src/plugins/plugin-loader.ts`), and only a raw shape survives the spread. A spread `z.object`
+  makes `registerTool` throw on every session server, with the misleading message
+  `Mixed Zod versions detected in object shape.`
+
+**Build every field of one shape with one zod major.** The server runs zod 4. A bundle that vendors
+zod 3 must build all of a shape's fields with it, because the SDK refuses a shape that mixes the two
+with that same message. The loader matches the flag fields it adds to the shape's own version
+(`isZod3Shape` in `src/plugins/plugin-loader.ts`).
+
+### Never Write To Stdout
+
+When the server runs the stdio transport, its standard output carries newline-delimited JSON-RPC
+and nothing else. An installed plugin runs in the server process, and nothing redirects its output:
+one `console.log`, or a dependency's `process.stdout.write`, lands in that stream and breaks the
+client. Send diagnostics to stderr (`console.error`), or return them in a tool result. The sandbox
+child sends a routed built-in's stdout to stderr (`isolateProtocolChannel` in
+`src/sandbox/child-host.ts`), and an installed plugin never runs there.
+`testing/test_stdio_boot_handshake.js` holds the server's boot, the built-ins' registration
+included, to this rule; nothing checks what a handler prints when it is called.
+
 ## Where Your Plugin Actually Runs
 
 There are two placements. The host decides which one you get, nothing you write in the manifest asks
@@ -220,6 +251,59 @@ The repo-local packaging helper is:
 The schema contract lives at:
 
 - `docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json`
+
+### Bundle Layout
+
+`dist.hash` covers the files under the bundle's top-level `dist/` and nothing else, and a signature
+covers only that hash
+([SECURITY.md](../SECURITY.md#plugin-execution-what-the-permission-model-does-and-does-not-do)).
+Lay the bundle out so that everything the plugin runs is inside it:
+
+- Ship `mcp-plugin.json` and a single `dist/` at the archive root, or both inside one top-level
+  folder, and nothing else.
+- Put every file the plugin loads under that `dist/`, vendored dependencies included
+  (`dist/node_modules/`). `manifest.entry` must resolve inside `dist/`.
+- Under `dist/`, ship no file or directory whose name starts with `.`, such as `.keep` or `.bin/`.
+  The packager and `mcp_od_store_verify` leave such names out of the hash and the install and
+  activation checks do not, so the bundle reads as a hash mismatch in one place or the other, with
+  no file named.
+- Build and hash on a Node.js with full ICU, as official and distribution builds are. The hash
+  orders paths with `Intl.Collator('en-US')` (`comparePluginPaths` in
+  `src/plugins/integrity/path-order.ts`), and a small-ICU build can order them differently: a bundle
+  hashed on one is refused elsewhere, and a server running on one can refuse a healthy bundle.
+- Keep the bundle inside the server's
+  [archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits). They apply
+  at install, to an archive or a directory, and to `dist/` again at every activation.
+
+### What The Installer Refuses
+
+Each of these stops an install, with an error that names the rule:
+
+- **A manifest that is not version 2, or whose identity is outside the schema.** `manifestVersion`
+  must be `"2"`. `name` must match `^[a-z0-9-_]+$` (lowercase letters, digits, `-` and `_`, at most
+  100 characters) and `version` must match `^\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$` (at most 64
+  characters). These are the manifest schema's patterns, enforced by `assertValidPluginIdentity` in
+  `src/plugins/manifest-identity.ts`.
+- **An unsafe archive entry name**: empty, absolute, drive-prefixed (`C:`), containing a backslash,
+  or climbing out with `..` (`assertSafeZipEntry` in `src/plugins/marketplace/local-import.ts`).
+  Separate path segments with `/`.
+- **Two entry names that differ only in case**, such as `dist/Index.js` and `dist/index.js`
+  (`assertNoCaseCollidingEntries`, same file). They are one file on a case-insensitive filesystem.
+- **A symbolic link** anywhere in the staged bundle (`SYMLINK_IN_BUNDLE`, raised by `copyDirectory`
+  in `src/plugins/plugin-manager.ts`). This refusal comes after the install has written its database
+  row, so it leaves that row and a partial directory behind; `mcp_od_store_remove` clears both (see
+  [When An Operation Fails](PLUGIN_OPERATIONS.md#when-an-operation-fails)).
+- **An archive with no `mcp-plugin.json`** at its root or inside its single top-level folder, or one
+  over an [expansion limit](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits).
+- **A bundle without a signature the server trusts**, except where the operator has allowed unsigned
+  URL installs; [SECURITY.md](../SECURITY.md#plugin-execution-what-the-permission-model-does-and-does-not-do)
+  sets out exactly when.
+
+Activation then refuses a `dist/` whose hash does not match `dist.hash`, an `entry` that is absolute
+or resolves outside `dist/` (`resolvePluginEntry` in `src/plugins/plugin-loader.ts`), and a
+`hostDependencies` declaration the host cannot honour (see
+[Native Addons Are Bound To The Host, Never Vendored](#native-addons-are-bound-to-the-host-never-vendored)).
+A bundle refused at activation stays installed and inactive.
 
 ## Validation Expectations
 

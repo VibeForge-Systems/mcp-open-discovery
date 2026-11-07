@@ -174,7 +174,7 @@ export interface SelectedDistEntry {
  * from what the signature covered is exactly what the backslash finding warned against.
  *
  * What this still does NOT bound, unchanged and recorded in
- * docs/LAUNCH_READINESS_AUDIT_2026-07.md under `dist-hash-format-defects`: content OUTSIDE
+ * docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md under `dist-hash-format-defects`: content OUTSIDE
  * dist/ is extracted onto Node's require() path without being hashed at all, and the marker
  * matches `/dist/` at ANY depth. Neither is fixed by anything here — and the second of those is
  * exactly why hashing the EXTRACTED directory instead of the archive is not an option: a walk of

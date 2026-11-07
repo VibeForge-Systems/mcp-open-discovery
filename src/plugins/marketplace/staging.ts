@@ -37,7 +37,8 @@ import { assertContainedIn } from '../manifest-identity';
 // Cleanup stops ACCUMULATION across sequential attempts; K simultaneous attempts still peak at
 // K x PLUGIN_MAX_ARCHIVE_TOTAL_BYTES of transient staging. An install concurrency limit is a
 // separate, still-open control — see `plugin-install-no-concurrency-limit` in
-// docs/LAUNCH_READINESS_AUDIT_2026-07.md.
+// docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md; SECURITY.md, "Known limitations", states it for
+// operators.
 
 const STAGING_DIR_NAME = 'plugin-staging';
 

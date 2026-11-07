@@ -291,8 +291,9 @@ function testMarketplaceCopyMatchesTheCore() {
   // The KNOWN divergence, pinned rather than left latent: a dist containing a dotfile hashes
   // differently in the two implementations, so the first plugin to ship a `.keep` fails import
   // with no useful message. Recorded as `producer-verifier-dotfile-divergence` in
-  // docs/LAUNCH_READINESS_AUDIT_2026-07.md; asserted here so closing it turns this red and forces
-  // the entry to be updated.
+  // docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md, and the "Bundle Layout" rules in
+  // docs/PLUGIN_AUTHORING.md tell authors not to ship a dotfile; asserted here so closing it turns
+  // this red and forces that rule to be updated.
   const fixture = tempDir('mcpod-dotfile-');
   fs.mkdirSync(path.join(fixture, 'dist'), { recursive: true });
   fs.writeFileSync(path.join(fixture, 'dist', 'index.js'), 'module.exports = 1;\n');
@@ -302,7 +303,7 @@ function testMarketplaceCopyMatchesTheCore() {
   assert.notEqual(
     core,
     marketplace,
-    'the dotfile divergence appears to be CLOSED — update `producer-verifier-dotfile-divergence` in the audit and delete this assertion',
+    'the dotfile divergence appears to be CLOSED — update the dotfile rule under "Bundle Layout" in docs/PLUGIN_AUTHORING.md and delete this assertion',
   );
 
   console.log(

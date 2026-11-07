@@ -71,6 +71,7 @@ Matching is case-insensitive and ignores leading and trailing whitespace, so `TR
 - `PORT`
   - Default: `6270`
   - `HTTP_PORT` wins over `PORT`.
+  - In a container, leave it at `6270` unless you change the health checks and the port mapping with it. The image's and `docker/compose.yml`'s health checks probe `http://localhost:6270/health`, and compose publishes `6270:6270`, so any other value leaves the container unhealthy and unreachable on the published port.
 
 - `HTTP_HOST`
   - Default: `0.0.0.0`
@@ -173,6 +174,7 @@ A non-`amqp://`/`amqps://` URL, or a value below the minimums stated below, make
 - `AMQP_ENABLED`
   - Default: `true`
   - Set off (`false`, `0`, `no`, `off`) to disable the AMQP transport even when selected.
+  - On starts nothing by itself: the transport runs only when `TRANSPORT_MODE` selects `amqp`.
 
 - `AMQP_URL`
   - Default: `amqp://guest:guest@localhost:5672`
@@ -376,7 +378,7 @@ These control authentication, credential storage, and plugin-trust behavior. Rev
 
 - `MCPOD_SANDBOX_TIER` — Documented in full under "Plugin Policy And Packaging" above. It is listed here because it decides which plugins run behind a boundary Node enforces and which run in the server process: `off` puts all eleven built-ins back in-process, which is a reduction in enforcement, not a tuning knob.
 - `OAUTH_ALLOW_DEV_TOKENS` — Off by default. When on **and `OAUTH_INTROSPECTION_ENDPOINT` is unset**, any bearer token prefixed `mcp_` is accepted as a full-scope development token. NEVER enable this in an exposed or production environment (read at `src/runtime/oauth.ts`).
-- `MCP_CREDS_KEY` — Base64-encoded 32-byte master key used to encrypt the credentials and Proxmox credential stores (AES-256-GCM). If unset, a key file is generated at `<DATA_DIR>/mcp_creds_key` (mode 0600). When set it must decode to exactly 32 bytes, and `mcp_od_credentials_rotate_key` refuses to run. Read at `plugins/src/credentials/src/creds-crypto.ts` (and its copy `plugins/src/proxmox/src/creds-crypto.ts`).
+- `MCP_CREDS_KEY` — Base64-encoded 32-byte master key used to encrypt the credentials and Proxmox credential stores (AES-256-GCM). If unset, a key file is generated at `<DATA_DIR>/mcp_creds_key` (mode 0600). When set it must decode to exactly 32 bytes, and `mcp_od_credentials_rotate_key` refuses to run. Values stored by older releases in AES-256-CBC are still read, and are re-encrypted as GCM when written again or when `mcp_od_credentials_rotate_key` rotates the key file. Read at `plugins/src/credentials/src/creds-crypto.ts` (and its copy `plugins/src/proxmox/src/creds-crypto.ts`).
 - `REQUIRE_SIGNATURES` / `PLUGIN_REQUIRE_SIGNED` — **Network (URL) installs only.** Documented in full under "Plugin Policy And Packaging" above; this entry is a pointer, not a second definition. A truthy value overrides `PLUGIN_ALLOW_UNSIGNED_NETWORK`, so a network install requires a verified trusted-key signature even on a deployment that turned that opt-out on. It is NOT the control over local-path installs, and leaving it off does not accept them unsigned: a plugin installed from a directory or an archive on this host is signature-verified unconditionally, with these unset, `false`, or absent. Built-in first-party plugins are exempt on every path.
 - `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` — Off by default. When on, the `mcp_od_registry_add_signing_key` tool may insert a trusted signing key at runtime and `mcp_od_registry_revoke_signing_key` may withdraw one. Revoking is gated too: a caller who can withdraw the marketplace's key can make every marketplace install fail. Prefer provisioning and retiring trust anchors out of band — `scripts/revoke-signing-key.js` revokes on the host — and leave this off in production.
 - `PLUGIN_ALLOW_UNSIGNED_NETWORK` — Off by default. When on, plugins installed from a URL are NOT required to be signature-verified (network installs are otherwise fail-closed).
@@ -390,6 +392,13 @@ These seven bound decompression of an untrusted plugin archive. They are read at
 manifest read, the dist-hash pass, and extraction. All are enforced _pre-authentication_ — an
 http(s) install reads the manifest, hashes and extracts strictly before signature verification, so
 an unauthenticated remote party picks the bytes that drive the allocation.
+
+They are not archive-only. A plugin installed from a directory has its `dist/` hashed on disk under
+the same per-file, total and file-count bounds (`PLUGIN_MAX_ARCHIVE_ENTRY_BYTES`,
+`PLUGIN_MAX_ARCHIVE_TOTAL_BYTES`, `PLUGIN_MAX_ARCHIVE_ENTRIES`), and so is every installed plugin's
+`dist/` each time it activates. Lowering one of those three below an installed plugin's size
+therefore stops that plugin activating at the next boot, with a refusal that names the variable
+rather than a hash mismatch.
 
 Every value is a **plain decimal integer, in the stated unit, with no suffix**. `64MiB` is not
 accepted (it used to parse as 64 _bytes_ and brick installs with a message naming neither the
@@ -418,6 +427,15 @@ is likely to be larger than any of these, which is why the defaults are sized we
 
 Notes an operator tuning these needs:
 
+- **Memory follows the per-entry cap.** One entry is inflated at a time, so
+  `PLUGIN_MAX_ARCHIVE_ENTRY_BYTES` decides peak memory, whatever the entry count. Driving a
+  maximum-budget hostile archive through the import path peaked at about 262 MB RSS at the default
+  64 MiB, about 195 MB at 30 MiB and about 121 MB at 10 MiB. The systemd unit
+  `scripts/install_ubuntu.sh` writes sets `MemoryMax=1G` as a backstop; if you raise the per-entry
+  cap, raise it to roughly 3.3 times the new cap plus 60 MB (about 1.7 GB at the 512 MiB ceiling).
+  `docker/compose.yml` sets no memory limit, so a container has no such backstop unless you add
+  one. Each install pays this separately, and installs of different plugins can run at once (see
+  [Known limitations](../SECURITY.md#known-limitations)).
 - The last three exist because the entry **count** bound is bypassable from inside adm-zip.
   `readEntries()` calls `makeTemporaryFolders()` _after_ its bounded loop, which allocates one
   further entry object per distinct path prefix and then hides them from `getEntries()`. Measured:

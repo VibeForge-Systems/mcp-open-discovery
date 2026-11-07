@@ -416,7 +416,7 @@ function main() {
 
   // NOT covered here, and deliberately so — each needs a hash-format change, which would
   // invalidate every already-signed plugin and so cannot ride along with a dependency bump.
-  // All four are now written up in docs/LAUNCH_READINESS_AUDIT_2026-07.md under
+  // All four are now written up in docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md under
   // `dist-hash-format-defects`, with their reproductions; a code comment is not a backlog:
   //   - buildHashHex concatenates relativePath + '\n' + content with no length framing,
   //     so it is not injective: {a.js:'b.js\nY'} and {a.js:'', b.js:'Y'} collide.

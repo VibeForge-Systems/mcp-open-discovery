@@ -1,5 +1,23 @@
 # MCP Open Discovery 3.0 — Public Launch Readiness Audit
 
+> **Archived 2026-11-06.** Historical record, not maintained; it may not describe the current code.
+> Its live content now lives in [Known limitations](../../SECURITY.md#known-limitations) and
+> [Before the signature is checked](../../SECURITY.md#before-the-signature-is-checked) in
+> SECURITY.md, in [PLUGIN_OPERATIONS.md](../PLUGIN_OPERATIONS.md), in
+> [Bundle Layout](../PLUGIN_AUTHORING.md#bundle-layout) and
+> [What The Installer Refuses](../PLUGIN_AUTHORING.md#what-the-installer-refuses) in
+> PLUGIN_AUTHORING.md, in
+> [Plugin archive expansion limits](../ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits), in
+> [Not provided](../TRANSPORT_ARCHITECTURE.md#not-provided), in
+> [Tests that need a live service](../../CONTRIBUTING.md#tests-that-need-a-live-service), and in the
+> [CHANGELOG's security entries](../../CHANGELOG.md#security). See the [archive index](README.md).
+>
+> **Reconciliation.** All nine P0 entries and all authentication findings were closed in the tree
+> this record was archived from (2026-11). The record was not reconciled entry by entry: some
+> entries without a `Status:` line were fixed and some were not, so read none of them as a
+> statement about the current code. The statements of record for current behaviour are
+> [SECURITY.md](../../SECURITY.md) and [docs/PLUGIN_SANDBOXING.md](../PLUGIN_SANDBOXING.md).
+
 > **SNAPSHOT — July 2026. Not a live tracker, and not the state of the code you are reading.**
 > This document records what an audit found at HEAD `5cfcfe9` in July 2026. Entries carry a
 > `Status:` line only where a remediation round wrote one; the nine **P0-blocker** entries below
@@ -11,7 +29,7 @@
 > against the code by suites on the merge bar. Last reconciled against the source: **2026-09-02**,
 > and only for the three auth findings above.
 
-_Forensic architectural + code audit for public GitHub release. Method: ultracode multi-agent workflow — 6 subsystem maps, 10 parallel dimension auditors (99 candidate findings), 3-lens adversarial verification per finding (survives if <2 of 3 refute), main-loop synthesis. Baseline: single-commit repo HEAD 5cfcfe9, v3.0.0-alpha.1._
+_Forensic architectural + code audit for public GitHub release. Baseline: single-commit repo HEAD 5cfcfe9, v3.0.0-alpha.1._
 
 ## Verdict
 
@@ -21,7 +39,7 @@ _Forensic architectural + code audit for public GitHub release. Method: ultracod
 - `health-leaks-oauth-client-secret` — `buildHealthResponse` (`src/transports/core/transport-manager.ts:89-108`) builds the OAuth block from an explicit three-field allowlist and never assigns `config.oauth`.
 - `oauth-dev-token-backdoor` — the `mcp_` branch is gated on `OAUTH_ALLOW_DEV_TOKENS` (`src/runtime/oauth.ts:243`), off by default and no longer keyed off `NODE_ENV`.
 
-The original July verdict follows, unedited: _Not launch-ready as-is. 9 P0 blockers and 20 launch-blocking issues, including exploitable auth bypasses (OAuth skipped on /mcp, /health leaks the client secret, a dev-token admin backdoor), plugin-integrity bypasses, committed secrets, and a clean-clone build that crashes the server on start. None are architecturally fatal — the typed runtime + plugin model is sound; these are finishable defects. Full remediation plan tracked in Recall project 01KXA6HV5GTHW3Z4V140RMNV7B._
+The original July verdict follows, unedited: _Not launch-ready as-is. 9 P0 blockers and 20 launch-blocking issues, including exploitable auth bypasses (OAuth skipped on /mcp, /health leaks the client secret, a dev-token admin backdoor), plugin-integrity bypasses, committed secrets, and a clean-clone build that crashes the server on start. None are architecturally fatal — the typed runtime + plugin model is sound; these are finishable defects._
 
 ## Summary
 
@@ -133,14 +151,14 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 
 #### `no-linter-formatter-config` — No linter or formatter configured for an 'enterprise quality' TypeScript codebase
 
-- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Category:** code-quality | **Launch-blocking:** no
 - **Location:** `package.json:6`
 - **Impact:** An enterprise-quality public repo with no linting has no automated guard against unused vars, unsafe patterns, floating promises, or style drift. Contributors have no `npm run lint`. Combined with the non-strict core tsconfig (strict:false) and no CI, nothing enforces code hygiene. This is the single biggest code-quality gap for a public launch that claims enterprise quality.
 - **Fix:** Add eslint (with @typescript-eslint, and ideally eslint-plugin-import + no-floating-promises via typed linting) and prettier as devDependencies, commit an eslint.config.js + .prettierrc, add `lint`/`format:check` npm scripts, and gate them in CI. Enforce `no-explicit-any`/`no-restricted-syntax` for the cast patterns noted below.
 
 #### `http-transport-console-stdout-logging` — HTTP transport logs to stdout via console.log, corrupting the stdio JSON-RPC stream
 
-- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Category:** code-quality | **Launch-blocking:** no
 - **Location:** `src/transports/core/streamable-http-transport.ts:34`
 - **Impact:** Inconsistent logging pattern with a real correctness hazard: when stdio and http transports run together, HTTP info/debug lines emitted to stdout interleave with and corrupt the stdio MCP protocol stream, breaking stdio clients. Also fragments the logging story an enterprise reviewer expects to be uniform.
 - **Fix:** Delete the local log() in streamable-http-transport.ts and use `createLogger('HTTP')` from src/utils/logger.ts (which is stderr-only). Same for the raw console.warn calls in src/plugins/plugin-loader.ts:202,267 — route them through the shared logger.
@@ -299,7 +317,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 - **Category:** licensing | **Launch-blocking:** yes
 - **Location:** `SECURITY.md:42`
 - **Impact:** A public repo with no actionable security-reporting channel means researchers cannot responsibly disclose vulnerabilities in a networked discovery server that handles credentials; GitHub also flags repos whose SECURITY.md lacks a contact. This is a core OSS-launch legal/governance artifact.
-- **Fix:** Replace SECURITY.md with a real policy: a concrete disclosure channel (a monitored email such as security@vibeforgesystems.com and/or 'Report a vulnerability' via GitHub Private Security Advisories), a supported-versions table, and expected response SLA. Remove the internal pre-publish checklist content.
+- **Fix:** Replace SECURITY.md with a real policy: a concrete disclosure channel (a monitored email address and/or 'Report a vulnerability' via GitHub Private Security Advisories), a supported-versions table, and expected response SLA. Remove the internal pre-publish checklist content.
 
 #### `payload-signature-caller-supplied-key` — Payload signature verification uses a caller-supplied public key, so payloadSignatureVerified is meaningless
 
@@ -621,28 +639,28 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 
 #### `handler-as-never-cast-all-plugins` — 'as never' casts across all 10 plugins and core loader defeat SDK handler type checking
 
-- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Category:** code-quality | **Launch-blocking:** no
 - **Location:** `plugins/src/snmp/src/index.ts:219`
 - **Impact:** `as never` is the most aggressive TS escape hatch — it silences ALL type checking on the handler/config argument. A handler with a wrong signature or return shape compiles clean across every plugin. This is a systemic type hole hiding the real SDK typing mismatch rather than resolving it, undermining the 'TypeScript-first' enterprise claim. The uniformity shows a copy-pasted workaround, not an isolated pragmatic cast.
 - **Fix:** Resolve the underlying SDK type friction once: define a properly typed tool-registration helper (or correct the ToolDefinition handler type to match the SDK's ToolCallback) so plugins register without casts. If a cast is truly unavoidable at the SDK boundary, narrow it to `as ToolCallback` in a single shared wrapper, not `as never` repeated 9+ times.
 
 #### `dev-validation-script-in-runtime-build` — Dev validation script with console.log ships in src/ and compiles into runtime dist-ts/
 
-- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Category:** code-quality | **Launch-blocking:** no
 - **Location:** `src/validate-typed-plugin-manager.ts:132`
 - **Impact:** A developer-only validation tool is bundled into the production compiled output that the Docker image runs from, mixing test tooling with runtime code. Enterprise builds keep dev harnesses out of the runtime artifact. Minor bloat plus a console.log-bearing module in the shipped tree.
 - **Fix:** Move validate-typed-plugin-manager.ts under testing/ (or a scripts/ dir) excluded from tsconfig's include, or add a separate tsconfig for it, so it is not emitted into dist-ts/src/.
 
 #### `duplicated-shared-ts-per-plugin` — Per-plugin shared.ts response helpers copy-pasted across 9 plugins with drift
 
-- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Category:** code-quality | **Launch-blocking:** no
 - **Location:** `plugins/src/nmap/src/shared.ts:1`
 - **Impact:** Copy-paste of the same utility into every plugin with divergence means a bug fix or response-format change must be applied 9 times and behavior already differs between plugins (e.g. error-message handling). This is exactly the maintenance-cost/consistency smell an enterprise reviewer flags, and the per-plugin bundling requirement (each dist is independent) does not justify divergent source.
 - **Fix:** Extract a single shared helper module (published as a workspace package or a copied-at-build-time source of truth) and generate/import it identically into each plugin, or at minimum make the 9 files byte-identical and lint-enforce it.
 
 #### `tracked-temp-and-zip-cruft` — Tracked temp file and 10 committed plugin zip artifacts
 
-- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Category:** code-quality | **Launch-blocking:** no
 - **Location:** `tmp-amqp-drill-check.txt:1`
 - **Impact:** Committed temp files and build-output zips in a public launch repo signal poor hygiene and create stale-artifact risk (the committed zip can diverge from current plugin source). A reviewer cloning the repo sees generated binaries tracked as source.
 - **Fix:** git rm tmp-amqp-drill-check.txt; git rm the plugins/builtin/_.zip artifacts and add plugins/builtin/_.zip to .gitignore (build them in CI/Docker). This mirrors the repo's own extraction checklist which says to rebuild rather than commit these.
@@ -858,7 +876,7 @@ The P1 count has grown from the original 37 as remediation rounds found new defe
 
 #### `internal-migration-docs-in-src` — Internal migration notes shipped inside src/ (and into the Docker image)
 
-- **Category:** code-quality | **Launch-blocking:** no | _self-verified (workflow verifiers failed; confirmed mechanically in main loop)_
+- **Category:** code-quality | **Launch-blocking:** no
 - **Location:** `src/MIGRATION_NOTES.md:1`
 - **Impact:** Internal migration commentary embedded in the source tree reads as work-in-progress in a public repo and is redundantly shipped in the runtime image. Low severity but contributes to the 'mid-migration internal repo' impression at launch.
 - **Fix:** Move migration/internal notes to docs/ (or delete if superseded) and keep src/ limited to source code.
