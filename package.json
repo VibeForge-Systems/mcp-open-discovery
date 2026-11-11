@@ -1,7 +1,7 @@
 {
   "name": "mcp-open-discovery-3",
   "version": "1.0.0-beta.1",
-  "description": "VibeForge Systems MCP Open Discovery Server: TypeScript-first runtime, typed plugins, and multi-transport operations",
+  "description": "Infrastructure discovery for AI agents: one MCP server with built-in network, SNMP, Nmap, Proxmox and Zabbix discovery plugins, a persistent CMDB memory, and signed plugins verified before they load",
   "main": "dist-ts/src/index.js",
   "files": [
     "dist-ts/",
@@ -85,12 +85,28 @@
   },
   "keywords": [
     "mcp",
-    "networking",
-    "discovery",
-    "typescript",
-    "plugins"
+    "model-context-protocol",
+    "mcp-server",
+    "ai-agents",
+    "infrastructure-discovery",
+    "network-discovery",
+    "asset-discovery",
+    "cmdb",
+    "itom",
+    "snmp",
+    "nmap",
+    "proxmox",
+    "zabbix",
+    "openapi",
+    "amqp",
+    "oauth",
+    "plugins",
+    "typescript"
   ],
-  "author": "VibeForge Systems",
+  "author": {
+    "name": "VibeForge Systems, Inc.",
+    "url": "https://www.vibeforgesystems.com/"
+  },
   "license": "MPL-2.0",
   "bugs": {
     "url": "https://github.com/VibeForge-Systems/mcp-open-discovery/issues"
