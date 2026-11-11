@@ -193,7 +193,7 @@ server that set `PLUGIN_ALLOW_NATIVE`.
 
 The manifest schema is in this repository at
 [`docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json`](docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json).
-It is open, under the same MPL-2.0 licence as the server.
+It is open, under the same MPL-2.0 license as the server.
 
 ---
 
@@ -371,7 +371,7 @@ registered against them.
 
 ---
 
-## Contributing and licence
+## Contributing and license
 
 - Start with [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 - Sign off every commit under the Developer Certificate of Origin (`git commit -s`), as
@@ -379,10 +379,10 @@ registered against them.
 - Release history is in [CHANGELOG.md](CHANGELOG.md).
 
 **What is open.** MCP Open Discovery is licensed under [MPL-2.0](LICENSE): the server, the built-in
-plugins and the plugin manifest schema. [REUSE.toml](REUSE.toml) records the third-party licences of
+plugins and the plugin manifest schema. [REUSE.toml](REUSE.toml) records the third-party licenses of
 the dependencies that the built-in bundles vendor.
 
 **What is not.** The project's hosted marketplace, `www.mcp-open-discovery.com`, is a separate
-service operated by VibeForge Systems. It is not part of this repository or its licence.
+service operated by VibeForge Systems. It is not part of this repository or its license.
 
 Built by [VibeForge Systems](https://vibeforgesystems.com/).

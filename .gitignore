@@ -89,3 +89,8 @@ docker/.env
 # (`*.log` above already covers it; this stanza is here so the rule is findable
 # by the name of the thing it protects.)
 .vibeforge/core-bare-sentinel.log
+
+# Compiled output belongs in dist-ts/, never beside the sources
+/src/**/*.js
+/src/**/*.js.map
+/src/**/*.d.ts
