@@ -27,11 +27,11 @@ SKIP_TYPECHECK=false
 NO_CACHE=false
 SSH_TARGET=""
 TRANSPORT_MODE_OVERRIDE=""
-PROJECT_NAME="${COMPOSE_PROJECT_NAME:-mcp-open-discovery-3}"
+PROJECT_NAME="${COMPOSE_PROJECT_NAME:-mcp-open-discovery}"
 SERVICES=("mcp-server")
 
 usage() {
-	echo -e "${CYAN}MCP Open Discovery 3 Typed Docker Deploy${NC}"
+	echo -e "${CYAN}MCP Open Discovery Typed Docker Deploy${NC}"
 	echo
 	echo "Usage:"
 	echo "  ./scripts/rebuild_redeploy.sh                 # MCP server only"

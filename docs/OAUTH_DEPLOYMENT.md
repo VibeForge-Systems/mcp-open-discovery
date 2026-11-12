@@ -159,7 +159,7 @@ services from `docker/compose.yml` (not `mcp-server`, which would contend for
 port 6270). Before starting them it generates (or, on a re-run, reuses) the
 Keycloak admin, database, realm-user and client secrets, and saves them to
 `/etc/mcp-open-discovery/keycloak-admin.env` and `docker/.env`, both mode 0600.
-It then waits for realm `mcp-open-discovery-3` to publish its OIDC discovery
+It then waits for realm `mcp-open-discovery` to publish its OIDC discovery
 document, applies the realm provisioning described in
 [MCP client onboarding](KEYCLOAK_PRODUCTION.md#mcp-client-onboarding-dynamic-client-registration)
 (default client scopes, the audience mapper, the client-registration policies), and writes the
@@ -178,10 +178,10 @@ and the ingress points at `http://127.0.0.1:<port>`.
 
 `--keycloak-public-url` gives Keycloak its hostname, which production mode needs before it starts,
 and sets `OAUTH_AUTHORIZATION_SERVER`, which `/.well-known/oauth-protected-resource` advertises, to
-that URL followed by `/realms/mcp-open-discovery-3`. Give it the URL MCP clients fetch their tokens
+that URL followed by `/realms/mcp-open-discovery`. Give it the URL MCP clients fetch their tokens
 from, as above. When only callers on this host fetch tokens, give it `http://127.0.0.1:8081`, an
 address no remote client can reach. Left out, Keycloak gets no hostname and does not start
-([Troubleshooting](TROUBLESHOOTING.md#the-installer-stops-with-keycloak-did-not-publish-realm-mcp-open-discovery-3-within-10-minutes)).
+([Troubleshooting](TROUBLESHOOTING.md#the-installer-stops-with-keycloak-did-not-publish-realm-mcp-open-discovery-within-10-minutes)).
 Publishing Keycloak needs the route allowlist in
 [Publish an allowlist, not a blocklist](KEYCLOAK_PRODUCTION.md#publish-an-allowlist-not-a-blocklist).
 
@@ -252,7 +252,7 @@ of step:
   value. Every request then fails with `401 Token audience not accepted`.
 
 The installer names both keys among the settings it kept. Act on that line: set
-`OAUTH_AUTHORIZATION_SERVER` to `<keycloak public URL>/realms/mcp-open-discovery-3`
+`OAUTH_AUTHORIZATION_SERVER` to `<keycloak public URL>/realms/mcp-open-discovery`
 and `OAUTH_AUDIENCE` to the `--public-url` value in
 `/etc/mcp-open-discovery/server.env`, or re-run with `--overwrite-env`, then
 `systemctl restart mcp-open-discovery`. The restart also empties the in-process
@@ -263,7 +263,7 @@ server expects (use `http://127.0.0.1:8081` as the base when Keycloak is not
 published):
 
 ```bash
-curl -s https://auth.example.com/realms/mcp-open-discovery-3/.well-known/openid-configuration \
+curl -s https://auth.example.com/realms/mcp-open-discovery/.well-known/openid-configuration \
   | jq -r .issuer
 sudo sed -n 's/^OAUTH_AUTHORIZATION_SERVER=//p' /etc/mcp-open-discovery/server.env
 ```
@@ -296,7 +296,7 @@ requested at. Keycloak does not start without it
 ([What the shipped files configure](KEYCLOAK_PRODUCTION.md#what-the-shipped-files-configure)).
 
 So set `KEYCLOAK_PUBLIC_URL` to the URL clients use, which fixes the issuer, and set
-`OAUTH_AUTHORIZATION_SERVER` to that URL followed by `/realms/mcp-open-discovery-3`. The server
+`OAUTH_AUTHORIZATION_SERVER` to that URL followed by `/realms/mcp-open-discovery`. The server
 never fetches that URL; it compares it with `iss` and advertises it to clients, so it has to be the
 address clients reach.
 
@@ -349,7 +349,7 @@ and Keycloak as `https://auth.example.com` through a TLS-terminating proxy on th
    its database keeps the password it was created with, and a realm already imported keeps its
    client secret; the values above match neither. To start over, which discards every change made to the
    realm, remove the two Keycloak services and their volume, `docker_keycloak_postgres_data`
-   (`mcp-open-discovery-3_keycloak_postgres_data` for a stack the redeploy scripts started):
+   (`mcp-open-discovery_keycloak_postgres_data` for a stack the redeploy scripts started):
 
    ```bash
    docker compose -f docker/compose.yml --profile oauth rm -s -f keycloak postgres-keycloak
@@ -364,7 +364,7 @@ and Keycloak as `https://auth.example.com` through a TLS-terminating proxy on th
        ports: !override
          - '127.0.0.1:6270:6270'
        environment:
-         OAUTH_AUTHORIZATION_SERVER: ${KEYCLOAK_PUBLIC_URL:?set KEYCLOAK_PUBLIC_URL in docker/.env}/realms/mcp-open-discovery-3
+         OAUTH_AUTHORIZATION_SERVER: ${KEYCLOAK_PUBLIC_URL:?set KEYCLOAK_PUBLIC_URL in docker/.env}/realms/mcp-open-discovery
          OAUTH_RESOURCE_SERVER_URI: https://mcp.example.com
          OAUTH_AUDIENCE: https://mcp.example.com
          TRUST_PROXY: ${MCP_NETWORK_PREFIX:-10.253.0}.1
@@ -380,11 +380,11 @@ and Keycloak as `https://auth.example.com` through a TLS-terminating proxy on th
 
 3. Start the stack, and wait for the realm. The first start of Keycloak takes minutes
    ([First start is slow](KEYCLOAK_PRODUCTION.md#first-start-is-slow)); the issuer it prints must
-   be `https://auth.example.com/realms/mcp-open-discovery-3`.
+   be `https://auth.example.com/realms/mcp-open-discovery`.
 
    ```bash
    docker compose -f docker/compose.yml -f docker/docker-compose.override.yml --profile oauth up -d
-   curl -s http://127.0.0.1:8081/realms/mcp-open-discovery-3/.well-known/openid-configuration \
+   curl -s http://127.0.0.1:8081/realms/mcp-open-discovery/.well-known/openid-configuration \
      | jq -r .issuer
    ```
 
@@ -394,7 +394,7 @@ and Keycloak as `https://auth.example.com` through a TLS-terminating proxy on th
    settings clients that register themselves need.
 
 5. Check what the server enforces. The posture line must read
-   `"issuer":"enforced (https://auth.example.com/realms/mcp-open-discovery-3)"` and
+   `"issuer":"enforced (https://auth.example.com/realms/mcp-open-discovery)"` and
    `"audience":"enforced (https://mcp.example.com)"`, and `/health` must report `enabled` as
    `true`.
 
@@ -408,9 +408,9 @@ and Keycloak as `https://auth.example.com` through a TLS-terminating proxy on th
 
    ```bash
    TOKEN=$(curl -s -X POST \
-     http://127.0.0.1:8081/realms/mcp-open-discovery-3/protocol/openid-connect/token \
+     http://127.0.0.1:8081/realms/mcp-open-discovery/protocol/openid-connect/token \
      -d grant_type=client_credentials \
-     -d client_id=mcp-open-discovery-3 \
+     -d client_id=mcp-open-discovery \
      -d client_secret="$(sed -n 's/^MCP_OAUTH_CLIENT_SECRET=//p' docker/.env)" \
      | jq -r .access_token)
    curl -i -H "Authorization: Bearer $TOKEN" https://mcp.example.com/mcp
@@ -474,9 +474,9 @@ Machine-to-machine, via the service account, on the systemd install:
 
 ```bash
 TOKEN=$(curl -s -X POST \
-  http://127.0.0.1:8081/realms/mcp-open-discovery-3/protocol/openid-connect/token \
+  http://127.0.0.1:8081/realms/mcp-open-discovery/protocol/openid-connect/token \
   -d grant_type=client_credentials \
-  -d client_id=mcp-open-discovery-3 \
+  -d client_id=mcp-open-discovery \
   -d client_secret="$(sudo sed -n 's/^OAUTH_CLIENT_SECRET=//p' /etc/mcp-open-discovery/server.env)" \
   | jq -r .access_token)
 curl -i -H "Authorization: Bearer $TOKEN" https://mcp.example.com/mcp
@@ -542,7 +542,7 @@ this, along with the `X-Forwarded-Proto` behaviour above.
       if `stat` shows it, `sudo chown root:root` the file.
 - [ ] Keycloak published on `127.0.0.1:8081` only, never a public interface.
 - [ ] If Keycloak IS published so clients can fetch tokens, route only
-      `^/realms/mcp-open-discovery-3(/.*)?$` and `^/resources/.*`. Leaving the
+      `^/realms/mcp-open-discovery(/.*)?$` and `^/resources/.*`. Leaving the
       hostname unrestricted also exposes `/admin/realms/*` (the Admin REST API,
       not just the console) and `/realms/master/*` (the admin credential
       surface). [Keeping `/admin` off the internet](KEYCLOAK_PRODUCTION.md#keeping-admin-off-the-internet)
@@ -569,7 +569,7 @@ The `401` and `403` answers carry the `WWW-Authenticate` challenge described und
 
 A `401 Token is invalid or expired` on a fresh token usually means the **resource server's** own
 introspection credentials are wrong, not the caller's. The two secrets are easy to conflate when
-the same client is used for both roles, as the shipped `mcp-open-discovery-3` client is, and
+the same client is used for both roles, as the shipped `mcp-open-discovery` client is, and
 rotating one without the other produces exactly this. There is no JWKS to reach: the reachability
 that matters is the introspection endpoint's, from where the server runs, `127.0.0.1:8081` on the
 systemd install and `keycloak:8080` on the compose network.

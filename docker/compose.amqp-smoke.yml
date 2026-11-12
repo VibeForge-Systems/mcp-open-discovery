@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: vibeforgesystems/mcp-open-discovery-3.0-server:alpha
+    image: vibeforgesystems/mcp-open-discovery:1.0.0-beta.1
     ports:
       - '6270:6270'
     environment:
@@ -17,8 +17,8 @@ services:
       PLUGINS_ROOT: /home/mcpuser/plugins
       AMQP_ENABLED: 'true'
       AMQP_URL: amqp://mcp:discovery@rabbitmq:5672
-      AMQP_EXCHANGE: mcp-open-discovery-3.notifications
-      AMQP_QUEUE_PREFIX: mcp-open-discovery-3.discovery
+      AMQP_EXCHANGE: mcp-open-discovery.notifications
+      AMQP_QUEUE_PREFIX: mcp-open-discovery.discovery
       AMQP_PREFETCH_COUNT: '1'
       AMQP_RECONNECT_DELAY: '10000'
       AMQP_MAX_RETRY_ATTEMPTS: '50'

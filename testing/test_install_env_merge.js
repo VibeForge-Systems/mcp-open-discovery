@@ -364,7 +364,7 @@ function testFlagDivergenceNamesKeyAndBothValues(dir) {
   // on the highest-stakes line in server.env, printed by the warning whose one
   // job is to stop that setting moving unseen.
   // ------------------------------------------------------------------------
-  const oauthHost = render({ OAUTH_ENABLED: 'true', OAUTH_CLIENT_ID: 'mcp-open-discovery-3' });
+  const oauthHost = render({ OAUTH_ENABLED: 'true', OAUTH_CLIENT_ID: 'mcp-open-discovery' });
   const bareRerun = render({ OAUTH_ENABLED: 'false', OAUTH_CLIENT_ID: '' });
   mergeInBash(dir, bareRerun, oauthHost);
 

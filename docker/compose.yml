@@ -3,7 +3,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: vibeforgesystems/mcp-open-discovery-3.0-server:alpha
+    image: vibeforgesystems/mcp-open-discovery:1.0.0-beta.1
     ports:
       - '6270:6270'
     environment:
@@ -17,17 +17,17 @@ services:
       PLUGINS_ROOT: /home/mcpuser/plugins
       AMQP_ENABLED: ${AMQP_ENABLED:-true}
       AMQP_URL: ${AMQP_URL:-amqp://mcp:discovery@rabbitmq:5672}
-      AMQP_EXCHANGE: ${AMQP_EXCHANGE:-mcp-open-discovery-3.notifications}
-      AMQP_QUEUE_PREFIX: ${AMQP_QUEUE_PREFIX:-mcp-open-discovery-3.discovery}
+      AMQP_EXCHANGE: ${AMQP_EXCHANGE:-mcp-open-discovery.notifications}
+      AMQP_QUEUE_PREFIX: ${AMQP_QUEUE_PREFIX:-mcp-open-discovery.discovery}
       AMQP_PREFETCH_COUNT: ${AMQP_PREFETCH_COUNT:-1}
       AMQP_RECONNECT_DELAY: ${AMQP_RECONNECT_DELAY:-10000}
       AMQP_MAX_RETRY_ATTEMPTS: ${AMQP_MAX_RETRY_ATTEMPTS:-50}
       AMQP_MESSAGE_TTL: ${AMQP_MESSAGE_TTL:-3600000}
       AMQP_QUEUE_TTL: ${AMQP_QUEUE_TTL:-7200000}
       OAUTH_ENABLED: ${OAUTH_ENABLED:-false}
-      OAUTH_REALM: ${OAUTH_REALM:-mcp-open-discovery-3}
-      OAUTH_INTROSPECTION_ENDPOINT: ${OAUTH_INTROSPECTION_ENDPOINT:-http://keycloak:8080/realms/mcp-open-discovery-3/protocol/openid-connect/token/introspect}
-      OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID:-mcp-open-discovery-3}
+      OAUTH_REALM: ${OAUTH_REALM:-mcp-open-discovery}
+      OAUTH_INTROSPECTION_ENDPOINT: ${OAUTH_INTROSPECTION_ENDPOINT:-http://keycloak:8080/realms/mcp-open-discovery/protocol/openid-connect/token/introspect}
+      OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID:-mcp-open-discovery}
       OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:-change_me}
       ZABBIX_BASE_URL: ${ZABBIX_BASE_URL:-http://zabbix-web:8080}
       ZABBIX_USERNAME: ${ZABBIX_USERNAME:-Admin}
@@ -238,11 +238,13 @@ services:
       # mechanism, so the override was redundant as well as fatal.
       # Mount target MUST be <realm-name>-realm.json. DirImportProvider derives the
       # realm name from the filename and refuses a mismatch:
-      #   "File name / realm name mismatch. mcp-open-discovery-realm.json,
-      #    contains realm mcp-open-discovery-3."
-      # The realm is mcp-open-discovery-3, so the trailing -3 is required. On
-      # Keycloak 26.0 this surfaced only as "Session not bound to a realm".
-      - ./keycloak-realm.json:/opt/keycloak/data/import/mcp-open-discovery-3-realm.json:ro
+      #   "File name / realm name mismatch. keycloak-realm.json,
+      #    contains realm mcp-open-discovery."
+      # The realm is mcp-open-discovery, so the target is
+      # mcp-open-discovery-realm.json, and it changes whenever the realm in
+      # keycloak-realm.json is renamed. On Keycloak 26.0 this surfaced only as
+      # "Session not bound to a realm".
+      - ./keycloak-realm.json:/opt/keycloak/data/import/mcp-open-discovery-realm.json:ro
     restart: unless-stopped
     healthcheck:
       test:

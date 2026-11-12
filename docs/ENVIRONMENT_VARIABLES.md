@@ -69,28 +69,28 @@ at the repository root is not read.
 These are the slots for `mcp-server`, with the defaults compose gives them. Several differ from the
 server's own defaults in the tables below.
 
-| Variable                             | Default in `docker/compose.yml`                                                                                             |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
-| `NODE_ENV`                           | `development`                                                                                                               |
-| `TRANSPORT_MODE`                     | `http`                                                                                                                      |
-| `HTTP_PORT`                          | `6270`                                                                                                                      |
-| `LOG_LEVEL`                          | `info`                                                                                                                      |
-| `AMQP_ENABLED`                       | `true`                                                                                                                      |
-| `AMQP_URL`                           | The `amqp` profile's broker, `rabbitmq:5672`, with its shipped login ([Profiles](INSTALL.md#profiles))                      |
-| `AMQP_EXCHANGE`                      | `mcp-open-discovery-3.notifications`                                                                                        |
-| `AMQP_QUEUE_PREFIX`                  | `mcp-open-discovery-3.discovery`                                                                                            |
-| `AMQP_PREFETCH_COUNT`                | `1`                                                                                                                         |
-| `AMQP_RECONNECT_DELAY`               | `10000`                                                                                                                     |
-| `AMQP_MAX_RETRY_ATTEMPTS`            | `50`                                                                                                                        |
-| `AMQP_MESSAGE_TTL`                   | `3600000`                                                                                                                   |
-| `AMQP_QUEUE_TTL`                     | `7200000`                                                                                                                   |
-| `OAUTH_ENABLED`                      | `false`                                                                                                                     |
-| `OAUTH_REALM`                        | `mcp-open-discovery-3`                                                                                                      |
-| `OAUTH_INTROSPECTION_ENDPOINT`       | `http://keycloak:8080/realms/mcp-open-discovery-3/protocol/openid-connect/token/introspect`, the `oauth` profile's Keycloak |
-| `OAUTH_CLIENT_ID`                    | `mcp-open-discovery-3`, the client in `docker/keycloak-realm.json`                                                          |
-| `OAUTH_CLIENT_SECRET`                | `change_me`; set it to the realm client's secret ([Profiles](INSTALL.md#profiles))                                          |
-| `ZABBIX_BASE_URL`                    | `http://zabbix-web:8080`, the `zabbix` profile's frontend                                                                   |
-| `ZABBIX_USERNAME`, `ZABBIX_PASSWORD` | The `zabbix` profile's shipped login ([Profiles](INSTALL.md#profiles))                                                      |
+| Variable                             | Default in `docker/compose.yml`                                                                                           |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                           | `development`                                                                                                             |
+| `TRANSPORT_MODE`                     | `http`                                                                                                                    |
+| `HTTP_PORT`                          | `6270`                                                                                                                    |
+| `LOG_LEVEL`                          | `info`                                                                                                                    |
+| `AMQP_ENABLED`                       | `true`                                                                                                                    |
+| `AMQP_URL`                           | The `amqp` profile's broker, `rabbitmq:5672`, with its shipped login ([Profiles](INSTALL.md#profiles))                    |
+| `AMQP_EXCHANGE`                      | `mcp-open-discovery.notifications`                                                                                        |
+| `AMQP_QUEUE_PREFIX`                  | `mcp-open-discovery.discovery`                                                                                            |
+| `AMQP_PREFETCH_COUNT`                | `1`                                                                                                                       |
+| `AMQP_RECONNECT_DELAY`               | `10000`                                                                                                                   |
+| `AMQP_MAX_RETRY_ATTEMPTS`            | `50`                                                                                                                      |
+| `AMQP_MESSAGE_TTL`                   | `3600000`                                                                                                                 |
+| `AMQP_QUEUE_TTL`                     | `7200000`                                                                                                                 |
+| `OAUTH_ENABLED`                      | `false`                                                                                                                   |
+| `OAUTH_REALM`                        | `mcp-open-discovery`                                                                                                      |
+| `OAUTH_INTROSPECTION_ENDPOINT`       | `http://keycloak:8080/realms/mcp-open-discovery/protocol/openid-connect/token/introspect`, the `oauth` profile's Keycloak |
+| `OAUTH_CLIENT_ID`                    | `mcp-open-discovery`, the client in `docker/keycloak-realm.json`                                                          |
+| `OAUTH_CLIENT_SECRET`                | `change_me`; set it to the realm client's secret ([Profiles](INSTALL.md#profiles))                                        |
+| `ZABBIX_BASE_URL`                    | `http://zabbix-web:8080`, the `zabbix` profile's frontend                                                                 |
+| `ZABBIX_USERNAME`, `ZABBIX_PASSWORD` | The `zabbix` profile's shipped login ([Profiles](INSTALL.md#profiles))                                                    |
 
 Four entries are literals, which `docker/.env` cannot change: `DOCKER_CONTAINER=true`,
 `HTTP_HOST=0.0.0.0`, `DATA_DIR=/home/mcpuser/app/data` and `PLUGINS_ROOT=/home/mcpuser/plugins`. The
@@ -268,7 +268,7 @@ describes each check.
 | `OAUTH_TOKEN_CACHE_TTL`        | `300`                              | Seconds a successful introspection result is cached when the response carries no `exp`, and seconds an accepted development token is cached. A response with `exp`, as Keycloak's has, is cached until the token expires, so lowering this does not shorten how long a revoked token stays accepted.                                                                                                                    | `src/runtime/oauth.ts` `introspectToken`                                |
 | `OAUTH_ALLOW_DEV_TOKENS`       | off                                | Boolean. On, and with `OAUTH_INTROSPECTION_ENDPOINT` unset, any bearer token that starts with `mcp_` is accepted without verification, with the scopes in `OAUTH_SUPPORTED_SCOPES`, and cached for `OAUTH_TOKEN_CACHE_TTL` seconds. Each acceptance that the verdict cache does not answer logs a warning. Never turn it on for a server anything else can reach.                                                       | `src/runtime/oauth.ts` `introspectToken`                                |
 | `OAUTH_PROTECTED_ENDPOINTS`    | `/mcp`                             | Advisory only. Comma-separated, and reported as `oauth.protectedEndpoints` by `GET /health`. It has no other effect: OAuth protects the `/mcp` mount whatever this lists.                                                                                                                                                                                                                                               | `src/server.ts` `createAppConfig`                                       |
-| `OAUTH_REALM`                  | `mcp-open-discovery-3`             | Advertised only. It is the `realm` of every `WWW-Authenticate` challenge and `oauth.realm` in `GET /health`. It does not name or select a realm at the authorization server.                                                                                                                                                                                                                                            | `src/server.ts` `createAppConfig`                                       |
+| `OAUTH_REALM`                  | `mcp-open-discovery`               | Advertised only. It is the `realm` of every `WWW-Authenticate` challenge and `oauth.realm` in `GET /health`. It does not name or select a realm at the authorization server.                                                                                                                                                                                                                                            | `src/server.ts` `createAppConfig`                                       |
 | `OAUTH_SUPPORTED_SCOPES`       | `mcp:read mcp:tools mcp:resources` | Advertised only. Space-separated, and published as `scopes_supported` in the protected-resource metadata and as the `scope` of an `insufficient_scope` challenge. It decides no access: `/mcp` requires `mcp:read` whatever this lists. A development token is granted these scopes, so a list without `mcp:read` refuses every development token with `403`.                                                           | `src/server.ts` `createAppConfig`                                       |
 
 No variable sets an HTTP session lifetime or an Origin allowlist. The transport implements neither,
@@ -287,25 +287,25 @@ and recovery retries the same configuration, indefinitely by default.
 [operating notes](AMQP_SESSION_MODEL.md#8-operating-notes), every name on the broker, and
 [AMQP](CLIENTS.md#amqp) connecting a client.
 
-| Variable                           | Default                              | What it does                                                                                                                                |
-| ---------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AMQP_ENABLED`                     | on                                   | Boolean. Off disables the AMQP transport even when `TRANSPORT_MODE` selects it. On starts nothing by itself.                                |
-| `AMQP_URL`                         | `amqp://guest:guest@localhost:5672`  | The broker URL, with the login the server connects with.                                                                                    |
-| `AMQP_EXCHANGE`                    | `mcp-open-discovery-3.notifications` | Base name of the exchange. The topic exchange the server declares, and that clients publish to, is `<AMQP_EXCHANGE>.mcp.routing`.           |
-| `AMQP_QUEUE_PREFIX`                | `mcp-open-discovery-3.discovery`     | Prefix of the server's request queue, `<AMQP_QUEUE_PREFIX>.requests.<random UUID>`.                                                         |
-| `AMQP_PREFETCH_COUNT`              | `1`                                  | Unacknowledged messages the broker delivers at once. Minimum `1`.                                                                           |
-| `AMQP_RECONNECT_DELAY`             | `5000`                               | Milliseconds between reconnect attempts on the same transport after the broker connection drops. Minimum `1000`.                            |
-| `AMQP_MAX_RETRY_ATTEMPTS`          | `10`                                 | Reconnect attempts on the same transport before it closes and recovery takes over with a new transport. Minimum `1`.                        |
-| `AMQP_MESSAGE_TTL`                 | `3600000`                            | Milliseconds. Applied as `x-message-ttl` on the request queue, and the age after which the reply route of an unanswered request is dropped. |
-| `AMQP_QUEUE_TTL`                   | `7200000`                            | Milliseconds. Applied as `x-expires` on the request queue.                                                                                  |
-| `AMQP_AUTO_RECOVERY`               | on                                   | Boolean. On builds a new transport after one closes.                                                                                        |
-| `AMQP_RECOVERY_RETRY_INTERVAL`     | `30000`                              | Milliseconds before the first recovery attempt.                                                                                             |
-| `AMQP_RETRY_INTERVAL`              | unset                                | Alias of `AMQP_RECOVERY_RETRY_INTERVAL`, read only when that is unset or empty.                                                             |
-| `AMQP_RECOVERY_MAX_RETRIES`        | `-1`                                 | Recovery attempts before recovery gives up. `-1` means no limit.                                                                            |
-| `AMQP_RECOVERY_BACKOFF_MULTIPLIER` | `1.5`                                | Factor the delay is multiplied by after each failed recovery attempt.                                                                       |
-| `AMQP_EXPONENTIAL_BACKOFF`         | on                                   | Boolean. Off fixes the multiplier at `1`, whatever `AMQP_RECOVERY_BACKOFF_MULTIPLIER` says.                                                 |
-| `AMQP_RECOVERY_MAX_RETRY_INTERVAL` | `300000`                             | Milliseconds. The longest delay between recovery attempts.                                                                                  |
-| `AMQP_MAX_RETRY_INTERVAL`          | unset                                | Alias of `AMQP_RECOVERY_MAX_RETRY_INTERVAL`, read only when that is unset or empty.                                                         |
+| Variable                           | Default                             | What it does                                                                                                                                |
+| ---------------------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AMQP_ENABLED`                     | on                                  | Boolean. Off disables the AMQP transport even when `TRANSPORT_MODE` selects it. On starts nothing by itself.                                |
+| `AMQP_URL`                         | `amqp://guest:guest@localhost:5672` | The broker URL, with the login the server connects with.                                                                                    |
+| `AMQP_EXCHANGE`                    | `mcp-open-discovery.notifications`  | Base name of the exchange. The topic exchange the server declares, and that clients publish to, is `<AMQP_EXCHANGE>.mcp.routing`.           |
+| `AMQP_QUEUE_PREFIX`                | `mcp-open-discovery.discovery`      | Prefix of the server's request queue, `<AMQP_QUEUE_PREFIX>.requests.<random UUID>`.                                                         |
+| `AMQP_PREFETCH_COUNT`              | `1`                                 | Unacknowledged messages the broker delivers at once. Minimum `1`.                                                                           |
+| `AMQP_RECONNECT_DELAY`             | `5000`                              | Milliseconds between reconnect attempts on the same transport after the broker connection drops. Minimum `1000`.                            |
+| `AMQP_MAX_RETRY_ATTEMPTS`          | `10`                                | Reconnect attempts on the same transport before it closes and recovery takes over with a new transport. Minimum `1`.                        |
+| `AMQP_MESSAGE_TTL`                 | `3600000`                           | Milliseconds. Applied as `x-message-ttl` on the request queue, and the age after which the reply route of an unanswered request is dropped. |
+| `AMQP_QUEUE_TTL`                   | `7200000`                           | Milliseconds. Applied as `x-expires` on the request queue.                                                                                  |
+| `AMQP_AUTO_RECOVERY`               | on                                  | Boolean. On builds a new transport after one closes.                                                                                        |
+| `AMQP_RECOVERY_RETRY_INTERVAL`     | `30000`                             | Milliseconds before the first recovery attempt.                                                                                             |
+| `AMQP_RETRY_INTERVAL`              | unset                               | Alias of `AMQP_RECOVERY_RETRY_INTERVAL`, read only when that is unset or empty.                                                             |
+| `AMQP_RECOVERY_MAX_RETRIES`        | `-1`                                | Recovery attempts before recovery gives up. `-1` means no limit.                                                                            |
+| `AMQP_RECOVERY_BACKOFF_MULTIPLIER` | `1.5`                               | Factor the delay is multiplied by after each failed recovery attempt.                                                                       |
+| `AMQP_EXPONENTIAL_BACKOFF`         | on                                  | Boolean. Off fixes the multiplier at `1`, whatever `AMQP_RECOVERY_BACKOFF_MULTIPLIER` says.                                                 |
+| `AMQP_RECOVERY_MAX_RETRY_INTERVAL` | `300000`                            | Milliseconds. The longest delay between recovery attempts.                                                                                  |
+| `AMQP_MAX_RETRY_INTERVAL`          | unset                               | Alias of `AMQP_RECOVERY_MAX_RETRY_INTERVAL`, read only when that is unset or empty.                                                         |
 
 ## Plugin policy and packaging
 

@@ -1,5 +1,5 @@
 # =============================================================================
-# mcp-open-discovery-3 — merge bar
+# mcp-open-discovery — merge bar
 # =============================================================================
 # This file declares the checks that must pass before work leaves this
 # repository. It is the source of truth: `.vibeforge/gate.sh` runs it, the git
@@ -41,7 +41,7 @@
 # =============================================================================
 
 meta:
-  name: mcp-open-discovery-3
+  name: mcp-open-discovery
   default_stage: push
   path_prepend: ./node_modules/.bin
 

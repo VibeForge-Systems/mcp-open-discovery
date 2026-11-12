@@ -358,16 +358,18 @@ MCP Open Discovery follows [Semantic Versioning](https://semver.org/). The curre
 [Supported Versions](SECURITY.md#supported-versions) says which versions receive security fixes, and
 [Releasing](CONTRIBUTING.md#releasing) how a release is cut.
 
-Some wire and configuration identifiers carry the suffix `-3`:
+Some names are part of the wire and configuration contract, because OAuth clients and AMQP bindings
+are registered against them:
 
-- the Keycloak realm and client `mcp-open-discovery-3`;
-- the AMQP exchange `mcp-open-discovery-3.notifications` and queue prefix
-  `mcp-open-discovery-3.discovery`;
-- the package name `mcp-open-discovery-3`;
-- the locally built image `vibeforgesystems/mcp-open-discovery-3.0-server:alpha`.
+- the Keycloak realm and client `mcp-open-discovery`;
+- the AMQP exchange `mcp-open-discovery.notifications` and queue prefix
+  `mcp-open-discovery.discovery`;
+- the package name `@vibeforge-systems/mcp-open-discovery`;
+- the locally built image `vibeforgesystems/mcp-open-discovery`, tagged with the product version,
+  such as `1.0.0-beta.1`.
 
-These names are part of the wire and configuration contract: OAuth clients and AMQP bindings are
-registered against them.
+Pre-release builds used older names with the suffix `-3`. [Upgrading](docs/UPGRADING.md) lists what
+a deployment of one changes.
 
 ---
 

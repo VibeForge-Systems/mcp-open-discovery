@@ -1,5 +1,5 @@
 {
-  "realm": "mcp-open-discovery-3",
+  "realm": "mcp-open-discovery",
   "enabled": true,
   "users": [
     {
@@ -15,12 +15,12 @@
           "temporary": false
         }
       ],
-      "realmRoles": ["default-roles-mcp-open-discovery-3"]
+      "realmRoles": ["default-roles-mcp-open-discovery"]
     }
   ],
   "clients": [
     {
-      "clientId": "mcp-open-discovery-3",
+      "clientId": "mcp-open-discovery",
       "name": "MCP Open Discovery Server",
       "description": "VibeForge Systems resource server for MCP Open Discovery",
       "enabled": true,

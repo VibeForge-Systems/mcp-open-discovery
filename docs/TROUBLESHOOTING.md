@@ -101,7 +101,7 @@ than `0.0.0.0` or `127.0.0.1` fails it while it serves on that address.
 `journalctl -u mcp-open-discovery -n 50 --no-pager`, and look up the first error on this page. For
 a server bound to one address, check `/health` on that address.
 
-### The installer stops with `Keycloak did not publish realm 'mcp-open-discovery-3' within 10 minutes.`
+### The installer stops with `Keycloak did not publish realm 'mcp-open-discovery' within 10 minutes.`
 
 Under Docker Compose the same failure shows as a `keycloak` container that keeps restarting.
 
@@ -247,7 +247,7 @@ host needs, or, when that port is taken, logs `HTTP transport listening` without
 
 **Fix.** Add `"env": { "TRANSPORT_MODE": "stdio" }` to the client's entry ([stdio](CLIENTS.md#stdio)).
 
-### A stdio client cannot parse the server's output, which starts with `> mcp-open-discovery-3@<version> start:stdio`
+### A stdio client cannot parse the server's output, which starts with `> @vibeforge-systems/mcp-open-discovery@<version> start:stdio`
 
 **Cause.** The client's entry launches the server through `npm run`, or through a wrapper that
 prints to standard output. npm prints its script banner on standard output, the stream that carries
@@ -687,7 +687,7 @@ Compose does pass.
 
 **Cause.** `npm run docker:down` names no profile, and Compose's `down` leaves the containers of a
 profile it is not given, so the script removes only `mcp-server`. A stack that `npm run deploy:sh`
-or `npm run deploy:ps` started belongs to another Compose project, `mcp-open-discovery-3` by
+or `npm run deploy:ps` started belongs to another Compose project, `mcp-open-discovery` by
 default, which `docker:down` does not touch.
 
 **Fix.** Run `down` with the profiles named ([Profiles](INSTALL.md#profiles)), and for a stack the

@@ -293,7 +293,7 @@ A profile does not change what the server does. It stays HTTP-only with OAuth of
   ```
 
 - **`oauth`.** Keycloak 26.3.2 in production mode on PostgreSQL, importing the
-  `mcp-open-discovery-3` realm from `docker/keycloak-realm.json`. It ships the bootstrap admin
+  `mcp-open-discovery` realm from `docker/keycloak-realm.json`. It ships the bootstrap admin
   `admin` / `admin` (`KEYCLOAK_ADMIN_USER` and `KEYCLOAK_ADMIN_PASSWORD`) and the database password
   `change_me_dev_only` (`KEYCLOAK_DB_PASSWORD`). The realm takes its client secret and the password
   of its `mcpuser` from `MCP_OAUTH_CLIENT_SECRET` and `MCP_REALM_USER_PASSWORD`, which default to
@@ -368,7 +368,7 @@ stack and follow its logs. `npm run deploy:sh -- --help` lists the bash options:
 `--with-<profile>` option per profile, `--targeted` to rebuild and restart only `mcp-server`,
 `--no-logs`, `--ssh user@host` for a remote Docker host, and `--skip-typecheck` among them.
 
-Both name the compose project `mcp-open-discovery-3`, or `COMPOSE_PROJECT_NAME` when that is set.
+Both name the compose project `mcp-open-discovery`, or `COMPOSE_PROJECT_NAME` when that is set.
 The `docker:*` scripts use the project name `docker`. The two make separate containers, networks
 and volumes, but both publish port `6270` and give their network the same subnet, `10.253.0.0/24`
 unless `MCP_NETWORK_PREFIX` moves it ([Setting variables](#setting-variables)). Stop one stack
@@ -377,7 +377,7 @@ before starting the other: the second one otherwise fails when it creates its ne
 `npm run docker:down` does not stop a stack the redeploy scripts started; this does:
 
 ```bash
-docker compose -p mcp-open-discovery-3 -f docker/compose.yml --profile amqp --profile oauth --profile snmp --profile zabbix down --remove-orphans
+docker compose -p mcp-open-discovery -f docker/compose.yml --profile amqp --profile oauth --profile snmp --profile zabbix down --remove-orphans
 ```
 
 ## Ubuntu with systemd

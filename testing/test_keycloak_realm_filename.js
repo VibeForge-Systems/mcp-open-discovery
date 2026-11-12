@@ -3,9 +3,9 @@
 // Keycloak's DirImportProvider derives the realm name from the import file's
 // name and refuses to start when it disagrees with the realm inside:
 //
-//   ERROR: File name / realm name mismatch. mcp-open-discovery-realm.json,
-//          contains realm mcp-open-discovery-3.
-//          File name should be mcp-open-discovery-3-realm.json
+//   ERROR: File name / realm name mismatch. keycloak-realm.json,
+//          contains realm mcp-open-discovery.
+//          File name should be mcp-open-discovery-realm.json
 //
 // That message only exists from Keycloak 26.2; earlier versions reported the
 // same condition as "Session not bound to a realm" after the realm had already
