@@ -555,18 +555,18 @@ secrets were stored.
 ### A client lists only `mcp_od_claims_pending` and `mcp_od_claims_assert`
 
 **Cause.** No plugin is serving; the server registers those two tools itself. When a server that
-has started before starts again and a built-in fails to activate, it starts without that plugin,
-does not report the activation error, and `/health` still counts the plugin in
-`registry.activePlugins` and its tools in `registry.activeTools`. A tool list missing only some
-plugins has the same cause. Two causes are an `MCPOD_SANDBOX_TIER` value the server refuses
+has started before starts again and a plugin fails to activate, it starts without that plugin. A
+tool list missing only some plugins has the same cause. Each such plugin is logged at `ERROR` with
+its id and an error code, and is listed in the `error` state
+([When An Operation Fails](PLUGIN_OPERATIONS.md#when-an-operation-fails)); `/health` does not count
+it. Two causes are an `MCPOD_SANDBOX_TIER` value the server refuses
 ([below](#name-is-not-a-shared-tier-plugin-mcpod_sandbox_tier-selects-a-subset-of-list)), which
 leaves every plugin out, and a sandbox child that cannot start
 ([below](#the-shared-plugin-sandbox-child-could-not-start-so-the-server-cannot-come-up)), which
 leaves out the plugins it would run.
 
-**Fix.** Correct the setting and restart. To see the error, start the server once with `DATA_DIR`
-and `PLUGINS_ROOT` set to new, empty directories: a first start stops at the activation that fails
-and prints its error.
+**Fix.** Read the `Plugin failed to activate at boot and is not served` lines in the log, correct
+the cause and restart. Each start tries a plugin in the `error` state again.
 
 ### The log shows `Sandbox child exited` at `ERROR` after `Received shutdown signal`
 

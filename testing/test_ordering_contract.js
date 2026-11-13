@@ -64,9 +64,9 @@ const CONTRACTS = [
   },
   {
     clause: 'ORDER BY is_builtin DESC, name ASC, id ASC',
-    surface: 'getActivePlugins',
+    surface: 'getActivePlugins, getBootActivationPlugins',
     contract: 'ranked',
-    why: 'Governs boot activation order, and therefore the WIRE order of tools/list. Builtins deliberately come first, so this is NOT alphabetical and must never be asserted as such.',
+    why: 'Governs boot activation order, and therefore the WIRE order of tools/list. Builtins deliberately come first, so this is NOT alphabetical and must never be asserted as such. getBootActivationPlugins is the same read with the rows a boot recorded as error added, so a plugin that recovers registers in the same place.',
   },
   {
     clause: 'ORDER BY is_builtin DESC, name ASC',
@@ -261,6 +261,30 @@ function main() {
         () => assertSortedBy(ids, (id) => id, 'wrong-contract'),
         /contract is sortedness/,
         'a ranked surface must fail a sortedness assertion — otherwise the distinction is fiction',
+      );
+    });
+  });
+
+  check('getBootActivationPlugins is RANKED like getActivePlugins, with the error rows in place', () => {
+    withDb((db) => {
+      seed(db, { id: 'aaa-third@1.0.0', name: 'aaa-third', tools: ['a'], isBuiltin: 0 });
+      seed(db, { id: 'mmm-failed@1.0.0', name: 'mmm-failed', tools: ['m'], isBuiltin: 0, state: 'error' });
+      seed(db, { id: 'nnn-off@1.0.0', name: 'nnn-off', tools: ['n'], isBuiltin: 0, state: 'inactive' });
+      seed(db, { id: 'zzz-builtin@1.0.0', name: 'zzz-builtin', tools: ['z'], isBuiltin: 1 });
+      const ids = assertDeterministic(() => db.getBootActivationPlugins().map((p) => p.id), 'getBootActivationPlugins');
+
+      // Builtins first, then by name; the error row sits where it would if it were active, and an
+      // inactive row is not tried at all.
+      assert.deepEqual(ids, ['zzz-builtin@1.0.0', 'aaa-third@1.0.0', 'mmm-failed@1.0.0']);
+      assert.throws(
+        () => assertSortedBy(ids, (id) => id, 'wrong-contract'),
+        /contract is sortedness/,
+        'a ranked surface must fail a sortedness assertion — otherwise the distinction is fiction',
+      );
+      // And getActivePlugins still lists only what is active: update() reads it as "what is serving".
+      assert.deepEqual(
+        db.getActivePlugins().map((p) => p.id),
+        ['zzz-builtin@1.0.0', 'aaa-third@1.0.0'],
       );
     });
   });

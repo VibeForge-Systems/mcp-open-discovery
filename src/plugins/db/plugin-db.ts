@@ -543,6 +543,26 @@ export function getActivePlugins(): ActivePluginRecord[] {
 }
 
 /**
+ * The plugins boot tries to activate: every row left 'active', and every row a boot recorded as
+ * 'error' because it failed to activate (plugin-registry initialize). Same order as
+ * getActivePlugins, for the same reason: this order is the registration order, and so the wire
+ * order of tools/list.
+ *
+ * An 'error' row is still a plugin nobody turned off, so each boot tries it again, as it did when a
+ * failure left the row 'active'. A plugin whose failure was transient serves again after the next
+ * restart without anyone re-activating it. An operator who wants it off deactivates it ('inactive'),
+ * which boot does not try.
+ */
+export function getBootActivationPlugins(): ActivePluginRecord[] {
+  return getDb()
+    .prepare(
+      "SELECT id, name, version, manifest_json FROM plugins WHERE lifecycle_state IN ('active', 'error') " +
+        'ORDER BY is_builtin DESC, name ASC, id ASC',
+    )
+    .all() as ActivePluginRecord[];
+}
+
+/**
  * Every plugin row that is not a built-in, with the dist hash it was installed under, in name order.
  *
  * READ-ONLY, and it has to stay that way. Boot uses it to report rows installed under a retired

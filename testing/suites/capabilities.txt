@@ -15,3 +15,4 @@ test_capability_visibility.js
 test_ordering_contract.js
 test_plugin_deactivate_unregisters.js
 test_plugin_update_same_names.js
+test_boot_activation_failures.js

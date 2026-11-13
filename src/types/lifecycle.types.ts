@@ -213,6 +213,9 @@ export interface PluginLoaderResultItem {
 
 export interface PluginLoaderErrorItem {
   id: string;
+  /** The error's own code (DIST_HASH_V1, ENOENT, ...), or ACTIVATION_FAILED when it carries none. */
+  code?: string;
+  /** One line, bounded, with absolute filesystem paths replaced by `<path>`. */
   error: string;
 }
 

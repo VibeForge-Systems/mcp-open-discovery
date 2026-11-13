@@ -288,8 +288,7 @@ registers itself, `mcp_od_claims_pending` and `mcp_od_claims_assert`. Those two 
 every connection whatever the configuration, so a `tools/list` that returns only them means no
 plugin is serving
 ([Troubleshooting](TROUBLESHOOTING.md#a-client-lists-only-mcp_od_claims_pending-and-mcp_od_claims_assert)).
-Count the tools with `tools/list`: after a restart, `/health` can count a plugin that did not
-activate (the same entry says why). The checks below that count tools use `jq`.
+Count the tools with `tools/list`. The checks below that count tools use `jq`.
 
 **stdio.** From a POSIX shell, the three messages below initialize a server, list its tools and
 close standard input, after which the server exits:
