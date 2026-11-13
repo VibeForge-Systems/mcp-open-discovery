@@ -227,11 +227,16 @@ install that needs a signature, and whoever can add a key decides what installs.
 
 ### Before the signature is checked
 
-An install reads the manifest, checks that `dist.hash` is an `mcpod-dist-v2` value, classifies
-every archive entry, and then extracts and hashes `dist/` in one pass, all before it verifies the
-signature. Those steps run on bytes nobody has vouched for yet, chosen by whoever can reach an
-install tool, so each one is bounded, and a retired or malformed `dist.hash` is refused before
-anything is staged. The archive and manifest checks are listed under
+An archive install classifies every entry, reads the manifest the classifier located, validates
+the plugin's name and version, checks that `dist.hash` is an `mcpod-dist-v2` value, and then
+extracts and hashes `dist/` in one pass, all before it verifies the signature
+(`importPluginFromFile` in `src/plugins/marketplace/local-import.ts`). An archive that breaks a
+layout rule is therefore refused for that before its `dist.hash` is read. A directory install of a
+plugin that is not a built-in checks the root layout first, then reads the manifest, validates the
+name and version and checks `dist.hash` the same way, and then walks `dist/`. Those steps run on
+bytes nobody has vouched for yet, chosen by whoever can reach an install tool, so each one is
+bounded, and a retired or malformed `dist.hash` is refused before anything is staged. The archive
+and manifest checks are listed under
 [What The Installer Refuses](PLUGIN_AUTHORING.md#what-the-installer-refuses), and the
 decompression bounds under
 [Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits). The
