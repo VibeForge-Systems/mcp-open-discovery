@@ -1,4 +1,4 @@
-# gitleaks configuration for mcp-open-discovery-3
+# gitleaks configuration for mcp-open-discovery
 #
 # Consumed by the `secret-scan` and `secret-scan-history` checks in
 # .vibeforge/gates.yaml.

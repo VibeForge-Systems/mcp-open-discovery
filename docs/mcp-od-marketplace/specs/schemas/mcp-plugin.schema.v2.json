@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://mcp-open-discovery.io/schemas/mcp-plugin.schema.v2.json",
+  "$id": "https://www.mcp-open-discovery.com/schemas/mcp-plugin.schema.v2.json",
   "title": "MCP Plugin Manifest (v2)",
   "description": "Manifest of an MCP Open Discovery plugin bundle: the mcp-plugin.json file beside the bundle's dist/ directory. This schema is the published contract for the format. The server does not validate a manifest against it as a whole; it reads the fields it uses and checks those in code.",
   "type": "object",

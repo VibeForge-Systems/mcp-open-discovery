@@ -16,8 +16,8 @@ install itself. The commands below use the default port, `6270`; on another port
 | Settings       | the shell or the client's `env` block                  | `docker/.env` and an override file ([Setting variables](INSTALL.md#setting-variables)) | `/etc/mcp-open-discovery/server.env`                       |
 
 The volume names carry the Compose project name, `docker` for the `npm run docker:*` scripts. A stack
-that the redeploy scripts started uses the project `mcp-open-discovery-3`, so its volumes are
-`mcp-open-discovery-3_mcp_data` and `mcp-open-discovery-3_mcp_plugins`
+that the redeploy scripts started uses the project `mcp-open-discovery`, so its volumes are
+`mcp-open-discovery_mcp_data` and `mcp-open-discovery_mcp_plugins`
 ([The redeploy scripts](INSTALL.md#the-redeploy-scripts)). `docker volume ls` lists them.
 
 ## Health checks
@@ -464,7 +464,9 @@ the call returns the secret to the caller and is audited as `get-reveal`.
 - **Take a backup** ([Taking a consistent copy](#taking-a-consistent-copy)). The server changes the
   plugin database in place and has no way back to an earlier schema, so returning to an earlier
   release means restoring that backup with the earlier release's tree.
-- **Read what changed.** [CHANGELOG.md](../CHANGELOG.md) describes each release. The generated
+- **Read what changed.** [CHANGELOG.md](../CHANGELOG.md) describes each release, and
+  [Upgrading](UPGRADING.md) what a deployment changes when a release renames a name it depends on,
+  such as the AMQP exchange or the Keycloak realm. The generated
   [tool reference](reference/TOOLS.md) and [plugin reference](reference/PLUGINS.md) describe the
   tree they are in, so `git diff <current> <new> -- docs/reference/` lists every tool, plugin and
   plugin variable that changed between two versions of the repository.

@@ -2,8 +2,8 @@ const assert = require('node:assert/strict');
 const amqplib = require('amqplib');
 
 const AMQP_URL = process.env.AMQP_URL || 'amqp://mcp:discovery@localhost:5672';
-const EXCHANGE = process.env.AMQP_EXCHANGE || 'mcp-open-discovery-3.notifications';
-const SERVER_QUEUE_PREFIX = process.env.AMQP_QUEUE_PREFIX || 'mcp-open-discovery-3.discovery';
+const EXCHANGE = process.env.AMQP_EXCHANGE || 'mcp-open-discovery.notifications';
+const SERVER_QUEUE_PREFIX = process.env.AMQP_QUEUE_PREFIX || 'mcp-open-discovery.discovery';
 const ROUTING_EXCHANGE = `${EXCHANGE}.mcp.routing`;
 
 function routingKey(method, messageType = 'request') {
@@ -189,7 +189,7 @@ async function main() {
     assert.equal(initializeResponse.jsonrpc, '2.0');
     assert.equal(initializeResponse.id, 1);
     assert.ok(initializeResponse.result, 'initialize should return a result');
-    assert.equal(initializeResponse.result.serverInfo?.name, 'mcp-open-discovery-3');
+    assert.equal(initializeResponse.result.serverInfo?.name, 'mcp-open-discovery');
 
     await sendNotification(channel, 'notifications/initialized', {});
 

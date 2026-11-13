@@ -47,8 +47,8 @@ AMQP_USER="mcp"
 # 8081 and imports docker/keycloak-realm.json, which defines this client and the
 # three mcp: scopes as defaults.
 KEYCLOAK_PORT="8081"
-KEYCLOAK_REALM="mcp-open-discovery-3"
-OAUTH_CLIENT_ID="mcp-open-discovery-3"
+KEYCLOAK_REALM="mcp-open-discovery"
+OAUTH_CLIENT_ID="mcp-open-discovery"
 PUBLIC_URL=""
 KEYCLOAK_PUBLIC_URL=""
 DOCKER_SUBNET_PREFIX=""

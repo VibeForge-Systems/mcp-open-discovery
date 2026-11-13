@@ -287,13 +287,15 @@ no pinned assertion reaches become testable; see item 4 under
 ## Releasing
 
 The product version is the `version` field of `package.json`. A release sets the same string in
-six files, and no test checks that they agree:
+eight files, and no test checks that they agree:
 
 - `package.json` and `package-lock.json`: `npm version <version> --no-git-tag-version` writes both
   without committing or tagging;
 - `src/runtime/metadata.ts`, `APP_VERSION`: the version the server reports as `serverInfo.version`
   and in the `version` field of `GET /` and `GET /health`;
 - `docker/Dockerfile`: the `org.opencontainers.image.version` label;
+- `docker/compose.yml` and `docker/compose.amqp-smoke.yml`: the tag of the `mcp-server` image,
+  `vibeforgesystems/mcp-open-discovery:<version>`;
 - `README.md`: the Version badge, whose shields.io label writes each `-` in the version as `--`;
 - `SECURITY.md`: the current version under Supported Versions. Check its table as well when the
   release changes which versions receive fixes.

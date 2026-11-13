@@ -139,7 +139,7 @@ export function createAppConfig(): AppConfig {
     logLevel: process.env.LOG_LEVEL || 'info',
     oauth: {
       enabled: booleanEnv('OAUTH_ENABLED'),
-      realm: process.env.OAUTH_REALM || 'mcp-open-discovery-3',
+      realm: process.env.OAUTH_REALM || 'mcp-open-discovery',
       protectedEndpoints: (process.env.OAUTH_PROTECTED_ENDPOINTS || '/mcp').split(',').map((entry) => entry.trim()),
       supportedScopes: (process.env.OAUTH_SUPPORTED_SCOPES || 'mcp:read mcp:tools mcp:resources')
         .split(' ')
@@ -162,8 +162,8 @@ export function createAppConfig(): AppConfig {
     amqp: {
       enabled: booleanEnv('AMQP_ENABLED'),
       url: process.env.AMQP_URL || 'amqp://guest:guest@localhost:5672',
-      exchange: process.env.AMQP_EXCHANGE || 'mcp-open-discovery-3.notifications',
-      queuePrefix: process.env.AMQP_QUEUE_PREFIX || 'mcp-open-discovery-3.discovery',
+      exchange: process.env.AMQP_EXCHANGE || 'mcp-open-discovery.notifications',
+      queuePrefix: process.env.AMQP_QUEUE_PREFIX || 'mcp-open-discovery.discovery',
       prefetch: parseIntEnv(process.env.AMQP_PREFETCH_COUNT, 1),
       reconnectDelay: parseIntEnv(process.env.AMQP_RECONNECT_DELAY, 5000),
       maxReconnectAttempts: parseIntEnv(process.env.AMQP_MAX_RETRY_ATTEMPTS, 10),

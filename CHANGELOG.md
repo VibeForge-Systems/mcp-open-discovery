@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+
+- **Public names drop the internal `-3` suffix.** The defaults change; a deployment that sets these
+  variables keeps its values. [Upgrading](docs/UPGRADING.md) lists what a deployment changes.
+  - The AMQP exchange is `mcp-open-discovery.notifications` (`AMQP_EXCHANGE`, was
+    `mcp-open-discovery-3.notifications`), so clients publish to
+    `mcp-open-discovery.notifications.mcp.routing`. The queue prefix is
+    `mcp-open-discovery.discovery` (`AMQP_QUEUE_PREFIX`, was `mcp-open-discovery-3.discovery`).
+  - The Keycloak realm in `docker/keycloak-realm.json`, the installer and the `OAUTH_REALM` default
+    is `mcp-open-discovery` (was `mcp-open-discovery-3`), and so is its client, the
+    `OAUTH_CLIENT_ID` default. The issuer and every endpoint URL change with the realm, so OAuth
+    clients registered against the old realm must be re-registered.
+  - The server's `serverInfo.name` and its MCP logger name are `mcp-open-discovery` (was
+    `mcp-open-discovery-3`).
+  - The redeploy scripts name the Compose project `mcp-open-discovery` (was
+    `mcp-open-discovery-3`), which prefixes its volumes. Set `COMPOSE_PROJECT_NAME` to the old name
+    to keep an existing stack's volumes.
+  - The npm package is `@vibeforge-systems/mcp-open-discovery` (was `mcp-open-discovery-3`).
+  - The image `docker/compose.yml` builds is `vibeforgesystems/mcp-open-discovery`, tagged with the
+    product version (was `vibeforgesystems/mcp-open-discovery-3.0-server:alpha`).
+- **The plugin manifest schema's `$id`** is
+  `https://www.mcp-open-discovery.com/schemas/mcp-plugin.schema.v2.json` (was on
+  `mcp-open-discovery.io`). Manifests validate as before, whatever URL their `$schema` names.
+
 ## [1.0.0-beta.1]
 
 The first public release.

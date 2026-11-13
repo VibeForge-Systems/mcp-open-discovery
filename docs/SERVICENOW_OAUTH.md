@@ -34,7 +34,7 @@ curl -s https://mcp.example.com/.well-known/oauth-protected-resource \
   | jq '{resource, authorization_servers, scopes_supported}'
 {
   "resource": "https://mcp.example.com",
-  "authorization_servers": ["https://auth.example.com/realms/mcp-open-discovery-3"],
+  "authorization_servers": ["https://auth.example.com/realms/mcp-open-discovery"],
   "scopes_supported": ["mcp:read", "mcp:tools", "mcp:resources"]
 }
 ```
@@ -45,7 +45,7 @@ themselves from the realm's discovery document rather than assembling them by
 hand:
 
 ```bash
-curl -s https://auth.example.com/realms/mcp-open-discovery-3/.well-known/openid-configuration \
+curl -s https://auth.example.com/realms/mcp-open-discovery/.well-known/openid-configuration \
   | jq '{authorization_endpoint, token_endpoint, revocation_endpoint, introspection_endpoint}'
 ```
 
@@ -59,17 +59,17 @@ almost works.
 **System OAuth → Application Registry → New → Connect to a third party OAuth
 Provider.**
 
-| ServiceNow field     | Value                                                                                 |
-| -------------------- | ------------------------------------------------------------------------------------- |
-| Client ID            | the Keycloak client ID — `mcp-open-discovery-3` for the shipped realm                 |
-| Client Secret        | that client's secret from Keycloak                                                    |
-| Default Grant type   | Client Credentials, or Authorization Code — see below                                 |
-| Authorization URL    | `https://auth.example.com/realms/mcp-open-discovery-3/protocol/openid-connect/auth`   |
-| Token URL            | `https://auth.example.com/realms/mcp-open-discovery-3/protocol/openid-connect/token`  |
-| Refresh Token URL    | same as Token URL                                                                     |
-| Token Revocation URL | `https://auth.example.com/realms/mcp-open-discovery-3/protocol/openid-connect/revoke` |
-| Redirect URL         | `https://<instance>.service-now.com/oauth_redirect.do`                                |
-| Send Credentials     | either — Keycloak advertises `client_secret_basic` and `client_secret_post`           |
+| ServiceNow field     | Value                                                                               |
+| -------------------- | ----------------------------------------------------------------------------------- |
+| Client ID            | the Keycloak client ID — `mcp-open-discovery` for the shipped realm                 |
+| Client Secret        | that client's secret from Keycloak                                                  |
+| Default Grant type   | Client Credentials, or Authorization Code — see below                               |
+| Authorization URL    | `https://auth.example.com/realms/mcp-open-discovery/protocol/openid-connect/auth`   |
+| Token URL            | `https://auth.example.com/realms/mcp-open-discovery/protocol/openid-connect/token`  |
+| Refresh Token URL    | same as Token URL                                                                   |
+| Token Revocation URL | `https://auth.example.com/realms/mcp-open-discovery/protocol/openid-connect/revoke` |
+| Redirect URL         | `https://<instance>.service-now.com/oauth_redirect.do`                              |
+| Send Credentials     | either — Keycloak advertises `client_secret_basic` and `client_secret_post`         |
 
 The client ID is **realm-scoped**. Migrating a record from an older realm and
 changing only the hostnames leaves a client ID that does not exist at the new
@@ -113,7 +113,7 @@ looking at the network first.
 
 A long-lived unattended token from Authorization Code is a Keycloak offline token, requested with
 the `offline_access` scope, which outlives the session. The shipped realm is not set up for one:
-`docker/keycloak-realm.json` defines no `offline_access` client scope, the `mcp-open-discovery-3`
+`docker/keycloak-realm.json` defines no `offline_access` client scope, the `mcp-open-discovery`
 client lists none among its client scopes, and the installer adds none. Setting it up is Keycloak
 configuration: the client needs an `offline_access` client scope, assigned as an optional scope,
 and the user needs the `offline_access` realm role. Or use Client Credentials and stop having a
@@ -132,8 +132,8 @@ an unregistered one does not:
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' \
-  "https://auth.example.com/realms/mcp-open-discovery-3/protocol/openid-connect/auth\
-?client_id=mcp-open-discovery-3&response_type=code&scope=openid\
+  "https://auth.example.com/realms/mcp-open-discovery/protocol/openid-connect/auth\
+?client_id=mcp-open-discovery&response_type=code&scope=openid\
 &redirect_uri=https%3A%2F%2F<instance>.service-now.com%2Foauth_redirect.do"
 ```
 
@@ -212,14 +212,14 @@ move it.
 SECRET="$(sudo sed -n 's/^OAUTH_CLIENT_SECRET=//p' /etc/mcp-open-discovery/server.env)"
 
 TOKEN=$(curl -s -X POST \
-  https://auth.example.com/realms/mcp-open-discovery-3/protocol/openid-connect/token \
+  https://auth.example.com/realms/mcp-open-discovery/protocol/openid-connect/token \
   -d grant_type=client_credentials \
-  -d client_id=mcp-open-discovery-3 \
+  -d client_id=mcp-open-discovery \
   -d client_secret="$SECRET" | jq -r .access_token)
 
 # What the resource server is about to check: the introspection response, not the JWT.
-curl -s -u "mcp-open-discovery-3:$SECRET" -d token="$TOKEN" \
-  https://auth.example.com/realms/mcp-open-discovery-3/protocol/openid-connect/token/introspect \
+curl -s -u "mcp-open-discovery:$SECRET" -d token="$TOKEN" \
+  https://auth.example.com/realms/mcp-open-discovery/protocol/openid-connect/token/introspect \
   | jq '{active, aud, scope, iss}'
 
 curl -i -H "Authorization: Bearer $TOKEN" https://mcp.example.com/mcp

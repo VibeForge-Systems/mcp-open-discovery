@@ -45,7 +45,7 @@ export function shouldSend(level: RuntimeLogLevel, minimumLevel: RuntimeLogLevel
 export async function emitLog(
   level: RuntimeLogLevel,
   data: Record<string, unknown>,
-  loggerName = 'mcp-open-discovery-3',
+  loggerName = 'mcp-open-discovery',
 ): Promise<void> {
   const notification = buildNotification('notifications/message', {
     level,

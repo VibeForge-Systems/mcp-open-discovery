@@ -14,3 +14,10 @@
 # this historical commit does.
 1fc41643e8d14f82b10ad3417d0960c96c94f4b3:testing/test_trusted_key_seed.js:generic-api-key:203
 1fc41643e8d14f82b10ad3417d0960c96c94f4b3:testing/test_trusted_key_seed.js:generic-api-key:206
+
+# .env.example, as committed in 5cfcfe9 (2026-03-18): generic-api-key read the
+# value of a commented-out example for the trusted signing-key IDs setting as
+# a secret. The value is a short placeholder list of key identifiers, not key
+# material, and the setting has since left the file; only this historical
+# commit matches. Reviewed 2026-11-12 in the pre-publication review.
+5cfcfe9255e7a4d779ff8dd6ad530352516c713f:.env.example:generic-api-key:93

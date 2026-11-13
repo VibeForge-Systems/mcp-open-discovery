@@ -1,5 +1,5 @@
 {
-  "name": "mcp-open-discovery-3",
+  "name": "@vibeforge-systems/mcp-open-discovery",
   "version": "1.0.0-beta.1",
   "description": "Infrastructure discovery for AI agents: one MCP server with built-in network, SNMP, Nmap, Proxmox and Zabbix discovery plugins, a persistent CMDB memory, and signed plugins verified before they load",
   "main": "dist-ts/src/index.js",

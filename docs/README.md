@@ -30,6 +30,9 @@ Installing it, from source, with Docker Compose or with the Ubuntu installer, is
 - [Operations](OPERATIONS.md): running an installed server: health checks, where the log goes and
   its format, the shutdown sequence, backing up and restoring the state under `DATA_DIR` and
   `PLUGINS_ROOT`, and upgrading from source, with Docker Compose or with the Ubuntu installer.
+- [Upgrading](UPGRADING.md): what a deployment changes when a release renames a name it depends
+  on: the AMQP exchange and queue prefix, the Keycloak realm and client, the issuer, and the
+  redeploy scripts' Compose project.
 - [OAuth deployment](OAUTH_DEPLOYMENT.md): enforcing OAuth on the systemd install or with Docker
   Compose: what the resource server checks, token revocation, installing, getting a token, a
   hardening checklist and an error decoder.

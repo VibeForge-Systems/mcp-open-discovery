@@ -120,7 +120,7 @@ if ($BuildAll) {
 }
 
 $resolvedProjectName = if ([string]::IsNullOrWhiteSpace($ProjectName)) {
-    if ($env:COMPOSE_PROJECT_NAME) { $env:COMPOSE_PROJECT_NAME } else { 'mcp-open-discovery-3' }
+    if ($env:COMPOSE_PROJECT_NAME) { $env:COMPOSE_PROJECT_NAME } else { 'mcp-open-discovery' }
 }
 else {
     $ProjectName
@@ -128,7 +128,7 @@ else {
 $resolvedProjectName = ($resolvedProjectName.ToLowerInvariant() -replace '[^a-z0-9_-]', '-')
 
 if ($Help) {
-    Write-Host 'MCP Open Discovery 3 Typed Docker Deploy' -ForegroundColor Cyan
+    Write-Host 'MCP Open Discovery Typed Docker Deploy' -ForegroundColor Cyan
     Write-Host ''
     Write-Host 'Usage:' -ForegroundColor Yellow
     Write-Host '  .\scripts\rebuild_deploy.ps1                     # MCP server only'
