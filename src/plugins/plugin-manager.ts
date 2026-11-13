@@ -607,12 +607,17 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  * other entry, so this is the sink re-checking what it is about to make permanent; activation
  * checks the same invariant on the installed copy every time it loads it.
  *
- * MODES 0644 AND 0755, set rather than inherited. fs.copyFile keeps the source's mode, and the
- * extractor used to write 0666 regardless of umask, so installed plugin code was WORLD-WRITABLE: any
- * local user could rewrite it between activation re-hashes. Each file is now read through an
- * O_NOFOLLOW descriptor (which also closes the lstat-to-read window named earlier in this header: a
- * link swapped in after the lstat is refused, not followed) and written 0644; directories are
- * created 0755.
+ * MODES: AT MOST 0644 AND 0755, NARROWED BY THE UMASK, NEVER WIDENED. fs.copyFile keeps the source's
+ * mode, and the extractor used to write 0666 regardless of umask, so installed plugin code was
+ * WORLD-WRITABLE: any local user could rewrite it between activation re-hashes. Each file is now
+ * read through an O_NOFOLLOW descriptor (which also closes the lstat-to-read window named earlier in
+ * this header: a link swapped in after the lstat is refused, not followed) and created 0644, and
+ * each directory is created 0755. ONE RULE FOR BOTH, the same one staging extraction follows
+ * (archive-limits.ts writeExtractedEntry): the mode is requested at creation, so the process umask
+ * narrows files and directories alike, and nothing is ever chmodded wider. A file or directory that
+ * already exists at the destination keeps only the bits it has within that ceiling (narrowMode), so
+ * a wider mode left there by something else is narrowed rather than inherited. A destination
+ * directory that is a symlink is refused rather than followed.
  */
 async function copyDirectory(sourceDir: string, destinationDir: string): Promise<void> {
   assertPluginRootLayout(sourceDir);
@@ -622,6 +627,49 @@ async function copyDirectory(sourceDir: string, destinationDir: string): Promise
 const OPEN_SOURCE_NOFOLLOW = fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0);
 const OPEN_DESTINATION_NOFOLLOW =
   fsSync.constants.O_WRONLY | fsSync.constants.O_CREAT | fsSync.constants.O_TRUNC | (fsSync.constants.O_NOFOLLOW ?? 0);
+const OPEN_DIRECTORY_NOFOLLOW =
+  fsSync.constants.O_RDONLY | (fsSync.constants.O_DIRECTORY ?? 0) | (fsSync.constants.O_NOFOLLOW ?? 0);
+
+/** The widest mode an installed file or directory may have. The umask can only narrow it. */
+const INSTALLED_FILE_MODE = 0o644;
+const INSTALLED_DIRECTORY_MODE = 0o755;
+
+/**
+ * Clear every permission bit of an open file or directory that lies outside `ceiling`, and add
+ * none. An entry this copy created was requested at `ceiling`, so the umask has already narrowed it
+ * and it is left exactly as created; one that already existed keeps only the bits it had within
+ * the ceiling. Through the descriptor (fchmod), so the entry checked is the entry changed.
+ */
+async function narrowMode(handle: fs.FileHandle, ceiling: number): Promise<void> {
+  const current = (await handle.stat()).mode & 0o7777;
+  const narrowed = current & ceiling;
+  if (narrowed !== current) {
+    await handle.chmod(narrowed);
+  }
+}
+
+/** narrowMode for a destination directory, opened without following a symlink. */
+async function narrowDirectoryMode(directoryPath: string): Promise<void> {
+  let directory: fs.FileHandle;
+  try {
+    directory = await fs.open(directoryPath, OPEN_DIRECTORY_NOFOLLOW);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ELOOP' || code === 'ENOTDIR') {
+      throw new Error(
+        `Refusing to install plugin bundle: ${directoryPath} already exists in the install root and is not a ` +
+          'directory (a symlinked directory is refused, not followed). Uninstall the plugin and install it again.',
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  try {
+    await narrowMode(directory, INSTALLED_DIRECTORY_MODE);
+  } finally {
+    await directory.close();
+  }
+}
 
 function symlinkRefusal(sourcePath: string): Error {
   return new Error(
@@ -632,7 +680,8 @@ function symlinkRefusal(sourcePath: string): Error {
 }
 
 async function copyTree(sourceDir: string, destinationDir: string): Promise<void> {
-  await fs.mkdir(destinationDir, { recursive: true, mode: 0o755 });
+  await fs.mkdir(destinationDir, { recursive: true, mode: INSTALLED_DIRECTORY_MODE });
+  await narrowDirectoryMode(destinationDir);
   for (const entry of await fs.readdir(sourceDir, { withFileTypes: true })) {
     const sourcePath = path.join(sourceDir, entry.name);
     const destinationPath = path.join(destinationDir, entry.name);
@@ -668,11 +717,12 @@ async function copyRegularFile(sourcePath: string, destinationPath: string): Pro
       throw new Error(`Refusing to install plugin bundle: ${sourcePath} is no longer a regular file`);
     }
     const content = await source.readFile();
-    const destination = await fs.open(destinationPath, OPEN_DESTINATION_NOFOLLOW, 0o644);
+    const destination = await fs.open(destinationPath, OPEN_DESTINATION_NOFOLLOW, INSTALLED_FILE_MODE);
     try {
       await destination.writeFile(content);
-      // A file that already existed keeps its old mode through O_CREAT, so set it explicitly.
-      await destination.chmod(0o644);
+      // A file that already existed keeps its old mode through O_CREAT, so narrow it here. A new
+      // one was created 0644 under the umask and is left as the umask made it, like its directory.
+      await narrowMode(destination, INSTALLED_FILE_MODE);
     } finally {
       await destination.close();
     }

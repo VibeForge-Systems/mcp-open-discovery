@@ -457,8 +457,8 @@ Each of these stops an install, with an error that names the rule:
   URL installs; [When an install needs a signature](SECURITY_MODEL.md#when-an-install-needs-a-signature)
   sets out exactly when.
 
-Installed files are written with mode `0644` and directories with `0755`, whatever the archive
-declares.
+Installed files are created with mode `0644` and directories with `0755`, whatever the archive
+declares. The server's umask can narrow both, and nothing widens them.
 
 Activation, at every start and every activate, refuses:
 

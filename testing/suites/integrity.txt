@@ -41,3 +41,4 @@ test_trust_anchor_hardening.js
 test_tsc_build_prunes_orphans.js
 test_host_dependencies.js
 test_dist_hash_v2_parity.js
+test_install_modes.js

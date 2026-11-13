@@ -181,7 +181,7 @@ and installed again. [CHANGELOG.md](../CHANGELOG.md) lists the change under Brea
 | Names under `dist/` that start with `.` | hashed at some sites and skipped at others | refused, `PATH_DOT_SEGMENT`                       |
 | Names outside `[A-Za-z0-9._@+-]`        | hashed, in collation order                 | refused, `PATH_CHARSET`                           |
 | Symbolic links and empty directories    | skipped by the hash                        | refused, `NOT_REGULAR_FILE` and `EMPTY_DIRECTORY` |
-| Installed file mode                     | `0666`, ignoring the umask                 | `0644`, and `0755` for directories                |
+| Installed file mode                     | `0666`, ignoring the umask                 | `0644` files, `0755` directories, under the umask |
 | A row installed under the old format    | activated                                  | refused at activation, listed once at boot        |
 
 Built-in plugins need nothing: their manifests and bundles in this repository carry the new format,

@@ -52,10 +52,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Two different `dist/` trees can no longer share a `dist.hash`.** The `sha256:` format hashed
   each file's path, a line feed and its content, one after another with no length or separator, so
   two different trees could produce the same bytes and therefore the same value and signature. The
-  four places that computed it also disagreed about dot-entries. Files beside `dist/`, which no signature covered, could also be installed and
-  reached from signed code. Both are closed by `mcpod-dist-v2` and its layout rules.
-- Installed plugin files are written with mode `0644` and directories with `0755`. They were
-  world-writable, because extraction set `0666` regardless of the umask and the copy kept it.
+  four places that computed it also disagreed about dot-entries. Files beside `dist/`, which no
+  signature covered, could also be installed and reached from signed code. Both are closed by
+  `mcpod-dist-v2` and its layout rules.
+- Installed plugin files are created with mode `0644` and directories with `0755`, so the umask
+  can narrow both and nothing widens them. They were world-writable, because extraction set `0666`
+  regardless of the umask and the copy kept it.
 
 ## [1.0.0-beta.1]
 
