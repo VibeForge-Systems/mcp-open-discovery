@@ -104,6 +104,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stayed `active` and counted.
   [When An Operation Fails](docs/PLUGIN_OPERATIONS.md#when-an-operation-fails) says what to do.
 
+### Added
+
+- **The project website, `www.mcp-open-discovery.org`, is in `site/`.** `npm run site:build` builds
+  it into `site/dist/` with no dependencies beyond Node, and fails on a link to a file or heading
+  this repository does not have. [site/README.md](site/README.md) covers building, previewing and
+  deploying it. The server is unchanged.
+
 ## [1.0.0-beta.1]
 
 The first public release.
