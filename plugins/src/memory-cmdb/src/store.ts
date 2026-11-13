@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { parseEnvFlag } from './env-flag';
+import { MAX_QUERY_PATTERN_LENGTH } from './types';
 import type {
   CiValue,
   MemoryClearResult,
@@ -248,18 +249,94 @@ export function mergeMemoryValue(key: string, value: CiValue): MemoryMutationRes
   };
 }
 
-// Build a matcher from a caller-supplied wildcard pattern. Only '*' is a wildcard (matches any
-// sequence); every other character is treated as a literal. All regex metacharacters are escaped
-// first, so a caller cannot inject regex (ReDoS / catastrophic backtracking / semantic injection).
-// The match stays unanchored (partial match) to preserve the existing 'host' -> 'ci:host:1' behavior.
+// Marks a '*' in a compiled pattern. Every other entry is a UTF-16 code unit, 0 to 0xffff.
+const WILDCARD = -1;
+
+// LF, CR, LINE SEPARATOR and PARAGRAPH SEPARATOR: the characters a '*' does not match.
+function isLineTerminator(code: number): boolean {
+  return code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029;
+}
+
+// Build a matcher from a caller-supplied wildcard pattern. Only '*' is a wildcard; every other
+// character matches itself, and the pattern may match anywhere in the key, so 'host' matches
+// 'ci:host:1'. A '*' matches any run of characters that holds no line terminator. That is what the
+// '.*' of the regular expression this matcher replaced matched, so a pattern selects exactly the
+// keys it selected before.
+//
+// The cost is bounded by the input lengths, whatever the pattern holds. The key is read once, left
+// to right, and at each character the matcher records which prefixes of the pattern can end there:
+// one row of (pattern length + 1) entries per key character, computed from the row before it. Nothing
+// backtracks or recurses, so one key costs at most (key length x pattern length) steps, and
+// MAX_QUERY_PATTERN_LENGTH caps the pattern.
+//
+// A run of '*' is one wildcard, and a leading or trailing '*' changes nothing in a match that may
+// start and end anywhere, so the pattern reduces to the literal pieces between its stars. With no
+// piece left it matches every key, and with one it is a substring test.
 function globToMatcher(pattern: string): (key: string) => boolean {
-  if (pattern.length > 512) {
-    throw new Error('pattern too long (max 512 chars)');
+  if (pattern.length > MAX_QUERY_PATTERN_LENGTH) {
+    throw new Error(`pattern too long (max ${MAX_QUERY_PATTERN_LENGTH} chars)`);
   }
-  const escaped = pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const translated = escaped.replace(/\\\*/g, '.*');
-  const regex = new RegExp(translated);
-  return (key: string): boolean => regex.test(key);
+  const literals = pattern.split('*').filter((literal) => literal.length > 0);
+  const [first] = literals;
+  if (first === undefined) {
+    return (): boolean => true;
+  }
+  if (literals.length === 1) {
+    return (key: string): boolean => key.includes(first);
+  }
+
+  const codes: number[] = [];
+  for (const literal of literals) {
+    if (codes.length > 0) {
+      codes.push(WILDCARD);
+    }
+    for (let index = 0; index < literal.length; index += 1) {
+      codes.push(literal.charCodeAt(index));
+    }
+  }
+  const tokens = Int32Array.from(codes);
+  const length = tokens.length;
+  // previous[j] is 1 when the first j tokens match a run of the key that ends just before the
+  // current character, and current[j] the same for a run that ends just after it.
+  let previous = new Uint8Array(length + 1);
+  let current = new Uint8Array(length + 1);
+
+  return (key: string): boolean => {
+    // Each literal piece has to occur somewhere in a matching key, which rules most keys out cheaply.
+    for (const literal of literals) {
+      if (!key.includes(literal)) {
+        return false;
+      }
+    }
+
+    previous.fill(0);
+    previous[0] = 1;
+    for (let position = 0; position < key.length; position += 1) {
+      const code = key.charCodeAt(position);
+      const wildcardMayTake = !isLineTerminator(code);
+      // The empty prefix ends everywhere: a match may start at any character.
+      current[0] = 1;
+      for (let j = 1; j <= length; j += 1) {
+        const token = tokens[j - 1];
+        let matched: boolean;
+        if (token === WILDCARD) {
+          // Either the '*' is empty here, or it grows by this character.
+          matched = current[j - 1] === 1 || (wildcardMayTake && previous[j] === 1);
+        } else {
+          matched = previous[j - 1] === 1 && token === code;
+        }
+        current[j] = matched ? 1 : 0;
+      }
+      // The last token is always a literal, so the whole pattern has matched once it is reached.
+      if (current[length] === 1) {
+        return true;
+      }
+      const finished = previous;
+      previous = current;
+      current = finished;
+    }
+    return false;
+  };
 }
 
 export function queryMemory(pattern?: string): MemoryQueryResult {

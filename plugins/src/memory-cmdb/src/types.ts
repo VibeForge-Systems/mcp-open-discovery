@@ -36,6 +36,9 @@ export const ClearAnnotations: ToolAnnotationHints = {
 
 export const CiValueSchema = z.record(z.string(), z.unknown());
 
+// The longest pattern mcp_od_memory_query accepts, in UTF-16 code units.
+export const MAX_QUERY_PATTERN_LENGTH = 512;
+
 export const GetMemoryInputShape = {
   key: z.string().min(1).describe('CI key (e.g., ci:host:192.168.1.10)'),
   response_format: ResponseFormatSchema,
@@ -52,7 +55,7 @@ export const MergeMemoryInputShape = {
 } satisfies z.ZodRawShape;
 
 export const QueryMemoryInputShape = {
-  pattern: z.string().optional().describe('Optional wildcard pattern such as ci:host:*'),
+  pattern: z.string().max(MAX_QUERY_PATTERN_LENGTH).optional().describe('Optional wildcard pattern such as ci:host:*'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 

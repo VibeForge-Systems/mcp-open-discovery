@@ -1231,7 +1231,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `pattern`: string. Optional wildcard pattern such as ci:host:\*
+- `pattern`: string; maxLength `512`. Optional wildcard pattern such as ci:host:\*
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -1244,7 +1244,8 @@ Parameters:
   "properties": {
     "pattern": {
       "description": "Optional wildcard pattern such as ci:host:*",
-      "type": "string"
+      "type": "string",
+      "maxLength": 512
     },
     "response_format": {
       "default": "markdown",
