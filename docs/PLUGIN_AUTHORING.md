@@ -382,9 +382,9 @@ plugin runs is inside `dist/`:
   bytes, a path at most 1,024 bytes and 32 segments deep (`PATH_TOO_LONG`, `PATH_TOO_DEEP`).
 - Ship only regular files and the directories that hold them: no symbolic link, device or FIFO
   (`NOT_REGULAR_FILE`), no empty directory (`EMPTY_DIRECTORY`), no two names that differ only in
-  ASCII case, such as `Index.js` and `index.js` (`CASE_COLLISION`), no file with the name of a
-  directory (`FILE_DIR_CONFLICT`), no name twice (`DUPLICATE_ENTRY`) and at least one file
-  (`DIST_EMPTY`).
+  ASCII case, such as `Index.js` and `index.js`, or two archive directory entries `Lib/` and `lib/`
+  even when both are empty (`CASE_COLLISION`), no file with the name of a directory
+  (`FILE_DIR_CONFLICT`), no name twice (`DUPLICATE_ENTRY`) and at least one file (`DIST_EMPTY`).
 - Write each archive entry stored or deflated, unencrypted, without zip64 records and without an
   Info-ZIP Unicode Path field (`ENTRY_UNSUPPORTED`). Each entry must inflate to exactly the size
   and CRC-32 the archive declares for it (`ENTRY_CORRUPT`).

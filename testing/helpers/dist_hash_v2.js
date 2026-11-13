@@ -8,7 +8,7 @@
 // the default .sort() rather than the collator the code used, so they agreed with the code only
 // because their fixtures happened to sort the same way both ways. The independent check now lives
 // in ONE place: testing/test_dist_hash_v2_parity.js holds the core to the shared fixture
-// (testing/fixtures/dist-hash-v2-vectors.json), whose 81 digests were computed by a separate
+// (testing/fixtures/dist-hash-v2-vectors.json), whose 84 cases were computed by a separate
 // reference and confirmed by an independent checker, and pins that fixture by its SHA-256. A
 // broken core goes red there, by name, rather than in sixteen suites that each half-reimplemented
 // it. Everything else asks the core what a tree hashes to, through here.

@@ -10,7 +10,7 @@
 // invisible until an install failed.
 //
 // So the definition is pinned OUTSIDE the code. testing/fixtures/dist-hash-v2-vectors.json holds
-// 81 cases whose digests were computed by an independent reference and confirmed by a second,
+// 84 cases whose digests were computed by an independent reference and confirmed by a second,
 // independent checker. It is committed byte-identical in the marketplace repository, and both
 // suites pin it by its SHA-256 and by the headline tree-main value, so a one-sided edit to the
 // fixture or to an encoder goes red in that repository. Re-pin FIXTURE_SHA256 only when the
@@ -71,7 +71,7 @@ const producer = require(path.join(REPO, 'plugins/scripts/build-blessed-plugins.
 
 const FIXTURE = path.join(__dirname, 'fixtures', 'dist-hash-v2-vectors.json');
 // The drift locks. Both are hard-coded in the marketplace's parity suite too.
-const FIXTURE_SHA256 = '4279ffb6c625e994968a097e49b2336e3a1d63e6ec698162ff9e5487cfdb7ea4';
+const FIXTURE_SHA256 = '654483b8d76b50d7ff8b3c00a5f48c71ea5cc402a59e52a62b05f27899ad8b97';
 const TREE_MAIN = 'mcpod-dist-v2:4d78b3882f68f405100acd0756f56d1132f7bb28eed09d529f4a6067d0ce4759';
 
 // The shared refusal codes, exactly as the spec lists them. A renamed or added code is a change
@@ -170,17 +170,17 @@ const hashStrings = cases.filter((c) => c.kind === 'hash-string');
 function testFixturePins() {
   check('the fixture is the pinned bytes (FIXTURE_SHA256)', () => {
     assert.equal(crypto.createHash('sha256').update(fixtureBytes).digest('hex'), FIXTURE_SHA256);
-    assert.equal(fixtureBytes.length, 29023);
+    assert.equal(fixtureBytes.length, 30706);
   });
   check('the fixture is pure ASCII with LF line ends, one case per line', () => {
     for (let i = 0; i < fixtureBytes.length; i += 1) {
       assert.ok(fixtureBytes[i] <= 0x7e && fixtureBytes[i] !== 0x0d, `byte ${i} is 0x${fixtureBytes[i].toString(16)}`);
     }
-    assert.equal(cases.length, 81);
-    assert.equal(fixtureBytes.toString('utf8').split('\n').length, 81 + 3);
+    assert.equal(cases.length, 84);
+    assert.equal(fixtureBytes.toString('utf8').split('\n').length, 84 + 3);
   });
-  check('the fixture holds 43 tree, 28 archive and 10 hash-string cases, uniquely named', () => {
-    assert.deepEqual([trees.length, archives.length, hashStrings.length], [43, 28, 10]);
+  check('the fixture holds 43 tree, 31 archive and 10 hash-string cases, uniquely named', () => {
+    assert.deepEqual([trees.length, archives.length, hashStrings.length], [43, 31, 10]);
     assert.equal(new Set(cases.map((c) => c.name)).size, cases.length);
   });
   check('TREE_MAIN is tree-main, archive-flat and archive-wrapped', () => {
@@ -731,7 +731,16 @@ async function testArchives() {
           // nothing beside dist/, and never materialises a directory entry.
           const root = extracted.root ? path.join(target, extracted.root) : target;
           assert.equal(core.walkPluginRoot(root).hash, c.expected, `${c.name}: extracted tree walk`);
-          assert.equal(fs.existsSync(path.join(root, 'dist', 'empty')), false, `${c.name}: dist/empty/ materialised`);
+          for (const entry of c.files.filter((f) => f.path.endsWith('/'))) {
+            const holdsFile = c.files.some((f) => !f.path.endsWith('/') && f.path.startsWith(entry.path));
+            if (!holdsFile) {
+              assert.equal(
+                fs.existsSync(path.join(target, entry.path)),
+                false,
+                `${c.name}: ${entry.path} materialised`,
+              );
+            }
+          }
         } else {
           assertCode(result, c.expectedError, `${writer} ${c.name}`);
         }

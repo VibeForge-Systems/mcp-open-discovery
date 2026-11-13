@@ -401,8 +401,8 @@ export function readArchiveEntries(zip: AdmZip): IZipEntry[] {
  *      directory entry `R+"dist/"+q+"/"`, with p and q passing the path rules. Everything else —
  *      README.md, package.json, a root node_modules/, a nested vendor/dist/, DIST/, __MACOSX/, a
  *      root dotfile — is ENTRY_OUTSIDE_DIST.
- * Then the tree rules run over the dist files, and each directory entry is checked against them by
- * name and case.
+ * Then the tree rules run over the dist files, and each directory entry is checked by name and case
+ * against them, their directory prefixes and every other directory entry.
  *
  * R is '' or, with allowWrapper, `W/` when every entry starts with `W/` and `W/mcp-plugin.json`
  * exists. A single top-level FILE, or a folder with no manifest in it, is not a wrapper.
@@ -507,6 +507,9 @@ export function classifyArchiveEntries(
 
   const directories = validateTree(files.map((file) => file.path));
   const filePaths = new Set(files.map((file) => file.path));
+  // Each directory entry is folded against F, D(F) AND every directory entry before it, so
+  // `dist/Foo/` beside `dist/foo/` is CASE_COLLISION even when neither holds a file: on a
+  // case-insensitive filesystem the two are one directory.
   const folded = new Map<string, string>([...filePaths, ...directories].map((name) => [asciiFold(name), name]));
   for (const directory of directoryEntries) {
     if (filePaths.has(directory)) {
@@ -515,7 +518,8 @@ export function classifyArchiveEntries(
         `directory entry ${quoteForMessage(`dist/${directory}/`)} names a file path. Remove the directory entry.`,
       );
     }
-    const prior = folded.get(asciiFold(directory));
+    const key = asciiFold(directory);
+    const prior = folded.get(key);
     if (prior !== undefined && prior !== directory) {
       throw new DistTreeError(
         'CASE_COLLISION',
@@ -523,6 +527,7 @@ export function classifyArchiveEntries(
           `${quoteForMessage(prior)}. Rename one of them.`,
       );
     }
+    folded.set(key, directory);
     // A directory entry with nothing beneath it is legal and never materialised: extraction creates
     // only the parent directories of files, so the installed tree is a pure function of the dist set.
   }

@@ -230,10 +230,11 @@ export async function importPluginFromFile(
 // Reject an archive holding two entry names that differ only by case.
 //
 // DEFENCE IN DEPTH. The v2 classifier (hash-utils.ts classifyArchiveEntries) is the primary
-// refusal: it reports CASE_COLLISION over every dist/ file and directory prefix, and an entry such
-// as `DIST/index.js` is ENTRY_OUTSIDE_DIST before case is ever considered. The hazard both guard is
-// the same: on a case-insensitive filesystem — macOS and Windows by default — two names that differ
-// only by case are ONE file, so the bytes that land on disk need not be the bytes that were hashed.
+// refusal: it reports CASE_COLLISION over every dist/ file, directory prefix and directory entry,
+// and an entry such as `DIST/index.js` is ENTRY_OUTSIDE_DIST before case is ever considered. The
+// hazard both guard is the same: on a case-insensitive filesystem — macOS and Windows by default —
+// two names that differ only by case are ONE file, so the bytes that land on disk need not be the
+// bytes that were hashed.
 // REJECT, never rewrite, because a rewritten path differs from the path the integrity hash and the
 // signature covered.
 //
