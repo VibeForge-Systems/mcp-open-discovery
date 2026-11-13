@@ -9,6 +9,7 @@ import { URL } from 'node:url';
 // EVERY proxmox tool was dead for EVERY credential. One canonical implementation, vendored:
 // plugins/scripts/creds-crypto-canonical.ts.
 import { AUDIT_LOG_PATH, CREDS_STORE_PATH, decrypt, ensureDataDir } from './creds-crypto';
+import { assertApiPath } from './paths';
 import type {
   CredentialStore,
   ProxmoxApiEnvelope,
@@ -421,13 +422,15 @@ export function describeHttpFailure(path: string, statusCode: number, body: stri
 }
 
 export async function proxmoxApiRequest<T>(endpoint: string, credsId?: string): Promise<T> {
+  // Checked first, so a refused endpoint costs no credential read, no login and no connection.
+  const checkedPath = assertApiPath(endpoint);
   const credentialId = credsId || resolveDefaultCredentialId();
   const credentials = resolveProxmoxCredentials(credentialId);
   // Token auth needs no ticket at all — the credential authenticates every request by itself.
   const ticket = credentials.authMode === 'token' ? null : await fetchProxmoxTicket(credentials);
 
   return new Promise((resolve, reject) => {
-    const url = new URL(endpoint, `https://${credentials.hostname}:${credentials.port}`);
+    const url = new URL(checkedPath, `https://${credentials.hostname}:${credentials.port}`);
     const request = https.request(
       {
         hostname: url.hostname,

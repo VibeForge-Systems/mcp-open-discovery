@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
 import { proxmoxApiRequest } from './client';
+import { apiPath, guestApiPath, nodeApiPath } from './paths';
 import { buildErrorResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
   renderClusterResources,
@@ -39,7 +40,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ProxmoxReadAnnotations,
     handler: async ({ creds_id, response_format }) => {
       try {
-        const result = await proxmoxApiRequest('/api2/json/nodes', creds_id);
+        const result = await proxmoxApiRequest(apiPath('nodes'), creds_id);
         return buildTextResponse(result, renderNodes(result), response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Failed to list Proxmox nodes');
@@ -53,7 +54,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ProxmoxReadAnnotations,
     handler: async ({ creds_id, node, response_format }) => {
       try {
-        const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/status`, creds_id);
+        const result = await proxmoxApiRequest(nodeApiPath(node, 'status'), creds_id);
         return buildTextResponse(result, renderNodeStatus(result, node), response_format);
       } catch (error) {
         return buildErrorResponse(error, `Failed to get node details for ${node}`);
@@ -67,7 +68,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ProxmoxListAnnotations,
     handler: async ({ creds_id, node, response_format }) => {
       try {
-        const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/qemu`, creds_id);
+        const result = await proxmoxApiRequest(nodeApiPath(node, 'qemu'), creds_id);
         return buildTextResponse(result, renderGuestList(result, node, 'VM'), response_format);
       } catch (error) {
         return buildErrorResponse(error, `Failed to list VMs for ${node}`);
@@ -81,7 +82,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ProxmoxReadAnnotations,
     handler: async ({ creds_id, node, response_format, vmid }) => {
       try {
-        const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/qemu/${vmid}/config`, creds_id);
+        const result = await proxmoxApiRequest(guestApiPath(node, 'qemu', vmid, 'config'), creds_id);
         return buildTextResponse(result, renderGuestConfig(result, node, vmid, 'VM'), response_format);
       } catch (error) {
         return buildErrorResponse(error, `Failed to get VM ${vmid} details`);
@@ -95,7 +96,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ProxmoxListAnnotations,
     handler: async ({ creds_id, node, response_format }) => {
       try {
-        const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/lxc`, creds_id);
+        const result = await proxmoxApiRequest(nodeApiPath(node, 'lxc'), creds_id);
         return buildTextResponse(result, renderGuestList(result, node, 'Container'), response_format);
       } catch (error) {
         return buildErrorResponse(error, `Failed to list containers for ${node}`);
@@ -109,7 +110,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ProxmoxReadAnnotations,
     handler: async ({ creds_id, node, response_format, vmid }) => {
       try {
-        const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/lxc/${vmid}/config`, creds_id);
+        const result = await proxmoxApiRequest(guestApiPath(node, 'lxc', vmid, 'config'), creds_id);
         return buildTextResponse(result, renderGuestConfig(result, node, vmid, 'Container'), response_format);
       } catch (error) {
         return buildErrorResponse(error, `Failed to get container ${vmid} details`);
@@ -123,7 +124,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ProxmoxReadAnnotations,
     handler: async ({ creds_id, node, response_format }) => {
       try {
-        const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/storage`, creds_id);
+        const result = await proxmoxApiRequest(nodeApiPath(node, 'storage'), creds_id);
         return buildTextResponse(result, renderStorage(result, node), response_format);
       } catch (error) {
         return buildErrorResponse(error, `Failed to list storage for ${node}`);
@@ -137,7 +138,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ProxmoxReadAnnotations,
     handler: async ({ creds_id, node, response_format }) => {
       try {
-        const result = await proxmoxApiRequest(`/api2/json/nodes/${node}/network`, creds_id);
+        const result = await proxmoxApiRequest(nodeApiPath(node, 'network'), creds_id);
         return buildTextResponse(result, renderNetworks(result, node), response_format);
       } catch (error) {
         return buildErrorResponse(error, `Failed to list networks for ${node}`);
@@ -151,7 +152,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ProxmoxListAnnotations,
     handler: async ({ creds_id, response_format }) => {
       try {
-        const result = await proxmoxApiRequest('/api2/json/cluster/resources', creds_id);
+        const result = await proxmoxApiRequest(apiPath('cluster', 'resources'), creds_id);
         return buildTextResponse(result, renderClusterResources(result), response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Failed to get cluster resources');
@@ -165,9 +166,9 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ProxmoxListAnnotations,
     handler: async ({ creds_id, node, response_format, vmid }) => {
       try {
-        const endpoint = vmid
-          ? `/api2/json/nodes/${node}/qemu/${vmid}/status/current`
-          : `/api2/json/nodes/${node}/status`;
+        // No vmid means node metrics. A vmid that is given, even an empty one, must be a valid VMID.
+        const endpoint =
+          vmid === undefined ? nodeApiPath(node, 'status') : guestApiPath(node, 'qemu', vmid, 'status', 'current');
         const result = await proxmoxApiRequest(endpoint, creds_id);
         return buildTextResponse(result, renderMetrics(result, node, vmid), response_format);
       } catch (error) {

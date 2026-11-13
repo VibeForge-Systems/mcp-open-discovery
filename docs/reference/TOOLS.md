@@ -2615,8 +2615,8 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `node`: string, **required**. Proxmox node name
-- `vmid`: string, **required**. VM identifier
+- `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
+- `vmid`: string, **required**; pattern `^[1-9][0-9]{2,8}$`. VM identifier. Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example "100"
 - `creds_id`: string.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -2630,11 +2630,14 @@ Parameters:
   "properties": {
     "node": {
       "type": "string",
-      "description": "Proxmox node name"
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$",
+      "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "vmid": {
       "type": "string",
-      "description": "VM identifier"
+      "pattern": "^[1-9][0-9]{2,8}$",
+      "description": "VM identifier. Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example \"100\""
     },
     "creds_id": {
       "type": "string"
@@ -2677,8 +2680,8 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `node`: string, **required**. Proxmox node name
-- `vmid`: string. Optional VM identifier for VM metrics
+- `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
+- `vmid`: string; pattern `^[1-9][0-9]{2,8}$`. Optional VM identifier for VM metrics. Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example "100"
 - `creds_id`: string.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -2692,11 +2695,14 @@ Parameters:
   "properties": {
     "node": {
       "type": "string",
-      "description": "Proxmox node name"
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$",
+      "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "vmid": {
-      "description": "Optional VM identifier for VM metrics",
-      "type": "string"
+      "description": "Optional VM identifier for VM metrics. Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example \"100\"",
+      "type": "string",
+      "pattern": "^[1-9][0-9]{2,8}$"
     },
     "creds_id": {
       "type": "string"
@@ -2739,7 +2745,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `node`: string, **required**. Proxmox node name
+- `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
 - `creds_id`: string.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -2753,7 +2759,9 @@ Parameters:
   "properties": {
     "node": {
       "type": "string",
-      "description": "Proxmox node name"
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$",
+      "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "creds_id": {
       "type": "string"
@@ -2796,8 +2804,8 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `node`: string, **required**. Proxmox node name
-- `vmid`: string, **required**. VM identifier
+- `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
+- `vmid`: string, **required**; pattern `^[1-9][0-9]{2,8}$`. VM identifier. Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example "100"
 - `creds_id`: string.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -2811,11 +2819,14 @@ Parameters:
   "properties": {
     "node": {
       "type": "string",
-      "description": "Proxmox node name"
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$",
+      "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "vmid": {
       "type": "string",
-      "description": "VM identifier"
+      "pattern": "^[1-9][0-9]{2,8}$",
+      "description": "VM identifier. Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example \"100\""
     },
     "creds_id": {
       "type": "string"
@@ -2858,7 +2869,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `node`: string, **required**. Proxmox node name
+- `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
 - `creds_id`: string.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -2872,7 +2883,9 @@ Parameters:
   "properties": {
     "node": {
       "type": "string",
-      "description": "Proxmox node name"
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$",
+      "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "creds_id": {
       "type": "string"
@@ -2915,7 +2928,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `node`: string, **required**. Proxmox node name
+- `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
 - `creds_id`: string.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -2929,7 +2942,9 @@ Parameters:
   "properties": {
     "node": {
       "type": "string",
-      "description": "Proxmox node name"
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$",
+      "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "creds_id": {
       "type": "string"
@@ -3023,7 +3038,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `node`: string, **required**. Proxmox node name
+- `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
 - `creds_id`: string.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -3037,7 +3052,9 @@ Parameters:
   "properties": {
     "node": {
       "type": "string",
-      "description": "Proxmox node name"
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$",
+      "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "creds_id": {
       "type": "string"
@@ -3080,7 +3097,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `node`: string, **required**. Proxmox node name
+- `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
 - `creds_id`: string.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -3094,7 +3111,9 @@ Parameters:
   "properties": {
     "node": {
       "type": "string",
-      "description": "Proxmox node name"
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$",
+      "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "creds_id": {
       "type": "string"

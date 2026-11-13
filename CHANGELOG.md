@@ -69,6 +69,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `mcp_od_memory_migrate_from_filesystem`, still loads and stays readable and queryable; set and
   merge refuse it.
 
+### Changed
+
+- **The Proxmox tools accept `node` and `vmid` only in the formats the Proxmox VE API declares for
+  them.** `node` is a node name (`pve-node`: letters, digits and hyphens, not starting or ending
+  with a hyphen, at most 63 characters). `vmid` is a VMID (`pve-vmid`: 100 to 999999999, still
+  passed as a string). Any other value returns an error result that names the field, and no request
+  is sent. On `mcp_od_proxmox_get_metrics`, an empty `vmid` is now refused instead of being read as a
+  request for node metrics. Leave `vmid` out to get node metrics.
+
 ## [1.0.0-beta.1]
 
 The first public release.
