@@ -395,9 +395,9 @@ they may be tuned, not removed.
 
 - **Not only archives.** A plugin installed from a directory has its `dist/` checked on disk against
   the per-entry, total and entry-count limits, and so does every installed plugin each time it
-  activates. Lowering one of those three below an installed plugin's size stops that plugin
-  activating at the next start, with a refusal that names the variable. Every built-in plugin fits
-  within the defaults.
+  activates, and each time `mcp_od_store_verify` or `mcp_od_store_rescan` re-walks it. Lowering one
+  of those three below an installed plugin's size stops that plugin activating at the next start,
+  with a refusal that names the variable. Every built-in plugin fits within the defaults.
 - **Memory follows the per-entry limit.** One entry is inflated at a time, so
   `PLUGIN_MAX_ARCHIVE_ENTRY_BYTES` decides peak memory, whatever the entry count. A maximum-budget
   hostile archive driven through the import path peaks at about 262 MB RSS at the default 64 MiB,

@@ -124,7 +124,10 @@ unless it was installed from a directory: its files are gone, so activation fail
   `true` only when the recomputed `mcpod-dist-v2` value equals the declared one exactly, and both
   give a `code` when it does not: `DIST_HASH_MISMATCH`, a
   layout rule the tree on disk breaks, or `DIST_HASH_V1` for a plugin installed under the retired
-  `sha256:` format, which they list as `v1 dist hash: re-sign needed` and never compare.
+  `sha256:` format, which they list as `v1 dist hash: re-sign needed` and never compare. Both walk
+  `dist/` under the same limits as an install and an activation
+  ([Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits)), so
+  a `dist/` over one of them fails the call with a refusal that names the variable.
 - **`mcp_od_store_security_report`** summarises every installed plugin: effective policies,
   `unsignedPlugins`, `pluginsWithUntrustedSigner` (signed under a key the trust store no longer
   holds active), and the two lock-file counts below.

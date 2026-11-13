@@ -20,8 +20,7 @@ import {
 //   - dist-hash-v2.ts beside this file is a BYTE-IDENTICAL copy of the host's
 //     src/plugins/integrity/dist-hash-v2.ts (the value, the path and tree rules, the codes);
 //   - this file restates the host's on-disk walk (src/plugins/integrity/hash-utils.ts) rule for
-//     rule, without the host's byte budget: it only ever reads a tree the host already walked
-//     under that budget at install and again at activation.
+//     rule, its byte budget included (createWalkBudget below).
 // testing/test_dist_hash_v2_parity.js asserts the core copy byte for byte and drives this walk
 // through every case of the shared fixture, so neither half can fork silently. The previous copy
 // skipped dot-entries while the host included them, so this tool and the loader disagreed about
@@ -30,6 +29,94 @@ import {
 // O_NOFOLLOW: a file swapped for a symlink after its lstat is refused rather than followed.
 // O_NONBLOCK: a file swapped for a FIFO after its lstat does not hang the open; fstat then refuses it.
 const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+
+// THE BYTE BUDGET, charged before any content is read, as the cutover spec's on-disk collector asks
+// of every walk, this one included. A tree the host verified at install can still have grown on
+// disk before store_verify or store_rescan reads it, and this walk reads every file whole.
+//
+// The limits are the host's, read from the same variables by the same rule
+// (src/plugins/integrity/archive-limits.ts parseLimit): decimal digits only, at least 1, at most
+// the ceiling, and anything else refused rather than clamped. Each file's lstat size is charged
+// before any file is opened, against the smaller of the per-entry limit and what is left of the
+// total, and each file counts once against the entry limit. So an oversized tree is refused with
+// zero files read, by the host's own message, which names the variable that refused it. A byte
+// refusal carries the host's code, ERR_ARCHIVE_ENTRY_TOO_LARGE. Neither refusal is a DistTreeError,
+// because a limit is not a tree rule and must not read as a hash mismatch.
+const WHAT = 'Plugin dist directory';
+const LIMIT_CODE = 'ERR_ARCHIVE_ENTRY_TOO_LARGE';
+
+interface WalkLimitSpec {
+  fallback: number;
+  ceiling: number;
+  unit: string;
+}
+
+const ENTRY_BYTES: WalkLimitSpec = { fallback: 64 * 1024 * 1024, ceiling: 512 * 1024 * 1024, unit: 'bytes' };
+const TOTAL_BYTES: WalkLimitSpec = { fallback: 256 * 1024 * 1024, ceiling: 2 * 1024 * 1024 * 1024, unit: 'bytes' };
+const ENTRY_COUNT: WalkLimitSpec = { fallback: 20000, ceiling: 65535, unit: 'entries' };
+
+// `raw` is passed in so each call site spells `process.env.NAME` literally, where a search for the
+// variable's name (and testing/test_env_docs_parity.js) can find the read.
+function parseWalkLimit(name: string, raw: string | undefined, spec: WalkLimitSpec): number {
+  if (raw === undefined || raw.trim() === '') {
+    return spec.fallback;
+  }
+  const text = raw.trim();
+  const value = Number(text);
+  if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < 1 || value > spec.ceiling) {
+    throw new Error(
+      `${name} must be a plain decimal integer number of ${spec.unit} from 1 to ${spec.ceiling}, with no unit ` +
+        `suffix; got ${JSON.stringify(raw)}. The default is ${spec.fallback} ${spec.unit}.`,
+    );
+  }
+  return value;
+}
+
+interface WalkBudget {
+  /** Count one more file and charge its lstat size, before any of it is read. */
+  charge(bytes: number, name: string, count: number): void;
+}
+
+function overBudget(message: string): Error & { code: string } {
+  const error = new Error(message) as Error & { code: string };
+  error.code = LIMIT_CODE;
+  return error;
+}
+
+function createWalkBudget(): WalkBudget {
+  const perEntry = parseWalkLimit(
+    'PLUGIN_MAX_ARCHIVE_ENTRY_BYTES',
+    process.env.PLUGIN_MAX_ARCHIVE_ENTRY_BYTES,
+    ENTRY_BYTES,
+  );
+  const total = parseWalkLimit(
+    'PLUGIN_MAX_ARCHIVE_TOTAL_BYTES',
+    process.env.PLUGIN_MAX_ARCHIVE_TOTAL_BYTES,
+    TOTAL_BYTES,
+  );
+  const entries = parseWalkLimit('PLUGIN_MAX_ARCHIVE_ENTRIES', process.env.PLUGIN_MAX_ARCHIVE_ENTRIES, ENTRY_COUNT);
+  let used = 0;
+  return {
+    charge(bytes: number, name: string, count: number): void {
+      if (count > entries) {
+        throw new Error(
+          `${WHAT} declares ${count} entries, exceeding the limit of ${entries} (PLUGIN_MAX_ARCHIVE_ENTRIES, a ` +
+            'count of central-directory records including directories)',
+        );
+      }
+      const remaining = total - used;
+      const limit = Math.min(perEntry, remaining);
+      if (bytes > limit) {
+        const limitVar = perEntry <= remaining ? 'PLUGIN_MAX_ARCHIVE_ENTRY_BYTES' : 'PLUGIN_MAX_ARCHIVE_TOTAL_BYTES';
+        throw overBudget(
+          `${WHAT} entry ${name} exceeds the ${limit}-byte budget (decompression bomb); refusing to expand it. ` +
+            `The budget comes from ${limitVar} (a byte count).`,
+        );
+      }
+      used += bytes;
+    },
+  };
+}
 
 export interface DetailedHashResult {
   /** `mcpod-dist-v2:<64 lowercase hex>`. */
@@ -53,9 +140,10 @@ interface WalkedFile {
 /**
  * Every regular file under `distDir`. Each name is validated before it is lstat'ed; a symlink,
  * FIFO, socket or device is NOT_REGULAR_FILE; a directory with no regular file beneath it is
- * EMPTY_DIRECTORY; the path is built by joining validated names with '/', never path.relative.
+ * EMPTY_DIRECTORY; each file is charged to `budget` as it is found; the path is built by joining
+ * validated names with '/', never path.relative.
  */
-function collectDistFiles(distDir: string): WalkedFile[] {
+function collectDistFiles(distDir: string, budget: WalkBudget): WalkedFile[] {
   const top = fs.lstatSync(distDir, { throwIfNoEntry: false });
   if (!top) {
     throw new DistTreeError('DIST_EMPTY', `${quoteForMessage(distDir)} is missing; a bundle ships its code in dist/.`);
@@ -86,6 +174,7 @@ function collectDistFiles(distDir: string): WalkedFile[] {
         }
         beneath += found;
       } else if (stats.isFile()) {
+        budget.charge(stats.size, relativePath, files.length + 1);
         files.push({ path: relativePath, absolutePath, size: stats.size });
         beneath += 1;
       } else {
@@ -149,10 +238,12 @@ function readWalkedFile(file: WalkedFile): Buffer {
 
 /**
  * The mcpod-dist-v2 dist hash of a `dist/` directory on disk. Throws DistTreeError, carrying the
- * shared `.code`, for every path or tree rule the directory breaks; nothing is skipped.
+ * shared `.code`, for every path or tree rule the directory breaks; nothing is skipped. A tree over
+ * the byte or entry budget throws the host's limit error (code ERR_ARCHIVE_ENTRY_TOO_LARGE) before
+ * any file is read.
  */
 export function computeDistHashDetailed(distDir: string): DetailedHashResult {
-  const records = collectDistFiles(distDir).map((file) => {
+  const records = collectDistFiles(distDir, createWalkBudget()).map((file) => {
     const content = readWalkedFile(file);
     return { path: file.path, size: content.length, sha256: sha256Hex(content) };
   });

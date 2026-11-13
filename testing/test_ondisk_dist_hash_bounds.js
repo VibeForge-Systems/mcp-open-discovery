@@ -24,6 +24,12 @@
 // file through an O_NOFOLLOW descriptor (openSync + readSync) rather than readFileSync, so those are
 // the calls counted; the old ones are still counted too, so a regression back to them shows.
 //
+// THE MARKETPLACE PLUGIN'S COPY OF THE WALK, behind mcp_od_store_verify and mcp_od_store_rescan, is
+// held to the same bounds by tests 1 to 4: it reads the same variables, charges before it reads,
+// and refuses with the same code and the same message as the core. It once charged nothing, on the
+// argument that the host had already walked the tree under its budget; but a tree can grow on disk
+// after that, and the cutover spec asks every on-disk collector to charge the budget.
+//
 // Fixtures are synthetic zero-filled files written to a temp directory. Nothing here touches the
 // network, binds a port, or reads anything outside its own mkdtemp.
 
@@ -39,6 +45,14 @@ const { computeDistHash, computeDistHashDetailed } = require(HASH_UTILS);
 const { ARCHIVE_LIMIT_CODE, createArchiveBudget } = require(
   path.join(REPO_ROOT, 'dist-ts', 'src', 'plugins', 'integrity', 'archive-limits.js'),
 );
+// Built by `npm run build:plugins`, which test:policy runs before this suite.
+const pluginWalk = require(path.join(REPO_ROOT, 'plugins', 'src', 'marketplace', 'dist', 'hash-utils.js'));
+
+/** Every on-disk walk held to the bounds below: the core, and the marketplace plugin's copy. */
+const WALKS = [
+  ['core', (root) => computeDistHashDetailed(root)],
+  ['marketplace plugin copy', (root) => pluginWalk.computeDistHashDetailed(root)],
+];
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
@@ -164,7 +178,7 @@ function expectedHash(files) {
 // 1. The TOTAL budget refuses an oversized tree, and refuses it MID-WALK.
 // ---------------------------------------------------------------------------------------------
 
-function testTotalBudgetRefusesMidWalk() {
+function testTotalBudgetRefusesMidWalk(label, walk) {
   const files = [
     ['a.js', MIB],
     ['b.js', MIB],
@@ -178,7 +192,7 @@ function testTotalBudgetRefusesMidWalk() {
   // the only thing that can refuse this is the CUMULATIVE bound, and it must do so on the third
   // file walked rather than after all five have been read.
   const counters = withEnv({ PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 2 * MIB, PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: 4 * MIB }, () =>
-    withFsCounters(root, () => computeDistHash(root)),
+    withFsCounters(root, () => walk(root)),
   );
 
   assert.ok(counters.error, `a 5 MiB tree under a 2 MiB budget must be refused (got ${counters.outcome?.hash})`);
@@ -216,23 +230,24 @@ function testTotalBudgetRefusesMidWalk() {
   );
 
   console.log(
-    `  ok on-disk walk refused a 5 MiB tree at 2 MiB: ${counters.stats} stat(s), ` +
+    `  ok ${label}: on-disk walk refused a 5 MiB tree at 2 MiB: ${counters.stats} stat(s), ` +
       `${counters.reads} file(s) opened, ${counters.bytesRead} bytes read (was 5/5/5242880 and no refusal)`,
   );
+  return counters.error.message;
 }
 
 // ---------------------------------------------------------------------------------------------
 // 2. The PER-ENTRY cap refuses one oversized file, and names the other knob.
 // ---------------------------------------------------------------------------------------------
 
-function testPerEntryCapRefusesBeforeTheRead() {
+function testPerEntryCapRefusesBeforeTheRead(label, walk) {
   const root = writeTree([
     ['small.js', 32 * KIB],
     ['huge.bin', 3 * MIB],
   ]);
 
   const counters = withEnv({ PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: MIB, PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: 64 * MIB }, () =>
-    withFsCounters(root, () => computeDistHash(root)),
+    withFsCounters(root, () => walk(root)),
   );
 
   assert.ok(counters.error, 'a 3 MiB file under a 1 MiB per-entry cap must be refused');
@@ -250,21 +265,22 @@ function testPerEntryCapRefusesBeforeTheRead() {
   assert.equal(counters.reads, 0, `the oversized file must never be opened; opened ${counters.reads}`);
   assert.equal(counters.bytesRead, 0, `nothing may be read; read ${counters.bytesRead} bytes`);
 
-  console.log('  ok on-disk walk refuses an oversized single file before opening it');
+  console.log(`  ok ${label}: on-disk walk refuses an oversized single file before opening it`);
+  return counters.error.message;
 }
 
 // ---------------------------------------------------------------------------------------------
 // 3. The COUNT bound. A million empty files spend zero budget bytes.
 // ---------------------------------------------------------------------------------------------
 
-function testFileCountIsBounded() {
+function testFileCountIsBounded(label, walk) {
   const files = Array.from({ length: 9 }, (_, index) => [`f${index}.js`, 0]);
   const root = writeTree(files);
 
   // Zero-length files: the BYTE budget can never fire, however large the tree gets. Only a count
   // bound sees this shape, which is the same argument the archive path makes for
   // PLUGIN_MAX_ARCHIVE_ENTRIES counting directories.
-  const counters = withEnv({ PLUGIN_MAX_ARCHIVE_ENTRIES: 8 }, () => withFsCounters(root, () => computeDistHash(root)));
+  const counters = withEnv({ PLUGIN_MAX_ARCHIVE_ENTRIES: 8 }, () => withFsCounters(root, () => walk(root)));
 
   assert.ok(counters.error, `9 files under a limit of 8 must be refused (got ${counters.outcome?.hash})`);
   assert.match(
@@ -278,14 +294,15 @@ function testFileCountIsBounded() {
     `the count must be enforced during the walk, not after it: statted ${counters.stats}`,
   );
 
-  console.log('  ok on-disk walk refuses a file count no byte budget could ever catch');
+  console.log(`  ok ${label}: on-disk walk refuses a file count no byte budget could ever catch`);
+  return counters.error.message;
 }
 
 // ---------------------------------------------------------------------------------------------
 // 4. THE DIGEST IS UNCHANGED. A bound that alters a published hash invalidates every signature.
 // ---------------------------------------------------------------------------------------------
 
-function testHonestTreeStillHashesIdentically() {
+function testHonestTreeStillHashesIdentically(label, walk) {
   const files = [
     ['index.js', 2048],
     ['sub/util.js', 4096],
@@ -294,7 +311,7 @@ function testHonestTreeStillHashesIdentically() {
   ];
   const root = writeTree(files);
 
-  const counters = withFsCounters(root, () => computeDistHashDetailed(root));
+  const counters = withFsCounters(root, () => walk(root));
   assert.equal(counters.error, undefined, `an honest tree must hash at shipped defaults: ${counters.error?.message}`);
 
   const result = counters.outcome;
@@ -312,7 +329,29 @@ function testHonestTreeStillHashesIdentically() {
   // digest, so this pins the cost as well as the value.
   assert.equal(counters.reads, files.length, `each file must be read exactly once; reads=${counters.reads}`);
 
-  console.log(`  ok an honest tree hashes unchanged (${result.hash.slice(0, 23)}...) and is read once per file`);
+  console.log(
+    `  ok ${label}: an honest tree hashes unchanged (${result.hash.slice(0, 23)}...) and is read once per file`,
+  );
+}
+
+// ---------------------------------------------------------------------------------------------
+// 4b. A malformed limit is refused by every walk, never read as the default.
+// ---------------------------------------------------------------------------------------------
+
+function testMalformedLimitIsRefused(label, walk) {
+  const root = writeTree([['index.js', 16]]);
+  for (const [name, value] of [
+    ['PLUGIN_MAX_ARCHIVE_TOTAL_BYTES', '64MiB'],
+    ['PLUGIN_MAX_ARCHIVE_ENTRY_BYTES', '0'],
+    ['PLUGIN_MAX_ARCHIVE_ENTRIES', '65536'],
+  ]) {
+    assert.throws(
+      () => withEnv({ [name]: value }, () => walk(root)),
+      (error) => error instanceof Error && error.message.includes(name),
+      `${label}: ${name}=${value} must be refused, naming the variable`,
+    );
+  }
+  console.log(`  ok ${label}: a malformed or out-of-range limit is refused, naming the variable`);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -346,10 +385,19 @@ function testSuppliedBudgetIsSharedAcrossCalls() {
 
 function main() {
   try {
-    testTotalBudgetRefusesMidWalk();
-    testPerEntryCapRefusesBeforeTheRead();
-    testFileCountIsBounded();
-    testHonestTreeStillHashesIdentically();
+    const messages = WALKS.map(([label, walk]) => {
+      const refusals = [
+        testTotalBudgetRefusesMidWalk(label, walk),
+        testPerEntryCapRefusesBeforeTheRead(label, walk),
+        testFileCountIsBounded(label, walk),
+      ];
+      testHonestTreeStillHashesIdentically(label, walk);
+      testMalformedLimitIsRefused(label, walk);
+      // Each refusal names a temp file, so compare its shape with that one path taken out.
+      return refusals.map((message) => message.replace(/ entry \S+ exceeds/, ' entry <file> exceeds'));
+    });
+    assert.deepEqual(messages[1], messages[0], "the plugin copy must refuse with the core's exact messages");
+    console.log('  ok the marketplace plugin copy refuses with the same messages as the core');
     testSuppliedBudgetIsSharedAcrossCalls();
     console.log('PASS test_ondisk_dist_hash_bounds');
   } finally {
