@@ -123,9 +123,8 @@ interface DistHashCheck {
  * What store_verify and store_rescan say about a plugin's dist hash, under mcpod-dist-v2.
  *
  * The declared value is classified first and compared EXACTLY. A retired `sha256:<hex>` value is
- * reported as "v1 dist hash: re-sign needed" and is never compared: the old code stripped the
- * prefix and compared case-insensitively, but the signature covers the exact string, so there is
- * one acceptable spelling and a v1 value has none. The walk still runs, so the operator sees what
+ * reported as "v1 dist hash: re-sign needed" and is never compared: the signature covers the
+ * exact string, so there is one acceptable spelling and a v1 value has none. The walk still runs, so the operator sees what
  * dist/ holds, and a dist/ the walk refuses (a dot-entry, a symlink, an empty directory) is an
  * issue naming the rule rather than an error that hides the rest of the report.
  */

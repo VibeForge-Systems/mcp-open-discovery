@@ -247,10 +247,7 @@ checks:
       reddens a correct tree or greens a stale record. There is no second
       implementation here to drift. The producer's own mcpod-dist-v2 walk is
       held to the shared vector fixture by testing/test_dist_hash_v2_parity.js,
-      beside the core and the marketplace plugin's copy; "the integrity hash
-      depended on the host's locale, at four sites including the producer" in
-      docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md records what drifting
-      copies cost before that.
+      beside the core and the marketplace plugin's copy.
 
       WHAT IT DOES NOT CATCH, said out loud. (1) dist.hash covers COMPILED
       output, so a plugin .ts edited and never compiled leaves manifest and

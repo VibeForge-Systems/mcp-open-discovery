@@ -868,11 +868,7 @@ export function createArchiveBudget(what: string): ArchiveBudget {
  *
  * Replaces zip.extractAllTo(targetPath, true). Bounding extraction from OUTSIDE adm-zip is not
  * possible: extractAllTo calls entry.getData() per entry internally (adm-zip.js:784), so the
- * unbounded inflate happens where no caller can reach it. Reproduced against the compiled build
- * before this existed — a 783,417-byte bundle with an honest dist/ whose hash genuinely matched
- * its manifest, plus a declared-size-0 bomb in assets/, returned error=null from
- * importPluginFromFile and wrote 805,306,607 bytes to disk at peak RSS 1,666,116 KB. Nothing
- * hashes assets/, so the dist-only integrity check never sees it.
+ * unbounded inflate happens where no caller can reach it.
  *
  * PARTIAL WRITES ARE THE CALLER'S TO CLEAN UP, and this function does not pretend otherwise.
  * Bytes written before a refusal stay written — measured, a 612,884-byte archive with ten

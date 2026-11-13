@@ -113,7 +113,7 @@ function testCommittedBuiltinsHashToTheirOwnManifest() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 2. The locale matrix — the original bug's regression test, kept.
+// 2. The locale matrix: the same value under every locale.
 // ---------------------------------------------------------------------------------------------
 
 const LOCALE_CHILD = `
@@ -142,7 +142,7 @@ const LOCALE_CHILD = `
 
 function testHashIsInvariantAcrossLocales() {
   // Byte order makes this invariant by construction. It is still measured, because a copy that
-  // quietly went back to a locale-sensitive sort would pass every single-locale test there is.
+  // switched to a locale-sensitive sort would pass every single-locale test there is.
   // lt_LT, lv_LV, sk_SK and th_TH are here because their collation rules differ most from byte
   // order.
   const locales = [
@@ -235,7 +235,7 @@ function testTheCommittedValuesFollowByteOrderNotTheCollator() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 3. Every site orders by bytes. This is what stops the producer/verifier split recurring.
+// 3. Every site orders by bytes, so the producer and every verifier agree.
 // ---------------------------------------------------------------------------------------------
 
 /** Source text with comments removed, so a sentence ABOUT a forbidden call is not mistaken for one. */
@@ -263,8 +263,8 @@ function testAllSitesOrderByBytes() {
   }
   assert.deepEqual([...corpus].sort(v2.compareDistPathBytes), expected, 'compareDistPathBytes is Buffer.compare');
 
-  // No site may sort through a collator or normalise a name. This catches a future site added by
-  // copy-paste from the old code, in the code rather than in its comments.
+  // No site may sort through a collator or normalise a name. This checks the code rather than its
+  // comments.
   for (const [label, file] of [
     ['core', 'src/plugins/integrity/dist-hash-v2.ts'],
     ['core collectors', 'src/plugins/integrity/hash-utils.ts'],

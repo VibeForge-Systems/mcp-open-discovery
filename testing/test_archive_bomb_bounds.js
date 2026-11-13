@@ -383,12 +383,8 @@ function sinkManifest(name, distHash) {
 }
 
 async function testBombBesideDistIsRefusedBeforeAnythingIsWritten() {
-  // THE ORIGINAL SHAPE, and why it no longer reaches extraction at all. dist/ is tiny and honest
-  // and its hash GENUINELY matches the manifest, so every integrity check passed — and then
-  // extraction wrote assets/, which nothing hashed. Pre-fix this returned error=null from
-  // importPluginFromFile and wrote 805,306,607 bytes from a 783,417-byte bundle.
-  //
-  // Under mcpod-dist-v2 nothing but mcp-plugin.json may sit beside dist/. The classifier reads the
+  // A tiny, honest dist/ whose hash matches the manifest, with 24 MiB of payload in assets/ beside
+  // it. Under mcpod-dist-v2 nothing but mcp-plugin.json may sit beside dist/. The classifier reads the
   // central directory and refuses assets/ as ENTRY_OUTSIDE_DIST before a single entry is inflated,
   // so the property is stronger than "nothing survives": nothing is written.
   const bundle = buildRawZip([
@@ -738,10 +734,10 @@ async function testSinglePassMatchesItsOwnTreeAndManifest() {
   );
 }
 
-async function testNestedDistIsRefusedNotHashedUnderAnotherName() {
+async function testNestedDistIsRefused() {
   // The dist set is the top-level dist/ only. Under mcpod-dist-v2 the marker is anchored at the
   // plugin root, so a nested dist/ beside dist/ is ENTRY_OUTSIDE_DIST, refused before anything is
-  // written, and the archive and the extracted tree always name the same files.
+  // written.
   const buffer = buildRawZip([
     { name: 'dist/a.js', content: 'AAA' },
     { name: 'vendor/dist/b.js', content: 'BBB' },
@@ -1331,7 +1327,7 @@ async function main() {
   await testOneBudgetSpansTheImportAndChargesEachEntryOnce();
   await testBudgetUsedEqualsTheTruePayload();
   await testSinglePassMatchesItsOwnTreeAndManifest();
-  await testNestedDistIsRefusedNotHashedUnderAnotherName();
+  await testNestedDistIsRefused();
   await testHashMismatchStagesNothing();
   await testDeclaredSizeFastPathIsStillWired();
   testLimitEnvIsValidatedAndCapped();

@@ -544,8 +544,8 @@ function placeArchiveNames<T>(
  * R is '' or, with allowWrapper, `W/` when every entry starts with `W/` and `W/mcp-plugin.json`
  * exists. A single top-level FILE, or a folder with no manifest in it, is not a wrapper.
  *
- * The marker is anchored at R: only the top-level dist/ is the dist set, so a nested `x/dist/`
- * can no longer be hashed under a name it does not have on disk.
+ * The marker is anchored at R: only the top-level dist/ is the dist set, and a nested `x/dist/` is
+ * outside it (ENTRY_OUTSIDE_DIST).
  */
 export function classifyArchiveEntries(
   entries: readonly IZipEntry[],

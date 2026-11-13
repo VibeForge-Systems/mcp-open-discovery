@@ -158,12 +158,10 @@ function testGoldenHashOnRealArchive() {
   );
   assert.strictEqual(hashOf(wrapped), GOLDEN_DIST_HASH, 'wrapped parsed archive must hash identically');
 
-  // Every entry declaring uncompressed size 0 while carrying real bytes. This is the shape that
-  // broke an earlier design — adm-zip disables its own inflate cap at declared 0
-  // (methods/inflater.js: `expectedLength > 0`), so an archive of this form used to be read through
-  // an unbounded getData(). The read is bounded by OUR budget regardless of the lie; what changed
-  // under v2 is the verdict after the bounded read: the inflated length must equal the central
-  // directory's size, so the lie is refused as ENTRY_CORRUPT rather than hashed. Both methods, since
+  // Every entry declaring uncompressed size 0 while carrying real bytes. adm-zip disables its own
+  // inflate cap at declared 0 (methods/inflater.js: `expectedLength > 0`). The read is bounded by
+  // OUR budget regardless of the lie, and after the bounded read the inflated length must equal the
+  // central directory's size, so the lie is refused as ENTRY_CORRUPT. Both methods, since
   // STORED and DEFLATED take different branches of readEntryBounded.
   for (const method of ['store', 'deflate']) {
     const liesAboutZero = buildRawZip(
@@ -389,10 +387,9 @@ function testDeclaredSizeIsCheckedNotHashed() {
   // bounded read, the inflated length must equal it, or the entry is ENTRY_CORRUPT. So a forged
   // size can neither move the hash nor slip past as a different tree.
   //
-  // This is the second time a size forgery changed OUTCOME rather than value. adm-zip 0.5.18
-  // padded/truncated the entry to the declared size and then CRC'd that buffer, so a size-forged
-  // archive failed with BAD_CRC; 0.6.0 returned the real bytes and the v1 hash accepted them; v2
-  // refuses them with a code that names the lie.
+  // adm-zip 0.5.18 padded or truncated the entry to the declared size and then CRC'd that buffer;
+  // 0.6.0 returns the real bytes. Whichever it does, v2 refuses a size-forged entry with a code that
+  // names the lie.
   const forged = buildRawZip(
     withMethod(
       GOLDEN_BODY.map((e) => ({ ...e, forgedUncompressedSize: 12345 })),
