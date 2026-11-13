@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { NODE_NAME_RULE, PVE_NODE_NAME_MAX_LENGTH, PVE_NODE_NAME_PATTERN, PVE_VMID_PATTERN, VMID_RULE } from './paths';
 import { ResponseFormatSchema, type ResponseFormat, type ToolResponse } from './shared';
 
 export { ResponseFormatSchema };
@@ -36,15 +37,29 @@ export const ListNodesInputShape = {
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
+// The Proxmox API's own formats for these two values (pve-node, pve-vmid); see paths.ts, which
+// checks them again where the path is built.
+const NodeNameSchema = z
+  .string()
+  .max(PVE_NODE_NAME_MAX_LENGTH, `node must be ${NODE_NAME_RULE}`)
+  .regex(PVE_NODE_NAME_PATTERN, `node must be ${NODE_NAME_RULE}`);
+
+const VmidSchema = z.string().regex(PVE_VMID_PATTERN, `vmid must be ${VMID_RULE}`);
+
+const NODE_DESCRIPTION =
+  'Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters';
+
+const VMID_DESCRIPTION = 'Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example "100"';
+
 export const NodeInputShape = {
-  node: z.string().describe('Proxmox node name'),
+  node: NodeNameSchema.describe(NODE_DESCRIPTION),
   ...OptionalCredsShape,
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
 export const VmInputShape = {
-  node: z.string().describe('Proxmox node name'),
-  vmid: z.string().describe('VM identifier'),
+  node: NodeNameSchema.describe(NODE_DESCRIPTION),
+  vmid: VmidSchema.describe(`VM identifier. ${VMID_DESCRIPTION}`),
   ...OptionalCredsShape,
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
@@ -55,8 +70,8 @@ export const ClusterResourcesInputShape = {
 } satisfies z.ZodRawShape;
 
 export const MetricsInputShape = {
-  node: z.string().describe('Proxmox node name'),
-  vmid: z.string().optional().describe('Optional VM identifier for VM metrics'),
+  node: NodeNameSchema.describe(NODE_DESCRIPTION),
+  vmid: VmidSchema.optional().describe(`Optional VM identifier for VM metrics. ${VMID_DESCRIPTION}`),
   ...OptionalCredsShape,
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
