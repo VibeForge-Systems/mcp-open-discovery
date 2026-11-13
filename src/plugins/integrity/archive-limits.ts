@@ -494,6 +494,22 @@ function assertArchivePathShapeBounded(buffer: Buffer, declared: number, what: s
 }
 
 /**
+ * The bytes each archive opened through openArchiveBounded was parsed from.
+ *
+ * The dist-hash classifier (hash-utils.ts) has to read every entry's LOCAL header extra field as
+ * well as the central-directory one, and adm-zip exposes the local extra bytes through no public
+ * accessor. Keeping the buffer beside the zip it produced, rather than threading it through every
+ * caller, means a zip from this factory can always be classified completely. A WeakMap, so the
+ * buffer lives exactly as long as the zip does.
+ */
+const ARCHIVE_BYTES = new WeakMap<AdmZip, Buffer>();
+
+/** The bytes `zip` was parsed from, when it came from openArchiveBounded; otherwise undefined. */
+export function archiveBytesOf(zip: AdmZip): Buffer | undefined {
+  return ARCHIVE_BYTES.get(zip);
+}
+
+/**
  * Construct an AdmZip over untrusted bytes with the entry-COUNT bound already applied.
  *
  * THE ONLY SUPPORTED WAY TO PARSE AN UNTRUSTED ARCHIVE. Every other entry point in this file
@@ -547,6 +563,7 @@ export function openArchiveBounded(buffer: Buffer, what: string): AdmZip {
   // default, testEntryCountPreflightRunsBeforeMaterialisation fails on the RSS assertion rather
   // than this silently becoming a no-op.
   const zip = new AdmZip(buffer);
+  ARCHIVE_BYTES.set(zip, buffer);
   const declared = zip.getEntryCount();
   const limit = maxEntryCount();
   if (!Number.isFinite(declared) || declared < 0) {
@@ -738,19 +755,19 @@ export interface ArchiveBudget {
    * Charge `bytes` of content that is NOT a zip entry — a file already on disk that is about to
    * be read — against the same allowance, with the same refusal.
    *
-   * WHY THE ON-DISK PATH NEEDS THIS AT ALL. The zip half of the dist hash has been bounded since
-   * computeDistHashFromZip took a budget; the on-disk half (computeDistHashDetailed in
-   * ../integrity/hash-utils.ts) walked the tree and readFileSync'd every file with no bound of any
-   * kind. So a plugin imported as a DIRECTORY got none of the protection the archive path has, and
-   * an archive install got it only until its bytes reached disk — after which plugin-loader
-   * re-hashes the extracted tree through the same unbounded walk on every load.
+   * WHY THE ON-DISK PATH NEEDS THIS AT ALL. The zip half of the dist hash is bounded through read();
+   * the on-disk half (computeDistHashDetailed in ../integrity/hash-utils.ts) once walked the tree
+   * and read every file with no bound of any kind. So a plugin imported as a DIRECTORY got none of
+   * the protection the archive path has, and an archive install got it only until its bytes reached
+   * disk — after which plugin-loader re-hashes the extracted tree through the same walk on every
+   * load.
    *
-   * CHARGE BEFORE THE READ, NOT AFTER. The caller passes the size the filesystem reports for a
-   * regular file, which is exactly the length readFileSync is about to allocate — so a refusal here
-   * lands before the allocation rather than after it, which is the same property readEntryBounded
-   * gets by pushing the remaining allowance into zlib. Note the asymmetry with a zip: an entry's
-   * declared size is attacker text and may say anything (see readEntryBounded, which never reads
-   * it), while st_size for a regular file is what the kernel will hand over.
+   * CHARGE BEFORE THE READ, NOT AFTER. The caller passes the lstat size of a regular file, which is
+   * exactly the length its reader allocates (the reader refuses a file whose size has moved since) —
+   * so a refusal here lands before the allocation rather than after it, which is the same property
+   * readEntryBounded gets by pushing the remaining allowance into zlib. Note the asymmetry with a
+   * zip: an entry's declared size is attacker text and may say anything (see readEntryBounded, which
+   * never reads it), while st_size for a regular file is what the kernel will hand over.
    */
   charge(bytes: number, name: string): void;
   /** Bytes expanded so far. */

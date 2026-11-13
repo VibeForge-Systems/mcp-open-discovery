@@ -1,27 +1,52 @@
-import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import AdmZip from 'adm-zip';
+import zlib from 'zlib';
+import type AdmZip from 'adm-zip';
 import type { IZipEntry } from 'adm-zip';
 
 import {
-  assertArchiveWithinLimits,
+  ARCHIVE_LIMIT_CODE,
+  archiveBytesOf,
   assertExtractableEntryCount,
   createArchiveBudget,
-  resolveExtractionDest,
   writeExtractedEntry,
   type ArchiveBudget,
 } from './archive-limits';
-import { comparePluginPaths } from './path-order';
+import {
+  assertPathWithinBounds,
+  canonicalFromRecords,
+  DistTreeError,
+  parseDistHash,
+  quoteForMessage,
+  sha256Hex,
+  validatePath,
+  validateSegment,
+  validateTree,
+  asciiFold,
+  type DistFileRecord,
+} from './dist-hash-v2';
+
+// The COLLECTORS for the mcpod-dist-v2 dist hash: the on-disk walk and the archive classifier. The
+// value itself, the path and tree rules and the refusal codes are defined once, in dist-hash-v2.ts.
+// Both collectors validate every name BEFORE they read any content, refuse every rule violation
+// (nothing is skipped, folded or normalised), and hand per-file records to canonicalFromRecords,
+// which sorts them by bytes. So readdir order and central-directory order never matter, and a tree
+// read from disk and the same tree read from an archive produce the same value by construction.
+
+export const PLUGIN_MANIFEST_FILE = 'mcp-plugin.json';
 
 export interface DistHashResult {
+  /** `mcpod-dist-v2:<64 lowercase hex>`. */
   hash: string;
   fileCount: number;
   totalBytes: number;
 }
 
 export interface DetailedDistHashResult extends DistHashResult {
-  files: string[];
+  /** The canonical manifest that was digested. */
+  canonical: string;
+  /** One record per file, in canonical (byte) order. */
+  records: DistFileRecord[];
 }
 
 /**
@@ -30,107 +55,156 @@ export interface DetailedDistHashResult extends DistHashResult {
  */
 const ON_DISK_WHAT = 'Plugin dist directory';
 
+// O_NOFOLLOW: a file swapped for a symlink after its lstat is refused rather than followed.
+// O_NONBLOCK: a file swapped for a FIFO after its lstat does not hang the open; fstat then refuses it.
+// Both are absent on Windows, which is not a deployment target.
+const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+
+interface WalkedFile {
+  path: string;
+  absolutePath: string;
+  size: number;
+}
+
 /**
- * Walk the tree, REFUSING as it goes rather than after it has read everything.
+ * The on-disk collector: every regular file under `distDir`, validated and charged as it is found.
  *
- * THE HOLE THIS CLOSES. The zip half of the dist hash has been bounded since computeDistHashFromZip
- * took an ArchiveBudget; this half had no bound of any kind — it collected every file and
- * readFileSync'd every one of them. Two consequences, both reachable:
- *   - importPluginFromDirectory (../marketplace/local-import.ts) hashes an operator-supplied
- *     directory through here, so a directory install got NONE of the protection the archive path
- *     has;
- *   - plugin-loader re-hashes the EXTRACTED tree through here on every load, so an archive got the
- *     protection only until its bytes reached disk.
+ * REFUSES AS IT GOES, rather than after it has read everything:
+ *   - each NAME is validated (dist-hash-v2.ts validateSegment) before it is lstat'ed, and the depth
+ *     and length bounds are applied before the walk descends, so the recursion is at most
+ *     MAX_PATH_SEGMENTS deep whatever is on disk;
+ *   - a symlink, FIFO, socket or device is NOT_REGULAR_FILE. It used to be skipped, which let a
+ *     hashed tree differ from the tree Node's require() would see;
+ *   - a directory with no regular file beneath it is EMPTY_DIRECTORY;
+ *   - each file's lstat size is charged to the budget before any content is read, so an oversized
+ *     tree is refused with zero files opened, and the count bound is applied per file.
  *
- * THE CHARGE IS MADE FROM stat(), BEFORE THE READ, and the ordering is the whole point. Sizes are
- * charged during the walk and the content is read afterwards in buildHashHex, so an oversized tree
- * is refused with ZERO files opened rather than after the bytes are already in memory — the same
- * property the zip path gets from pushing the remaining allowance into zlib as maxOutputLength.
+ * lstat, never stat or a Dirent's type: a Dirent reports d_type, which filesystems that emulate
+ * symlinks in a regular file answer as DT_REG, and stat follows the link.
  *
- * Sizes are trusted here in a way a zip's declared sizes are NOT (readEntryBounded never reads
- * one): st_size for a regular file is what the kernel will hand readFileSync, not text an attacker
- * wrote into an archive header.
- *
- * The COUNT bound is not decoration either: a million empty files spends no budget bytes at all
- * while costing a million statSync calls and a million array entries. It reuses
- * assertExtractableEntryCount so the two sinks cannot end up enforcing different counts, and it is
- * applied per file during the walk rather than to the finished list, so it too fires early.
- *
- * Symlinks are skipped, unchanged: a Dirent reports d_type, so a symlink is neither isDirectory()
- * nor isFile() and never enters the walk — which is also what stops a symlink loop from making
- * this recursion unbounded in depth.
+ * The path p is built by joining validated names with '/', never with path.relative or
+ * path.normalize, so what is hashed is exactly what readdir returned.
  */
-function collectOrderedFiles(
-  rootDir: string,
-  budget: ArchiveBudget,
-): Array<{ relativePath: string; absolutePath: string; bytes: number }> {
-  const files: Array<{ relativePath: string; absolutePath: string; bytes: number }> = [];
-  let seen = 0;
-
-  function walk(currentDir: string): void {
-    for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
-      const absolutePath = path.join(currentDir, entry.name);
-      if (entry.isDirectory()) {
-        walk(absolutePath);
-        continue;
-      }
-      if (!entry.isFile()) {
-        continue;
-      }
-
-      const stats = fs.statSync(absolutePath);
-      const relativePath = path.relative(rootDir, absolutePath).replace(/\\/g, '/');
-      seen += 1;
-      assertExtractableEntryCount(seen, ON_DISK_WHAT);
-      budget.charge(stats.size, relativePath);
-      files.push({
-        relativePath,
-        absolutePath,
-        bytes: stats.size,
-      });
-    }
+function collectDistFiles(distDir: string, budget: ArchiveBudget): WalkedFile[] {
+  const top = fs.lstatSync(distDir, { throwIfNoEntry: false });
+  if (!top) {
+    throw new DistTreeError('DIST_EMPTY', `${quoteForMessage(distDir)} is missing; a bundle ships its code in dist/.`);
+  }
+  if (!top.isDirectory()) {
+    throw new DistTreeError(
+      'NOT_REGULAR_FILE',
+      `${quoteForMessage(distDir)} is not a directory (a symlinked or special dist/ is refused).`,
+    );
   }
 
-  walk(rootDir);
-  // Pinned to en-US, not the host locale. See path-order.ts: a bare localeCompare() made this
-  // hash depend on LC_ALL, producing five to six distinct digests per artifact across common
-  // locales. The pinned collator reproduces every committed value exactly.
-  files.sort((left, right) => comparePluginPaths(left.relativePath, right.relativePath));
+  const files: WalkedFile[] = [];
+  const walk = (absoluteDir: string, prefix: string, depth: number): number => {
+    let beneath = 0;
+    for (const name of fs.readdirSync(absoluteDir)) {
+      const relativePath = prefix ? `${prefix}/${name}` : name;
+      validateSegment(name, relativePath);
+      assertPathWithinBounds(relativePath, depth + 1);
+      const absolutePath = path.join(absoluteDir, name);
+      const stats = fs.lstatSync(absolutePath);
+      if (stats.isDirectory()) {
+        const found = walk(absolutePath, relativePath, depth + 1);
+        if (found === 0) {
+          throw new DistTreeError(
+            'EMPTY_DIRECTORY',
+            `${quoteForMessage(relativePath)} holds no regular file. Remove the empty directory from dist/.`,
+          );
+        }
+        beneath += found;
+      } else if (stats.isFile()) {
+        assertExtractableEntryCount(files.length + 1, ON_DISK_WHAT);
+        budget.charge(stats.size, relativePath);
+        files.push({ path: relativePath, absolutePath, size: stats.size });
+        beneath += 1;
+      } else {
+        throw new DistTreeError(
+          'NOT_REGULAR_FILE',
+          `${quoteForMessage(relativePath)} is a symlink, FIFO, socket or device. Ship regular files only.`,
+        );
+      }
+    }
+    return beneath;
+  };
+  walk(distDir, '', 0);
+  validateTree(files.map((file) => file.path));
   return files;
 }
 
-// The on-disk half. The zip half hashes incrementally in computeDistHashFromZip rather than
-// calling through here, because it must not hold every entry's decompressed bytes at once —
-// but it feeds this exact sequence (relativePath, '\n', content, in the same sorted order),
-// so the two produce identical digests for identical content.
-function buildHashHex(files: Array<{ relativePath: string; absolutePath: string }>): string {
-  const hash = crypto.createHash('sha256');
-  for (const file of files) {
-    hash.update(file.relativePath);
-    hash.update('\n');
-    hash.update(fs.readFileSync(file.absolutePath));
+/**
+ * Read one walked file through an O_NOFOLLOW descriptor and refuse it unless it is still the
+ * regular file of exactly the size the walk charged. The read is bounded by that size, and one
+ * further byte is probed, so a file that grew or shrank since its lstat is FILE_CHANGED rather than
+ * a hash over a prefix of it.
+ */
+function readWalkedFile(file: WalkedFile): Buffer {
+  let fd: number;
+  try {
+    fd = fs.openSync(file.absolutePath, OPEN_FLAGS);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ELOOP') {
+      throw new DistTreeError('NOT_REGULAR_FILE', `${quoteForMessage(file.path)} became a symlink while being read.`, {
+        cause: error,
+      });
+    }
+    if (code === 'ENOENT') {
+      throw new DistTreeError('FILE_CHANGED', `${quoteForMessage(file.path)} disappeared while being read.`, {
+        cause: error,
+      });
+    }
+    throw error;
   }
-  return hash.digest('hex');
+  try {
+    const stats = fs.fstatSync(fd);
+    if (!stats.isFile()) {
+      throw new DistTreeError('NOT_REGULAR_FILE', `${quoteForMessage(file.path)} is not a regular file.`);
+    }
+    if (stats.size !== file.size) {
+      throw new DistTreeError('FILE_CHANGED', `${quoteForMessage(file.path)} changed size while being read.`);
+    }
+    const content = Buffer.allocUnsafe(file.size);
+    let offset = 0;
+    while (offset < file.size) {
+      const read = fs.readSync(fd, content, offset, file.size - offset, offset);
+      if (read === 0) {
+        break;
+      }
+      offset += read;
+    }
+    if (offset !== file.size || fs.readSync(fd, Buffer.alloc(1), 0, 1, file.size) !== 0) {
+      throw new DistTreeError('FILE_CHANGED', `${quoteForMessage(file.path)} changed size while being read.`);
+    }
+    return content;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**
- * `budget` defaults to a FRESH one rather than to no budget at all, so every existing caller
- * becomes bounded without being edited — the same defaulting extractArchiveBounded uses. Pass one
- * in only to share an allowance with something else in the same import.
+ * The dist hash of a `dist/` directory on disk.
+ *
+ * `budget` defaults to a FRESH one rather than to no budget at all, so every caller is bounded
+ * without having to remember to be. Pass one in only to share an allowance with something else in
+ * the same import.
+ *
+ * Only one file's bytes are live at a time: each is digested and dropped, and about a hundred bytes
+ * of record per file are kept for the canonical manifest.
  */
 export function computeDistHashDetailed(
   distDir: string,
   budget: ArchiveBudget = createArchiveBudget(ON_DISK_WHAT),
 ): DetailedDistHashResult {
-  const files = collectOrderedFiles(distDir, budget);
-  const totalBytes = files.reduce((total, file) => total + file.bytes, 0);
-  const hashHex = buildHashHex(files);
-  return {
-    hash: `sha256:${hashHex}`,
-    fileCount: files.length,
-    totalBytes,
-    files: files.map((file) => file.relativePath),
-  };
+  const files = collectDistFiles(distDir, budget);
+  const records = files.map((file) => {
+    const content = readWalkedFile(file);
+    return { path: file.path, size: content.length, sha256: sha256Hex(content) };
+  });
+  const { hash, canonical, fileCount, totalBytes, records: ordered } = canonicalFromRecords(records);
+  return { hash, fileCount, totalBytes, canonical, records: ordered };
 }
 
 export function computeDistHash(distDir: string, budget?: ArchiveBudget): DistHashResult {
@@ -138,216 +212,428 @@ export function computeDistHash(distDir: string, budget?: ArchiveBudget): DistHa
   return { hash, fileCount, totalBytes };
 }
 
-/** One dist/ entry, paired with the path the integrity hash covers it under. */
-export interface SelectedDistEntry {
-  relativePath: string;
+/**
+ * The layout of an installed or directory plugin root that is not a built-in: exactly
+ * `mcp-plugin.json` (a regular file) and `dist` (a directory), and nothing else.
+ *
+ * WHY NOTHING ELSE. Every file beside dist/ is reachable from hashed code — `require('../x.js')`
+ * loads it, a bare specifier finds a root `node_modules` through the parent lookup, and a root
+ * `package.json` sets `type` and `imports` for dist/ code — yet none of it is covered by the hash,
+ * the signature or any scanner, all of which walk dist/ only. The manifest is the one exception,
+ * because it cannot be inside the hash it carries.
+ *
+ * Checked with lstat, so a symlinked manifest or dist is NOT_REGULAR_FILE rather than followed.
+ */
+export function assertPluginRootLayout(rootDir: string): void {
+  let manifest = false;
+  let dist = false;
+  for (const name of fs.readdirSync(rootDir)) {
+    const stats = fs.lstatSync(path.join(rootDir, name));
+    if (name === PLUGIN_MANIFEST_FILE) {
+      if (!stats.isFile()) {
+        throw new DistTreeError(
+          'NOT_REGULAR_FILE',
+          `${PLUGIN_MANIFEST_FILE} is not a regular file (symlinks are refused).`,
+        );
+      }
+      manifest = true;
+    } else if (name === 'dist') {
+      if (!stats.isDirectory()) {
+        throw new DistTreeError('NOT_REGULAR_FILE', 'dist is not a directory (a symlinked dist/ is refused).');
+      }
+      dist = true;
+    } else {
+      throw new DistTreeError(
+        'ENTRY_OUTSIDE_DIST',
+        `${quoteForMessage(name)} sits beside dist/. A plugin root holds only ${PLUGIN_MANIFEST_FILE} and dist/; ` +
+          'move it under dist/ or leave it out of the bundle.',
+      );
+    }
+  }
+  if (!manifest) {
+    throw new DistTreeError('MANIFEST_MISSING', `the plugin root has no ${PLUGIN_MANIFEST_FILE}.`);
+  }
+  if (!dist) {
+    throw new DistTreeError('DIST_EMPTY', 'the plugin root has no dist/ directory.');
+  }
+}
+
+/** The root-layout check followed by the dist walk: what activation verifies for a non-built-in. */
+export function walkPluginRoot(rootDir: string, budget?: ArchiveBudget): DetailedDistHashResult {
+  assertPluginRootLayout(rootDir);
+  return computeDistHashDetailed(path.join(rootDir, 'dist'), budget);
+}
+
+/**
+ * Whether `distDir` hashes to `expectedHash`. The expected value is classified first, so a retired
+ * v1 or malformed value THROWS (DIST_HASH_V1 / DIST_HASH_MALFORMED) rather than reading as a plain
+ * mismatch, and the comparison is exact: no case folding, because the signature covers the exact
+ * string.
+ *
+ * A budget refusal is NOT a hash mismatch and must not be reported as one: it propagates, so the
+ * caller fails with the refusal that names the limit rather than with `dist hash mismatch`, which
+ * would send an operator hunting for a corrupted plugin. The same holds for every tree refusal.
+ */
+export function verifyDistHash(distDir: string, expectedHash: string, budget?: ArchiveBudget): boolean {
+  const expected = parseDistHash(expectedHash).value;
+  return computeDistHash(distDir, budget).hash === expected;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Archives
+// ---------------------------------------------------------------------------------------------
+
+const S_IFMT = 0o170000;
+const S_IFREG = 0o100000;
+const S_IFDIR = 0o040000;
+const FLAG_ENCRYPTED = 0x1;
+const METHOD_STORED = 0;
+const METHOD_DEFLATED = 8;
+const ZIP64_SENTINEL = 0xffffffff;
+const LOCAL_HEADER_SIGNATURE = 0x04034b50;
+const LOCAL_HEADER_SIZE = 30;
+// 0x0001 is zip64, which no bundle inside the archive budgets needs. 0x7075 is the Info-ZIP Unicode
+// Path field, a second name for the same entry that some readers prefer over the header's.
+const REFUSED_EXTRA_FIELD_IDS: ReadonlySet<number> = new Set([0x0001, 0x7075]);
+
+/** One dist/ file of a classified archive: its dist-relative path and its central-directory entry. */
+export interface ArchiveDistFile {
+  path: string;
   entry: IZipEntry;
 }
 
-/**
- * WHICH entries the dist hash covers, under WHAT names, in WHAT order.
- *
- * THE SINGLE DEFINITION, and it is factored out for one reason: there are now two callers —
- * computeDistHashFromZip below and extractArchiveWithDistHash beneath it — and a second copy of
- * this filter/relative-path/sort logic is the one way a change here can silently move a published
- * hash. Sharing the selection is what makes "the two produce the same digest" provable rather
- * than hopeful. A wrong hash invalidates every signed plugin, so the structure has to carry that
- * guarantee, not a comment.
- *
- * Takes the already-materialised entry array rather than the AdmZip, so both callers can work
- * from ONE getEntries() call and compare entries by object identity without depending on adm-zip
- * returning the same objects twice.
- *
- * Match dist/ entries whether the archive is flat (`dist/...`) or wrapped under a single
- * top-level directory (`plugin@1.0.0/dist/...`). Without prefix-awareness a wrapped archive
- * would match nothing, yield an empty file set, and produce the empty-set hash — silently
- * bypassing content integrity. The relativePath is taken from the segment AFTER `dist/`.
- *
- * THE MARKER IS CASE-SENSITIVE, AND THAT IS A REAL EDGE, closed elsewhere rather than here.
- * Reproduced: {dist/index.js: benign} and {dist/index.js: benign, DIST/index.js: EVIL} both
- * hash to sha256:18d96289990d2f9a0c604e05621b5e5564ba2bed92f01909bd0931af95971012, while
- * extraction writes BOTH names — which on a case-insensitive filesystem (macOS, Windows,
- * ciopfs) is one file, and the unhashed one wins. Same family as the `dist\index.js` backslash
- * bypass, and closed the same way: by REJECTING the archive at import
- * (assertNoCaseCollidingEntries in ../marketplace/local-import.ts) rather than by folding case
- * here. Folding here would silently change which bytes are hashed, and a rewrite that differs
- * from what the signature covered is exactly what the backslash finding warned against.
- *
- * What this still does NOT bound, unchanged and recorded in
- * docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md under `dist-hash-format-defects`: content OUTSIDE
- * dist/ is extracted onto Node's require() path without being hashed at all, and the marker
- * matches `/dist/` at ANY depth. Neither is fixed by anything here — and the second of those is
- * exactly why hashing the EXTRACTED directory instead of the archive is not an option: a walk of
- * `<root>/dist` misses `vendor/dist/b.js`, which this marker covers, so the two digests differ
- * on the same archive.
- */
-export function selectDistEntries(entries: readonly IZipEntry[]): SelectedDistEntry[] {
-  const distMarker = /(?:^|\/)dist\//;
-  return (
-    entries
-      .filter((entry) => !entry.isDirectory && distMarker.test(entry.entryName))
-      .map((entry) => {
-        const match = entry.entryName.match(/(?:^|\/)dist\/(.*)$/);
-        return {
-          relativePath: match?.[1] ?? entry.entryName,
-          entry,
-        };
-      })
-      // Pinned to en-US. See path-order.ts — bare localeCompare made this digest depend on LC_ALL.
-      .sort((left, right) => comparePluginPaths(left.relativePath, right.relativePath))
+export interface ClassifiedArchive {
+  /** `''` for a flat archive, or `'W/'` when every entry sits under one wrapper folder W. */
+  root: string;
+  /** The `mcp-plugin.json` entry. */
+  manifest: IZipEntry;
+  /** The dist/ files, in central-directory order. */
+  files: ArchiveDistFile[];
+  /** Dist-relative directory entries. Checked, then ignored: they are never materialised or hashed. */
+  directoryEntries: string[];
+}
+
+export interface ArchiveClassifyOptions {
+  /**
+   * The bytes the entries were parsed from, needed to inspect each entry's local header. Optional
+   * for a zip opened through openArchiveBounded, which records them.
+   */
+  archive?: Buffer;
+  /**
+   * Accept one wrapper folder W holding W/mcp-plugin.json. OD accepts it (the default); the
+   * marketplace does not.
+   */
+  allowWrapper?: boolean;
+}
+
+function unsupported(name: string, why: string): never {
+  throw new DistTreeError(
+    'ENTRY_UNSUPPORTED',
+    `${quoteForMessage(name)} ${why}. Repack the bundle as a plain zip: stored or deflated entries, no ` +
+      'encryption, no zip64, no Unicode Path extra fields.',
   );
 }
 
-/** The refusal every dist-hash caller shares when an archive carries no dist/ content at all. */
-const NO_DIST_ENTRIES = 'Archive contains no dist/ files to hash; refusing to compute an empty-set integrity hash';
-
-export function computeDistHashFromZip(zip: AdmZip, budget?: ArchiveBudget): string {
-  const files = selectDistEntries(zip.getEntries());
-
-  if (files.length === 0) {
-    throw new Error(NO_DIST_ENTRIES);
+function extraFieldIds(extra: Buffer | undefined): number[] {
+  const ids: number[] = [];
+  if (!extra) {
+    return ids;
   }
-
-  // Cheap fast path only: refuses an archive that is HONEST about being huge without spending
-  // CPU inflating it. It reads header.size, which is attacker text, so nothing below may assume
-  // it saw the truth. See archive-limits.ts.
-  assertArchiveWithinLimits(zip, 'Plugin archive');
-
-  // STREAM, against a bound we own. sha256 is incremental, so only one entry's bytes need to be
-  // live at a time — and budget.read() pushes the remaining allowance into zlib as
-  // maxOutputLength, so an oversized entry is refused before it can allocate more than the limit
-  // rather than after the whole payload exists. entry.getData() cannot do that: adm-zip disables
-  // its own cap when the entry declares size 0, and a 1 GiB payload behind a declared 0 drove
-  // peak RSS to 2,190,968 KB here (SIGKILL under a 1200 MB cap) before any check could run.
-  // Through budget.read() the same archive is refused in 168 ms at peak RSS 138,884 KB.
-  //
-  // NOT THE IMPORT PATH ANY MORE, and the reason is a bug this shape cannot avoid. Sharing one
-  // budget with extraction charged every dist/ entry TWICE — once here, once when
-  // extractArchiveBounded re-inflated the same bytes — so PLUGIN_MAX_ARCHIVE_TOTAL_BYTES bounded
-  // 2D + N rather than the D + N it documents, and an honest 600,469-byte plugin was refused as a
-  // decompression bomb at a 1,000,000-byte limit. importPluginFromFile now calls
-  // extractArchiveWithDistHash below, which inflates once. This entry point remains for callers
-  // that want the digest and nothing else (mcp_od_store_verify, the integrity suites); passing a
-  // budget is still supported and still shares the allowance, it just no longer double-charges
-  // because nothing re-reads these entries afterwards.
-  //
-  // The hash VALUE is unchanged. readEntryBounded returns byte-identical output to getData()
-  // for every archive that is allowed through, and buildHashHex fed exactly
-  // relativePath + '\n' + content in this same sorted order — so an already-published,
-  // already-signed plugin still verifies. Pinned by the GOLDEN_DIST_HASH constant in
-  // testing/test_integrity_dist_hash.js, including a fixture that declares 0 on every entry,
-  // and by every committed builtin against its OWN embedded manifest hash.
-  const readBudget = budget ?? createArchiveBudget('Plugin archive');
-  const hash = crypto.createHash('sha256');
-  for (const file of files) {
-    const content = readBudget.read(file.entry);
-    hash.update(file.relativePath);
-    hash.update('\n');
-    hash.update(content);
+  for (let offset = 0; offset + 4 <= extra.length;) {
+    ids.push(extra.readUInt16LE(offset));
+    offset += 4 + extra.readUInt16LE(offset + 2);
   }
-
-  return `sha256:${hash.digest('hex')}`;
+  return ids;
 }
 
-export interface ExtractedDistHash {
-  /** `sha256:<hex>` over the dist/ entries, identical to computeDistHashFromZip on the same zip. */
-  hash: string;
-  /** Uncompressed bytes charged to the budget by this call. */
-  bytes: number;
+/** The extra-field ids of the LOCAL header at `offset`, read from the raw archive bytes. */
+function localExtraFieldIds(archive: Buffer, offset: number, name: string): number[] {
+  if (
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset + LOCAL_HEADER_SIZE > archive.length ||
+    archive.readUInt32LE(offset) !== LOCAL_HEADER_SIGNATURE
+  ) {
+    throw new DistTreeError('ENTRY_CORRUPT', `${quoteForMessage(name)} has no readable local header.`);
+  }
+  const nameLength = archive.readUInt16LE(offset + 26);
+  const extraLength = archive.readUInt16LE(offset + 28);
+  const start = offset + LOCAL_HEADER_SIZE + nameLength;
+  if (start + extraLength > archive.length) {
+    throw new DistTreeError('ENTRY_CORRUPT', `${quoteForMessage(name)} has a truncated local header.`);
+  }
+  return extraFieldIds(archive.subarray(start, start + extraLength));
 }
 
 /**
- * Extract EVERY entry and compute the dist hash in ONE pass, inflating each entry exactly once.
+ * zip.getEntries(), with adm-zip's own duplicate-name refusal reported under the shared code.
  *
- * WHY THIS EXISTS. importPluginFromFile used to hash and then extract, which inflated every dist/
- * entry twice. With a per-sink budget that made PLUGIN_MAX_ARCHIVE_TOTAL_BYTES bound 2x what it
- * documented; with the single shared budget introduced to fix that, it made the same limit bound
- * 2D + N for D dist bytes and N non-dist bytes. Proven against the compiled build: a 1,125-byte
- * archive holding one 600,000-byte dist/index.js, a valid v2 manifest and a CORRECT dist hash was
- * refused at PLUGIN_MAX_ARCHIVE_TOTAL_BYTES=1000000 — 40% under the limit — with
- * `entry dist/index.js exceeds the 399531-byte budget (decompression bomb)`, where 399,531 is
- * 1,000,000 minus the already-charged payload. Legitimate plugins failing to install and being
- * reported as attacks is a worse failure than the ceiling being loose.
+ * adm-zip 0.6.1 refuses an archive that declares one name twice while it materialises the entry
+ * list, before any classifier can see it. The refusal is right; this only gives it the shared
+ * code. classifyArchiveEntries checks raw duplicates itself as well, for a reader that does not.
+ */
+export function readArchiveEntries(zip: AdmZip): IZipEntry[] {
+  try {
+    return zip.getEntries();
+  } catch (error) {
+    if (error instanceof Error && /^ADM-ZIP: Duplicate entry name/.test(error.message)) {
+      throw new DistTreeError(
+        'DUPLICATE_ENTRY',
+        `the archive declares an entry name more than once (${error.message}). Each name may appear once.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
+/**
+ * WHICH entries the dist hash covers, under WHAT names — and the refusal of every other entry.
  *
- * REUSE IS SOUND BECAUSE THE EXTRACTED SET IS A STRICT SUPERSET OF THE HASHED SET. Extraction
- * writes every entry; hashing covers only dist/ ones. So every byte hashed is a byte that was
- * going to be written anyway, and the only thing removed is the second inflate. Phase B below
- * must still write the non-dist entries — a bomb parked in `assets/` is invisible to the
- * dist-only hash and is exactly the case extractArchiveBounded was introduced for.
+ * Central-directory entries only, per entry and before any content is read:
+ *   1. the name is the RAW central-directory bytes, read as latin1 so that byte i is unit i and
+ *      every byte >= 0x80 fails the charset rule (no CP437-vs-UTF-8 decision is ever made);
+ *   2. encryption, a method other than stored/deflated, zip64, and a zip64 or Unicode Path extra
+ *      field in the central OR the local header are ENTRY_UNSUPPORTED;
+ *   3. the Unix type bits must be 0 or S_IFREG for a file and 0 or S_IFDIR for a directory;
+ *   4. a raw name may appear once;
+ *   5. the entry must be `R+"mcp-plugin.json"`, `R+"dist/"`, a dist file `R+"dist/"+p` or a dist
+ *      directory entry `R+"dist/"+q+"/"`, with p and q passing the path rules. Everything else —
+ *      README.md, package.json, a root node_modules/, a nested vendor/dist/, DIST/, __MACOSX/, a
+ *      root dotfile — is ENTRY_OUTSIDE_DIST.
+ * Then the tree rules run over the dist files, and each directory entry is checked against them by
+ * name and case.
  *
- * THE HASH VALUE IS UNCHANGED, structurally: this and computeDistHashFromZip share
- * selectDistEntries, so the file set, the relative paths and the sort order are one definition,
- * and the update sequence (relativePath, '\n', content) is the same. Verified empirically as well
- * — identical digest AND identical extracted tree on all 11 committed builtins.
+ * R is '' or, with allowWrapper, `W/` when every entry starts with `W/` and `W/mcp-plugin.json`
+ * exists. A single top-level FILE, or a folder with no manifest in it, is not a wrapper.
  *
- * THE HASH CHECK NOW HAPPENS AFTER dist BYTES ARE STAGED. That is a deliberate and bounded
- * change, not an oversight:
- *   - It is not an authentication boundary. Extraction already runs strictly BEFORE
- *     verifySignatures(manifest) in install() (see archive-limits.ts), and the manifest is
- *     attacker-controlled at this point, so an attacker simply publishes the correct hash of
- *     their own payload. Hash-before-write stops no attacker; it only avoids wasted disk on a
- *     corrupt download.
- *   - assertValidPluginIdentity — the check the commit history documents as load-bearing — still
- *     runs before any of this, untouched.
- *   - The bytes are reclaimed: the only caller stages into a directory it owns and destroys it on
- *     any throw. THAT is why this must not ship without the staging-cleanup fix beside it; with
- *     cleanup no-opping, a hash-mismatch flood would leak staging.
+ * The marker is anchored at R: only the top-level dist/ is the dist set, so a nested `x/dist/`
+ * can no longer be hashed under a name it does not have on disk.
+ */
+export function classifyArchiveEntries(
+  entries: readonly IZipEntry[],
+  options: ArchiveClassifyOptions & { archive: Buffer },
+): ClassifiedArchive {
+  const { archive } = options;
+  const names: Array<{ entry: IZipEntry; name: string; isDir: boolean }> = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const name = entry.rawEntryName.toString('latin1');
+    const header = entry.header;
+    if ((header.flags & FLAG_ENCRYPTED) !== 0) {
+      unsupported(name, 'is encrypted');
+    }
+    if (header.method !== METHOD_STORED && header.method !== METHOD_DEFLATED) {
+      unsupported(name, `uses compression method ${header.method}`);
+    }
+    if (
+      header.size === ZIP64_SENTINEL ||
+      header.compressedSize === ZIP64_SENTINEL ||
+      header.offset === ZIP64_SENTINEL
+    ) {
+      unsupported(name, 'needs zip64');
+    }
+    for (const id of [...extraFieldIds(entry.extra), ...localExtraFieldIds(archive, header.offset, name)]) {
+      if (REFUSED_EXTRA_FIELD_IDS.has(id)) {
+        unsupported(name, `carries extra field 0x${id.toString(16).padStart(4, '0')}`);
+      }
+    }
+    if (seen.has(name)) {
+      throw new DistTreeError('DUPLICATE_ENTRY', `${quoteForMessage(name)} appears twice. Each name may appear once.`);
+    }
+    seen.add(name);
+    const isDir = name.endsWith('/');
+    const type = ((header.attr >>> 16) & S_IFMT) >>> 0;
+    if (isDir ? type !== 0 && type !== S_IFDIR : type !== 0 && type !== S_IFREG) {
+      throw new DistTreeError(
+        'NOT_REGULAR_FILE',
+        `${quoteForMessage(name)} has Unix file type 0${type.toString(8)}; only regular files and directories ` +
+          'are accepted (symlinks, FIFOs and devices are refused).',
+      );
+    }
+    names.push({ entry, name, isDir });
+  }
+
+  let root = '';
+  const first = names[0];
+  if (options.allowWrapper !== false && first) {
+    const wrapper = first.name.split('/')[0] ?? '';
+    if (
+      wrapper !== '' &&
+      names.every((item) => item.name.startsWith(`${wrapper}/`)) &&
+      names.some((item) => !item.isDir && item.name === `${wrapper}/${PLUGIN_MANIFEST_FILE}`)
+    ) {
+      validateSegment(wrapper, wrapper);
+      root = `${wrapper}/`;
+    }
+  }
+
+  let manifest: IZipEntry | null = null;
+  const files: ArchiveDistFile[] = [];
+  const directoryEntries: string[] = [];
+  for (const item of names) {
+    const relative = item.name.slice(root.length);
+    if (item.isDir && relative === '' && root !== '') {
+      continue;
+    }
+    if (!item.isDir && relative === PLUGIN_MANIFEST_FILE) {
+      manifest = item.entry;
+      continue;
+    }
+    if (item.isDir && relative === 'dist/') {
+      continue;
+    }
+    if (relative.startsWith('dist/')) {
+      const inner = relative.slice('dist/'.length);
+      if (item.isDir) {
+        const directory = inner.slice(0, -1);
+        validatePath(directory);
+        directoryEntries.push(directory);
+      } else {
+        validatePath(inner);
+        files.push({ path: inner, entry: item.entry });
+      }
+      continue;
+    }
+    throw new DistTreeError(
+      'ENTRY_OUTSIDE_DIST',
+      `${quoteForMessage(item.name)} sits outside dist/. A plugin archive holds only ${PLUGIN_MANIFEST_FILE} ` +
+        'and dist/; move it under dist/ or leave it out of the bundle.',
+    );
+  }
+  if (!manifest) {
+    throw new DistTreeError('MANIFEST_MISSING', `the archive has no ${root}${PLUGIN_MANIFEST_FILE}.`);
+  }
+
+  const directories = validateTree(files.map((file) => file.path));
+  const filePaths = new Set(files.map((file) => file.path));
+  const folded = new Map<string, string>([...filePaths, ...directories].map((name) => [asciiFold(name), name]));
+  for (const directory of directoryEntries) {
+    if (filePaths.has(directory)) {
+      throw new DistTreeError(
+        'FILE_DIR_CONFLICT',
+        `directory entry ${quoteForMessage(`dist/${directory}/`)} names a file path. Remove the directory entry.`,
+      );
+    }
+    const prior = folded.get(asciiFold(directory));
+    if (prior !== undefined && prior !== directory) {
+      throw new DistTreeError(
+        'CASE_COLLISION',
+        `directory entry ${quoteForMessage(`dist/${directory}/`)} differs only by letter case from ` +
+          `${quoteForMessage(prior)}. Rename one of them.`,
+      );
+    }
+    // A directory entry with nothing beneath it is legal and never materialised: extraction creates
+    // only the parent directories of files, so the installed tree is a pure function of the dist set.
+  }
+
+  return { root, manifest, files, directoryEntries };
+}
+
+/** The bytes `zip` was parsed from. Fails closed: without them no local header can be inspected. */
+function requireArchiveBytes(zip: AdmZip, options: ArchiveClassifyOptions): Buffer {
+  const archive = options.archive ?? archiveBytesOf(zip);
+  if (!archive) {
+    throw new DistTreeError(
+      'ENTRY_UNSUPPORTED',
+      'the archive bytes are not available, so local headers cannot be inspected. Open the archive with ' +
+        'openArchiveBounded, or pass its bytes as `archive`.',
+    );
+  }
+  return archive;
+}
+
+/** classifyArchiveEntries over a whole zip, with duplicate names refused under the shared code. */
+export function classifyArchive(zip: AdmZip, options: ArchiveClassifyOptions = {}): ClassifiedArchive {
+  const archive = requireArchiveBytes(zip, options);
+  return classifyArchiveEntries(readArchiveEntries(zip), { ...options, archive });
+}
+
+/**
+ * Inflate one entry under the budget, then require the inflated length to equal the central
+ * directory's uncompressed size and its CRC-32 to match the central directory's. The declared size
+ * is only ever compared, after the bounded read; it never sizes an allocation.
+ */
+function readCheckedEntry(budget: ArchiveBudget, entry: IZipEntry): Buffer {
+  const name = entry.rawEntryName.toString('latin1');
+  let content: Buffer;
+  try {
+    content = budget.read(entry);
+  } catch (error) {
+    // A budget refusal is a limit, not corruption, and keeps its own message and code.
+    if ((error as { code?: unknown } | undefined)?.code === ARCHIVE_LIMIT_CODE) {
+      throw error;
+    }
+    throw new DistTreeError(
+      'ENTRY_CORRUPT',
+      `${quoteForMessage(name)} could not be read (${error instanceof Error ? error.message : String(error)}).`,
+      { cause: error },
+    );
+  }
+  if (content.length !== entry.header.size) {
+    throw new DistTreeError(
+      'ENTRY_CORRUPT',
+      `${quoteForMessage(name)} inflated to ${content.length} bytes but the central directory declares ` +
+        `${entry.header.size}.`,
+    );
+  }
+  if (zlib.crc32(content) >>> 0 !== entry.header.crc >>> 0) {
+    throw new DistTreeError('ENTRY_CORRUPT', `${quoteForMessage(name)} does not match its central-directory CRC-32.`);
+  }
+  return content;
+}
+
+export interface ExtractedDistHash extends DistHashResult {
+  /** Uncompressed bytes charged to the budget by this call. */
+  bytes: number;
+  /** The plugin root inside the archive: `''`, or `'W/'` for a wrapped archive. */
+  root: string;
+  /** One record per dist file, in canonical (byte) order. */
+  records: DistFileRecord[];
+}
+
+/**
+ * Classify, extract and compute the dist hash in ONE pass, inflating each entry exactly once.
+ *
+ * WHY ONE PASS. Hashing and then extracting inflated every dist/ entry twice, which made
+ * PLUGIN_MAX_ARCHIVE_TOTAL_BYTES bound 2D + N rather than the D + N it documents; an honest
+ * 600,469-byte plugin was refused as a decompression bomb at a 1,000,000-byte limit. Here each
+ * entry is read once under the shared budget, its length and CRC are checked, it is digested and
+ * written from the same buffer, and the buffer is dropped. Records are collected in
+ * central-directory order and sorted by canonicalFromRecords, so the order the archive lists its
+ * entries in never matters.
+ *
+ * WHAT IS WRITTEN. The classifier runs first and refuses any entry outside `mcp-plugin.json` and
+ * dist/, so the only things written are the dist files and the manifest. Directory entries are
+ * never created: only the parents of files are, so the extracted tree is a pure function of the
+ * hashed set and a walk of `<root>/dist` hashes to the same value as this pass.
+ *
+ * THE HASH CHECK HAPPENS AFTER dist BYTES ARE STAGED, and that is deliberate: it is not an
+ * authentication boundary (the manifest is attacker-controlled here, so an attacker simply publishes
+ * the hash of their own payload; the signature check after this is the boundary), and the only
+ * caller stages into a directory it owns and destroys it on any throw.
  */
 export function extractArchiveWithDistHash(
   zip: AdmZip,
   targetPath: string,
   what: string,
   budget: ArchiveBudget = createArchiveBudget(what),
+  options: ArchiveClassifyOptions = {},
 ): ExtractedDistHash {
-  // ONE getEntries() call feeds both phases, so `hashed` below can compare by object identity
-  // without assuming adm-zip hands back the same objects on a second call.
-  const entries = zip.getEntries();
+  const archive = requireArchiveBytes(zip, options);
+  const entries = readArchiveEntries(zip);
   assertExtractableEntryCount(entries.length, what);
+  const classified = classifyArchiveEntries(entries, { ...options, archive });
 
-  const files = selectDistEntries(entries);
-  if (files.length === 0) {
-    throw new Error(NO_DIST_ENTRIES);
-  }
-  // Object identity, not name. Safe because the caller has already rejected duplicate and
-  // case-colliding names (assertNoCaseCollidingEntries), and exact because both sets come from
-  // the single `entries` array above.
-  const hashed = new Set<IZipEntry>(files.map((file) => file.entry));
-
-  // PHASE A — the hashed entries, in the hash's own sorted order. sha256 is incremental, so only
-  // one entry's bytes are live at a time, and each buffer is written straight to disk after it is
-  // folded into the digest.
-  const hash = crypto.createHash('sha256');
-  for (const file of files) {
-    const content = budget.read(file.entry);
-    hash.update(file.relativePath);
-    hash.update('\n');
-    hash.update(content);
+  const records: DistFileRecord[] = [];
+  for (const file of classified.files) {
+    const content = readCheckedEntry(budget, file.entry);
+    records.push({ path: file.path, size: content.length, sha256: sha256Hex(content) });
     writeExtractedEntry(targetPath, file.entry, content);
   }
+  // The manifest is outside the hash it carries, but its bytes are still checked and charged.
+  writeExtractedEntry(targetPath, classified.manifest, readCheckedEntry(budget, classified.manifest));
 
-  // PHASE B — everything else, in central-directory order, exactly as extractArchiveBounded does
-  // it. Directories are materialised here even when phase A already created them implicitly;
-  // mkdir recursive is idempotent, so the resulting tree is identical either way.
-  for (const entry of entries) {
-    if (hashed.has(entry)) {
-      continue;
-    }
-    const dest = resolveExtractionDest(targetPath, entry.entryName);
-    if (entry.isDirectory) {
-      fs.mkdirSync(dest, { recursive: true });
-      continue;
-    }
-    writeExtractedEntry(targetPath, entry, budget.read(entry));
-  }
-
-  return { hash: `sha256:${hash.digest('hex')}`, bytes: budget.used };
-}
-
-/**
- * A budget refusal is NOT a hash mismatch and must not be reported as one: it propagates, so the
- * caller (plugin-loader) fails the load with the refusal that names the limit rather than with
- * `dist hash mismatch`, which would send an operator hunting for a corrupted plugin.
- */
-export function verifyDistHash(distDir: string, expectedHash: string, budget?: ArchiveBudget): boolean {
-  return computeDistHash(distDir, budget).hash.toLowerCase() === expectedHash.toLowerCase();
+  const { hash, fileCount, totalBytes, records: ordered } = canonicalFromRecords(records);
+  return { hash, fileCount, totalBytes, records: ordered, bytes: budget.used, root: classified.root };
 }
