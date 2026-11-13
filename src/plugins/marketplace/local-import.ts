@@ -10,7 +10,14 @@ import {
   openArchiveBounded,
   readEntryBounded,
 } from '../integrity/archive-limits';
-import { computeDistHash, extractArchiveWithDistHash } from '../integrity/hash-utils';
+import { parseDistHash, verifyDistHashString } from '../integrity/dist-hash-v2';
+import {
+  assertPluginRootLayout,
+  classifyArchive,
+  computeDistHash,
+  extractArchiveWithDistHash,
+  PLUGIN_MANIFEST_FILE,
+} from '../integrity/hash-utils';
 import { assertValidPluginIdentity } from '../manifest-identity';
 import { createStagingDir, removeStagingDir } from './staging';
 
@@ -46,15 +53,35 @@ export interface LocalImportOptions {
   // Built-in plugins are compiled from in-repo source at build time, so the committed
   // manifest.dist.hash is self-referential: a byte-identical build is not guaranteed across
   // toolchains/platforms, and the hash adds no security over trusting the source itself.
-  // Skip the equality check for first-party built-in loads; keep it for third-party installs.
+  // Skip the dist-hash checks (format, root layout, walk and equality) for first-party built-in
+  // loads, whose root is an in-repo source tree with src/ and tsconfig.json beside dist/; keep
+  // every one of them for third-party installs.
   verifyDistHash?: boolean;
+}
+
+/**
+ * The refusal of a retired v1 dist hash at install, before anything is staged, any row is written or
+ * any signature is checked. The signature covers the exact dist.hash string, so a v1 release can
+ * only ever be fixed by its publisher re-hashing and re-signing it.
+ */
+function assertInstallableDistHash(manifest: PluginManifestV2): void {
+  parseDistHash(manifest.dist?.hash, {
+    subject: `${manifest.name}@${manifest.version}`,
+    v1Remedy: 'This server accepts only mcpod-dist-v2; install the re-signed release from the marketplace.',
+  });
 }
 
 async function importPluginFromDirectory(
   directoryPath: string,
   options: LocalImportOptions = {},
 ): Promise<LocalImportResult> {
-  const manifestPath = path.join(directoryPath, 'mcp-plugin.json');
+  const verify = options.verifyDistHash !== false;
+  // A non-built-in root holds exactly mcp-plugin.json and dist/, checked with lstat BEFORE the
+  // manifest is read, so a symlinked manifest is refused rather than followed and parsed.
+  if (verify) {
+    assertPluginRootLayout(directoryPath);
+  }
+  const manifestPath = path.join(directoryPath, PLUGIN_MANIFEST_FILE);
   if (!fsSync.existsSync(manifestPath)) {
     throw new Error('Plugin directory is missing mcp-plugin.json');
   }
@@ -69,12 +96,12 @@ async function importPluginFromDirectory(
   // and before anything expensive or filesystem-touching happens.
   assertValidPluginIdentity(manifest);
 
-  const distDir = path.join(directoryPath, 'dist');
-  if (options.verifyDistHash !== false) {
-    const computedHash = computeDistHash(distDir).hash;
-    if (computedHash.toLowerCase() !== manifest.dist.hash.toLowerCase()) {
-      throw new Error(`dist hash mismatch: manifest=${manifest.dist.hash} computed=${computedHash}`);
-    }
+  if (verify) {
+    // Format first, then the walk, then exact equality. A v1 value is refused by name rather than
+    // reported as a mismatch, and is never compared.
+    assertInstallableDistHash(manifest);
+    const computedHash = computeDistHash(path.join(directoryPath, 'dist')).hash;
+    verifyDistHashString(manifest.dist.hash, computedHash);
   }
 
   return {
@@ -86,11 +113,6 @@ async function importPluginFromDirectory(
     // records it as the permanent extraction root — the plugin loads from it on every activate.
     cleanup: noCleanup,
   };
-}
-
-function findPluginRoot(entries: string[]): string {
-  const topLevel = Array.from(new Set(entries.map((entry) => entry.split('/')[0]).filter(Boolean)));
-  return topLevel.length === 1 ? (topLevel[0] ?? '') : '';
 }
 
 export async function importPluginFromFile(
@@ -109,18 +131,21 @@ export async function importPluginFromFile(
   // getEntryCount(), the one accessor that does not materialise, so the bomb is refused before
   // the allocation rather than by a check that has to survive it. See archive-limits.ts.
   const zip = openArchiveBounded(archiveData, 'Plugin archive');
-  // Reject zip-slip (path traversal / absolute-path) entries up front, before any archive
-  // content is read or extracted, so a malicious archive is rejected before extraction.
+  // THE v2 CLASSIFIER, before any archive content is read. It takes every name from the raw
+  // central directory and refuses, with a shared code, anything that is not mcp-plugin.json or a
+  // dist/ file or directory under one optional wrapper folder W/ that holds W/mcp-plugin.json —
+  // and every name, type, duplicate, case and encoding rule over what is left (hash-utils.ts
+  // classifyArchiveEntries). Nothing below may read an entry the classifier did not accept.
+  const classified = classifyArchive(zip, { archive: archiveData, allowWrapper: true });
+  // Defence in depth behind the classifier, which already refuses every name these two refuse:
+  // zip-slip shapes (a dot segment, an empty segment, a backslash, a drive prefix) and names that
+  // differ only by case. Kept so the guarantee does not rest on one function.
   for (const entry of zip.getEntries()) {
     assertSafeZipEntry(entry.entryName);
   }
-  const entryNames = zip.getEntries().map((entry) => entry.entryName);
-  assertNoCaseCollidingEntries(entryNames);
-  const rootPrefix = findPluginRoot(entryNames);
-  const manifestEntry = zip.getEntry(rootPrefix ? `${rootPrefix}/mcp-plugin.json` : 'mcp-plugin.json');
-  if (!manifestEntry) {
-    throw new Error('Plugin archive is missing mcp-plugin.json');
-  }
+  assertNoCaseCollidingEntries(zip.getEntries().map((entry) => entry.entryName));
+  const wrapper = classified.root.replace(/\/$/, '');
+  const manifestEntry = classified.manifest;
 
   // The FIRST byte of archive content anyone reads — before identity validation, before the dist
   // hash, before every other limit — so it needs its own bound rather than inheriting one. A
@@ -137,6 +162,9 @@ export async function importPluginFromFile(
   // extraction: it is the earliest point the manifest exists, and it precedes every expensive and
   // every filesystem operation. Nothing below may be moved above it.
   assertValidPluginIdentity(manifest);
+  // Right after identity and BEFORE staging: a retired v1 or malformed dist.hash is refused with
+  // nothing staged, no row written and no signature checked.
+  assertInstallableDistHash(manifest);
 
   // ONE budget for the whole import, and each entry CHARGED ONCE against it. The second half of
   // that sentence is the part that was missing: hashing used to inflate every dist/ entry and
@@ -162,21 +190,24 @@ export async function importPluginFromFile(
   const tempRoot = await createStagingDir('mcpod-plugin-');
   try {
     // Extraction is a separate hazard with a separate blast radius from hashing: it writes to
-    // DISK, and it writes EVERY entry, not just dist/ ones. A bomb parked in `assets/` is
-    // invisible to the dist-only hashing loop, so an archive whose dist/ hash genuinely matches
-    // its manifest still gets here with an arbitrary payload in tow — measured at 805,306,607
-    // bytes written from a 783,417-byte bundle, with error=null.
+    // DISK. The classifier has already refused every entry outside mcp-plugin.json and dist/, so
+    // nothing unhashed is written beside dist/ any more — but the dist/ bytes themselves still
+    // have to be bounded, because a declared size is attacker text.
     //
     // assertArchiveWithinLimits is kept as the cheap fast path, but it reads declared sizes and a
     // bomb simply declares 0. extractArchiveWithDistHash is what actually holds: one bounded
     // inflate per entry against the cumulative budget above, refusing before it can allocate past
-    // the limit and therefore before the write. zip.extractAllTo cannot be made safe from out
-    // here — it calls entry.getData() internally.
+    // the limit and therefore before the write, then a length and CRC check against the central
+    // directory. zip.extractAllTo cannot be made safe from out here — it calls entry.getData()
+    // internally.
     assertArchiveWithinLimits(zip, 'Plugin archive');
-    const { hash: computedHash } = extractArchiveWithDistHash(zip, tempRoot, 'Plugin archive', budget);
-    if (computedHash.toLowerCase() !== manifest.dist.hash.toLowerCase()) {
-      throw new Error(`dist hash mismatch: manifest=${manifest.dist.hash} computed=${computedHash}`);
-    }
+    const { hash: computedHash } = extractArchiveWithDistHash(zip, tempRoot, 'Plugin archive', budget, {
+      archive: archiveData,
+      allowWrapper: true,
+    });
+    // Exact equality, after the format check above. No case folding: the signature covers the
+    // exact string, so there is exactly one acceptable spelling.
+    verifyDistHashString(manifest.dist.hash, computedHash);
   } catch (error) {
     // Release the partial write. Must wrap the EXTRACTION, not merely trail the function: the
     // ~250 MiB this reclaims is written before the throw, not after it.
@@ -188,7 +219,7 @@ export async function importPluginFromFile(
   return {
     manifest,
     archiveData,
-    extractedPath: rootPrefix ? path.join(tempRoot, rootPrefix) : tempRoot,
+    extractedPath: wrapper ? path.join(tempRoot, wrapper) : tempRoot,
     // This import OWNS tempRoot, so this one really deletes. install() calls it in a finally,
     // after copyDirectory has taken what it needs — which is why the leak on the SUCCESS path
     // closes too, and a failure-only fix would have missed it.
@@ -198,19 +229,17 @@ export async function importPluginFromFile(
 
 // Reject an archive holding two entry names that differ only by case.
 //
-// THE HAZARD IS A COLLISION WITH A HASHED PATH, not case as such. computeDistHashFromZip matches
-// `dist/` case-sensitively, so {dist/index.js: benign, DIST/index.js: EVIL} hashes byte-identically
-// to the benign archive alone (reproduced: both
-// sha256:18d96289990d2f9a0c604e05621b5e5564ba2bed92f01909bd0931af95971012) while extraction writes
-// both names. On a case-insensitive filesystem — macOS and Windows by default — those are ONE file
-// and the unhashed entry wins. Same shape as the `dist\index.js` backslash bypass and closed the
-// same way: REJECT, never rewrite, because a rewritten path differs from the path the integrity
-// hash and the signature covered.
+// DEFENCE IN DEPTH. The v2 classifier (hash-utils.ts classifyArchiveEntries) is the primary
+// refusal: it reports CASE_COLLISION over every dist/ file and directory prefix, and an entry such
+// as `DIST/index.js` is ENTRY_OUTSIDE_DIST before case is ever considered. The hazard both guard is
+// the same: on a case-insensitive filesystem — macOS and Windows by default — two names that differ
+// only by case are ONE file, so the bytes that land on disk need not be the bytes that were hashed.
+// REJECT, never rewrite, because a rewritten path differs from the path the integrity hash and the
+// signature covered.
 //
-// Rejecting is free on conforming input: all 7,077 entries across the 11 committed builtins were
-// scanned and contain zero case collisions. It is also strictly a superset of the exact-duplicate
-// check, which matters because the raw-zip writer this repo tests with emits duplicate names
-// verbatim where AdmZip.addFile would have collapsed them.
+// This check spans every entry name, not only dist/ ones, and is strictly a superset of the
+// exact-duplicate check. Rejecting is free on conforming input: all 7,077 entries across the 11
+// committed builtins were scanned and contain zero case collisions.
 export function assertNoCaseCollidingEntries(entryNames: string[]): void {
   const seen = new Map<string, string>();
   for (const name of entryNames) {
@@ -228,10 +257,14 @@ export function assertNoCaseCollidingEntries(entryNames: string[]): void {
 }
 
 // Guard against zip-slip. A crafted entry name (../../evil.js, an absolute path, or a Windows
-// drive/backslash path) would let extractAllTo write OUTSIDE the extraction root. The extraction
+// drive/backslash path) would let an extractor write OUTSIDE the extraction root. The extraction
 // root is always a fresh temp dir, so safety reduces to: the entry is a relative, separator-clean
 // path that does not traverse upward. Traversal is validated against a synthetic root so the
 // result does not depend on the host platform.
+//
+// DEFENCE IN DEPTH since the v2 classifier: every shape refused here is already refused there (a
+// "." or ".." segment as PATH_DOT_SEGMENT, a leading "/" as PATH_EMPTY_SEGMENT, a backslash or a
+// drive colon as PATH_CHARSET), and resolveExtractionDest re-checks containment at the sink.
 //
 // This REJECTS where adm-zip would silently REWRITE — Utils.sanitize() quietly relocates an
 // escaping path into the target root rather than erroring, so without this guard a hostile
@@ -242,14 +275,11 @@ export function assertSafeZipEntry(entryName: string): void {
     throw new Error('Unsafe zip entry (empty entry name)');
   }
   // Reject a literal backslash outright rather than folding it to '/'. APPNOTE 4.4.17.1 mandates
-  // '/' as the path separator, so a backslash is already non-conformant — and accepting it opens a
-  // hash bypass: adm-zip's Utils.canonical folds '\' to '/' at EXTRACTION time, but the dist-hash
-  // marker (/(?:^|\/)dist\//, hash-utils.ts) matches the RAW name. So `dist\index.js` is invisible
-  // to the integrity hash yet lands on `<root>/dist/index.js`, where it overwrites the hashed
-  // `dist/index.js` (extractAllTo writes with overwrite=true and the later entry wins). An archive
-  // carrying both names therefore hashes byte-identically to the benign one while extracting
-  // attacker-controlled bytes. Verified against all 11 committed built-in archives (7077 entries):
-  // none contains a backslash, so rejecting it costs nothing on conforming input.
+  // '/' as the path separator, so a backslash is already non-conformant, and a reader that folds it
+  // (adm-zip's Utils.canonical does, at extraction time) would place the entry at a different path
+  // from the one the hash was computed under. The v2 classifier refuses it first, as PATH_CHARSET;
+  // this stays as a second, independent refusal. Verified against all 11 committed built-in archives
+  // (7077 entries): none contains a backslash, so rejecting it costs nothing on conforming input.
   if (entryName.includes('\\')) {
     throw new Error(`Unsafe zip entry (backslash path separator): ${entryName}`);
   }
