@@ -218,12 +218,16 @@ fi
 if [[ "$WITH_TUNNEL" == true && "$HTTP_BIND" == "0.0.0.0" ]]; then
 	info "note: cloudflared dials this server over loopback, so --bind 127.0.0.1"
 	info "      is sufficient for tunnel-only exposure and closes the LAN surface."
+	info "      Pass --public-url with it: a loopback bind refuses any other Host"
+	info "      header, and the installer then lists the tunnel's hostname in"
+	info "      HTTP_ALLOWED_HOSTS."
 fi
 
-if [[ "$WITH_TUNNEL" == true && ( "$HTTP_BIND" == 127.* || "$HTTP_BIND" == "localhost" || "$HTTP_BIND" == "::1" ) ]]; then
-	info "note: on a loopback bind the server refuses a Host header other than localhost,"
-	info "      127.0.0.1 and [::1], and cloudflared forwards the public hostname. Set"
-	info "      HTTP_ALLOWED_HOSTS=<public hostname>,localhost,127.0.0.1 in server.env."
+if [[ "$WITH_TUNNEL" == true && -z "$PUBLIC_URL" && ( "$HTTP_BIND" == 127.* || "$HTTP_BIND" == "localhost" || "$HTTP_BIND" == "::1" ) ]]; then
+	warn "on a loopback bind the server refuses a Host header other than localhost,"
+	warn "127.0.0.1 and [::1], and cloudflared forwards the public hostname, so every"
+	warn "tunnelled request is answered 403. Re-run with --public-url, or set"
+	warn "HTTP_ALLOWED_HOSTS=<public hostname>,localhost,127.0.0.1 in ${ENV_FILE}."
 fi
 
 # --------------------------------------------------------------- system deps --
@@ -938,6 +942,24 @@ env_merge_lib="${APP_DIR}/scripts/lib/env_merge.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/env_merge.sh
 . "$env_merge_lib"
 
+# A loopback bind behind a proxy on this host needs the public hostname in
+# HTTP_ALLOWED_HOSTS, or every proxied request is answered 403
+# (env_render_allowed_hosts in scripts/lib/env_merge.sh). Judged on the bind the
+# server will run with: a re-run keeps an HTTP_HOST already in the file, whatever
+# --bind says.
+effective_bind="$HTTP_BIND"
+if [[ "$OVERWRITE_ENV" != true && -n "$(existing_env_value HTTP_HOST)" ]]; then
+	effective_bind="$(existing_env_value HTTP_HOST)"
+fi
+if ! allowed_hosts="$(env_render_allowed_hosts "$effective_bind" "$PUBLIC_URL")"; then
+	allowed_hosts=""
+	warn "no hostname could be read from --public-url ${PUBLIC_URL}, so HTTP_ALLOWED_HOSTS"
+	warn "is left empty and a proxy forwarding that hostname will be answered 403."
+fi
+if [[ -n "$allowed_hosts" ]]; then
+	info "loopback bind behind ${PUBLIC_URL}: HTTP_ALLOWED_HOSTS=${allowed_hosts}"
+fi
+
 # Substituted with bash parameter expansion rather than sed: the generated
 # base64 key contains '/' and '+', which would otherwise need escaping.
 rendered="$(<"$template")"
@@ -945,6 +967,7 @@ rendered="${rendered//\{\{TRANSPORT_MODE\}\}/$transport_mode}"
 rendered="${rendered//\{\{NODE_ENV\}\}/$NODE_ENV_VALUE}"
 rendered="${rendered//\{\{HTTP_PORT\}\}/$HTTP_PORT}"
 rendered="${rendered//\{\{HTTP_BIND\}\}/$HTTP_BIND}"
+rendered="${rendered//\{\{HTTP_ALLOWED_HOSTS\}\}/$allowed_hosts}"
 rendered="${rendered//\{\{DATA_DIR\}\}/$DATA_DIR}"
 rendered="${rendered//\{\{APP_DIR\}\}/$APP_DIR}"
 rendered="${rendered//\{\{MCP_CREDS_KEY\}\}/$creds_key}"
@@ -1055,6 +1078,7 @@ else
 			"${FLAGS_TYPED[*]:-}" \
 			HTTP_PORT:--port \
 			HTTP_HOST:--bind \
+			HTTP_ALLOWED_HOSTS:--public-url \
 			NODE_ENV:--node-env \
 			TRANSPORT_MODE:--no-amqp \
 			AMQP_ENABLED:--no-amqp \
