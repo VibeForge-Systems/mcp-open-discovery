@@ -36,7 +36,8 @@ const OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.
 //
 // The limits are the host's, read from the same variables by the same rule
 // (src/plugins/integrity/archive-limits.ts parseLimit): decimal digits only, at least 1, at most
-// the ceiling, and anything else refused rather than clamped. Each file's lstat size is charged
+// the ceiling, and anything else refused rather than clamped, with the host's three messages word
+// for word, the host's note on each limit included. Each file's lstat size is charged
 // before any file is opened, against the smaller of the per-entry limit and what is left of the
 // total, and each file counts once against the entry limit. So an oversized tree is refused with
 // zero files read, by the host's own message, which names the variable that refused it. A byte
@@ -48,12 +49,33 @@ const LIMIT_CODE = 'ERR_ARCHIVE_ENTRY_TOO_LARGE';
 interface WalkLimitSpec {
   fallback: number;
   ceiling: number;
-  unit: string;
+  unit: 'bytes' | 'entries';
+  note: string;
 }
 
-const ENTRY_BYTES: WalkLimitSpec = { fallback: 64 * 1024 * 1024, ceiling: 512 * 1024 * 1024, unit: 'bytes' };
-const TOTAL_BYTES: WalkLimitSpec = { fallback: 256 * 1024 * 1024, ceiling: 2 * 1024 * 1024 * 1024, unit: 'bytes' };
-const ENTRY_COUNT: WalkLimitSpec = { fallback: 20000, ceiling: 65535, unit: 'entries' };
+const ENTRY_BYTES: WalkLimitSpec = {
+  fallback: 64 * 1024 * 1024,
+  ceiling: 512 * 1024 * 1024,
+  unit: 'bytes',
+  note: 'largest single uncompressed entry; also the peak memory one inflate may reach',
+};
+const TOTAL_BYTES: WalkLimitSpec = {
+  fallback: 256 * 1024 * 1024,
+  ceiling: 2 * 1024 * 1024 * 1024,
+  unit: 'bytes',
+  note: 'largest total uncompressed payload per import; also bounds peak staging disk',
+};
+const ENTRY_COUNT: WalkLimitSpec = {
+  fallback: 20000,
+  ceiling: 65535,
+  unit: 'entries',
+  note: 'central-directory record count, directories included',
+};
+
+/** `entries` -> `entry`, `bytes` -> `byte`, as the host words its refusals. */
+function singularUnit(unit: WalkLimitSpec['unit']): string {
+  return unit === 'entries' ? 'entry' : unit.replace(/s$/, '');
+}
 
 // `raw` is passed in so each call site spells `process.env.NAME` literally, where a search for the
 // variable's name (and testing/test_env_docs_parity.js) can find the read.
@@ -62,11 +84,23 @@ function parseWalkLimit(name: string, raw: string | undefined, spec: WalkLimitSp
     return spec.fallback;
   }
   const text = raw.trim();
-  const value = Number(text);
-  if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < 1 || value > spec.ceiling) {
+  if (!/^\d+$/.test(text)) {
     throw new Error(
-      `${name} must be a plain decimal integer number of ${spec.unit} from 1 to ${spec.ceiling}, with no unit ` +
-        `suffix; got ${JSON.stringify(raw)}. The default is ${spec.fallback} ${spec.unit}.`,
+      `${name} must be a plain decimal integer number of ${spec.unit} with no unit suffix ` +
+        `(${spec.note}); got ${JSON.stringify(raw)}. ` +
+        `The default is ${spec.fallback} ${spec.unit}.`,
+    );
+  }
+  const value = Number(text);
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(
+      `${name} must be at least 1 ${singularUnit(spec.unit)} and below 2^53; got ${JSON.stringify(raw)}.`,
+    );
+  }
+  if (value > spec.ceiling) {
+    throw new Error(
+      `${name}=${value} exceeds the maximum accepted value of ${spec.ceiling} ${spec.unit}. ` +
+        `This limit is a security control (${spec.note}); it may be tuned, not removed.`,
     );
   }
   return value;

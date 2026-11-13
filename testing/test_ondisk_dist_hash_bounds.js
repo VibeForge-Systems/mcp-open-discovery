@@ -25,8 +25,8 @@
 // the calls counted; the old ones are still counted too, so a regression back to them shows.
 //
 // THE MARKETPLACE PLUGIN'S COPY OF THE WALK, behind mcp_od_store_verify and mcp_od_store_rescan, is
-// held to the same bounds by tests 1 to 4: it reads the same variables, charges before it reads,
-// and refuses with the same code and the same message as the core. It once charged nothing, on the
+// held to the same bounds by tests 1 to 4b: it reads the same variables, charges before it reads,
+// and refuses with the same code and the same message as the core, a malformed limit included. It once charged nothing, on the
 // argument that the host had already walked the tree under its budget; but a tree can grow on disk
 // after that, and the cutover spec asks every on-disk collector to charge the budget.
 //
@@ -340,6 +340,9 @@ function testHonestTreeStillHashesIdentically(label, walk) {
 
 function testMalformedLimitIsRefused(label, walk) {
   const root = writeTree([['index.js', 16]]);
+  // One value per refusal the host's parseLimit words differently: a suffix, below the floor, above
+  // the ceiling. The messages are returned so main() can hold the plugin copy to the core's words.
+  const messages = [];
   for (const [name, value] of [
     ['PLUGIN_MAX_ARCHIVE_TOTAL_BYTES', '64MiB'],
     ['PLUGIN_MAX_ARCHIVE_ENTRY_BYTES', '0'],
@@ -347,11 +350,16 @@ function testMalformedLimitIsRefused(label, walk) {
   ]) {
     assert.throws(
       () => withEnv({ [name]: value }, () => walk(root)),
-      (error) => error instanceof Error && error.message.includes(name),
+      (error) => {
+        if (!(error instanceof Error && error.message.includes(name))) return false;
+        messages.push(error.message);
+        return true;
+      },
       `${label}: ${name}=${value} must be refused, naming the variable`,
     );
   }
   console.log(`  ok ${label}: a malformed or out-of-range limit is refused, naming the variable`);
+  return messages;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -576,9 +584,12 @@ async function main() {
         testFileCountIsBounded(label, walk),
       ];
       testHonestTreeStillHashesIdentically(label, walk);
-      testMalformedLimitIsRefused(label, walk);
-      // Each refusal names a temp file, so compare its shape with that one path taken out.
-      return refusals.map((message) => message.replace(/ entry \S+ exceeds/, ' entry <file> exceeds'));
+      const malformed = testMalformedLimitIsRefused(label, walk);
+      // Each budget refusal names a temp file, so compare its shape with that one path taken out.
+      return [
+        ...refusals.map((message) => message.replace(/ entry \S+ exceeds/, ' entry <file> exceeds')),
+        ...malformed,
+      ];
     });
     assert.deepEqual(messages[1], messages[0], "the plugin copy must refuse with the core's exact messages");
     console.log('  ok the marketplace plugin copy refuses with the same messages as the core');
