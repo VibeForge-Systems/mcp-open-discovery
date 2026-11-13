@@ -25,3 +25,8 @@ testing/suites/*.txt merge=union
 # manifests or schema they come from and run `npm run docs:reference`, never the pages themselves.
 # Marked generated so a pull request collapses their diff and language stats leave them out.
 docs/reference/*.md linguist-generated=true
+
+# The mcpod-dist-v2 parity fixture is pinned by its SHA-256 in testing/test_dist_hash_v2_parity.js,
+# and the marketplace commits a byte-identical copy pinned to the same digest. It is already pure
+# ASCII with LF line ends; -text keeps git from ever rewriting a byte of it on checkout.
+testing/fixtures/dist-hash-v2-vectors.json -text

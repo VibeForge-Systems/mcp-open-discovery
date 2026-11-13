@@ -74,16 +74,12 @@ function entryFor(version, { throwAfterTool = false } = {}) {
 `;
 }
 
-// The same construction as integrity/hash-utils computeDistHash: sorted relative paths, each
-// followed by a newline and the file's bytes.
+const distHashV2 = require('./helpers/dist_hash_v2.js');
+
+// mcpod-dist-v2 of a { relPath: text } map, by the core itself (testing/helpers/dist_hash_v2.js).
+// The independent check on the core is testing/test_dist_hash_v2_parity.js.
 function distHashOf(files) {
-  const hash = crypto.createHash('sha256');
-  for (const relPath of Object.keys(files).sort()) {
-    hash.update(relPath);
-    hash.update('\n');
-    hash.update(Buffer.from(files[relPath], 'utf8'));
-  }
-  return `sha256:${hash.digest('hex')}`;
+  return distHashV2.distHashOfFiles(Object.entries(files).map(([rel, content]) => ({ rel, content })));
 }
 
 // One ephemeral keypair per run, trusted only by this run's throwaway store. A second key that is

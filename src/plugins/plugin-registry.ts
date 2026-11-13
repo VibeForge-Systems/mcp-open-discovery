@@ -7,10 +7,12 @@ import {
   getActivePlugins,
   getActiveToolNames,
   getDb,
+  getNonBuiltinDistHashes,
   getPlugin,
   getPromptCounts,
   refreshBuiltinRecord,
 } from './db/plugin-db';
+import { isDistTreeError, parseDistHash } from './integrity/dist-hash-v2';
 import { pluginId as buildPluginId } from './manifest-identity';
 import { activate, install, setMcpServer, sweepExtractionRoot } from './plugin-manager';
 import { sweepStagingRoot } from './marketplace/staging';
@@ -49,6 +51,60 @@ function refreshStats(): void {
   };
 }
 
+/** A plugin row that is not a built-in and was installed under the retired v1 dist hash. */
+export interface RetiredDistHashPlugin {
+  id: string;
+  name: string;
+  version: string;
+  lifecycleState: string;
+}
+
+/**
+ * The installed plugins, other than built-ins, whose recorded dist hash is the retired v1 format.
+ *
+ * READ-ONLY by design: nothing is uninstalled, deactivated or rewritten. Each such plugin is refused
+ * at activation (DIST_HASH_V1, plugin-loader validatePluginRoot) before any of its code runs, and the
+ * fix is the operator's: uninstall it and install the re-signed release. A release with the same
+ * name@version cannot be installed over the existing row, so the uninstall has to come first.
+ * Built-in rows are not listed: bootstrap rewrites them from the shipped manifests
+ * (refreshBuiltinRecord).
+ */
+export function findRetiredDistHashPlugins(): RetiredDistHashPlugin[] {
+  return getNonBuiltinDistHashes()
+    .filter((row) => {
+      try {
+        parseDistHash(row.dist_hash);
+        return false;
+      } catch (error) {
+        return isDistTreeError(error, 'DIST_HASH_V1');
+      }
+    })
+    .map((row) => ({ id: row.id, name: row.name, version: row.version, lifecycleState: row.lifecycle_state }));
+}
+
+/**
+ * ONE boot-time summary of findRetiredDistHashPlugins, so an operator sees every affected plugin in
+ * one line instead of reconstructing the list from a refusal per activation. Never throws: a
+ * failure to report must not stop the server from booting.
+ */
+function logRetiredDistHashSummary(): void {
+  try {
+    const retired = findRetiredDistHashPlugins();
+    if (retired.length === 0) {
+      return;
+    }
+    logger.warn(
+      `${retired.length} installed plugin(s) carry a retired v1 dist hash and will be refused at activation ` +
+        'until each is uninstalled and its re-signed release installed',
+      { plugins: retired.map((plugin) => ({ id: plugin.id, lifecycleState: plugin.lifecycleState })) },
+    );
+  } catch (error) {
+    logger.warn('Could not list plugins installed under a retired dist-hash format', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 export async function initialize(server: McpServer): Promise<PluginLoaderResult> {
   if (initialized) {
     refreshStats();
@@ -56,6 +112,7 @@ export async function initialize(server: McpServer): Promise<PluginLoaderResult>
   }
 
   setMcpServer(server);
+  logRetiredDistHashSummary();
   const activePlugins = getActivePlugins();
   const loaded: PluginLoaderResult['loaded'] = [];
   const failed: PluginLoaderResult['failed'] = [];

@@ -90,6 +90,18 @@ export interface PluginPermissions {
   exec?: boolean;
 }
 
+/**
+ * The bundle's integrity record.
+ *
+ * `hash` is an `mcpod-dist-v2` value: `"mcpod-dist-v2:"` followed by 64 lowercase hex digits, the
+ * SHA-256 of the canonical manifest of every regular file under dist/ (one line per file of
+ * content digest, byte size and path, in byte order of path). The format, its path and tree rules
+ * and its refusal codes are defined in src/plugins/integrity/dist-hash-v2.ts. A retired
+ * `sha256:<hex>` value is refused with DIST_HASH_V1 at install and at activation, never compared.
+ * Signatures cover the exact UTF-8 bytes of this string.
+ *
+ * `fileCount` and `totalBytes` are informational and unsigned; producers write the computed values.
+ */
 export interface PluginDist {
   hash: string;
   hashes?: AdditionalHash[];

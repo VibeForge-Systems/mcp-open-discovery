@@ -28,7 +28,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const DIST_HASH = 'sha256:' + 'b'.repeat(64);
+// An opaque signed payload: no tree is walked against it. It must still be an mcpod-dist-v2
+// value, because verifySignatures refuses a retired sha256:<hex> one before any key is consulted.
+const DIST_HASH = 'mcpod-dist-v2:' + 'b'.repeat(64);
 const DEFAULT_ID = 'vibeforge-primary-v1';
 const MARKETPLACE_ID = 'vibeforge-2026-09';
 const RETIRED_ID = 'vibeforge-2026-01';

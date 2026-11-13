@@ -13,28 +13,13 @@ async function writeFile(filePath, content) {
   await fsp.writeFile(filePath, content, 'utf8');
 }
 
+const distHashV2 = require('./helpers/dist_hash_v2.js');
+
+// mcpod-dist-v2, by the core itself (testing/helpers/dist_hash_v2.js). This suite used to restate
+// the retired v1 digest inline; the independent check on the core is now
+// testing/test_dist_hash_v2_parity.js, which holds it to the shared fixture.
 function computeDistHash(distDir) {
-  const files = [];
-
-  (function walk(dir) {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(fullPath);
-      } else if (entry.isFile()) {
-        files.push(path.relative(distDir, fullPath).replace(/\\/g, '/'));
-      }
-    }
-  })(distDir);
-
-  files.sort();
-  const hash = crypto.createHash('sha256');
-  for (const relPath of files) {
-    hash.update(relPath);
-    hash.update('\n');
-    hash.update(fs.readFileSync(path.join(distDir, relPath)));
-  }
-  return `sha256:${hash.digest('hex')}`;
+  return distHashV2.distHashOf(distDir);
 }
 
 // FIXTURE SIGNING. A local-path install is signature-checked UNCONDITIONALLY now

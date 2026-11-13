@@ -135,8 +135,8 @@
       "properties": {
         "hash": {
           "type": "string",
-          "pattern": "^sha256:[a-fA-F0-9]{64}$",
-          "description": "Integrity hash of the bundle's dist/ directory. Install and activation refuse a bundle that is not a built-in when its dist/ does not match this value."
+          "pattern": "^mcpod-dist-v2:[0-9a-f]{64}$",
+          "description": "Integrity hash of the bundle's dist/ directory, in the mcpod-dist-v2 format: the tag mcpod-dist-v2, a colon, then the lowercase hex SHA-256 of a canonical manifest that lists every regular file under dist/ (its content SHA-256, byte size and path, one line per file, in byte order of path). Paths are restricted to ASCII letters, digits and . _ @ + - with no segment starting or ending with a dot, and the bundle holds nothing beside dist/ except mcp-plugin.json. Install and activation refuse a bundle that is not a built-in when its dist/ does not produce exactly this value, and refuse a retired sha256:<hex> value outright (DIST_HASH_V1). Signatures cover the exact UTF-8 bytes of this string (src/plugins/integrity/dist-hash-v2.ts)."
         },
         "hashes": {
           "type": "array",
@@ -274,7 +274,12 @@
       "required": ["path", "format"],
       "additionalProperties": false,
       "properties": {
-        "path": { "$ref": "#/$defs/path" },
+        "path": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^dist/",
+          "description": "Path of the SBOM file, relative to the bundle root. It is under dist/, the only part of a bundle besides mcp-plugin.json that is installed."
+        },
         "format": { "type": "string", "enum": ["spdx-2.3"] }
       },
       "description": "Informational: where the bundle's software bill of materials is, and its format. The server does not read this field or the file it names."

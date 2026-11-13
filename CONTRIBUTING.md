@@ -194,7 +194,12 @@ git add plugins/src/<name>/mcp-plugin.json plugins/builtin/<name>@<version>.zip 
 `npm run build:plugins:blessed` runs `plugins/scripts/build-blessed-plugins.js`. It skips a plugin
 with no `dist/`, so build first. It rewrites a manifest only when its record changed and a bundle
 only when its content changed, so plugins you did not touch stay unchanged. Reformatting a plugin's
-`.ts` files changes its compiled output too, and needs the same rebuild.
+`.ts` files changes its compiled output too, and needs the same rebuild. The record is an
+`mcpod-dist-v2` value, and the build refuses a staged `dist/` that breaks the
+[bundle layout rules](docs/PLUGIN_AUTHORING.md#bundle-layout), naming the entry and its code. It
+first removes dot-entries and empty directories from its staging copy, which a vendored package can
+bring in, and prints a `[PRUNE] <name>: dist/<path>` line for each; a built-in normally prints
+none, so read any that appear.
 
 The bar checks the result twice:
 
@@ -203,14 +208,19 @@ The bar checks the result twice:
   the rebuilt manifest and bundle before committing again. It refuses the commit when the bundle the
   staged manifest names is not in the commit, which is also what a `version` change without a new
   bundle produces, or when that bundle's manifest differs from the source manifest in anything but
-  the fields packaging writes. It compares the
+  the fields packaging writes. It also refuses any commit while a committed
+  `plugins/src/*/mcp-plugin.json`, or the manifest inside a touched bundle, records a `dist.hash`
+  that is not an `mcpod-dist-v2` value, whichever plugins the commit touches. It compares the
   record with `plugins/src/<name>/dist/` on disk too, but only warns, because `dist/` is never part
   of a commit. It prints the rebuild command. It runs no compiler, so an edited `.ts` that was never
   built passes it.
 - **At push**, `npm run test:ci` builds every plugin and runs the blessed build again:
   `testing/test_blessed_build_is_content_addressed.js` fails if that would change a committed
-  bundle, and `testing/test_builtin_bundles_verify.js` puts every committed bundle through the
-  checks an installed bundle gets.
+  bundle, `testing/test_builtin_bundles_verify.js` puts every committed bundle through the checks an
+  installed bundle gets, and `testing/test_dist_hash_v2_parity.js` holds the server, the packager
+  and the `marketplace` plugin's copy of the hash to the shared vectors in
+  `testing/fixtures/dist-hash-v2-vectors.json`. That copy, `plugins/src/marketplace/src/dist-hash-v2.ts`,
+  must stay byte-identical to `src/plugins/integrity/dist-hash-v2.ts`: change both together.
 
 `npm run docs:reference` reads the built server and plugins, so run it after the build. A change
 that alters what the generated pages say fails at push until they are regenerated and committed

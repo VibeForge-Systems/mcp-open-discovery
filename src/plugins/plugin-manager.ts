@@ -64,6 +64,7 @@ import { resolvePluginTier } from './plugin-tier';
 import { setSandboxRestartReconciler, tierRuntimeFor, tierRuntimeForActive } from './plugin-tier-runtime';
 import { verifySignatures } from './integrity/signature-verifier';
 import { MarketplaceClient } from './marketplace/marketplace-client';
+import { assertPluginRootLayout } from './integrity/hash-utils';
 import { importPluginFromFile } from './marketplace/local-import';
 import { createStagingDir, realpathNearestExisting, removeStagingDir } from './marketplace/staging';
 import {
@@ -562,10 +563,9 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  * marketplace/staging.ts, $PLUGINS_ROOT/.installed here), so neither is guaranteed to be a mount
  * that reports the type. lstat is authoritative on every filesystem, and it is what all three
  * branches below read — one syscall per entry, on an install, to buy a decision that does not
- * depend on the filesystem. A link created in the window BETWEEN that lstat and the copyFile is
- * still followed; fs.copyFile has no O_NOFOLLOW and that race is not closed here. It is the same
- * cross-process window named below, narrowed from the whole extract-to-copy interval to two
- * adjacent syscalls, and it is stated rather than papered over.
+ * depend on the filesystem. fs.copyFile has no O_NOFOLLOW, so the file is opened with O_NOFOLLOW
+ * instead, and a link created in the window BETWEEN that lstat and the read is refused at the open
+ * (see the last paragraph of this header).
  *
  * REFUSE RATHER THAN SKIP-AND-LOG, which is the choice this branch makes and the one worth
  * justifying:
@@ -599,12 +599,102 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  * claiming a refused install is transactional.
  *
  * Entries that are neither file, directory nor symlink — sockets, FIFOs, devices — are still
- * skipped in silence. That is unchanged and deliberate: none of them widens a grant, none can occur
- * in a tree this process extracted, and inventing a refusal for them here would be a boundary
- * asserted on a case nobody has measured.
+ * skipped in silence here. None of them widens a grant and none can occur in a tree this process
+ * extracted; the activation walk (hash-utils.ts) refuses one as NOT_REGULAR_FILE wherever it is.
+ *
+ * THE ROOT INVARIANT, asserted before anything is copied: the staged root holds exactly
+ * mcp-plugin.json and dist/ (assertPluginRootLayout). The archive classifier already refuses every
+ * other entry, so this is the sink re-checking what it is about to make permanent; activation
+ * checks the same invariant on the installed copy every time it loads it.
+ *
+ * MODES: AT MOST 0644 AND 0755, NARROWED BY THE UMASK, NEVER WIDENED. fs.copyFile keeps the source's
+ * mode, so it is not used: installed plugin code must not be writable by another local user between
+ * activation re-hashes. Each file is read through an O_NOFOLLOW descriptor (which also closes the lstat-to-read window named earlier in
+ * this header: a link swapped in after the lstat is refused, not followed) and created 0644, and
+ * each directory is created 0755. ONE RULE FOR BOTH, the same one staging extraction follows
+ * (archive-limits.ts writeExtractedEntry): the mode is requested at creation, so the process umask
+ * narrows files and directories alike, and nothing is ever chmodded wider. A file or directory that
+ * already exists at the destination keeps only the bits it has within that ceiling (narrowMode), so
+ * a wider mode left there by something else is narrowed rather than inherited. An existing file is
+ * narrowed before its new content is written, so no open made after that point gets a write the
+ * ceiling does not allow. What narrowing cannot do is revoke a descriptor opened before it: a
+ * process that already held the old, wider file open for writing can still write to it. So a
+ * narrowed destination is not proof that nobody else can write it. The activation re-hash of the
+ * installed tree is what checks its bytes. The one bit kept
+ * beyond the ceiling is a directory's set-group-ID, inherited from a set-group-ID parent: it decides
+ * group inheritance, not access. A destination directory that is a symlink is refused rather than
+ * followed.
  */
 async function copyDirectory(sourceDir: string, destinationDir: string): Promise<void> {
-  await ensureDirectory(destinationDir);
+  assertPluginRootLayout(sourceDir);
+  await copyTree(sourceDir, destinationDir);
+}
+
+const OPEN_SOURCE_NOFOLLOW = fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0);
+const OPEN_DESTINATION_NOFOLLOW =
+  fsSync.constants.O_WRONLY | fsSync.constants.O_CREAT | fsSync.constants.O_TRUNC | (fsSync.constants.O_NOFOLLOW ?? 0);
+const OPEN_DIRECTORY_NOFOLLOW =
+  fsSync.constants.O_RDONLY | (fsSync.constants.O_DIRECTORY ?? 0) | (fsSync.constants.O_NOFOLLOW ?? 0);
+
+/** The widest mode an installed file or directory may have. The umask can only narrow it. */
+const INSTALLED_FILE_MODE = 0o644;
+const INSTALLED_DIRECTORY_MODE = 0o755;
+/**
+ * Set-group-ID on a directory, which a new directory inherits from a set-group-ID parent. It
+ * decides which group new entries get, not who may read or write them, so it is kept rather than
+ * cleared: clearing it would change the group of everything copied beneath it.
+ */
+const DIRECTORY_SETGID = 0o2000;
+
+/**
+ * Clear every permission bit of an open file or directory that lies outside `ceiling` (and
+ * `keep`), and add none. An entry this copy created was requested at `ceiling`, so the umask has
+ * already narrowed it and it is left exactly as created; one that already existed keeps only the
+ * bits it had within the ceiling. Through the descriptor (fchmod), so the entry checked is the
+ * entry changed.
+ */
+async function narrowMode(handle: fs.FileHandle, ceiling: number, keep = 0): Promise<void> {
+  const current = (await handle.stat()).mode & 0o7777;
+  const narrowed = current & (ceiling | keep);
+  if (narrowed !== current) {
+    await handle.chmod(narrowed);
+  }
+}
+
+/** narrowMode for a destination directory, opened without following a symlink. */
+async function narrowDirectoryMode(directoryPath: string): Promise<void> {
+  let directory: fs.FileHandle;
+  try {
+    directory = await fs.open(directoryPath, OPEN_DIRECTORY_NOFOLLOW);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ELOOP' || code === 'ENOTDIR') {
+      throw new Error(
+        `Refusing to install plugin bundle: ${directoryPath} already exists in the install root and is not a ` +
+          'directory (a symlinked directory is refused, not followed). Uninstall the plugin and install it again.',
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+  try {
+    await narrowMode(directory, INSTALLED_DIRECTORY_MODE, DIRECTORY_SETGID);
+  } finally {
+    await directory.close();
+  }
+}
+
+function symlinkRefusal(sourcePath: string): Error {
+  return new Error(
+    `${SYMLINK_IN_BUNDLE} at ${sourcePath}. Repackage the bundle without it: an installed tree ` +
+      'is copied rather than followed, and a link inside a directory handed to a sandbox tier ' +
+      'as a subtree is a read grant on whatever it points at.',
+  );
+}
+
+async function copyTree(sourceDir: string, destinationDir: string): Promise<void> {
+  await fs.mkdir(destinationDir, { recursive: true, mode: INSTALLED_DIRECTORY_MODE });
+  await narrowDirectoryMode(destinationDir);
   for (const entry of await fs.readdir(sourceDir, { withFileTypes: true })) {
     const sourcePath = path.join(sourceDir, entry.name);
     const destinationPath = path.join(destinationDir, entry.name);
@@ -613,19 +703,45 @@ async function copyDirectory(sourceDir: string, destinationDir: string): Promise
     // depend on which filesystem the operator pointed the staging root at.
     const kind = await fs.lstat(sourcePath);
     if (kind.isSymbolicLink()) {
-      throw new Error(
-        `${SYMLINK_IN_BUNDLE} at ${sourcePath}. Repackage the bundle without it: an installed tree ` +
-          'is copied rather than followed, and a link inside a directory handed to a sandbox tier ' +
-          'as a subtree is a read grant on whatever it points at.',
-      );
+      throw symlinkRefusal(sourcePath);
     }
     if (kind.isDirectory()) {
-      await copyDirectory(sourcePath, destinationPath);
+      await copyTree(sourcePath, destinationPath);
       continue;
     }
     if (kind.isFile()) {
-      await fs.copyFile(sourcePath, destinationPath);
+      await copyRegularFile(sourcePath, destinationPath);
     }
+  }
+}
+
+async function copyRegularFile(sourcePath: string, destinationPath: string): Promise<void> {
+  let source: fs.FileHandle;
+  try {
+    source = await fs.open(sourcePath, OPEN_SOURCE_NOFOLLOW);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === 'ELOOP') {
+      throw symlinkRefusal(sourcePath);
+    }
+    throw error;
+  }
+  try {
+    if (!(await source.stat()).isFile()) {
+      throw new Error(`Refusing to install plugin bundle: ${sourcePath} is no longer a regular file`);
+    }
+    const content = await source.readFile();
+    const destination = await fs.open(destinationPath, OPEN_DESTINATION_NOFOLLOW, INSTALLED_FILE_MODE);
+    try {
+      // A file that already existed keeps its old mode through O_CREAT, so narrow it BEFORE the new
+      // content is written, never after. A new one was created 0644 under the umask and is left as
+      // the umask made it, like its directory.
+      await narrowMode(destination, INSTALLED_FILE_MODE);
+      await destination.writeFile(content);
+    } finally {
+      await destination.close();
+    }
+  } finally {
+    await source.close();
   }
 }
 
@@ -859,8 +975,10 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
     }
 
     // Built-in first-party plugins are compiled from in-repo source; their committed
-    // manifest.dist.hash is self-referential and not byte-stable across build environments,
-    // so skip that equality check for builtins. Third-party directory installs still verify.
+    // manifest.dist.hash is self-referential and not byte-stable across build environments, and
+    // their root is a source tree (src/, tsconfig.json beside dist/). So the dist-hash checks —
+    // format, root layout, walk and exact equality — are skipped for builtins. Third-party
+    // directory installs run every one of them.
     const imported = await importPluginFromFile(sourcePath, { verifyDistHash: !options.isBuiltin });
     return {
       manifest: imported.manifest,
@@ -1110,7 +1228,8 @@ async function performInstall(
   // Built-in first-party plugins stay exempt: they are compiled from in-repo source (the same
   // rationale as the dist-hash exemption at loadInstallArtifact), enforcement must not brick their
   // bootstrap, and the eleven install unsigned on every boot. `isBuiltin` is set by
-  // plugin-registry.ts and never by anything a bundle can reach.
+  // plugin-registry.ts and never by anything a bundle can reach. verifySignatures still runs for
+  // them and classifies the dist.hash first; its verdict is recorded, not enforced.
   const unsignedInstallPermitted = isNetwork && allowUnsignedNetwork && !envRequireSignatures;
   const requireSignatures = !options.isBuiltin && !unsignedInstallPermitted;
   if (requireSignatures && !signatureStatus.verified) {

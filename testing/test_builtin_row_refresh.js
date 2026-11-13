@@ -36,6 +36,9 @@ const BUILTIN_SRC = path.join(REPO, 'plugins', 'src');
 const MARKETPLACE_DIST = path.join(BUILTIN_SRC, 'marketplace', 'dist');
 const { computeDistHashDetailed } = require(path.join(MARKETPLACE_DIST, 'hash-utils.js'));
 
+// A stored built-in row from before the mcpod-dist-v2 cutover: exactly what every server that
+// upgrades across it holds at its first boot. refreshBuiltinRecord must rewrite it from the v2
+// manifest on disk like any other stale row, so the stale value is deliberately a retired v1 one.
 const STALE_HASH = `sha256:${'a'.repeat(64)}`;
 
 let failures = 0;
@@ -205,7 +208,7 @@ async function testRepeatedUpgradesKeepRefreshing() {
     const seeded = seedBuiltins(db, { target: 'nmap', targetIsBuiltin: true });
     const id = 'nmap@1.0.0';
     const { root, onDisk } = seeded.get(id);
-    const release = (digit) => ({ ...onDisk, dist: { ...onDisk.dist, hash: `sha256:${digit.repeat(64)}` } });
+    const release = (digit) => ({ ...onDisk, dist: { ...onDisk.dist, hash: `mcpod-dist-v2:${digit.repeat(64)}` } });
 
     // The upgrade before this one: one superseded row and one current, as that server held them.
     assert.equal(db.refreshBuiltinRecord(id, release('b'), root), true, 'fixture problem: the first refresh');
@@ -300,18 +303,29 @@ async function testStoreVerifyCountsAHashMismatchAsAnIssue() {
     fs.mkdirSync(distDir, { recursive: true });
     fs.writeFileSync(path.join(distDir, 'index.js'), 'module.exports = { createPlugin: async () => {} };\n');
 
-    const { hashHex } = computeDistHashDetailed(distDir);
-    const id = seedRow(db, {
+    // The plugin copy of the walk returns the whole mcpod-dist-v2 value, never a bare hex.
+    const { hash } = computeDistHashDetailed(distDir);
+    const sampleManifest = {
+      manifestVersion: '2',
+      name: 'sample-plugin',
+      version: '1.0.0',
+      entry: 'dist/index.js',
+      dist: { hash },
+      capabilities: { tools: [], resources: [], prompts: [] },
+    };
+    const id = seedRow(db, { manifest: sampleManifest, isBuiltin: false, extractionPath: extractionRoot });
+    // The same tree, recorded under the retired v1 spelling of the same hex. Seeded before the
+    // tamper below so both rows see the identical, intact dist/.
+    const v1Root = path.join(dir, 'plugins', '.installed', 'sample-v1@1.0.0');
+    fs.cpSync(extractionRoot, v1Root, { recursive: true });
+    const v1Id = seedRow(db, {
       manifest: {
-        manifestVersion: '2',
-        name: 'sample-plugin',
-        version: '1.0.0',
-        entry: 'dist/index.js',
-        dist: { hash: `sha256:${hashHex}` },
-        capabilities: { tools: [], resources: [], prompts: [] },
+        ...sampleManifest,
+        name: 'sample-v1',
+        dist: { hash: `sha256:${hash.slice('mcpod-dist-v2:'.length)}` },
       },
       isBuiltin: false,
-      extractionPath: extractionRoot,
+      extractionPath: v1Root,
     });
 
     const tools = new Map();
@@ -320,8 +334,8 @@ async function testStoreVerifyCountsAHashMismatchAsAnIssue() {
         tools.set(name, handler);
       },
     });
-    const verify = async () => {
-      const response = await tools.get('mcp_od_store_verify')({ pluginId: id });
+    const verify = async (pluginId = id) => {
+      const response = await tools.get('mcp_od_store_verify')({ pluginId });
       assert.equal(response.isError, undefined, response.content?.[0]?.text);
       return response.structuredContent;
     };
@@ -329,7 +343,16 @@ async function testStoreVerifyCountsAHashMismatchAsAnIssue() {
     const intact = await verify();
     await check('CONTROL: an intact dist/ verifies and raises no dist.hash issue', () => {
       assert.equal(intact.hash.match, true);
+      assert.equal(intact.hash.recomputed, hash, 'the recomputed value is reported exactly, tag and all');
       assert.ok(!intact.issues.some((issue) => /dist\.hash/.test(issue)), JSON.stringify(intact.issues));
+    });
+
+    const retired = await verify(v1Id);
+    await check('a row recorded under a v1 dist hash is match:false with "re-sign needed", never compared', () => {
+      assert.equal(retired.hash.match, false, 'the same hex under the retired tag must not match');
+      assert.equal(retired.hash.code, 'DIST_HASH_V1');
+      assert.ok(retired.issues.includes('v1 dist hash: re-sign needed'), JSON.stringify(retired.issues));
+      assert.equal(retired.hash.recomputed, hash, 'the tree itself still walks, and its v2 value is shown');
     });
 
     fs.appendFileSync(path.join(distDir, 'index.js'), '// changed after install\n');
@@ -337,7 +360,7 @@ async function testStoreVerifyCountsAHashMismatchAsAnIssue() {
     await check('a dist/ changed after install is a mismatch AND an issue', () => {
       assert.equal(tampered.hash.match, false);
       assert.ok(
-        tampered.issues.some((issue) => /dist\.hash mismatch/.test(issue) && issue.includes(hashHex)),
+        tampered.issues.some((issue) => /dist\.hash mismatch/.test(issue) && issue.includes(hash)),
         `the mismatch must be listed in issues; got ${JSON.stringify(tampered.issues)}`,
       );
     });

@@ -28,6 +28,11 @@ export interface SignatureVerificationResult {
   keyId: string | null;
   keyType: TrustedKeyType | null;
   error?: string;
+  /**
+   * Set when the dist.hash string itself was refused before any signature was checked: the
+   * refusal code from src/plugins/integrity/dist-hash-v2.ts (DIST_HASH_V1 or DIST_HASH_MALFORMED).
+   */
+  code?: string;
 }
 
 export interface AddTrustedKeyInput {

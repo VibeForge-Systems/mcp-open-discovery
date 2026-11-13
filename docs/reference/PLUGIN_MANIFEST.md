@@ -62,7 +62,7 @@ Manifest of an MCP Open Discovery plugin bundle: the mcp-plugin.json file beside
 | [`dependenciesPolicy`](#dependenciespolicy)                              | string                  | no                                          |
 | [`signatures`](#signatures)                                              | array of signature      | no                                          |
 | [`sbom`](#sbom)                                                          | object                  | no                                          |
-| [`sbom.path`](#sbompath)                                                 | string (path)           | yes, when `sbom` is present                 |
+| [`sbom.path`](#sbompath)                                                 | string                  | yes, when `sbom` is present                 |
 | [`sbom.format`](#sbomformat)                                             | string                  | yes, when `sbom` is present                 |
 | [`hostRequirements`](#hostrequirements)                                  | object                  | no                                          |
 | [`hostRequirements.os`](#hostrequirementsos)                             | array of string         | no                                          |
@@ -195,7 +195,7 @@ Informational: names of other plugins this plugin expects. The server does not r
 - **Required:** yes, when `dist` is present
 - **Constraints:** a pattern, given in the schema file
 
-Integrity hash of the bundle's dist/ directory. Install and activation refuse a bundle that is not a built-in when its dist/ does not match this value.
+Integrity hash of the bundle's dist/ directory, in the mcpod-dist-v2 format: the tag mcpod-dist-v2, a colon, then the lowercase hex SHA-256 of a canonical manifest that lists every regular file under dist/ (its content SHA-256, byte size and path, one line per file, in byte order of path). Paths are restricted to ASCII letters, digits and . \_ @ + - with no segment starting or ending with a dot, and the bundle holds nothing beside dist/ except mcp-plugin.json. Install and activation refuse a bundle that is not a built-in when its dist/ does not produce exactly this value, and refuse a retired sha256:&lt;hex&gt; value outright (DIST\_HASH\_V1). Signatures cover the exact UTF-8 bytes of this string (src/plugins/integrity/dist-hash-v2.ts).
 
 #### `dist.hashes`
 
@@ -395,9 +395,11 @@ Informational: where the bundle's software bill of materials is, and its format.
 
 #### `sbom.path`
 
-- **Type:** string, as defined by [`$defs.path`](#defspath)
+- **Type:** string
 - **Required:** yes, when `sbom` is present
-- **Constraints:** maxLength `4096`
+- **Constraints:** maxLength `4096`, pattern `^dist/`
+
+Path of the SBOM file, relative to the bundle root. It is under dist/, the only part of a bundle besides mcp-plugin.json that is installed.
 
 #### `sbom.format`
 

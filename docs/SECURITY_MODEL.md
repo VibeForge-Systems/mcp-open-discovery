@@ -158,13 +158,26 @@ in-process plugin, escape fixtures succeed
 
 ### What a signature covers
 
-A signature is over the manifest's `dist.hash` value and nothing else (`verifySignature` in
-`src/plugins/integrity/signature-verifier.ts`), and `dist.hash` covers the bundle's `dist/` tree
-only. `mcp-plugin.json` sits beside `dist/`, so `permissions`, `entry`, `capabilities`, `name` and
-`version` can all be rewritten on a signed bundle without invalidating its signature.
-`testing/test_signature_covers_dist_hash_only.js` flips every permission boolean on every gated run
-and asserts that the signature still verifies. A signature says who vouched for the code under
-`dist/`. It says nothing about what the manifest beside it claims the code may do.
+A signature is over the exact UTF-8 bytes of the manifest's `dist.hash` string and nothing else
+(`verifySignature` in `src/plugins/integrity/signature-verifier.ts`). That string is an
+`mcpod-dist-v2` value: the SHA-256 of a canonical list of every regular file under the bundle's
+`dist/`, each with its own SHA-256, its size and its path, one line per file in byte order of path
+([How `dist.hash` is computed](PLUGIN_AUTHORING.md#how-disthash-is-computed)). The list cannot be
+read two ways, so two different `dist/` trees never share a value unless SHA-256 collides. The
+retired `sha256:` format is refused before any key is consulted, so no signature made over one
+verifies anything.
+
+`dist.hash` covers the `dist/` tree only. Nothing else may sit beside it: an archive, a directory
+install and an installed root may hold `mcp-plugin.json` and `dist/` and nothing more, and a name
+under `dist/` that the hash could not cover faithfully (outside a small ASCII set, starting with a
+dot, differing from another only in case) refuses the whole bundle. So the signed bytes are all the
+code an installed plugin carries. `mcp-plugin.json` is the one file outside the hash, so
+`permissions`, `entry`, `capabilities`, `name` and `version` can all be rewritten on a signed bundle
+without invalidating its signature; only `entry` is checked against the signed tree, because it
+must name a file in it. `testing/test_signature_covers_dist_hash_only.js` flips every permission
+boolean on every gated run and asserts that the signature still verifies. A signature says who
+vouched for the code under `dist/`. It says nothing about what the manifest beside it claims the
+code may do.
 
 ### When an install needs a signature
 
@@ -214,9 +227,18 @@ install that needs a signature, and whoever can add a key decides what installs.
 
 ### Before the signature is checked
 
-An install reads the manifest, hashes `dist/` and extracts the archive before it verifies the
-signature. Those steps run on bytes nobody has vouched for yet, chosen by whoever can reach an
-install tool, so each one is bounded. The archive and manifest checks are listed under
+An archive install classifies every entry, reads the manifest the classifier located, validates
+the plugin's name and version, checks that `dist.hash` is an `mcpod-dist-v2` value, and then
+extracts and hashes `dist/` in one pass, all before it verifies the signature
+(`importPluginFromFile` in `src/plugins/marketplace/local-import.ts`). An archive that breaks a
+layout rule is therefore refused for that before its `dist.hash` is read. A directory install of a
+plugin that is not a built-in checks the root layout first, then reads the manifest, validates the
+name and version and checks `dist.hash` the same way, and then walks `dist/`. Those steps run on
+bytes nobody has vouched for yet, chosen by whoever can reach an install tool, so each one is
+bounded: on both paths the manifest is read under `PLUGIN_MAX_MANIFEST_BYTES`, and a directory's
+manifest is read without following a symlink. A retired or malformed `dist.hash` is refused before
+anything is staged. The archive
+and manifest checks are listed under
 [What The Installer Refuses](PLUGIN_AUTHORING.md#what-the-installer-refuses), and the
 decompression bounds under
 [Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits). The

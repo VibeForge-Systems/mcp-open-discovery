@@ -17,10 +17,11 @@ import path from 'node:path';
  * path.join resolves clean out of the plugin's dist directory. Reproduced live against a planted
  * file — `dist/../SECRET.txt` was read and its digest returned.
  *
- * The amplifier, recorded in docs/LAUNCH_READINESS_AUDIT_2026-07.md: signature-verifier.ts signs
- * ONLY `manifest.dist.hash`. The checksum `path` entries are outside the signature payload, so
- * these strings can be rewritten on a GENUINELY SIGNED plugin without breaking its signature.
- * Widening the signature payload is out of scope here; containment at the sink is not.
+ * The amplifier, recorded in docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md: signature-verifier.ts
+ * verifies a signature over ONLY `manifest.dist.hash`. The checksum `path` entries are outside the
+ * signature payload, so these strings can be rewritten on a GENUINELY SIGNED plugin without
+ * breaking its signature. Widening the signature payload is out of scope here; containment at the
+ * sink is not.
  *
  * Uses path.relative rather than a string prefix so `/a/b-evil` does not pass for base `/a/b`.
  * An empty relative path (candidate === base) is rejected too. Resolves lexically and does not
