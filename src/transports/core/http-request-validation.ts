@@ -1,6 +1,6 @@
 import { hostHeaderValidation } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
-import type { Request, RequestHandler, Response } from 'express';
-import { isIPv4, isIPv6 } from 'node:net';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import { BlockList, isIPv4, isIPv6 } from 'node:net';
 
 import { createLogger } from '../../utils/logger';
 
@@ -25,6 +25,10 @@ import { createLogger } from '../../utils/logger';
  *   unset                      while the Host check is on, an Origin header must name one of the
  *                              allowed hosts (any scheme and port); otherwise no Origin check.
  *
+ * "Loopback bind" is decided from the address the listening socket actually bound, not from how
+ * HTTP_HOST spells it. `127.1`, `localhost.`, `ip6-localhost` or a machine name that /etc/hosts maps
+ * to 127.0.1.1 all bind loopback, and a check keyed on the string would have left each of them open.
+ *
  * A request without an Origin header is never refused by the Origin check: browsers send one on
  * every cross-origin request, and command-line and server-side MCP clients send none.
  *
@@ -41,23 +45,43 @@ export const LOOPBACK_HOSTNAMES: readonly string[] = ['localhost', '127.0.0.1', 
 /** The value that turns a check off. */
 const ANY = '*';
 
-/** True when `host` is a loopback bind address: localhost, 127.0.0.0/8, or ::1. */
-export function isLoopbackAddress(host: string): boolean {
-  const value = host.trim().toLowerCase();
-  if (value === 'localhost') {
-    return true;
-  }
+const LOOPBACK_RANGES = new BlockList();
+LOOPBACK_RANGES.addSubnet('127.0.0.0', 8, 'ipv4');
+LOOPBACK_RANGES.addAddress('::1', 'ipv6');
+
+/**
+ * True when `address`, an IP address as a listening socket reports it, is loopback: 127.0.0.0/8, ::1,
+ * or 127.0.0.0/8 written as an IPv4-mapped IPv6 address. A name is never loopback here; resolve it,
+ * or better, pass what `server.address()` reports.
+ */
+export function isLoopbackAddress(address: string): boolean {
+  const value = unbracket(address.trim().toLowerCase());
   if (isIPv4(value)) {
-    return value.startsWith('127.');
+    return LOOPBACK_RANGES.check(value, 'ipv4');
   }
-  return hostnameForm(value) === '[::1]';
+  if (isIPv6(value)) {
+    return LOOPBACK_RANGES.check(value, 'ipv6');
+  }
+  return false;
+}
+
+function unbracket(value: string): string {
+  return value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value;
 }
 
 /** A hostname in the form URL.hostname gives it, so it compares equal to a parsed Host header. */
 function hostnameForm(host: string): string {
   const value = host.trim().toLowerCase();
-  const unbracketed = value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value;
+  const unbracketed = unbracket(value);
   return isIPv6(unbracketed) ? new URL(`http://[${unbracketed}]`).hostname : value;
+}
+
+/**
+ * What a Host header naming `host` parses to, or null. `127.1` becomes `127.0.0.1`, as it does when
+ * the SDK middleware parses the header, so the bind address is allowed however HTTP_HOST spells it.
+ */
+function hostHeaderName(host: string): string | null {
+  return tryUrl(`http://${hostnameForm(host)}`)?.hostname ?? null;
 }
 
 function tryUrl(text: string): URL | null {
@@ -68,14 +92,23 @@ function tryUrl(text: string): URL | null {
   }
 }
 
-function splitList(raw: string | undefined): string[] | null {
+function splitList(raw: string | undefined, variable: string): string[] | null {
   if (raw === undefined || raw.trim() === '') {
     return null;
   }
-  return raw
+  const entries = raw
     .split(',')
     .map((entry) => entry.trim())
     .filter(Boolean);
+  // Only commas. Read as an empty list it would refuse every request, localhost and the image's
+  // health check included, with nothing to say why; read as unset it would drop a check the
+  // operator meant to set.
+  if (entries.length === 0) {
+    throw new Error(
+      `${variable}: '${raw.trim()}' names no entry. Use a comma-separated list, or * to turn the check off.`,
+    );
+  }
+  return entries;
 }
 
 function refuseEntry(variable: string, entry: string, expected: string): never {
@@ -92,7 +125,7 @@ function refuseEntry(variable: string, entry: string, expected: string): never {
  * would refuse the very clients the operator listed it for, with nothing to say why.
  */
 export function parseAllowedHosts(raw: string | undefined, variable = 'HTTP_ALLOWED_HOSTS'): string[] | null {
-  const entries = splitList(raw);
+  const entries = splitList(raw, variable);
   if (entries === null) {
     return null;
   }
@@ -115,7 +148,7 @@ export function parseAllowedHosts(raw: string | undefined, variable = 'HTTP_ALLO
  * null when unset or empty, so the default applies, and `['*']` when the check is turned off.
  */
 export function parseAllowedOrigins(raw: string | undefined, variable = 'HTTP_ALLOWED_ORIGINS'): string[] | null {
-  const entries = splitList(raw);
+  const entries = splitList(raw, variable);
   if (entries === null) {
     return null;
   }
@@ -126,6 +159,8 @@ export function parseAllowedOrigins(raw: string | undefined, variable = 'HTTP_AL
     const parsed = tryUrl(entry);
     if (
       !parsed ||
+      // https://*.example.com parses, but as a literal host that no Origin header carries.
+      entry.includes(ANY) ||
       (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
       parsed.pathname !== '/' ||
       parsed.search !== '' ||
@@ -133,7 +168,7 @@ export function parseAllowedOrigins(raw: string | undefined, variable = 'HTTP_AL
       parsed.username !== '' ||
       parsed.password !== ''
     ) {
-      refuseEntry(variable, entry, 'an http or https origin, such as https://app.example.com');
+      refuseEntry(variable, entry, 'an http or https origin without a wildcard, such as https://app.example.com');
     }
     return parsed.origin;
   });
@@ -150,19 +185,31 @@ export interface HttpRequestValidationPolicy {
   allowedOrigins: { origins: string[] } | { hostnames: string[] } | null;
 }
 
-export function resolveHttpRequestValidation(options: {
+/** The settings the policy is derived from: HTTP_HOST as configured, and the two parsed lists. */
+export interface HttpRequestValidationConfig {
   host: string;
   allowedHosts?: string[] | null | undefined;
   allowedOrigins?: string[] | null | undefined;
-}): HttpRequestValidationPolicy {
+}
+
+/**
+ * The policy for a server configured with `options.host` whose socket bound `options.boundAddress`.
+ * Only the bound address decides whether the bind is loopback.
+ */
+export function resolveHttpRequestValidation(
+  options: HttpRequestValidationConfig & { boundAddress: string },
+): HttpRequestValidationPolicy {
   const configuredHosts = options.allowedHosts ?? null;
   const configuredOrigins = options.allowedOrigins ?? null;
 
   let allowedHosts: string[] | null;
   if (configuredHosts !== null) {
     allowedHosts = configuredHosts.includes(ANY) ? null : configuredHosts;
-  } else if (isLoopbackAddress(options.host)) {
-    allowedHosts = [...new Set([...LOOPBACK_HOSTNAMES, hostnameForm(options.host)])];
+  } else if (isLoopbackAddress(options.boundAddress)) {
+    const bindNames = [options.host, options.boundAddress]
+      .map(hostHeaderName)
+      .filter((name): name is string => name !== null);
+    allowedHosts = [...new Set([...LOOPBACK_HOSTNAMES, ...bindNames])];
   } else {
     allowedHosts = null;
   }
@@ -189,53 +236,89 @@ function originIsAllowed(origin: string, policy: NonNullable<HttpRequestValidati
   return policy.hostnames.includes(parsed.hostname);
 }
 
-function refuse(response: Response, message: string): void {
-  response.status(403).json({ jsonrpc: '2.0', error: { code: -32000, message }, id: null });
+function refuse(response: Response, status: number, message: string): void {
+  response.status(status).json({ jsonrpc: '2.0', error: { code: -32000, message }, id: null });
 }
 
-/**
- * The middleware for a policy, to be mounted ahead of every route and ahead of the body parser and
- * the CORS headers, so a refused request is answered before its body is read and the refusal
- * carries no Access-Control-Allow-Origin a page could use to read it.
- */
-export function createHttpRequestValidation(policy: HttpRequestValidationPolicy): RequestHandler[] {
-  const handlers: RequestHandler[] = [];
+/** The checks for one HTTP server: a middleware, and the call that decides what it checks. */
+export interface HttpRequestValidation {
+  /**
+   * Mount ahead of every route and ahead of the body parser and the CORS headers, so a refused
+   * request is answered before its body is read and the refusal carries no
+   * Access-Control-Allow-Origin a page could use to read it.
+   */
+  readonly handler: RequestHandler;
+  /**
+   * Decide the policy from the address the listening socket bound. Call it from the `listening`
+   * callback: Node emits that before it accepts a connection, so no request meets an undecided
+   * policy. One that did would be refused with 503, never served unchecked.
+   */
+  decide(boundAddress: string): HttpRequestValidationPolicy;
+}
 
-  if (policy.allowedHosts !== null) {
-    const sdkHostCheck = hostHeaderValidation(policy.allowedHosts);
-    handlers.push((request: Request, response: Response, next) => {
-      // The SDK middleware is synchronous: it either calls next or has already answered 403.
-      let passed = false;
-      sdkHostCheck(request, response, () => {
-        passed = true;
-      });
-      if (passed) {
-        next();
+export function createHttpRequestValidation(config: HttpRequestValidationConfig): HttpRequestValidation {
+  let decided: { policy: HttpRequestValidationPolicy; hostCheck: RequestHandler | null } | null = null;
+
+  function checkOrigin(
+    policy: HttpRequestValidationPolicy,
+    request: Request,
+    response: Response,
+    next: NextFunction,
+  ): void {
+    const originPolicy = policy.allowedOrigins;
+    const origin = request.headers.origin;
+    if (originPolicy === null || origin === undefined || originIsAllowed(origin, originPolicy)) {
+      next();
+      return;
+    }
+    logger.warn('Refused an HTTP request whose Origin header is not allowed; set HTTP_ALLOWED_ORIGINS to accept it', {
+      origin,
+    });
+    refuse(response, 403, `Invalid Origin: ${origin}`);
+  }
+
+  const handler: RequestHandler = (request, response, next) => {
+    const current = decided;
+    if (current === null) {
+      refuse(response, 503, 'The HTTP transport is still starting');
+      return;
+    }
+    const { policy, hostCheck } = current;
+    if (hostCheck === null) {
+      checkOrigin(policy, request, response, next);
+      return;
+    }
+    // Everything that continues the request happens inside the callback, so an error the SDK passes
+    // to it is forwarded, and a call that came later than this function's return still continues.
+    let continued = false;
+    hostCheck(request, response, (error?: unknown) => {
+      continued = true;
+      if (error) {
+        next(error);
         return;
       }
+      checkOrigin(policy, request, response, next);
+    });
+    // The SDK answers a refusal itself, with 403, and logs nothing.
+    if (!continued && response.headersSent) {
       logger.warn('Refused an HTTP request whose Host header is not allowed; set HTTP_ALLOWED_HOSTS to accept it', {
         host: request.headers.host ?? null,
         allowed: policy.allowedHosts,
       });
-    });
-  }
+    }
+  };
 
-  const originPolicy = policy.allowedOrigins;
-  if (originPolicy !== null) {
-    handlers.push((request: Request, response: Response, next) => {
-      const origin = request.headers.origin;
-      if (origin === undefined || originIsAllowed(origin, originPolicy)) {
-        next();
-        return;
-      }
-      logger.warn('Refused an HTTP request whose Origin header is not allowed; set HTTP_ALLOWED_ORIGINS to accept it', {
-        origin,
-      });
-      refuse(response, `Invalid Origin: ${origin}`);
-    });
-  }
-
-  return handlers;
+  return {
+    handler,
+    decide(boundAddress: string): HttpRequestValidationPolicy {
+      const policy = resolveHttpRequestValidation({ ...config, boundAddress });
+      decided = {
+        policy,
+        hostCheck: policy.allowedHosts === null ? null : hostHeaderValidation(policy.allowedHosts),
+      };
+      return policy;
+    },
+  };
 }
 
 /** The policy as one line for the startup log. */

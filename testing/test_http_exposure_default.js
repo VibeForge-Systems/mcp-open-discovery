@@ -15,9 +15,11 @@
 //      defaults to 127.0.0.1;
 //   2. inside a container: http,amqp on 0.0.0.0, as before;
 //   3. an explicit TRANSPORT_MODE and HTTP_HOST are used as given;
-//   4. HTTP_ALLOWED_HOSTS and HTTP_ALLOWED_ORIGINS parse, and a malformed entry stops the boot;
+//   4. HTTP_ALLOWED_HOSTS and HTTP_ALLOWED_ORIGINS parse, and a malformed entry, a wildcard or a
+//      list of commas stops the boot;
 //   5. on a loopback bind, a foreign Host or Origin is refused with 403 before the MCP layer sees
-//      it, and localhost, 127.0.0.1 and [::1] are served;
+//      it, and before the body is read, and localhost, 127.0.0.1 and [::1] are served. "Loopback" is
+//      the address the socket bound, so HTTP_HOST=127.1 is checked like 127.0.0.1;
 //   6. on a non-loopback bind with neither list set, which is how the image, compose and a host
 //      behind a proxy run, nothing changes: a public Host and a foreign Origin are served;
 //   7. the two lists replace the defaults, and `*` turns a check off.
@@ -37,7 +39,11 @@ const {
   startConfiguredTransports,
   stopConfiguredTransports,
 } = require('../dist-ts/src/transports/core/transport-manager.js');
-const { boundPort } = require('./helpers/ephemeral');
+const {
+  createHttpRequestValidation,
+  resolveHttpRequestValidation,
+} = require('../dist-ts/src/transports/core/http-request-validation.js');
+const { boundPort, listenEphemeral } = require('./helpers/ephemeral');
 const { expectCompletion } = require('./helpers/suite-completion');
 
 const done = expectCompletion('test_http_exposure_default');
@@ -268,19 +274,72 @@ async function main() {
   });
 
   await check('a malformed list entry stops the boot, naming the variable', () => {
-    for (const bad of ['mcp.example.com:443', 'https://mcp.example.com', '*.example.com', 'a b']) {
+    for (const bad of ['mcp.example.com:443', 'https://mcp.example.com', '*.example.com', 'a b', ',', ' , ']) {
       assert.throws(
         () => withEnv({ HTTP_ALLOWED_HOSTS: bad }, () => createAppConfig()),
         /HTTP_ALLOWED_HOSTS/,
         `HTTP_ALLOWED_HOSTS=${bad} must be refused`,
       );
     }
-    for (const bad of ['app.example.com', 'ftp://app.example.com', 'https://app.example.com/path', 'null']) {
+    for (const bad of [
+      'app.example.com',
+      'ftp://app.example.com',
+      'https://app.example.com/path',
+      'null',
+      'https://*.example.com',
+      ',',
+    ]) {
       assert.throws(
         () => withEnv({ HTTP_ALLOWED_ORIGINS: bad }, () => createAppConfig()),
         /HTTP_ALLOWED_ORIGINS/,
         `HTTP_ALLOWED_ORIGINS=${bad} must be refused`,
       );
+    }
+  });
+
+  await check('the bound address decides loopback, however HTTP_HOST spells it', () => {
+    const on = (host, boundAddress) => resolveHttpRequestValidation({ host, boundAddress }).allowedHosts;
+    for (const [host, boundAddress] of [
+      ['127.1', '127.0.0.1'],
+      ['localhost', '::1'],
+      ['ip6-localhost', '::1'],
+      ['workstation', '127.0.1.1'],
+      ['::ffff:127.0.0.1', '::ffff:127.0.0.1'],
+    ]) {
+      const allowed = on(host, boundAddress);
+      assert.ok(Array.isArray(allowed), `HTTP_HOST=${host} bound ${boundAddress}: the Host check must be on`);
+      assert.ok(allowed.includes('localhost') && allowed.includes('127.0.0.1'), `${host}: ${allowed}`);
+    }
+    assert.ok(on('workstation', '127.0.1.1').includes('workstation'), 'the configured name is allowed too');
+    assert.ok(on('127.1', '127.0.0.1').includes('127.0.0.1'));
+    for (const [host, boundAddress] of [
+      ['0.0.0.0', '0.0.0.0'],
+      ['::', '::'],
+      ['192.0.2.10', '192.0.2.10'],
+      ['127.0.0.1', '192.0.2.10'],
+    ]) {
+      const policy = resolveHttpRequestValidation({ host, boundAddress });
+      assert.deepEqual(policy, { allowedHosts: null, allowedOrigins: null }, `${host} bound ${boundAddress}`);
+    }
+  });
+
+  await check('a request before the bind is decided is refused with 503, never served unchecked', async () => {
+    const express = require('express');
+    const app = express();
+    const validation = createHttpRequestValidation({ host: '127.0.0.1' });
+    app.use(validation.handler);
+    app.get('/health', (_request, response) => response.json({ ok: true }));
+    const server = http.createServer(app);
+    const port = await listenEphemeral(server);
+    try {
+      const early = await request(port, { headers: { Host: `127.0.0.1:${port}` } });
+      assert.equal(early.status, 503, `before decide: got ${early.status}`);
+      validation.decide('127.0.0.1');
+      assert.equal((await request(port, { headers: { Host: `127.0.0.1:${port}` } })).status, 200);
+      assert.equal((await request(port, { headers: { Host: 'attacker.example' } })).status, 403);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 
@@ -331,6 +390,26 @@ async function main() {
       assert.equal(counter.created, before, 'a refused request must not reach the MCP server factory');
     });
 
+    await check('loopback: a refused request is answered before its body is read', async () => {
+      const body = '{not json';
+      const send = (hostHeader) =>
+        request(port, {
+          method: 'POST',
+          path: '/mcp',
+          body,
+          headers: {
+            Host: hostHeader,
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            'Content-Length': Buffer.byteLength(body),
+          },
+        });
+      const refused = await send('attacker.example');
+      assert.equal(refused.status, 403, `a foreign Host with a bad body must get 403, got ${refused.status}`);
+      const parsed = await send(`127.0.0.1:${port}`);
+      assert.equal(parsed.status, 400, `a loopback Host with a bad body reaches the parser, got ${parsed.status}`);
+    });
+
     await check('loopback: a loopback Origin on any port is served', async () => {
       for (const origin of [`http://localhost:${port + 1}`, `http://127.0.0.1:${port}`, 'https://[::1]']) {
         const mcp = await ping(port, { Host: `localhost:${port}`, Origin: origin });
@@ -343,6 +422,16 @@ async function main() {
     await check('an explicit HTTP_HOST=127.0.0.1 is checked the same way', async () => {
       assert.equal((await request(port, { headers: { Host: `127.0.0.1:${port}` } })).status, 200);
       assert.equal((await request(port, { headers: { Host: 'mcp.example.com' } })).status, 403);
+    });
+  });
+
+  await withServer({ HTTP_HOST: '127.1' }, async ({ port }) => {
+    await check('HTTP_HOST=127.1 binds loopback and is checked the same way', async () => {
+      assert.equal((await request(port, { headers: { Host: `127.0.0.1:${port}` } })).status, 200);
+      assert.equal((await request(port, { headers: { Host: `127.1:${port}` } })).status, 200);
+      assert.equal((await request(port, { headers: { Host: 'attacker.example' } })).status, 403);
+      const origin = await ping(port, { Host: `127.0.0.1:${port}`, Origin: 'https://a.example.com' });
+      assert.equal(origin.status, 403, `a foreign Origin must be refused, got ${origin.status}`);
     });
   });
 
