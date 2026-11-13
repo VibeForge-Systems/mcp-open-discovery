@@ -225,8 +225,9 @@ and the first boot rewrites each built-in's stored row from them, audited as `bu
    every start.
 2. Upgrade the server ([Operations](OPERATIONS.md#upgrading)). If any plugin that is not a built-in
    is still installed under the old format, the boot logs one `WARN`,
-   `<n> installed plugin(s) carry a retired v1 dist hash ...`, listing each one, and changes
-   nothing. Remove each one it lists.
+   `<n> installed plugin(s) carry a retired v1 dist hash ...`, listing each one. Each of them is
+   then refused at activation, logged at `ERROR` with `DIST_HASH_V1`, and listed as `error`; its row
+   is otherwise unchanged. Remove each one it lists.
 3. Install each re-signed release with `mcp_od_store_install` or `mcp_od_registry_install`, from
    the same kind of source as before.
 4. Check each one. `mcp_od_registry_list_plugins` shows it active, and `mcp_od_store_verify`

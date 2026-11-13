@@ -90,6 +90,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is sent. On `mcp_od_proxmox_get_metrics`, an empty `vmid` is now refused instead of being read as a
   request for node metrics. Leave `vmid` out to get node metrics.
 
+### Fixed
+
+- **A plugin that fails to activate at boot is logged, listed as `error`, and no longer counted as
+  served.** The server still starts without it. Each failure is now one `ERROR` line,
+  `Plugin failed to activate at boot and is not served`, with the plugin's id, an error `code` such
+  as `DIST_HASH_V1`, and the error with absolute paths replaced by `<path>`; up to 20 plugins get a
+  line each, and one more line counts the rest. The plugin's row moves from `active` to `error` and
+  is audited as `activation_failed`, so `registry.activePlugins`, `activeTools`, `activeResources`
+  and `activePrompts` in `/health` and in the `runtime started` line, and
+  `mcp_od_registry_list_plugins`, report what is served. Each start tries an `error` plugin again,
+  and one that activates is `active` again. Before, the failure was not reported and the plugin
+  stayed `active` and counted.
+  [When An Operation Fails](docs/PLUGIN_OPERATIONS.md#when-an-operation-fails) says what to do.
+
 ## [1.0.0-beta.1]
 
 The first public release.

@@ -4,14 +4,17 @@ import path from 'path';
 
 import type { PluginLoaderResult, PluginManifestV2, PluginRegistryStats } from '../types';
 import {
-  getActivePlugins,
+  auditLog,
   getActiveToolNames,
+  getBootActivationPlugins,
   getDb,
   getNonBuiltinDistHashes,
   getPlugin,
   getPromptCounts,
   refreshBuiltinRecord,
+  setPluginLifecycleState,
 } from './db/plugin-db';
+import type { ActivePluginRecord } from './db/plugin-db';
 import { isDistTreeError, parseDistHash } from './integrity/dist-hash-v2';
 import { pluginId as buildPluginId } from './manifest-identity';
 import { activate, install, setMcpServer, sweepExtractionRoot } from './plugin-manager';
@@ -105,6 +108,89 @@ function logRetiredDistHashSummary(): void {
   }
 }
 
+/** Boot activation failures logged one line each; any beyond this are counted in one more line. */
+const BOOT_FAILURE_LOG_LIMIT = 20;
+/** Longest error text kept from one boot activation failure. */
+const BOOT_FAILURE_MESSAGE_LIMIT = 300;
+/** The code recorded for an error that carries no code of its own. */
+const UNCLASSIFIED_ACTIVATION_CODE = 'ACTIVATION_FAILED';
+/** The shape of the codes this codebase's errors carry: DIST_HASH_V1, ERR_SANDBOX_STARTUP_FAILED, ENOENT. */
+const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
+/**
+ * An absolute POSIX or Windows path, or a file: URL. It has to start a token, so the `/x` inside
+ * `dist/x` or `https://host/x` is not one, and a relative path (`dist/x`, `./x`) is kept.
+ */
+const ABSOLUTE_PATH = /(?<![\w.~:/\\-])(?:file:\/\/)?(?:[A-Za-z]:)?[/\\][^\s'"`,;()<>[\]{}]+/g;
+
+/**
+ * A boot activation failure as a stable code and one bounded line of text.
+ *
+ * The text goes to the log, to the row's last_error and to the audit log, and the audit log is
+ * returned to any client that can call mcp_od_registry_audit_log. So every absolute filesystem path
+ * in it is replaced by `<path>`: an activation error can carry the install directory, and the
+ * deployment's layout is not the client's to read.
+ *
+ * EXPORTED FOR TEST.
+ */
+export function describeActivationFailure(error: unknown): { code: string; message: string } {
+  const ownCode = error !== null && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
+  const code = typeof ownCode === 'string' && ERROR_CODE_PATTERN.test(ownCode) ? ownCode : UNCLASSIFIED_ACTIVATION_CODE;
+  const text = (error instanceof Error ? error.message : String(error))
+    .replace(ABSOLUTE_PATH, '<path>')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const message = text.length > BOOT_FAILURE_MESSAGE_LIMIT ? `${text.slice(0, BOOT_FAILURE_MESSAGE_LIMIT)}…` : text;
+  return { code, message: message || code };
+}
+
+/**
+ * Record on the plugin's row that it failed to activate at boot: lifecycle state 'error', the code
+ * and message in last_error, and an `activation_failed` audit entry. setPluginLifecycleState also
+ * marks its tools, resources and prompts inactive, so the registry counts, /health and
+ * mcp_od_registry_list_plugins stop reporting as served a plugin that is not.
+ *
+ * Never throws: failing to record one failure must not stop the boot or hide the others.
+ */
+function recordBootActivationFailure(plugin: ActivePluginRecord, failure: { code: string; message: string }): void {
+  const detail = failure.message.startsWith(`${failure.code}:`)
+    ? failure.message
+    : `${failure.code}: ${failure.message}`;
+  try {
+    setPluginLifecycleState(plugin.id, 'error', detail);
+    auditLog(plugin.id, plugin.name, plugin.version, 'activation_failed', 'system_startup', {
+      code: failure.code,
+      reason: failure.message,
+    });
+  } catch (error) {
+    logger.error('Could not record a boot activation failure on the plugin row', {
+      pluginId: plugin.id,
+      error: describeActivationFailure(error).message,
+    });
+  }
+}
+
+/**
+ * One ERROR line per plugin that failed to activate at boot, up to BOOT_FAILURE_LOG_LIMIT, then one
+ * line that counts the rest. Each line names the plugin and the error code, so a refusal is in the
+ * log rather than only in a count that went down.
+ */
+function logBootActivationFailures(failed: PluginLoaderResult['failed']): void {
+  for (const failure of failed.slice(0, BOOT_FAILURE_LOG_LIMIT)) {
+    logger.error('Plugin failed to activate at boot and is not served', {
+      pluginId: failure.id,
+      code: failure.code,
+      error: failure.error,
+    });
+  }
+  if (failed.length > BOOT_FAILURE_LOG_LIMIT) {
+    logger.error(
+      `${failed.length - BOOT_FAILURE_LOG_LIMIT} more plugin(s) failed to activate at boot; ` +
+        "mcp_od_registry_list_plugins with filter_state 'error' lists every one",
+      { failed: failed.length },
+    );
+  }
+}
+
 export async function initialize(server: McpServer): Promise<PluginLoaderResult> {
   if (initialized) {
     refreshStats();
@@ -113,11 +199,11 @@ export async function initialize(server: McpServer): Promise<PluginLoaderResult>
 
   setMcpServer(server);
   logRetiredDistHashSummary();
-  const activePlugins = getActivePlugins();
+  const bootPlugins = getBootActivationPlugins();
   const loaded: PluginLoaderResult['loaded'] = [];
   const failed: PluginLoaderResult['failed'] = [];
 
-  for (const plugin of activePlugins) {
+  for (const plugin of bootPlugins) {
     try {
       const activation = await activate(plugin.id, { actor: 'system_startup' });
       loaded.push({
@@ -127,10 +213,16 @@ export async function initialize(server: McpServer): Promise<PluginLoaderResult>
         prompts: activation.promptCount ?? 0,
       });
     } catch (error) {
-      failed.push({ id: plugin.id, error: error instanceof Error ? error.message : 'Activation failed' });
+      // The other plugins still boot. The failure is recorded on the row and logged here rather
+      // than left to the caller: server.ts does not read this result, and a row left 'active'
+      // would keep the plugin and its capabilities in every count of what is served.
+      const failure = describeActivationFailure(error);
+      failed.push({ id: plugin.id, code: failure.code, error: failure.message });
+      recordBootActivationFailure(plugin, failure);
     }
   }
 
+  logBootActivationFailures(failed);
   refreshStats();
   initialized = true;
 
@@ -263,11 +355,11 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
   // function, so on first boot initialize() finds nothing active and registers nothing; the loop
   // below is what installs, activates and therefore first registers every builtin, and the SDK
   // derives the tools/list order from that registration sequence. On a warm boot the reverse
-  // holds: initialize() registers everything in getActivePlugins() order and each plugin here is
-  // already active, so activate() returns early without re-registering.
+  // holds: initialize() registers everything in getBootActivationPlugins() order and each plugin
+  // here is already active, so activate() returns early without re-registering.
   //
   // The two paths agree only because every builtin's directory name equals its manifest name,
-  // which makes this sort and getActivePlugins' `name ASC` the same sequence.
+  // which makes this sort and getBootActivationPlugins' `name ASC` the same sequence.
   // testing/test_deterministic_capability_order.js asserts that, so the day someone renames a
   // directory without renaming the manifest, the split shows up as a failing test rather than as
   // a first-boot tool order that quietly differs from every subsequent boot.
@@ -312,7 +404,13 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
       });
     }
 
-    if (existing.lifecycle_state !== 'active') {
+    // NOT an 'error' row. server.ts runs initialize() first, and initialize() tries every 'error'
+    // row and records the ones that fail again as 'error'; a built-in in that state here has
+    // therefore already failed on this boot, against the same manifest and tree on disk. Trying it
+    // again would fail the same way, and a throw from this loop stops the server from starting: one
+    // failing built-in would take every other plugin with it, on this boot and every boot after.
+    // The next boot's initialize() tries it again.
+    if (existing.lifecycle_state !== 'active' && existing.lifecycle_state !== 'error') {
       await activate(pluginId, { actor: 'system_bootstrap' });
     }
   }

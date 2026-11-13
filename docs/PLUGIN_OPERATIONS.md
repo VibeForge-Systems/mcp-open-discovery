@@ -152,8 +152,10 @@ manifest in `plugins/src/<name>/` has its row rewritten and audited as `builtin_
 that fails is logged at `ERROR` and does not stop the boot. The first boot of a release that moved
 to `mcpod-dist-v2` refreshes every built-in row this way. Rows of other plugins are never
 rewritten: the boot logs one `WARN` that lists every one still recorded under the retired
-`sha256:` format (`<n> installed plugin(s) carry a retired v1 dist hash ...`), and changes
-nothing. [Moving to mcpod-dist-v2](UPGRADING.md#moving-to-mcpod-dist-v2) is the procedure.
+`sha256:` format (`<n> installed plugin(s) carry a retired v1 dist hash ...`). Each of them is then
+refused at activation and listed as `error` ([When An Operation Fails](#when-an-operation-fails)),
+and its manifest and dist hash stay as they were installed.
+[Moving to mcpod-dist-v2](UPGRADING.md#moving-to-mcpod-dist-v2) is the procedure.
 
 **Signature status comes from the plugin database**, written when the install verified the
 signature, and every readout says so (`source: "database"`). It never comes from the plugin's own
@@ -213,6 +215,15 @@ revoked key, when, by whom and why.
   `activation_failed` with the error as `reason`; the install call fails with that error. Fix the
   cause, then call `mcp_od_registry_activate`. A routed plugin that does not come back after a
   sandbox restart is withdrawn, set `inactive`, and audited the same way.
+- **A plugin listed as `error`** failed to activate when the server started. The server starts
+  without it and logs `Plugin failed to activate at boot and is not served` at `ERROR`, with the
+  plugin's id, a `code` such as `DIST_HASH_V1` and the error, one line per plugin for up to 20 and
+  one more line that counts the rest. It is audited as `activation_failed` with the same `code` and
+  `reason`, in which every absolute path reads `<path>`. Its tools, resources and prompts are not
+  served, and `/health` does not count them. `mcp_od_registry_list_plugins` with `filter_state`
+  `error` lists every such plugin. Each start tries it again, and one that activates is `active`
+  again. Fix the cause and restart, or call `mcp_od_registry_activate`. For a plugin that is not a
+  built-in, `mcp_od_registry_deactivate` stops the retries.
 - **A plugin stuck in `uninstalling`** after a crash keeps its directory, and the boot sweep leaves
   it alone because the database still accounts for it. Run `mcp_od_store_remove` on it again.
 - **A plugin that no longer activates after a limit was lowered.** Activation hashes `dist/` under
@@ -220,9 +231,10 @@ revoked key, when, by whom and why.
   limit, or remove the plugin.
 - **`DIST_HASH_V1` at install or activation.** The bundle, or the installed row, carries the
   retired `sha256:` dist hash, which this server refuses everywhere. An install is refused before
-  anything is staged. An installed plugin keeps its row and is refused at every activation, and
-  the row blocks a reinstall under the same id, so remove it with `mcp_od_store_remove` and install
-  the release its publisher re-signed ([Moving to mcpod-dist-v2](UPGRADING.md#moving-to-mcpod-dist-v2)).
+  anything is staged. An installed plugin keeps its row and is refused at every activation, which
+  at boot lists it as `error`. The row blocks a reinstall under the same id, so remove it with
+  `mcp_od_store_remove` and install the release its publisher re-signed
+  ([Moving to mcpod-dist-v2](UPGRADING.md#moving-to-mcpod-dist-v2)).
 - **A layout code at install or activation** (`ENTRY_OUTSIDE_DIST`, `PATH_DOT_SEGMENT`,
   `CASE_COLLISION` and the others in
   [Bundle Layout](PLUGIN_AUTHORING.md#bundle-layout)). The bundle breaks a packaging rule, and the
