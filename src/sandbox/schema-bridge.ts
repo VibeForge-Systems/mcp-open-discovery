@@ -87,9 +87,9 @@ export type UnsupportedReporter = (note: string) => void;
  * in the other direction: duplicate entries in a `type` array are dropped before the rewrite in
  * `convertNode`, under BOTH profiles, because that is the amplifier itself rather than a policy
  * about who wrote the schema. JSON Schema forbids such duplicates and no zod renderer emits them —
- * measured: converting all the rendered input and prompt schemas of the eleven builtins under each
- * profile gives byte-identical output and zero notes — so nothing in this tree moves, but "no
- * schema in this tree" is not the same sentence as "byte-for-byte", and this file is the wrong
+ * measured: not one rendered input or prompt schema of the eleven builtins has a `type` array at
+ * all, so the drop has nothing to remove under either profile — so nothing in this tree moves, but
+ * "no schema in this tree" is not the same sentence as "byte-for-byte", and this file is the wrong
  * place to blur them. `untrusted` is the profile named by `CellPlan.schemaProfile` in
  * docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md §4.2 for a tenant whose whole premise is that nobody
  * read its code. Nothing selects it yet. It lands before the tier it protects rather than with it, so that
@@ -123,11 +123,18 @@ export type UnsupportedReporter = (note: string) => void;
  * the plugin's real zod schema and still refuses what it refuses. Nothing becomes callable that was
  * not callable before.
  *
- * HOW MUCH PRECISION, MEASURED: none, today. Converting every rendered input and prompt schema of
- * the eleven builtins under `untrusted` produces ZERO notes and output byte-identical to `trusted`
- * — not one of them declares a `pattern`, the deepest is 2 and the largest is 12 nodes. So the
- * difference between the profiles is currently invisible on every schema in this tree, which is
- * exactly what a mechanism that lands before its tenant should look like.
+ * HOW MUCH PRECISION, MEASURED: none on any schema that can be routed today. Converting every
+ * rendered input and prompt schema of the eleven builtins under `untrusted` reports one note per
+ * author-written `pattern` and nothing else: 14 notes, on the only 10 schemas whose output differs
+ * from `trusted`. They are `key_id` and `reason` in two registry-tools tools, and `node` and `vmid`
+ * in the eight proxmox tools that take them. The deepest schema is 2 and the largest is 12 nodes, so
+ * neither bound is reached. Neither plugin can be routed: registry-tools is not a shared-tier plugin
+ * (`SHARED_TIER_PLUGINS` in grants.ts), and proxmox is refused by code (`DATA_DIR_BLOCKED` in
+ * src/plugins/plugin-tier.ts). On every schema of the plugins that can be routed (prompts,
+ * openapi-bridge with no specification loaded, and zabbix), the two profiles give byte-identical
+ * output and zero notes. So the difference between the profiles is still invisible on every schema
+ * that reaches this converter, which is exactly what a mechanism that lands before its tenant should
+ * look like.
  */
 export type SchemaProfile = 'trusted' | 'untrusted';
 
