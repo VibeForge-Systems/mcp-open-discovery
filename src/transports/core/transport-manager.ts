@@ -84,10 +84,9 @@ export function determineEnabledTransports(
   if (environment.isContainer) {
     return ['http', 'amqp'];
   }
-  if (environment.isInteractive) {
-    return ['stdio'];
-  }
-  return ['stdio', 'http'];
+  // stdio alone outside a container, with or without a terminal. See detectDefaultTransportModes in
+  // src/server.ts: a client launching the server over stdio must not also open an HTTP port.
+  return ['stdio'];
 }
 
 function buildHealthResponse(config: AppConfig, amqpStatus?: AmqpStatus): HealthResponse {
@@ -121,6 +120,9 @@ function createHttpConfig(config: AppConfig): HttpTransportConfig {
     healthPath: '/health',
     mcpPath: '/mcp',
     oauthEnabled: config.oauth.enabled,
+    // `?? null` for callers that build the config by hand without these fields: unset, not off.
+    allowedHosts: config.allowedHosts ?? null,
+    allowedOrigins: config.allowedOrigins ?? null,
   };
 }
 

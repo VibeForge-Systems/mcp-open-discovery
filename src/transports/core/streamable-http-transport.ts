@@ -14,6 +14,11 @@ import type {
 import { sandboxStatus } from '../../plugins/plugin-tier-runtime';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
 import { createLogger } from '../../utils/logger';
+import {
+  createHttpRequestValidation,
+  describeHttpRequestValidation,
+  resolveHttpRequestValidation,
+} from './http-request-validation';
 
 export interface HttpTransportRuntime {
   app: Express;
@@ -355,13 +360,24 @@ export async function startStreamableHttpTransport(
     app.set('trust proxy', trustProxy);
   }
 
+  // FIRST, ahead of the body parser, the CORS headers and every route: a request naming a host or
+  // origin this server does not answer to is refused before anything else reads it.
+  const requestValidation = resolveHttpRequestValidation(config);
+  for (const handler of createHttpRequestValidation(requestValidation)) {
+    app.use(handler);
+  }
+
   const sessions: Record<string, StreamableHTTPServerTransport> = {};
   setupCors(app);
   setupRoutes(app, serverFactory, sessions, config, options);
 
   const runtime = await new Promise<HttpTransportRuntime>((resolve, reject) => {
     const httpServer = app.listen(config.port, config.host, () => {
-      log('info', 'HTTP transport listening', { host: config.host, port: listeningPortOf(httpServer, config.port) });
+      log('info', 'HTTP transport listening', {
+        host: config.host,
+        port: listeningPortOf(httpServer, config.port),
+        ...describeHttpRequestValidation(requestValidation),
+      });
       resolve({ app, server: httpServer, sessions });
     });
     httpServer.on('error', reject);
