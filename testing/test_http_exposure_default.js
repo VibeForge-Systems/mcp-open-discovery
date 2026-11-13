@@ -39,10 +39,9 @@ const {
   startConfiguredTransports,
   stopConfiguredTransports,
 } = require('../dist-ts/src/transports/core/transport-manager.js');
-const {
-  createHttpRequestValidation,
-  resolveHttpRequestValidation,
-} = require('../dist-ts/src/transports/core/http-request-validation.js');
+// Loaded by the checks that call it directly, so a tree without the module fails those checks and
+// still reports every other one.
+const validationModule = () => require('../dist-ts/src/transports/core/http-request-validation.js');
 const { boundPort, listenEphemeral } = require('./helpers/ephemeral');
 const { expectCompletion } = require('./helpers/suite-completion');
 
@@ -298,6 +297,7 @@ async function main() {
   });
 
   await check('the bound address decides loopback, however HTTP_HOST spells it', () => {
+    const { resolveHttpRequestValidation } = validationModule();
     const on = (host, boundAddress) => resolveHttpRequestValidation({ host, boundAddress }).allowedHosts;
     for (const [host, boundAddress] of [
       ['127.1', '127.0.0.1'],
@@ -324,6 +324,7 @@ async function main() {
   });
 
   await check('a request before the bind is decided is refused with 503, never served unchecked', async () => {
+    const { createHttpRequestValidation } = validationModule();
     const express = require('express');
     const app = express();
     const validation = createHttpRequestValidation({ host: '127.0.0.1' });
