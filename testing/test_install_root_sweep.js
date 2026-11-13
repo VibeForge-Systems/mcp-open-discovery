@@ -86,14 +86,13 @@ function installRootEntries(root) {
 
 // --- fixtures ---------------------------------------------------------------------------------
 
+const distHashV2 = require('./helpers/dist_hash_v2.js');
+
+// mcpod-dist-v2, by the core itself (testing/helpers/dist_hash_v2.js). This suite used to restate
+// the retired v1 digest inline; the independent check on the core is now
+// testing/test_dist_hash_v2_parity.js, which holds it to the shared fixture.
 function distHash(files) {
-  const hash = crypto.createHash('sha256');
-  for (const file of files) {
-    hash.update(file.rel);
-    hash.update('\n');
-    hash.update(file.content);
-  }
-  return `sha256:${hash.digest('hex')}`;
+  return distHashV2.distHashOfFiles(files);
 }
 
 const DIST_FILES = [
@@ -557,24 +556,30 @@ async function testStagingSweepDoesNotDestroyALiveImport() {
   const ready = path.join(signals, 'ready');
   const go = path.join(signals, 'go');
 
-  // The child is stopped INSIDE copyDirectory, at its first fs.copyFile — the exact state the
+  // The child is stopped INSIDE copyDirectory, at its first file copy — the exact state the
   // shipped bug destroys: the archive is fully extracted into the staging directory and is being
   // read out of it. Patching fs/promises is how the pause is made deterministic; nothing about the
-  // product path changes, and the copy that follows the handshake is the real one.
+  // product path changes, and the copy that follows the handshake is the real one. copyDirectory
+  // copies through an O_NOFOLLOW descriptor (fs.open of the staged file, read-only) rather than
+  // fs.copyFile, so the pause is on the first read-only open of a path inside the staging root.
   const handle = startChild(
     `
     const fsp = require('fs/promises');
-    const realCopyFile = fsp.copyFile;
+    const path = require('path');
+    const { O_WRONLY, O_RDWR } = require('fs').constants;
+    const stagingRoot = path.resolve(${JSON.stringify(staging)}) + path.sep;
+    const realOpen = fsp.open;
     let armed = true;
-    fsp.copyFile = async (...args) => {
-      if (armed) {
+    fsp.open = async (target, flags, ...rest) => {
+      const readOnly = typeof flags === 'number' ? (flags & (O_WRONLY | O_RDWR)) === 0 : flags === undefined || flags === 'r';
+      if (armed && readOnly && typeof target === 'string' && path.resolve(target).startsWith(stagingRoot)) {
         armed = false;
         await fsp.writeFile(${JSON.stringify(ready)}, String(process.pid));
         while (!require('fs').existsSync(${JSON.stringify(go)})) {
           await new Promise((resolve) => setTimeout(resolve, 20));
         }
       }
-      return realCopyFile(...args);
+      return realOpen(target, flags, ...rest);
     };
     const pm = require(${PM});
     pm.install(${JSON.stringify(bundlePath)}, { actor: 'sweep_race' })

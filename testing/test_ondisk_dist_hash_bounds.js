@@ -2,7 +2,7 @@
 
 // The ON-DISK half of the dist hash, bounded — the half that was not.
 //
-// THE ASYMMETRY THIS CLOSES. computeDistHashFromZip has taken an ArchiveBudget since the
+// THE ASYMMETRY THIS CLOSES. The archive half of the dist hash has taken an ArchiveBudget since the
 // decompression-bomb work: every entry is inflated against an allowance that is pushed down into
 // zlib, so an oversized archive is refused before the bytes exist (testing/test_archive_bomb_bounds.js).
 // computeDistHashDetailed — the same digest computed over a DIRECTORY — walked the tree and
@@ -19,6 +19,10 @@
 // the walk stopped EARLY — zero files opened, zero bytes read, and fewer stat() calls than the
 // fixture has files — by counting the real fs calls the compiled module makes. Pre-fix those
 // counters read "every file statted, every file opened, every byte read, and no refusal at all".
+//
+// Under mcpod-dist-v2 the walk lstats each entry (never stat, which follows a link) and reads each
+// file through an O_NOFOLLOW descriptor (openSync + readSync) rather than readFileSync, so those are
+// the calls counted; the old ones are still counted too, so a regression back to them shows.
 //
 // Fixtures are synthetic zero-filled files written to a temp directory. Nothing here touches the
 // network, binds a port, or reads anything outside its own mkdtemp.
@@ -72,24 +76,50 @@ function writeTree(files) {
  * so the counters see the real calls rather than a stand-in.
  */
 function withFsCounters(root, run) {
-  const realRead = fs.readFileSync;
-  const realStat = fs.statSync;
+  const real = {
+    readFileSync: fs.readFileSync,
+    statSync: fs.statSync,
+    lstatSync: fs.lstatSync,
+    openSync: fs.openSync,
+    readSync: fs.readSync,
+  };
   const counters = { reads: 0, bytesRead: 0, stats: 0 };
-  const inside = (target) => typeof target === 'string' && path.resolve(target).startsWith(path.resolve(root));
+  // Strictly INSIDE the tree: the walk's own lstat of the root is not a per-file cost.
+  const base = path.resolve(root);
+  const inside = (target) =>
+    typeof target === 'string' && path.resolve(target) !== base && path.resolve(target).startsWith(base + path.sep);
+  const openedInside = new Set();
 
   fs.readFileSync = function countingReadFileSync(target, ...rest) {
-    const data = realRead.call(fs, target, ...rest);
+    const data = real.readFileSync.call(fs, target, ...rest);
     if (inside(target)) {
       counters.reads += 1;
       counters.bytesRead += data.length ?? 0;
     }
     return data;
   };
-  fs.statSync = function countingStatSync(target, ...rest) {
+  for (const name of ['statSync', 'lstatSync']) {
+    fs[name] = function countingStat(target, ...rest) {
+      if (inside(target)) {
+        counters.stats += 1;
+      }
+      return real[name].call(fs, target, ...rest);
+    };
+  }
+  fs.openSync = function countingOpenSync(target, ...rest) {
+    const fd = real.openSync.call(fs, target, ...rest);
     if (inside(target)) {
-      counters.stats += 1;
+      counters.reads += 1;
+      openedInside.add(fd);
     }
-    return realStat.call(fs, target, ...rest);
+    return fd;
+  };
+  fs.readSync = function countingReadSync(fd, ...rest) {
+    const read = real.readSync.call(fs, fd, ...rest);
+    if (openedInside.has(fd)) {
+      counters.bytesRead += read;
+    }
+    return read;
   };
 
   try {
@@ -97,8 +127,7 @@ function withFsCounters(root, run) {
   } catch (error) {
     counters.error = error;
   } finally {
-    fs.readFileSync = realRead;
-    fs.statSync = realStat;
+    Object.assign(fs, real);
   }
   return counters;
 }
@@ -120,16 +149,15 @@ function withEnv(overrides, run) {
   }
 }
 
-/** The digest, computed independently of the module under test. */
+const { distHashOfFiles } = require('./helpers/dist_hash_v2.js');
+
+/**
+ * The digest, from the core's IN-MEMORY layer: the same bytes, never read off disk, so it does not
+ * share the walk under test here. The core itself is held to the shared fixture by
+ * testing/test_dist_hash_v2_parity.js.
+ */
 function expectedHash(files) {
-  const sorted = [...files].sort((left, right) => new Intl.Collator('en-US').compare(left[0], right[0]));
-  const hash = crypto.createHash('sha256');
-  for (const [relativePath, bytes] of sorted) {
-    hash.update(relativePath);
-    hash.update('\n');
-    hash.update(Buffer.alloc(bytes, 0x61));
-  }
-  return `sha256:${hash.digest('hex')}`;
+  return distHashOfFiles(files.map(([rel, bytes]) => ({ rel, content: Buffer.alloc(bytes, 0x61) })));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -273,11 +301,13 @@ function testHonestTreeStillHashesIdentically() {
   assert.equal(result.hash, expectedHash(files), 'the bound must not change the digest of an accepted tree');
   assert.equal(result.fileCount, files.length, `fileCount must be ${files.length}, got ${result.fileCount}`);
   assert.equal(result.totalBytes, 2048 + 4096 + 128, `totalBytes wrong: ${result.totalBytes}`);
+  const order = result.records.map((record) => record.path);
   assert.deepEqual(
-    result.files,
+    order,
     ['empty.js', 'index.js', 'sub/deep/other.js', 'sub/util.js'],
-    `sorted relative paths changed: ${result.files.join(', ')}`,
+    `byte-ordered relative paths changed: ${order.join(', ')}`,
   );
+  assert.equal(counters.bytesRead, 2048 + 4096 + 128, `every byte must be read once; read ${counters.bytesRead}`);
   // Every file is still read exactly once. A "bound" that skipped content would also change the
   // digest, so this pins the cost as well as the value.
   assert.equal(counters.reads, files.length, `each file must be read exactly once; reads=${counters.reads}`);
@@ -295,7 +325,7 @@ function testSuppliedBudgetIsSharedAcrossCalls() {
   withEnv({ PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: MIB, PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: MIB }, () => {
     const budget = createArchiveBudget('Plugin dist directory');
     const first = computeDistHash(root, budget);
-    assert.match(first.hash, /^sha256:[0-9a-f]{64}$/, `first hash must succeed: ${first.hash}`);
+    assert.equal(first.hash, expectedHash([['a.js', 700 * KIB]]), `first hash must succeed: ${first.hash}`);
     assert.equal(budget.used, 700 * KIB, `the walk must charge the shared budget; used=${budget.used}`);
 
     // The SAME allowance, already 700 KiB down. A second pass over the same tree must not fit.

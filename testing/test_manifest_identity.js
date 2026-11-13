@@ -36,6 +36,7 @@ const {
 } = require('../dist-ts/src/plugins/manifest-identity.js');
 // Exported specifically so this file can call it. See testFindBuiltinRootIsNotAnEscape.
 const { findBuiltinPluginRoot } = require('../dist-ts/src/plugins/plugin-manager.js');
+const { distHashOfFiles } = require('./helpers/dist_hash_v2.js');
 
 const REPO_ROOT = path.join(__dirname, '..');
 const SCHEMA_PATH = path.join(REPO_ROOT, 'docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json');
@@ -45,14 +46,10 @@ function tmpDir(prefix) {
 }
 
 // A genuinely well-formed archive except for its identity fields: every entry name is benign,
-// the manifest is v2, and the dist hash really does match what computeDistHashFromZip computes.
-// Nothing but the name/version check can stop it.
+// the manifest is v2, and the dist hash really is the archive's mcpod-dist-v2 value. Nothing but
+// the name/version check can stop it.
 function buildHostileArchive(name, version) {
   const indexJs = Buffer.from('module.exports = { handlers: {} };\n', 'utf8');
-  const digest = crypto.createHash('sha256');
-  digest.update('index.js');
-  digest.update('\n');
-  digest.update(indexJs);
 
   const manifest = {
     manifestVersion: '2',
@@ -60,7 +57,7 @@ function buildHostileArchive(name, version) {
     version,
     description: 'identity regression fixture',
     entry: 'dist/index.js',
-    dist: { hash: `sha256:${digest.digest('hex')}` },
+    dist: { hash: distHashOfFiles([{ path: 'index.js', content: indexJs }]) },
     capabilities: { tools: [], resources: [], prompts: [] },
   };
 

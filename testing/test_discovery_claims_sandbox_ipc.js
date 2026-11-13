@@ -109,7 +109,10 @@ module.exports.createPlugin = async (server) => {
         name: FIXTURE_NAME,
         version: '1.0.0',
         entry: 'dist/index.js',
-        dist: { hash: computeDistHash(distDir) },
+        // `.hash`: computeDistHash returns { hash, fileCount, totalBytes }, and the manifest
+        // records the string. Writing the whole object passed only because the sandbox child never
+        // classifies a built-in's dist.hash.
+        dist: { hash: computeDistHash(distDir).hash },
         capabilities: { tools: [TOOL_NAME], resources: [], prompts: [] },
       },
       null,

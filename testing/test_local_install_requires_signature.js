@@ -75,28 +75,15 @@ function tmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-// Reimplemented rather than required from dist-ts on purpose: a fixture whose hash came from the
-// same module the install path uses would agree with a broken implementation. The sequence is
-// relativePath + '\n' + content over sorted paths, matching buildHashHex in
-// src/plugins/integrity/hash-utils.js. Every fixture below holds ONE dist file, so the sort is
-// not load-bearing here and this cannot drift from the pinned collator.
+// mcpod-dist-v2, by the core itself (testing/helpers/dist_hash_v2.js). This suite used to restate
+// the retired v1 digest inline, "so a fixture whose hash came from the same module the install path
+// uses could not agree with a broken implementation". That check now lives in ONE place:
+// testing/test_dist_hash_v2_parity.js holds the core to the shared fixture, whose digests were
+// computed outside this repository.
+const distHashV2 = require('./helpers/dist_hash_v2.js');
+
 function computeDistHash(distDir) {
-  const files = [];
-  (function walk(dir) {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) files.push(path.relative(distDir, full).replace(/\\/g, '/'));
-    }
-  })(distDir);
-  files.sort();
-  const hash = crypto.createHash('sha256');
-  for (const rel of files) {
-    hash.update(rel);
-    hash.update('\n');
-    hash.update(fs.readFileSync(path.join(distDir, rel)));
-  }
-  return `sha256:${hash.digest('hex')}`;
+  return distHashV2.distHashOf(distDir);
 }
 
 const ENTRY_SOURCE = 'module.exports.createPlugin = async () => {};\n';
@@ -127,11 +114,7 @@ function buildDirectoryBundle(root, name, sign) {
 
 function buildArchiveBundle(dir, name) {
   const entry = Buffer.from(ENTRY_SOURCE, 'utf8');
-  const hash = crypto.createHash('sha256');
-  hash.update('index.js');
-  hash.update('\n');
-  hash.update(entry);
-  const distHash = `sha256:${hash.digest('hex')}`;
+  const distHash = distHashV2.distHashOfFiles([{ path: 'index.js', content: entry }]);
   const zip = new AdmZip();
   zip.addFile('dist/index.js', entry);
   zip.addFile('mcp-plugin.json', Buffer.from(JSON.stringify(buildManifest(name, distHash), null, 2), 'utf8'));

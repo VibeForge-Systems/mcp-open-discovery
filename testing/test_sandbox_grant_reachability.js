@@ -167,7 +167,7 @@ check('an installed archive cannot plant one: copyDirectory refuses a bundle con
   // testing/test_plugin_install_symlink_refusal.js, which drives the REAL install() over a staging
   // tree with a link planted in it and asserts three things this file cannot: that the install is
   // refused, that no link is under the install root, and — the edit that matters most — that the
-  // link TARGET'S bytes are not there either, because fs.copyFile follows a symlink. What is kept
+  // link TARGET'S bytes are not there either, because a plain copy follows a symlink. What is kept
   // here is the statement of the dependency, beside the limit it holds up: a reader who has just
   // read property 2 needs to see, in this file, what an installed bundle would and would not be
   // able to carry if such a tree were ever granted.
@@ -181,9 +181,27 @@ check('an installed archive cannot plant one: copyDirectory refuses a bundle con
   // If this fails, read the behavioural suite and the copy loop's own comment before treating it as
   // a test to fix.
   const source = fs.readFileSync(path.join(REPO_ROOT, 'src', 'plugins', 'plugin-manager.ts'), 'utf8');
-  const start = source.indexOf('async function copyDirectory(');
-  assert.ok(start > 0, 'copyDirectory is gone from plugin-manager.ts; this invariant needs re-establishing');
-  const body = source.slice(start, source.indexOf('\n}', start));
+  const bodyOf = (signature) => {
+    const at = source.indexOf(signature);
+    assert.ok(at > 0, `${signature} is gone from plugin-manager.ts; this invariant needs re-establishing`);
+    return source.slice(at, source.indexOf('\n}', at));
+  };
+  // copyDirectory asserts the installed-root invariant (only mcp-plugin.json and dist/) and hands
+  // the walk to copyTree, which is the copy loop these assertions read.
+  const entry = bodyOf('async function copyDirectory(');
+  assert.match(entry, /assertPluginRootLayout\(sourceDir\);/, 'copyDirectory no longer asserts the root layout');
+  assert.match(
+    entry,
+    /await copyTree\(sourceDir, destinationDir\);/,
+    'copyDirectory no longer copies through copyTree',
+  );
+  const body = bodyOf('async function copyTree(');
+  const refusalHelper = bodyOf('function symlinkRefusal(');
+  assert.match(
+    refusalHelper,
+    /return new Error\(\s*`\$\{SYMLINK_IN_BUNDLE\}/,
+    'symlinkRefusal no longer builds the SYMLINK_IN_BUNDLE error',
+  );
   // The kind is read with lstat, NOT from the readdir dirent, and that is a security decision
   // rather than a style one: a dirent reports a regular file for a real symlink on any filesystem
   // that emulates links in a file (CIFS with mfsymlinks), which fails the refusal OPEN into the
@@ -201,7 +219,7 @@ check('an installed archive cannot plant one: copyDirectory refuses a bundle con
   assert.ok(refusal > 0, 'copyDirectory no longer has its explicit symlink branch');
   assert.match(
     body.slice(refusal),
-    /^if \(kind\.isSymbolicLink\(\)\) \{\s*throw new Error\(/,
+    /^if \(kind\.isSymbolicLink\(\)\) \{\s*throw (?:new Error|symlinkRefusal)\(/,
     'copyDirectory sees a symlink and does something other than throw: an installed bundle could ' +
       'now carry a link into its own tree, and by the KNOWN LIMIT above any grant of that tree ' +
       'would be a read grant on the link target',

@@ -20,8 +20,9 @@
 //      require the file to come back BYTE-IDENTICAL to the committed prettier-formatted form.
 //      The builder achieves this by running prettier over what it writes, not by imitating
 //      prettier's layout by hand — a hand imitation is a second implementation of the style,
-//      and second implementations drift (see the four-sort-sites note in
-//      src/plugins/integrity/path-order.ts for what that costs).
+//      and second implementations drift (the four dist-hash sort sites did: see "the integrity
+//      hash depended on the host's locale, at four sites including the producer" in
+//      docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md for what that cost).
 //
 // The round-trip target is openapi-bridge, deliberately: its manifest holds a short array that
 // prettier collapses onto one line and JSON.stringify never does, so the round trip FAILS on a

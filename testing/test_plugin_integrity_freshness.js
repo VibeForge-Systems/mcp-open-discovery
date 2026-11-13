@@ -151,13 +151,16 @@ function writeGitFixture(names = [PLUGIN]) {
   return root;
 }
 
-/** What build-blessed-plugins.js would write: the source manifest, plus the two packaging fields. */
-function republishBundle(root, manifest, name = PLUGIN) {
+/**
+ * What build-blessed-plugins.js would write: the source manifest, plus the two packaging fields.
+ * `dist` overrides the embedded dist block, for the cases that plant a retired record in a bundle.
+ */
+function republishBundle(root, manifest, name = PLUGIN, dist = undefined) {
   const distDir = path.join(pluginDir(root, name), 'dist');
   const bundled = {
     ...manifest,
     build: { ...(manifest.build || {}), bundledRuntimeDependencies: [] },
-    dist: computeDistHashDetailed(distDir),
+    dist: dist ?? computeDistHashDetailed(distDir),
   };
   const zip = new AdmZip();
   zip.addFile('mcp-plugin.json', Buffer.from(JSON.stringify(bundled, null, 2), 'utf8'));
@@ -477,7 +480,11 @@ function testDistDriftIsAdvisoryNotBlocking() {
   check('F2: a dist/ that no longer matches its record is ADVISORY, not blocking', () => {
     assert.equal(run.code, 0, `an untracked build directory must not refuse a commit:\n${run.all}`);
     assert.match(run.stdout, /advisory, not blocking/, run.stdout);
-    assert.match(run.stdout, /hashes to sha256:[a-f0-9]{64} but/, `both digests must still be shown: ${run.stdout}`);
+    assert.match(
+      run.stdout,
+      /hashes to mcpod-dist-v2:[a-f0-9]{64} but .* records mcpod-dist-v2:[a-f0-9]{64}/,
+      `both digests must still be shown: ${run.stdout}`,
+    );
     assert.match(run.stdout, new RegExp(FIX_COMMAND), `expected ${FIX_COMMAND} in: ${run.stdout}`);
   });
 
@@ -489,6 +496,61 @@ function testDistDriftIsAdvisoryNotBlocking() {
     })();
     assert.equal(absent.code, 0, `no dist/ at all must be the same verdict:\n${absent.all}`);
     assert.match(absent.stdout, /without a built dist\//, absent.stdout);
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// 4b. The format arm — a retired or malformed record blocks every commit until it is rebuilt.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * mcpod-dist-v2 is a hard cutover: every host refuses a `sha256:<hex>` record as DIST_HASH_V1, so a
+ * committed one is a built-in no server will activate. Unlike the comparison arms, this one reads
+ * only committed manifest text, so it may block, and it is not scoped to the change: a v1 record
+ * in a plugin the commit never touched is just as dead.
+ */
+function testARetiredRecordIsBlocking() {
+  const V1 = `sha256:${'a'.repeat(64)}`;
+
+  const untouched = writeFixture([PLUGIN, 'gadget']);
+  const gadget = readManifest(untouched, 'gadget');
+  const retired = { ...gadget, dist: { ...gadget.dist, hash: V1 } };
+  writeManifest(untouched, retired, 'gadget');
+  republishBundle(untouched, retired, 'gadget', retired.dist);
+  const run = runCheck(untouched, ['README.md']);
+
+  check('a retired v1 record FAILS the commit even in a plugin the change never touched', () => {
+    assert.equal(run.code, 1, `expected exit 1, got ${run.code}\n${run.all}`);
+    assert.match(run.stderr, /gadget: plugins\/src\/gadget\/mcp-plugin\.json records a retired v1 dist hash/, run.all);
+    assert.match(run.stderr, /DIST_HASH_V1/, run.all);
+    assert.match(run.stderr, new RegExp(FIX_COMMAND), `expected ${FIX_COMMAND} in: ${run.all}`);
+    assert.doesNotMatch(run.stderr, /widget:/, `the plugin with a v2 record must not be reported: ${run.all}`);
+  });
+
+  const embedded = writeFixture();
+  const widget = readManifest(embedded);
+  republishBundle(embedded, widget, PLUGIN, { ...widget.dist, hash: V1 });
+  const bundleRun = runCheck(embedded, [`plugins/src/${PLUGIN}/src/index.ts`]);
+
+  check('a bundle whose embedded manifest is v1 FAILS, though the source manifest is v2', () => {
+    assert.equal(bundleRun.code, 1, `expected exit 1, got ${bundleRun.code}\n${bundleRun.all}`);
+    assert.match(
+      bundleRun.stderr,
+      /widget@1\.0\.0\.zip's embedded mcp-plugin\.json records a retired v1 dist hash/,
+      bundleRun.all,
+    );
+  });
+
+  const malformed = writeFixture();
+  const upper = readManifest(malformed);
+  const shouted = { ...upper, dist: { ...upper.dist, hash: upper.dist.hash.toUpperCase() } };
+  writeManifest(malformed, shouted);
+  republishBundle(malformed, shouted, PLUGIN, shouted.dist);
+  const malformedRun = runCheck(malformed, ['README.md']);
+
+  check('a record that is neither v1 nor exact v2 (here, upper-case) FAILS, never folded', () => {
+    assert.equal(malformedRun.code, 1, `expected exit 1, got ${malformedRun.code}\n${malformedRun.all}`);
+    assert.match(malformedRun.stderr, /"MCPOD-DIST-V2:[0-9A-F]{64}", not an mcpod-dist-v2 value/, malformedRun.all);
   });
 }
 
@@ -779,6 +841,7 @@ function main() {
     testDeletionsAndRenamesAreSeen();
     testGitQuotedPathsAreSeen();
     testDistDriftIsAdvisoryNotBlocking();
+    testARetiredRecordIsBlocking();
     testAMalformedManifestDoesNotAbortAnUnrelatedCommit();
     testBadArgumentsFailCleanly();
     testAnInProgressPluginCannotRefuseUnrelatedCommits();

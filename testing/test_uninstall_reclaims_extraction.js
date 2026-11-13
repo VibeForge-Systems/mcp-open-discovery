@@ -65,14 +65,13 @@ function walkFiles(root) {
 
 // --- fixtures ---------------------------------------------------------------------------------
 
+const distHashV2 = require('./helpers/dist_hash_v2.js');
+
+// mcpod-dist-v2, by the core itself (testing/helpers/dist_hash_v2.js). This suite used to restate
+// the retired v1 digest inline; the independent check on the core is now
+// testing/test_dist_hash_v2_parity.js, which holds it to the shared fixture.
 function distHash(files) {
-  const hash = crypto.createHash('sha256');
-  for (const file of files) {
-    hash.update(file.rel);
-    hash.update('\n');
-    hash.update(file.content);
-  }
-  return `sha256:${hash.digest('hex')}`;
+  return distHashV2.distHashOfFiles(files);
 }
 
 const DIST_FILES = [

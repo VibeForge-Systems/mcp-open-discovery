@@ -106,7 +106,7 @@ function installFixture(name, signer) {
     name,
     version: '1.0.0',
     entry: 'dist/index.js',
-    dist: { hash: `sha256:${computeDistHashDetailed(path.join(root, 'dist')).hashHex}` },
+    dist: { hash: computeDistHashDetailed(path.join(root, 'dist')).hash },
     capabilities: { tools: [], resources: [], prompts: [] },
   };
   pluginDb.insertPlugin({

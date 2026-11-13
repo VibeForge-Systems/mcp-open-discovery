@@ -14,12 +14,14 @@
 // file — `dist/../SECRET.txt` was read and its digest returned.
 //
 // THE AMPLIFIER, and the reason this is not merely a bug in an unauthenticated tool:
-// signature-verifier.ts signs ONLY `manifest.dist.hash` (it hashes the hash STRING). The checksum
-// `path` entries sit outside the signature payload entirely, so they can be rewritten on a
-// GENUINELY SIGNED, genuinely trusted plugin without invalidating anything. Widening the signature
-// payload is a hash-format change and out of scope for this round; containment at the sink is not.
-// Recorded as `signature-covers-only-dist-hash` in docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md;
-// docs/SECURITY_MODEL.md ("What a signature covers") states the limit as it stands.
+// signature-verifier.ts verifies a signature over ONLY `manifest.dist.hash` (the hash STRING). The
+// checksum `path` entries sit outside the signature payload entirely, so they can be rewritten on
+// a GENUINELY SIGNED, genuinely trusted plugin without invalidating anything. The mcpod-dist-v2
+// cutover left the payload unchanged on purpose; widening it is a separate decision, and
+// containment at the sink is not. Recorded in docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md under
+// "the plugin signature vouches for one string, while the manifest carries other
+// security-relevant fields"; docs/SECURITY_MODEL.md ("What a signature covers") states the limit
+// as it stands.
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
