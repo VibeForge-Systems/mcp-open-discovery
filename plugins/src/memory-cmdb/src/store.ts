@@ -272,10 +272,12 @@ function isLineTerminator(code: number): boolean {
 // '.*' of the regular expression this matcher replaced matched, so a pattern selects exactly the
 // keys it selected before.
 //
-// The cost is bounded by the input lengths, whatever the pattern holds. The key is read once, left
-// to right, and at each character the matcher records which prefixes of the pattern can end there:
-// one row of (pattern length + 1) entries per key character, computed from the row before it. Nothing
-// backtracks or recurses, so one key costs at most (key length x pattern length) steps.
+// The cost is bounded by the input lengths, whatever the pattern holds. A substring search for each
+// literal piece first drops a key that lacks one. A key that holds them all is then matched in one
+// left-to-right pass: at each character the matcher records which prefixes of the pattern can end
+// there, one row of (pattern length + 1) entries computed from the row before it. Nothing backtracks
+// or recurses, so the pass over one key takes at most (key length x pattern length) steps, and the
+// substring searches are bounded the same way. A query pays that for each key it reads.
 // MAX_QUERY_PATTERN_LENGTH caps the pattern, and MAX_MEMORY_KEY_LENGTH every key that set or merge
 // writes.
 //
