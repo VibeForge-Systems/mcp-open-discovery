@@ -27,8 +27,10 @@
 //   (f) every refusal code, by the shared code string — never by message;
 //   (g) DIST_HASH_V1 from install before anything is staged, from activation, and from
 //       verifySignatures;
-// plus the raw-zip cases (§13.3 of the spec), the disk-only cases (§13.4), and a signed install
-// of archive-flat with a throwaway Ed25519 key over its v2 value.
+// plus the raw-zip cases (§13.3 of the spec), the disk-only cases (§13.4), the archives adm-zip
+// will not list, and a signed install of archive-flat with a throwaway Ed25519 key over its v2
+// value. The archives adm-zip will not list are the one place a message is asserted: each refusal
+// must name its own archive's entry, because the text adm-zip formats once per process does not.
 //
 // Every key, name and file here is synthetic and generated per run.
 
@@ -886,6 +888,115 @@ function testRawZipCases() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Archives adm-zip will not list
+//
+// adm-zip 0.6 refuses to materialise an entry list in which two records DECODE (as UTF-8) to one
+// name, before any classifier sees the archive. The shared rules judge RAW names, so the refusal
+// must carry the code those rules give and name this archive's own entry. adm-zip formats its
+// duplicate message once per process and repeats that first name ever after, so its text must
+// never be copied into a refusal.
+// ---------------------------------------------------------------------------------------------
+
+/** The DistTreeError `fn` threw, or a failed assertion when it threw something else or nothing. */
+async function refusalOf(fn, where) {
+  try {
+    await fn();
+  } catch (error) {
+    assert.equal(error && error.name, 'DistTreeError', `${where}: not a DistTreeError: ${error && error.message}`);
+    return error;
+  }
+  assert.fail(`${where}: accepted`);
+}
+
+async function testArchivesAdmZipWillNotList() {
+  const manifest = { name: 'mcp-plugin.json', content: '{}' };
+  const index = { name: 'dist/index.js', content: 'module.exports = 1;\n', method: 'deflate' };
+  const raw = (name) => ({ name, rawName: Buffer.from(name, 'latin1'), content: name.endsWith('/') ? '' : 'x' });
+
+  // Each refusal site: the classifier with and without the wrapper, the single-pass extraction,
+  // and importPluginFromFile over a file on disk.
+  const sites = [
+    [
+      'classifier (no wrapper)',
+      (buffer) =>
+        hashUtils.classifyArchive(openArchiveBounded(buffer, 'Plugin archive'), {
+          archive: buffer,
+          allowWrapper: false,
+        }),
+    ],
+    ['extractArchiveWithDistHash', (buffer) => extractWithHash(buffer)],
+    [
+      'importPluginFromFile',
+      async (buffer) => {
+        const file = path.join(tmp('unlisted-'), 'plugin.zip');
+        fs.writeFileSync(file, buffer);
+        await importPluginFromFile(file);
+      },
+    ],
+  ];
+  const premise = (buffer, label) =>
+    assert.throws(
+      () => new AdmZip(buffer).getEntries(),
+      /Duplicate entry name/,
+      `fixture problem: adm-zip must refuse to list ${label}, or this case no longer reaches the refusal under test`,
+    );
+
+  await checkAsync('two different duplicate archives in one process: each refusal names its own entry', async () => {
+    const long = `dist/${'a'.repeat(400)}.js`;
+    const duplicated = ['dist/alpha-first.js', 'dist/beta-second.js', long];
+    for (const [site, run] of sites) {
+      for (const name of duplicated) {
+        const buffer = buildRawZip([manifest, index, { name, content: '1' }, { name, content: '2' }]);
+        premise(buffer, `a duplicate ${name.slice(0, 30)}`);
+        const error = await refusalOf(() => run(buffer), `${site} ${name.slice(0, 30)}`);
+        assert.equal(error.code, 'DUPLICATE_ENTRY', `${site}: ${error.message}`);
+        observed.add('DUPLICATE_ENTRY');
+        assert.ok(
+          error.message.includes(name.slice(0, 120)),
+          `${site}: the refusal must name its own entry: ${error.message}`,
+        );
+        for (const other of duplicated.filter((candidate) => candidate !== name)) {
+          assert.ok(
+            !error.message.includes(other.slice(0, 40)),
+            `${site}: names another archive's entry: ${error.message}`,
+          );
+        }
+        assert.doesNotMatch(error.message, /ADM-ZIP/, `${site}: adm-zip's own text was copied: ${error.message}`);
+        assert.ok(
+          error.message.length < 260,
+          `${site}: an entry name in a refusal must be cut short: ${error.message.length}`,
+        );
+      }
+    }
+    assert.deepEqual(stagingEntries(), [], 'staging left behind');
+  });
+
+  for (const [label, code, entries] of [
+    [
+      'two dist/ directory names that differ only in a byte >= 0x80 (0xC9 and 0xE9)',
+      'PATH_CHARSET',
+      [manifest, index, raw('dist/\xc9/'), raw('dist/\xe9/')],
+    ],
+    [
+      'two names beside dist/ that differ only in a byte >= 0x80 (0xC9 and 0xE9)',
+      'ENTRY_OUTSIDE_DIST',
+      [manifest, index, raw('\xc9.txt'), raw('\xe9.txt')],
+    ],
+  ]) {
+    await checkAsync(`raw zip: ${label} is ${code}, not DUPLICATE_ENTRY`, async () => {
+      const buffer = buildRawZip(entries);
+      premise(buffer, label);
+      for (const [site, run] of sites) {
+        const error = await refusalOf(() => run(buffer), `${site} ${label}`);
+        assert.equal(error.code, code, `${site}: ${error.message}`);
+        observed.add(code);
+      }
+      assert.deepEqual(stagingEntries(), [], 'staging left behind');
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
 // (g) a retired v1 value: install, activation, verifySignatures
 // ---------------------------------------------------------------------------------------------
 
@@ -1079,6 +1190,7 @@ async function main() {
     testDiskOnlyCases();
     await testArchives();
     testRawZipCases();
+    await testArchivesAdmZipWillNotList();
     await testRetiredV1();
     await testSignedInstall();
     testPluginCopyIsTheCore();

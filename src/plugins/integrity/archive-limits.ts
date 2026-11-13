@@ -353,6 +353,60 @@ function findCentralDirectoryOffset(buffer: Buffer, what: string): number {
 }
 
 /**
+ * Visit the raw name of each of the first `declared` central-directory records, in order, as a
+ * (start, length) slice of `buffer`. Decodes and allocates nothing.
+ *
+ * It starts where adm-zip starts (findCentralDirectoryOffset), requires the CEN signature at every
+ * record, and throws on the first record that runs past the end of the buffer. So any disagreement
+ * with adm-zip about where the central directory starts, or about how far a record extends, fails
+ * CLOSED.
+ */
+function forEachCentralDirectoryName(
+  buffer: Buffer,
+  declared: number,
+  what: string,
+  visit: (record: number, nameStart: number, nameLength: number) => void,
+): void {
+  let index = findCentralDirectoryOffset(buffer, what);
+  for (let record = 0; record < declared; record += 1) {
+    if (index < 0 || index + CENHDR > buffer.length) {
+      throw new Error(`${what}: central-directory record ${record} of ${declared} runs past the end of the archive`);
+    }
+    if (buffer.readUInt32LE(index) !== CENSIG) {
+      throw new Error(
+        `${what}: central-directory record ${record} of ${declared} has no PK\\x01\\x02 signature ` +
+          `at offset ${index}; refusing to guess at the archive layout`,
+      );
+    }
+    const nameLength = buffer.readUInt16LE(index + CENNAM);
+    const extraLength = buffer.readUInt16LE(index + CENEXT);
+    const commentLength = buffer.readUInt16LE(index + CENCOM);
+    const nameStart = index + CENHDR;
+    if (nameStart + nameLength > buffer.length) {
+      throw new Error(`${what}: central-directory record ${record} of ${declared} has a truncated entry name`);
+    }
+    visit(record, nameStart, nameLength);
+    index = nameStart + nameLength + extraLength + commentLength;
+  }
+}
+
+/**
+ * The raw name of each of the first `declared` central-directory records, in central-directory
+ * order, each read as latin1 so that byte i is unit i.
+ *
+ * No UTF-8 or CP437 decode is applied, so two records whose bytes differ never come back as one
+ * name. `declared` is what openArchiveBounded checked: zip.getEntryCount() read before the entry
+ * list is materialised.
+ */
+export function readRawEntryNames(buffer: Buffer, declared: number, what: string): string[] {
+  const names: string[] = [];
+  forEachCentralDirectoryName(buffer, declared, what, (_record, start, length) => {
+    names.push(buffer.toString('latin1', start, start + length));
+  });
+  return names;
+}
+
+/**
  * Refuse an archive whose entry-name SHAPE would make adm-zip allocate far more objects than it
  * declares records — before adm-zip is given the chance to allocate them.
  *
@@ -408,26 +462,8 @@ function assertArchivePathShapeBounded(buffer: Buffer, declared: number, what: s
   // PHASE 1 — allocation-free. Exactly `declared` records, no name decoded, nothing retained but
   // a (start, length) pair per record.
   const names: Array<{ start: number; length: number }> = [];
-  let index = findCentralDirectoryOffset(buffer, what);
   let work = 0;
-  for (let record = 0; record < declared; record += 1) {
-    if (index < 0 || index + CENHDR > buffer.length) {
-      throw new Error(`${what}: central-directory record ${record} of ${declared} runs past the end of the archive`);
-    }
-    if (buffer.readUInt32LE(index) !== CENSIG) {
-      throw new Error(
-        `${what}: central-directory record ${record} of ${declared} has no PK\\x01\\x02 signature ` +
-          `at offset ${index}; refusing to guess at the archive layout`,
-      );
-    }
-    const nameLength = buffer.readUInt16LE(index + CENNAM);
-    const extraLength = buffer.readUInt16LE(index + CENEXT);
-    const commentLength = buffer.readUInt16LE(index + CENCOM);
-    const nameStart = index + CENHDR;
-    if (nameStart + nameLength > buffer.length) {
-      throw new Error(`${what}: central-directory record ${record} of ${declared} has a truncated entry name`);
-    }
-
+  forEachCentralDirectoryName(buffer, declared, what, (record, nameStart, nameLength) => {
     let depth = 0;
     for (let at = nameStart; at < nameStart + nameLength; at += 1) {
       if (buffer[at] === SLASH) {
@@ -452,8 +488,7 @@ function assertArchivePathShapeBounded(buffer: Buffer, declared: number, what: s
       );
     }
     names.push({ start: nameStart, length: nameLength });
-    index = nameStart + nameLength + extraLength + commentLength;
-  }
+  });
 
   // PHASE 2 — bounded above by PLUGIN_MAX_ARCHIVE_PATH_WORK, which is why it is safe to run at
   // all. A verbatim replication of makeTemporaryFolders' first loop (zipFile.js:30-41): the same

@@ -9,6 +9,7 @@ import {
   archiveBytesOf,
   assertExtractableEntryCount,
   createArchiveBudget,
+  readRawEntryNames,
   writeExtractedEntry,
   type ArchiveBudget,
 } from './archive-limits';
@@ -370,25 +371,157 @@ function localExtraFieldIds(archive: Buffer, offset: number, name: string): numb
 }
 
 /**
- * zip.getEntries(), with adm-zip's own duplicate-name refusal reported under the shared code.
+ * zip.getEntries(), with adm-zip's own duplicate-name refusal reported under the code the shared
+ * rules give that archive.
  *
- * adm-zip 0.6.1 refuses an archive that declares one name twice while it materialises the entry
- * list, before any classifier can see it. The refusal is right; this only gives it the shared
- * code. classifyArchiveEntries checks raw duplicates itself as well, for a reader that does not.
+ * adm-zip 0.6.1 refuses, while it materialises the entry list and before any classifier can see
+ * it, an archive in which two records DECODE (as UTF-8) to the same name. The shared rule is about
+ * RAW names, so the refusal is re-derived from the raw central directory by
+ * refuseArchiveAdmZipCannotList. classifyArchiveEntries checks raw duplicates itself as well, for
+ * a reader that does not.
  */
-export function readArchiveEntries(zip: AdmZip): IZipEntry[] {
+export function readArchiveEntries(zip: AdmZip, options: ArchiveClassifyOptions & { archive: Buffer }): IZipEntry[] {
+  // Read first: this is the declared record count only until the entry list is materialised.
+  const declared = zip.getEntryCount();
   try {
     return zip.getEntries();
   } catch (error) {
     if (error instanceof Error && /^ADM-ZIP: Duplicate entry name/.test(error.message)) {
-      throw new DistTreeError(
-        'DUPLICATE_ENTRY',
-        `the archive declares an entry name more than once (${error.message}). Each name may appear once.`,
-        { cause: error },
-      );
+      refuseArchiveAdmZipCannotList(options.archive, declared, options.allowWrapper);
     }
     throw error;
   }
+}
+
+/**
+ * The refusal for an archive adm-zip would not list because two of its names decode alike.
+ *
+ * The raw names are read from the central directory and judged as classifyArchiveEntries judges
+ * them:
+ *   - a name whose raw bytes appear twice is DUPLICATE_ENTRY, naming that entry;
+ *   - otherwise two different byte strings decoded to one name. Both hold a byte >= 0x80, because
+ *     UTF-8 maps ASCII to itself, and the name rules give the code they give any such name:
+ *     PATH_CHARSET under dist/ or in the wrapper, ENTRY_OUTSIDE_DIST beside dist/.
+ *
+ * adm-zip's message is never copied. adm-zip 0.6.1 fills its message template in place the first
+ * time it formats one (util/errors.js), so its text names the first duplicate the process ever
+ * refused, whichever archive that was.
+ */
+function refuseArchiveAdmZipCannotList(archive: Buffer, declared: number, allowWrapper: boolean | undefined): never {
+  const names = readRawEntryNames(archive, declared, 'Plugin archive');
+  const seen = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) {
+      throw new DistTreeError('DUPLICATE_ENTRY', `${quoteForMessage(name)} appears twice. Each name may appear once.`);
+    }
+    seen.add(name);
+  }
+  placeArchiveNames(
+    names.map((name) => ({ name, isDir: name.endsWith('/'), entry: null })),
+    allowWrapper,
+  );
+  // Not reached while adm-zip decodes as UTF-8: no name rule accepts a byte >= 0x80. Kept so an
+  // archive adm-zip refused is never accepted here.
+  throw new DistTreeError('DUPLICATE_ENTRY', 'two entry names decode to the same text. Each name may appear once.');
+}
+
+/** What placeArchiveNames found where. `T` is the entry each name came from. */
+interface PlacedArchiveNames<T> {
+  root: string;
+  manifest: T;
+  files: Array<{ path: string; entry: T }>;
+  directoryEntries: string[];
+}
+
+/**
+ * Step 5 of classifyArchiveEntries and everything after it, over names alone: the wrapper R, where
+ * each name sits (the manifest, dist/ itself, a dist file, a dist directory entry, or
+ * ENTRY_OUTSIDE_DIST), the path rules on every dist name, MANIFEST_MISSING, the tree rules, and
+ * each directory entry checked by name and case. No header field and no content is read here.
+ */
+function placeArchiveNames<T>(
+  names: ReadonlyArray<{ entry: T; name: string; isDir: boolean }>,
+  allowWrapper: boolean | undefined,
+): PlacedArchiveNames<T> {
+  let root = '';
+  const first = names[0];
+  if (allowWrapper !== false && first) {
+    const wrapper = first.name.split('/')[0] ?? '';
+    if (
+      wrapper !== '' &&
+      names.every((item) => item.name.startsWith(`${wrapper}/`)) &&
+      names.some((item) => !item.isDir && item.name === `${wrapper}/${PLUGIN_MANIFEST_FILE}`)
+    ) {
+      validateSegment(wrapper, wrapper);
+      root = `${wrapper}/`;
+    }
+  }
+
+  let manifest: { entry: T } | null = null;
+  const files: Array<{ path: string; entry: T }> = [];
+  const directoryEntries: string[] = [];
+  for (const item of names) {
+    const relative = item.name.slice(root.length);
+    if (item.isDir && relative === '' && root !== '') {
+      continue;
+    }
+    if (!item.isDir && relative === PLUGIN_MANIFEST_FILE) {
+      manifest = { entry: item.entry };
+      continue;
+    }
+    if (item.isDir && relative === 'dist/') {
+      continue;
+    }
+    if (relative.startsWith('dist/')) {
+      const inner = relative.slice('dist/'.length);
+      if (item.isDir) {
+        const directory = inner.slice(0, -1);
+        validatePath(directory);
+        directoryEntries.push(directory);
+      } else {
+        validatePath(inner);
+        files.push({ path: inner, entry: item.entry });
+      }
+      continue;
+    }
+    throw new DistTreeError(
+      'ENTRY_OUTSIDE_DIST',
+      `${quoteForMessage(item.name)} sits outside dist/. A plugin archive holds only ${PLUGIN_MANIFEST_FILE} ` +
+        'and dist/; move it under dist/ or leave it out of the bundle.',
+    );
+  }
+  if (!manifest) {
+    throw new DistTreeError('MANIFEST_MISSING', `the archive has no ${root}${PLUGIN_MANIFEST_FILE}.`);
+  }
+
+  const directories = validateTree(files.map((file) => file.path));
+  const filePaths = new Set(files.map((file) => file.path));
+  // Each directory entry is folded against F, D(F) AND every directory entry before it, so
+  // `dist/Foo/` beside `dist/foo/` is CASE_COLLISION even when neither holds a file: on a
+  // case-insensitive filesystem the two are one directory.
+  const folded = new Map<string, string>([...filePaths, ...directories].map((name) => [asciiFold(name), name]));
+  for (const directory of directoryEntries) {
+    if (filePaths.has(directory)) {
+      throw new DistTreeError(
+        'FILE_DIR_CONFLICT',
+        `directory entry ${quoteForMessage(`dist/${directory}/`)} names a file path. Remove the directory entry.`,
+      );
+    }
+    const key = asciiFold(directory);
+    const prior = folded.get(key);
+    if (prior !== undefined && prior !== directory) {
+      throw new DistTreeError(
+        'CASE_COLLISION',
+        `directory entry ${quoteForMessage(`dist/${directory}/`)} differs only by letter case from ` +
+          `${quoteForMessage(prior)}. Rename one of them.`,
+      );
+    }
+    folded.set(key, directory);
+    // A directory entry with nothing beneath it is legal and never materialised: extraction creates
+    // only the parent directories of files, so the installed tree is a pure function of the dist set.
+  }
+
+  return { root, manifest: manifest.entry, files, directoryEntries };
 }
 
 /**
@@ -458,85 +591,7 @@ export function classifyArchiveEntries(
     names.push({ entry, name, isDir });
   }
 
-  let root = '';
-  const first = names[0];
-  if (options.allowWrapper !== false && first) {
-    const wrapper = first.name.split('/')[0] ?? '';
-    if (
-      wrapper !== '' &&
-      names.every((item) => item.name.startsWith(`${wrapper}/`)) &&
-      names.some((item) => !item.isDir && item.name === `${wrapper}/${PLUGIN_MANIFEST_FILE}`)
-    ) {
-      validateSegment(wrapper, wrapper);
-      root = `${wrapper}/`;
-    }
-  }
-
-  let manifest: IZipEntry | null = null;
-  const files: ArchiveDistFile[] = [];
-  const directoryEntries: string[] = [];
-  for (const item of names) {
-    const relative = item.name.slice(root.length);
-    if (item.isDir && relative === '' && root !== '') {
-      continue;
-    }
-    if (!item.isDir && relative === PLUGIN_MANIFEST_FILE) {
-      manifest = item.entry;
-      continue;
-    }
-    if (item.isDir && relative === 'dist/') {
-      continue;
-    }
-    if (relative.startsWith('dist/')) {
-      const inner = relative.slice('dist/'.length);
-      if (item.isDir) {
-        const directory = inner.slice(0, -1);
-        validatePath(directory);
-        directoryEntries.push(directory);
-      } else {
-        validatePath(inner);
-        files.push({ path: inner, entry: item.entry });
-      }
-      continue;
-    }
-    throw new DistTreeError(
-      'ENTRY_OUTSIDE_DIST',
-      `${quoteForMessage(item.name)} sits outside dist/. A plugin archive holds only ${PLUGIN_MANIFEST_FILE} ` +
-        'and dist/; move it under dist/ or leave it out of the bundle.',
-    );
-  }
-  if (!manifest) {
-    throw new DistTreeError('MANIFEST_MISSING', `the archive has no ${root}${PLUGIN_MANIFEST_FILE}.`);
-  }
-
-  const directories = validateTree(files.map((file) => file.path));
-  const filePaths = new Set(files.map((file) => file.path));
-  // Each directory entry is folded against F, D(F) AND every directory entry before it, so
-  // `dist/Foo/` beside `dist/foo/` is CASE_COLLISION even when neither holds a file: on a
-  // case-insensitive filesystem the two are one directory.
-  const folded = new Map<string, string>([...filePaths, ...directories].map((name) => [asciiFold(name), name]));
-  for (const directory of directoryEntries) {
-    if (filePaths.has(directory)) {
-      throw new DistTreeError(
-        'FILE_DIR_CONFLICT',
-        `directory entry ${quoteForMessage(`dist/${directory}/`)} names a file path. Remove the directory entry.`,
-      );
-    }
-    const key = asciiFold(directory);
-    const prior = folded.get(key);
-    if (prior !== undefined && prior !== directory) {
-      throw new DistTreeError(
-        'CASE_COLLISION',
-        `directory entry ${quoteForMessage(`dist/${directory}/`)} differs only by letter case from ` +
-          `${quoteForMessage(prior)}. Rename one of them.`,
-      );
-    }
-    folded.set(key, directory);
-    // A directory entry with nothing beneath it is legal and never materialised: extraction creates
-    // only the parent directories of files, so the installed tree is a pure function of the dist set.
-  }
-
-  return { root, manifest, files, directoryEntries };
+  return placeArchiveNames(names, options.allowWrapper);
 }
 
 /** The bytes `zip` was parsed from. Fails closed: without them no local header can be inspected. */
@@ -554,8 +609,8 @@ function requireArchiveBytes(zip: AdmZip, options: ArchiveClassifyOptions): Buff
 
 /** classifyArchiveEntries over a whole zip, with duplicate names refused under the shared code. */
 export function classifyArchive(zip: AdmZip, options: ArchiveClassifyOptions = {}): ClassifiedArchive {
-  const archive = requireArchiveBytes(zip, options);
-  return classifyArchiveEntries(readArchiveEntries(zip), { ...options, archive });
+  const withBytes = { ...options, archive: requireArchiveBytes(zip, options) };
+  return classifyArchiveEntries(readArchiveEntries(zip, withBytes), withBytes);
 }
 
 /**
@@ -630,7 +685,7 @@ export function extractArchiveWithDistHash(
   options: ArchiveClassifyOptions = {},
 ): ExtractedDistHash {
   const archive = requireArchiveBytes(zip, options);
-  const entries = readArchiveEntries(zip);
+  const entries = readArchiveEntries(zip, { ...options, archive });
   assertExtractableEntryCount(entries.length, what);
   const classified = classifyArchiveEntries(entries, { ...options, archive });
 
