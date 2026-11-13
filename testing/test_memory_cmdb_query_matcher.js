@@ -22,10 +22,12 @@
 //      and refuse one of 1,025, in the store and the schema. A longer key that is already stored
 //      still reads and matches; only those two writes refuse it.
 //   5. Timing, in a child process: patterns with many wildcards against keys that contain every
-//      literal piece but do not match must each return within QUERY_BUDGET_MS. Each one makes a
-//      backtracking matcher try a number of splits that grows as a power of the key length; the
-//      linear one answers in a few milliseconds. The child is killed after CHILD_TIMEOUT_MS, so a
-//      matcher that does not return fails this suite instead of hanging the merge bar.
+//      literal piece but do not match must each return within QUERY_BUDGET_MS, which a matcher whose
+//      cost is not bounded by the input lengths exceeds. The child is killed after CHILD_TIMEOUT_MS,
+//      so a matcher that does not return fails this suite instead of hanging the merge bar.
+//
+// Line terminators and non-ASCII code units are written as escapes, so none of them is invisible
+// in this source.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -101,8 +103,9 @@ const FIXED_KEYS = [
   'line\nbreak',
   'line break',
   'carriage\rreturn',
-  'para graph',
-  'emoji:😀',
+  'line\u2028sep',
+  'para\u2029graph',
+  'emoji:\ud83d\ude00',
 ];
 
 const HOSTS = ['ci:host:1', 'ci:host:10.0.0.1', 'ci:hostname:web'];
@@ -129,8 +132,9 @@ const NAMED_CASES = [
   ['a star does not match a line feed', 'line*break', ['line break']],
   ['a literal line feed matches itself', 'line\nbreak', ['line\nbreak']],
   ['a star does not match a carriage return', 'carriage*return', []],
+  ['a star does not match a line separator', 'line*sep', []],
   ['a star does not match a paragraph separator', 'para*graph', []],
-  ['a lone surrogate matches as a code unit', '\ud83d', ['emoji:😀']],
+  ['a lone surrogate matches as a code unit', '\ud83d', ['emoji:\ud83d\ude00']],
   ['only a star', '*', [...FIXED_KEYS]],
   ['only stars', '***', [...FIXED_KEYS]],
   ['no key matches', 'zzz', []],
@@ -187,9 +191,9 @@ const ALPHABET = [
   ' ',
   '\n',
   '\r',
-  ' ',
-  ' ',
-  'é',
+  '\u2028',
+  '\u2029',
+  '\u00e9',
   '\ud83d',
   '\ude00',
 ];
