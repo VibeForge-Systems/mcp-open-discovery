@@ -220,6 +220,12 @@ if [[ "$WITH_TUNNEL" == true && "$HTTP_BIND" == "0.0.0.0" ]]; then
 	info "      is sufficient for tunnel-only exposure and closes the LAN surface."
 fi
 
+if [[ "$WITH_TUNNEL" == true && ( "$HTTP_BIND" == 127.* || "$HTTP_BIND" == "localhost" || "$HTTP_BIND" == "::1" ) ]]; then
+	info "note: on a loopback bind the server refuses a Host header other than localhost,"
+	info "      127.0.0.1 and [::1], and cloudflared forwards the public hostname. Set"
+	info "      HTTP_ALLOWED_HOSTS=<public hostname>,localhost,127.0.0.1 in server.env."
+fi
+
 # --------------------------------------------------------------- system deps --
 
 step "Installing system packages"
