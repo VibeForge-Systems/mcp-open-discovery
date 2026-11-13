@@ -36,23 +36,34 @@ export const ClearAnnotations: ToolAnnotationHints = {
 
 export const CiValueSchema = z.record(z.string(), z.unknown());
 
+// The longest key mcp_od_memory_set and mcp_od_memory_merge accept, in UTF-16 code units. A CI key
+// names one item, such as ci:host:192.168.1.10, and a full DNS name (at most 253 characters) with a
+// type prefix fits several times over. The bound also caps what one key can add to a query, whose
+// cost grows with key length (see globToMatcher in store.ts). Only these two writes are bounded: a
+// key already in the database, or imported by mcp_od_memory_migrate_from_filesystem, still loads,
+// and stays readable by mcp_od_memory_get and matchable by mcp_od_memory_query.
+export const MAX_MEMORY_KEY_LENGTH = 1024;
+
+// The longest pattern mcp_od_memory_query accepts, in UTF-16 code units.
+export const MAX_QUERY_PATTERN_LENGTH = 512;
+
 export const GetMemoryInputShape = {
   key: z.string().min(1).describe('CI key (e.g., ci:host:192.168.1.10)'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
 export const SetMemoryInputShape = {
-  key: z.string().min(1).describe('CI key (e.g., ci:host:192.168.1.10)'),
+  key: z.string().min(1).max(MAX_MEMORY_KEY_LENGTH).describe('CI key (e.g., ci:host:192.168.1.10)'),
   value: CiValueSchema.describe('CI object to store'),
 } satisfies z.ZodRawShape;
 
 export const MergeMemoryInputShape = {
-  key: z.string().min(1).describe('CI key (e.g., ci:host:192.168.1.10)'),
+  key: z.string().min(1).max(MAX_MEMORY_KEY_LENGTH).describe('CI key (e.g., ci:host:192.168.1.10)'),
   value: CiValueSchema.describe('Partial CI object to merge'),
 } satisfies z.ZodRawShape;
 
 export const QueryMemoryInputShape = {
-  pattern: z.string().optional().describe('Optional wildcard pattern such as ci:host:*'),
+  pattern: z.string().max(MAX_QUERY_PATTERN_LENGTH).optional().describe('Optional wildcard pattern such as ci:host:*'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
