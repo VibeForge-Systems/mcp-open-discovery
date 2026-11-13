@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { parseEnvFlag } from './env-flag';
-import { MAX_QUERY_PATTERN_LENGTH } from './types';
+import { MAX_MEMORY_KEY_LENGTH, MAX_QUERY_PATTERN_LENGTH } from './types';
 import type {
   CiValue,
   MemoryClearResult,
@@ -220,7 +220,15 @@ export function getMemoryValue(key: string): MemoryGetResult {
   };
 }
 
+// Refuse a key over MAX_MEMORY_KEY_LENGTH on the way in. Reads take any key that is already stored.
+function assertWritableKey(key: string): void {
+  if (key.length > MAX_MEMORY_KEY_LENGTH) {
+    throw new Error(`key too long (max ${MAX_MEMORY_KEY_LENGTH} chars)`);
+  }
+}
+
 export function setMemoryValue(key: string, value: CiValue): MemoryMutationResult {
+  assertWritableKey(key);
   const state = ensureInitialized();
   state.ciMemory[key] = value;
   const savedCount = triggerSave();
@@ -233,6 +241,7 @@ export function setMemoryValue(key: string, value: CiValue): MemoryMutationResul
 }
 
 export function mergeMemoryValue(key: string, value: CiValue): MemoryMutationResult {
+  assertWritableKey(key);
   const state = ensureInitialized();
   const existing = state.ciMemory[key] ?? {};
   const merged = {
@@ -266,8 +275,9 @@ function isLineTerminator(code: number): boolean {
 // The cost is bounded by the input lengths, whatever the pattern holds. The key is read once, left
 // to right, and at each character the matcher records which prefixes of the pattern can end there:
 // one row of (pattern length + 1) entries per key character, computed from the row before it. Nothing
-// backtracks or recurses, so one key costs at most (key length x pattern length) steps, and
-// MAX_QUERY_PATTERN_LENGTH caps the pattern.
+// backtracks or recurses, so one key costs at most (key length x pattern length) steps.
+// MAX_QUERY_PATTERN_LENGTH caps the pattern, and MAX_MEMORY_KEY_LENGTH every key that set or merge
+// writes.
 //
 // A run of '*' is one wildcard, and a leading or trailing '*' changes nothing in a match that may
 // start and end anywhere, so the pattern reduces to the literal pieces between its stars. With no

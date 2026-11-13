@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`mcp_od_memory_query` reads each key once.** A query costs at most each key's length times the
   pattern's, whatever the pattern holds, and selects the same keys as before. Its input schema now
   declares the 512-character limit the store already applied to `pattern`.
+- **`mcp_od_memory_set` and `mcp_od_memory_merge` refuse a key longer than 1,024 characters**, which
+  bounds what one key can add to a query. A longer key already in the database, or imported with
+  `mcp_od_memory_migrate_from_filesystem`, still loads and stays readable and queryable; set and
+  merge refuse it.
 
 ## [1.0.0-beta.1]
 

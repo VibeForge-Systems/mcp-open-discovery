@@ -18,7 +18,10 @@
 //      select the same keys as referenceMatcher. Inputs stay small so the reference stays fast.
 //   3. The pattern bound: 512 characters is accepted, 513 refused, by queryMemory and by the
 //      tool's input schema.
-//   4. Timing, in a child process: patterns with many wildcards against keys that contain every
+//   4. The key bound: mcp_od_memory_set and mcp_od_memory_merge accept a key of 1,024 characters
+//      and refuse one of 1,025, in the store and the schema. A longer key that is already stored
+//      still reads and matches; only those two writes refuse it.
+//   5. Timing, in a child process: patterns with many wildcards against keys that contain every
 //      literal piece but do not match must each return within QUERY_BUDGET_MS. Each one makes a
 //      backtracking matcher try a number of splits that grows as a power of the key length; the
 //      linear one answers in a few milliseconds. The child is killed after CHILD_TIMEOUT_MS, so a
@@ -243,6 +246,37 @@ function checkPatternBound(store, dataDir) {
   console.log('  ok a pattern of 512 characters is accepted and one of 513 refused, by the store and the schema');
 }
 
+function checkKeyBound(store, dataDir) {
+  store.clearMemory();
+  const longest = 'k'.repeat(1024);
+  const over = 'k'.repeat(1025);
+
+  assert.equal(store.setMemoryValue(longest, { n: 1 }).key, longest);
+  assert.deepEqual(store.mergeMemoryValue(longest, { m: 2 }).value, { n: 1, m: 2 });
+  assert.throws(() => store.setMemoryValue(over, { n: 1 }), /key too long \(max 1024 chars\)/);
+  assert.throws(() => store.mergeMemoryValue(over, { n: 1 }), /key too long \(max 1024 chars\)/);
+  assert.equal(store.getMemoryValue(over).value, null, 'a refused write must store nothing');
+
+  const { GetMemoryInputShape, MergeMemoryInputShape, SetMemoryInputShape } = require(TYPES);
+  for (const [name, shape] of [
+    ['set', SetMemoryInputShape],
+    ['merge', MergeMemoryInputShape],
+  ]) {
+    assert.equal(shape.key.safeParse(longest).success, true, `${name} must accept a 1,024-character key`);
+    assert.equal(shape.key.safeParse(over).success, false, `${name} must refuse a 1,025-character key`);
+  }
+  assert.equal(GetMemoryInputShape.key.safeParse('k'.repeat(5000)).success, true, 'reads are not bounded');
+
+  // A key written before the bound existed, or imported by migrate, stays readable and matchable.
+  const legacy = 'ci:legacy:' + 'x'.repeat(5000);
+  loadCorpus(store, dataDir, [legacy, 'ci:host:1']);
+  assert.deepEqual(store.getMemoryValue(legacy).value, { index: 0 });
+  assert.deepEqual(selected(store, 'ci:legacy:*x'), [legacy]);
+  assert.throws(() => store.mergeMemoryValue(legacy, { n: 1 }), /key too long/);
+
+  console.log('  ok set and merge accept a 1,024-character key and refuse 1,025; a longer stored key still reads');
+}
+
 // Runs each timing case in a fresh store and prints one JSON line per case as it finishes.
 const TIMING_CHILD = `
   const store = require(process.argv[1]);
@@ -344,13 +378,30 @@ function main() {
   process.env.MEMORY_DB_PATH = path.join(dir, 'mcp_memory.db');
   process.env.MEMORY_AUTO_SAVE = 'false';
 
+  // Every check runs, and each failure is named, so one failing bound cannot hide another.
+  const failures = [];
+  const check = (name, run) => {
+    try {
+      run();
+    } catch (error) {
+      failures.push(name);
+      console.log(`  FAIL ${name}: ${error.message}`);
+    }
+  };
+
   try {
     const store = require(STORE);
-    checkNamedCases(store, dir);
-    checkDifferential(store, dir);
-    checkPatternBound(store, dir);
-    checkTiming();
-    console.log('PASS test_memory_cmdb_query_matcher');
+    check('named cases', () => checkNamedCases(store, dir));
+    check('differential', () => checkDifferential(store, dir));
+    check('pattern bound', () => checkPatternBound(store, dir));
+    check('key bound', () => checkKeyBound(store, dir));
+    check('timing', () => checkTiming());
+    if (failures.length > 0) {
+      console.log(`FAIL test_memory_cmdb_query_matcher (${failures.join(', ')})`);
+      process.exitCode = 1;
+    } else {
+      console.log('PASS test_memory_cmdb_query_matcher');
+    }
   } finally {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];

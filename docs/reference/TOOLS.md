@@ -1130,7 +1130,7 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: f
 
 Parameters:
 
-- `key`: string, **required**; minLength `1`. CI key (e.g., ci:host:192.168.1.10)
+- `key`: string, **required**; minLength `1`, maxLength `1024`. CI key (e.g., ci:host:192.168.1.10)
 - `value`: object, **required**; other properties allowed. Partial CI object to merge
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -1144,6 +1144,7 @@ Parameters:
     "key": {
       "type": "string",
       "minLength": 1,
+      "maxLength": 1024,
       "description": "CI key (e.g., ci:host:192.168.1.10)"
     },
     "value": {
@@ -1369,7 +1370,7 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: f
 
 Parameters:
 
-- `key`: string, **required**; minLength `1`. CI key (e.g., ci:host:192.168.1.10)
+- `key`: string, **required**; minLength `1`, maxLength `1024`. CI key (e.g., ci:host:192.168.1.10)
 - `value`: object, **required**; other properties allowed. CI object to store
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -1383,6 +1384,7 @@ Parameters:
     "key": {
       "type": "string",
       "minLength": 1,
+      "maxLength": 1024,
       "description": "CI key (e.g., ci:host:192.168.1.10)"
     },
     "value": {
