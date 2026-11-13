@@ -1,27 +1,21 @@
 'use strict';
 
-// Regression test for the mcp_od_store_verify ARBITRARY-FILE CONFIRMATION ORACLE.
+// mcp_od_store_verify holds every checksum path inside dist/ before it looks one up.
 //
-// THE DEFECT. The verify handler walked `manifest.dist.checksums.files[].path` — attacker-supplied
-// JSON out of a plugin manifest — through nothing but
+// THE RULE. The verify handler takes each `manifest.dist.checksums.files[].path`, strips a leading
+// `dist/` or `./`, joins it to the plugin's dist/ directory, and passes the result through
+// assertContainedIn (plugins/src/marketplace/src/path-safety.ts). A path that resolves outside
+// dist/ is reported as `Checksum path escapes dist/` and is not looked up. A path inside it is
+// compared with the walk's own record of that file; the handler opens no file itself.
 //
-//     entry.path.replace(/^dist\//, '').replace(/^\.\//, '')
+// WHY. A plugin signature covers `manifest.dist.hash` and no other manifest field
+// (signature-verifier.ts), so a checksum path is unauthenticated input on a signed plugin as much
+// as on an unsigned one, and stripping a prefix does not contain a path. docs/SECURITY_MODEL.md
+// ("What a signature covers") states what a signature covers.
 //
-// before `path.join(distDir, …)`, and then READ the resulting file and returned its sha256 to the
-// caller in the `mismatches` array. Stripping a prefix is not containment:
-// `dist/../../../../../../etc/passwd` normalises to `../../../../../../etc/passwd`, which
-// path.join resolves straight out of the plugin's directory. Reproduced live against a planted
-// file — `dist/../SECRET.txt` was read and its digest returned.
-//
-// THE AMPLIFIER, and the reason this is not merely a bug in an unauthenticated tool:
-// signature-verifier.ts verifies a signature over ONLY `manifest.dist.hash` (the hash STRING). The
-// checksum `path` entries sit outside the signature payload entirely, so they can be rewritten on
-// a GENUINELY SIGNED, genuinely trusted plugin without invalidating anything. The mcpod-dist-v2
-// cutover left the payload unchanged on purpose; widening it is a separate decision, and
-// containment at the sink is not. Recorded in docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md under
-// "the plugin signature vouches for one string, while the manifest carries other
-// security-relevant fields"; docs/SECURITY_MODEL.md ("What a signature covers") states the limit
-// as it stands.
+// This suite pins three things: escaping shapes are refused by the guard and legitimate ones are
+// accepted; the marketplace copy of assertContainedIn agrees with the host's on the same vectors;
+// and the compiled handler calls the guard and reads no file itself.
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
