@@ -6,7 +6,8 @@ import type { ZodRawShape } from 'zod';
 
 import { actorFrom, type CallerExtra } from './caller';
 import { parseEnvFlag } from './env-flag';
-import { computeDistHashDetailed } from './hash-utils';
+import { isDistTreeError, parseDistHash, type DistTreeErrorCode } from './dist-hash-v2';
+import { computeDistHashDetailed, type DetailedHashResult } from './hash-utils';
 import { getPluginDb, getPluginManager, setHostServices } from './host-adapter';
 import type { HostServices } from './host-adapter';
 import { describeInstallLock, inspectInstallLock } from './install-lock';
@@ -104,6 +105,58 @@ function getExtractionPath(pluginId: string, pluginName: string, pluginVersion: 
     'plugin_extractions',
     `${pluginName}_at_${pluginVersion}`,
   );
+}
+
+interface DistHashCheck {
+  /** The manifest's dist.hash exactly as declared: never stripped, trimmed or case-folded. */
+  declared: unknown;
+  /** The walk's result, or null when dist/ breaks a path or tree rule. */
+  walked: DetailedHashResult | null;
+  /** True only for a v2 declaration exactly equal to the walk's value. */
+  match: boolean;
+  /** The refusal code, when the declaration or the walk was refused. */
+  code?: DistTreeErrorCode;
+  issues: string[];
+}
+
+/**
+ * What store_verify and store_rescan say about a plugin's dist hash, under mcpod-dist-v2.
+ *
+ * The declared value is classified first and compared EXACTLY. A retired `sha256:<hex>` value is
+ * reported as "v1 dist hash: re-sign needed" and is never compared: the signature covers the
+ * exact string, so there is one acceptable spelling and a v1 value has none. The walk still runs, so the operator sees what
+ * dist/ holds, and a dist/ the walk refuses (a dot-entry, a symlink, an empty directory) is an
+ * issue naming the rule rather than an error that hides the rest of the report.
+ */
+function checkDistHash(declared: unknown, distDir: string): DistHashCheck {
+  const issues: string[] = [];
+  let code: DistTreeErrorCode | undefined;
+  let classified: string | null = null;
+  try {
+    classified = parseDistHash(declared).value;
+  } catch (error) {
+    if (!isDistTreeError(error)) {
+      throw error;
+    }
+    code = error.code;
+    issues.push(error.code === 'DIST_HASH_V1' ? 'v1 dist hash: re-sign needed' : `dist.hash refused: ${error.message}`);
+  }
+  let walked: DetailedHashResult | null = null;
+  try {
+    walked = computeDistHashDetailed(distDir);
+  } catch (error) {
+    if (!isDistTreeError(error)) {
+      throw error;
+    }
+    code = code ?? error.code;
+    issues.push(`dist/ refused: ${error.message}`);
+  }
+  const match = classified !== null && walked !== null && walked.hash === classified;
+  if (classified !== null && walked !== null && !match) {
+    code = 'DIST_HASH_MISMATCH';
+    issues.push(`dist.hash mismatch: the manifest declares ${classified}, dist/ hashes to ${walked.hash}`);
+  }
+  return { declared, walked, match, ...(code ? { code } : {}), issues };
 }
 
 /**
@@ -268,36 +321,48 @@ const toolDefinitions: ToolRegistration[] = [
         }
 
         const report: UnknownRecord = { pluginId: plugin.id, issues: [] as string[] };
-        const { fileCount, files, hashHex, totalBytes } = computeDistHashDetailed(distDir);
-        const declared = String(plugin.manifest.dist.hash).replace(/^sha256:/, '');
         const issues = report.issues as string[];
-        const hashMatches = hashHex.toLowerCase() === declared.toLowerCase();
-        report.hash = { declared, recomputed: hashHex, match: hashMatches };
+        const check = checkDistHash(plugin.manifest.dist.hash, distDir);
+        const files = check.walked?.files ?? [];
+        report.hash = {
+          declared: check.declared,
+          recomputed: check.walked?.hash ?? null,
+          match: check.match,
+          ...(check.code ? { code: check.code } : {}),
+        };
         // A mismatch IS an issue. It was only ever a field, so `match: false` sat beside
-        // `issues: []` and the empty list is the half an operator believes.
-        if (!hashMatches) {
-          issues.push(`dist.hash mismatch: the manifest declares ${declared}, dist/ hashes to ${hashHex}`);
-        }
+        // `issues: []` and the empty list is the half an operator believes. So is a declared value
+        // this server no longer accepts, and so is a dist/ the walk refuses.
+        issues.push(...check.issues);
         report.counts = {
           fileCountDeclared: plugin.manifest.dist.fileCount ?? null,
           totalBytesDeclared: plugin.manifest.dist.totalBytes ?? null,
-          fileCountActual: fileCount,
-          totalBytesActual: totalBytes,
+          fileCountActual: check.walked?.fileCount ?? null,
+          totalBytesActual: check.walked?.totalBytes ?? null,
         };
 
         const checksumEntries = plugin.manifest.dist.checksums?.files ?? [];
         const seen = new Set<string>();
         const mismatches: Array<Record<string, string>> = [];
-        for (const entry of checksumEntries) {
+        // EACH LISTED FILE IS COMPARED WITH THE WALK'S OWN RECORD OF IT, and no file is opened
+        // here. The walk charged every file to the host's byte and entry limits before reading it,
+        // read it through an O_NOFOLLOW descriptor, and checked it did not change while it was
+        // read. When the walk refused dist/, there is no record to compare with, so the
+        // checksums are reported as not checked.
+        const walkedDigests = new Map((check.walked?.records ?? []).map((record) => [record.path, record.sha256]));
+        if (!check.walked && checksumEntries.length > 0) {
+          issues.push('checksums not checked: dist/ refused');
+        }
+        for (const entry of check.walked ? checksumEntries : []) {
           if (!entry.path || !entry.sha256) {
             continue;
           }
           const normalizedPath = entry.path.replace(/^dist\//, '').replace(/^\.\//, '');
           // NORMALISATION IS NOT CONTAINMENT. Stripping a `dist/` or `./` prefix does nothing to
-          // `dist/../../../../../../etc/passwd`, and the next two statements read the file and
-          // return its sha256 to the caller — an arbitrary-file confirmation oracle over
-          // attacker-controlled manifest JSON. Reproduced. Contained here, at the sink, before
-          // existsSync so the refusal does not itself leak whether the path exists.
+          // `dist/../../../../../../etc/passwd`. This handler once read the file that path names
+          // and returned its sha256 to the caller: an arbitrary-file confirmation oracle over
+          // attacker-controlled manifest JSON. Contained here, so an escaping path is reported as
+          // escaping whether or not it exists.
           let absolutePath: string;
           try {
             absolutePath = assertContainedIn(distDir, path.join(distDir, normalizedPath), 'Checksum path');
@@ -305,20 +370,23 @@ const toolDefinitions: ToolRegistration[] = [
             issues.push(`Checksum path escapes dist/: ${entry.path}`);
             continue;
           }
-          if (!fs.existsSync(absolutePath)) {
+          // The walk records each file under its validated names joined by '/'.
+          const walkedPath = path.relative(distDir, absolutePath).split(path.sep).join('/');
+          const actualHash = walkedDigests.get(walkedPath);
+          if (actualHash === undefined) {
             issues.push(`Checksum path missing: ${entry.path}`);
             continue;
           }
-          const actualHash = require('node:crypto')
-            .createHash('sha256')
-            .update(fs.readFileSync(absolutePath))
-            .digest('hex');
-          if (actualHash.toLowerCase() !== entry.sha256.toLowerCase()) {
+          if (actualHash !== entry.sha256.toLowerCase()) {
             mismatches.push({ path: entry.path, declared: entry.sha256, actual: actualHash });
           }
-          seen.add(normalizedPath);
+          seen.add(walkedPath);
         }
-        report.checksums = { mismatchesCount: mismatches.length, mismatches: mismatches.slice(0, 5) };
+        report.checksums = {
+          checked: check.walked !== null,
+          mismatchesCount: mismatches.length,
+          mismatches: mismatches.slice(0, 5),
+        };
         if (mismatches.length) {
           issues.push(`${mismatches.length} checksum mismatches`);
         }
@@ -481,13 +549,16 @@ const toolDefinitions: ToolRegistration[] = [
         if (!fs.existsSync(distDir)) {
           return buildErrorResponse(`dist directory not found: ${distDir}`);
         }
-        const { hashHex, fileCount, totalBytes } = computeDistHashDetailed(distDir);
-        const declared = plugin.manifest.dist.hash.replace(/^sha256:/, '');
+        const check = checkDistHash(plugin.manifest.dist.hash, distDir);
         const data = {
           pluginId: plugin.id,
-          recomputed: { hash: `sha256:${hashHex}`, fileCount, totalBytes },
-          declared: `sha256:${declared}`,
-          match: hashHex.toLowerCase() === declared.toLowerCase(),
+          recomputed: check.walked
+            ? { hash: check.walked.hash, fileCount: check.walked.fileCount, totalBytes: check.walked.totalBytes }
+            : null,
+          declared: check.declared,
+          match: check.match,
+          ...(check.code ? { code: check.code } : {}),
+          ...(check.issues.length ? { issues: check.issues } : {}),
         };
         return buildTextResponse(data, JSON.stringify(data, null, 2), response_format);
       } catch (error) {

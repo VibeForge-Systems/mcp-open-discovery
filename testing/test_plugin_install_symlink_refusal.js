@@ -30,12 +30,14 @@
 // its CALL SITE (a `try { await copyDirectory(...) } catch {}` in performInstall leaves the echo
 // green and refuses nothing — measured), and whether the source is what actually RAN, since dist-ts
 // is. It also cannot tell a dropped symlink from a copied one, and copying is the dangerous case,
-// because fs.copyFile follows the link. This suite owns the property end to end.
+// because a plain copy follows the link. This suite owns the property end to end.
 //
 // WHY THE LINK IS PLANTED WHERE IT IS, which is the only unobvious thing in this file. An ARCHIVE
-// cannot deliver a symlink today: an entry whose external attributes say S_IFLNK is extracted as a
-// regular file holding the target text (pinned by testSymlinkEntryIsNotMaterialised in
-// testing/test_plugin_security.js), and none of the eleven committed builtins declares one. A
+// cannot deliver a symlink today: the mcpod-dist-v2 classifier refuses an entry whose external
+// attributes say S_IFLNK (NOT_REGULAR_FILE, testing/test_dist_hash_v2_parity.js) before anything is
+// extracted, adm-zip would in any case write it as a regular file holding the target text (pinned
+// by testSymlinkEntryIsNotMaterialised in testing/test_plugin_security.js), and none of the eleven
+// committed builtins declares one. A
 // DIRECTORY install never reaches the copy at all — it has no bundle bytes, so its own directory is
 // recorded rather than copied. What is left, and what this suite reproduces, is a link that appears
 // in the staging tree BETWEEN extraction and the copy: the same cross-process window
@@ -118,14 +120,13 @@ function walkTree(root) {
 
 // --- fixture ----------------------------------------------------------------------------------
 
+const distHashV2 = require('./helpers/dist_hash_v2.js');
+
+// mcpod-dist-v2, by the core itself (testing/helpers/dist_hash_v2.js). This suite used to restate
+// the retired v1 digest inline; the independent check on the core is now
+// testing/test_dist_hash_v2_parity.js, which holds it to the shared fixture.
 function distHash(files) {
-  const hash = crypto.createHash('sha256');
-  for (const file of files) {
-    hash.update(file.rel);
-    hash.update('\n');
-    hash.update(file.content);
-  }
-  return `sha256:${hash.digest('hex')}`;
+  return distHashV2.distHashOfFiles(files);
 }
 
 const DIST_FILES = [

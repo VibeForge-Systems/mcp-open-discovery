@@ -19,8 +19,18 @@ const crypto = require('node:crypto');
 const AdmZip = require('adm-zip');
 
 const { assertSafeZipEntry, importPluginFromFile } = require('../dist-ts/src/plugins/marketplace/local-import.js');
-const { computeDistHashFromZip } = require('../dist-ts/src/plugins/integrity/hash-utils.js');
 const { buildRawZip } = require('./helpers/raw-zip.js');
+const { distHashOfArchive } = require('./helpers/dist_hash_v2.js');
+
+/** The shared refusal code of `fn`, or what it did instead. */
+function codeOf(fn) {
+  try {
+    fn();
+    return 'accepted';
+  } catch (error) {
+    return error && error.name === 'DistTreeError' ? error.code : `non-code error: ${error && error.message}`;
+  }
+}
 
 function tmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -43,8 +53,9 @@ function testZipSlipRejected() {
     'C:/Windows/win.ini',
     'dist/../../escape.js',
     // Any literal backslash. Not merely a traversal spelling: adm-zip folds '\' to '/' at
-    // extraction while the dist-hash marker matches the raw name, so an accepted backslash
-    // entry is extracted but never hashed. See testBackslashShadowEntryRejected below.
+    // extraction, so an accepted backslash entry would land on a path other than the one hashed.
+    // See testBackslashShadowEntryRejected below. (The v2 classifier refuses it first; this guard
+    // is the independent second refusal.)
     'dist\\index.js',
     'dist\\sub\\util.js',
     // Drive-RELATIVE, no separator. On Windows path.resolve reads `C:evil.js` against that
@@ -103,8 +114,9 @@ function testAdmZipSurfacesRawEntryNames() {
     'adm-zip must surface raw central-directory names; if it normalises them the guard is dead code',
   );
 
-  // isDirectory must stay a pure name-suffix test, never derived from external attributes —
-  // computeDistHashFromZip's `!entry.isDirectory` filter decides what the integrity hash covers.
+  // isDirectory must stay a pure name-suffix test, never derived from external attributes — the
+  // v2 classifier treats exactly the names ending in '/' as directory entries (checked, then never
+  // materialised or hashed), and extraction relies on adm-zip agreeing with it.
   const dirProbe = new AdmZip(
     buildRawZip([
       { name: 'dist/', content: '' },
@@ -123,16 +135,9 @@ function testAdmZipSurfacesRawEntryNames() {
 }
 
 async function testBackslashShadowEntryRejected() {
-  // A demonstrated integrity bypass, not a theoretical one. An archive carrying BOTH
-  // `dist/index.js` and `dist\index.js`:
-  //   - the guard used to fold '\' to '/' purely to run the traversal check and then throw
-  //     the folded form away, so the backslash entry was ALLOWED;
-  //   - the dist-hash marker /(?:^|\/)dist\// matches the RAW name, so the backslash entry
-  //     was never hashed and the archive hashed byte-identically to the benign one;
-  //   - adm-zip's Utils.canonical folds '\' to '/' at extraction, so both entries resolve to
-  //     <root>/dist/index.js and extractAllTo(overwrite=true) lets the LAST one win.
-  // Net: manifest.dist.hash matched, the signature over it verified, and the extracted
-  // dist/index.js was attacker-controlled.
+  // An archive carrying BOTH `dist/index.js` and `dist\index.js`. adm-zip's Utils.canonical folds
+  // '\' to '/' at extraction, so both entries resolve to <root>/dist/index.js and
+  // extractAllTo(overwrite=true) lets the LAST one win. Such an archive is refused, never extracted.
   const evil = [
     { name: 'dist/index.js', content: 'LEGIT' },
     { name: 'dist\\index.js', content: 'EVIL' },
@@ -140,61 +145,66 @@ async function testBackslashShadowEntryRejected() {
   ];
   const benign = [evil[0], evil[2]];
 
-  // The bypass premise still holds — this is why rejecting the entry is the fix, and it is
-  // asserted so that a future hash change that closes the gap differently is noticed here.
-  assert.strictEqual(
-    computeDistHashFromZip(new AdmZip(buildRawZip(evil))),
-    computeDistHashFromZip(new AdmZip(buildRawZip(benign))),
-    'premise: the backslash entry is invisible to the dist hash',
+  // Under mcpod-dist-v2 the classifier refuses it: `dist\index.js` is not under `dist/` at all, so it
+  // is ENTRY_OUTSIDE_DIST; spelled inside dist/ (`dist/lib\x.js`) it would be PATH_CHARSET. The
+  // benign archive still hashes.
+  assert.equal(
+    codeOf(() => distHashOfArchive(buildRawZip(evil))),
+    'ENTRY_OUTSIDE_DIST',
   );
+  assert.match(distHashOfArchive(buildRawZip(benign)).hash, /^mcpod-dist-v2:[0-9a-f]{64}$/);
 
-  // ...and the extraction collision still holds: both names land on one path.
+  // ...and the extraction collision still holds in adm-zip itself: both names land on one path.
+  // That is why the archive has to be refused rather than extracted.
   const dest = tmpDir('mcpod-bs-');
   new AdmZip(buildRawZip(evil)).extractAllTo(dest, true);
   assert.strictEqual(
     fs.readFileSync(path.join(dest, 'dist/index.js'), 'utf8'),
     'EVIL',
-    'premise: the unhashed backslash entry overwrites the hashed one on disk',
+    'premise: adm-zip lets the backslash entry overwrite the other on disk',
   );
 
   // Therefore the archive must be refused at import, before any of that can happen.
   await assert.rejects(
     () => importPluginFromFile(writeArchive(evil)),
-    /unsafe zip entry/i,
+    (error) => error.code === 'ENTRY_OUTSIDE_DIST',
     'an archive with a backslash entry name must be rejected at import',
   );
 
-  console.log('  ok backslash shadow entry (hash-invisible, extraction-colliding) is rejected at import');
+  console.log('  ok backslash shadow entry (adm-zip-colliding) is refused by the classifier at import');
 }
 
 async function testCaseCollidingShadowEntryRejected() {
-  // THE SAME BYPASS THROUGH A DIFFERENT DOOR, and the one the backslash fix did not close.
-  // computeDistHashFromZip's dist marker `/(?:^|\/)dist\//` is CASE-SENSITIVE, so an archive
-  // carrying both `dist/index.js` and `DIST/index.js`:
-  //   - hashes byte-identically to the benign archive, because DIST/ never matches the marker;
-  //   - extracts BOTH names, which on a case-insensitive filesystem (macOS and Windows by
-  //     default, ciopfs on Linux) are ONE file — and the unhashed one wins.
-  // Reproduced: both hash to
-  // sha256:18d96289990d2f9a0c604e05621b5e5564ba2bed92f01909bd0931af95971012.
+  // The same shape through letter case. An archive carrying both `dist/index.js` and
+  // `DIST/index.js` extracts BOTH names, which on a case-insensitive filesystem (macOS and Windows by
+  // default, ciopfs on Linux) are ONE file.
   //
-  // Closed by REJECTING the archive, exactly as the backslash case was, rather than by folding
-  // case in the marker. Folding would silently change WHICH BYTES are hashed, and a path that
-  // differs from the one the signature covered is the thing the backslash finding warned about.
+  // Handled by REJECTING the archive, never by folding case: folding would silently change WHICH
+  // BYTES are hashed. Under mcpod-dist-v2 `DIST/` is not `dist/`, so it is ENTRY_OUTSIDE_DIST; and two
+  // names inside dist/ that differ only by case are CASE_COLLISION.
   const evil = [
     { name: 'dist/index.js', content: 'LEGIT' },
     { name: 'DIST/index.js', content: 'EVIL' },
     { name: 'mcp-plugin.json', content: '{"manifestVersion":"2"}' },
   ];
-  const benign = [evil[0], evil[2]];
-
-  // The bypass premise, asserted so a future hash change that closes it differently is noticed.
-  assert.strictEqual(
-    computeDistHashFromZip(new AdmZip(buildRawZip(evil))),
-    computeDistHashFromZip(new AdmZip(buildRawZip(benign))),
-    'premise: the DIST/ entry is invisible to the case-sensitive dist-hash marker',
+  assert.equal(
+    codeOf(() => distHashOfArchive(buildRawZip(evil))),
+    'ENTRY_OUTSIDE_DIST',
+  );
+  assert.equal(
+    codeOf(() =>
+      distHashOfArchive(
+        buildRawZip([
+          { name: 'dist/index.js', content: 'LEGIT' },
+          { name: 'dist/INDEX.js', content: 'EVIL' },
+          { name: 'mcp-plugin.json', content: '{"manifestVersion":"2"}' },
+        ]),
+      ),
+    ),
+    'CASE_COLLISION',
   );
 
-  // ...and both names really are written, which is what makes them collide on a
+  // ...and adm-zip really does write both spellings, which is what makes them collide on a
   // case-insensitive filesystem. (On this case-SENSITIVE runner they land as two directories,
   // which is why the hazard needs stating rather than demonstrating locally.)
   const dest = tmpDir('mcpod-case-');
@@ -208,13 +218,13 @@ async function testCaseCollidingShadowEntryRejected() {
   // Therefore the archive must be refused at import.
   await assert.rejects(
     () => importPluginFromFile(writeArchive(evil)),
-    /case-colliding paths/i,
-    'an archive with two entry names differing only by case must be rejected at import',
+    (error) => error.code === 'ENTRY_OUTSIDE_DIST',
+    'an archive with a DIST/ beside dist/ must be rejected at import',
   );
 
-  // MUST NOT OVER-REJECT. All 7,080 entries across the 11 committed builtins were scanned and
-  // contain zero case collisions, so this costs conforming archives nothing — the same argument
-  // the backslash rejection rests on, asserted rather than assumed.
+  // MUST NOT OVER-REJECT. The committed builtins contain zero case collisions across every entry,
+  // so this costs conforming archives nothing — the same argument the backslash rejection rests on,
+  // asserted rather than assumed.
   const builtinDir = path.join(__dirname, '..', 'plugins', 'builtin');
   let scanned = 0;
   for (const file of fs.readdirSync(builtinDir).filter((name) => name.endsWith('.zip'))) {
@@ -231,7 +241,7 @@ async function testCaseCollidingShadowEntryRejected() {
   }
 
   console.log(
-    `  ok case-colliding shadow entry (hash-invisible, one file on a case-insensitive FS) rejected at import; ${scanned} builtin entries unaffected`,
+    `  ok case-colliding shadow entry (one file on a case-insensitive FS) refused at import; ${scanned} builtin entries unaffected`,
   );
 }
 
@@ -244,9 +254,10 @@ async function testHostileArchiveRejectedEndToEnd() {
     { name: '../../evil.js', content: 'EVIL' },
     { name: 'mcp-plugin.json', content: '{"manifestVersion":"2"}' },
   ];
+  // The v2 classifier refuses it first: `../../evil.js` is not the manifest and not under dist/.
   await assert.rejects(
     () => importPluginFromFile(writeArchive(hostile)),
-    /unsafe zip entry|path traversal/i,
+    (error) => error.code === 'ENTRY_OUTSIDE_DIST',
     'a traversal entry must be rejected at import',
   );
 
@@ -341,9 +352,11 @@ function testSymlinkEntryIsNotMaterialised() {
   // The explicit adm-zip upgrade gate. extractAllTo is called as (tempRoot, true), leaving
   // keepOriginalPermission false, so an entry whose external attrs say S_IFLNK is written as
   // a REGULAR FILE containing the link target text. If a future adm-zip starts honouring
-  // those attrs, a `dist/index.js -> /etc/passwd` entry would escape the extraction root AND
-  // be invisible to the on-disk hash, because collectOrderedFiles skips anything that is not
-  // entry.isFile(). This test fails loudly the day that changes.
+  // those attrs, a `dist/index.js -> /etc/passwd` entry would escape the extraction root. The
+  // install path no longer depends on this: the mcpod-dist-v2 classifier refuses an entry whose
+  // type bits are not 0 or S_IFREG (NOT_REGULAR_FILE) before anything is extracted, and the
+  // on-disk walk refuses a symlink rather than skipping it. This stays as the adm-zip upgrade
+  // gate for extractAllTo itself, and fails loudly the day that changes.
   const dest = tmpDir('mcpod-symlink-');
   new AdmZip(
     buildRawZip([

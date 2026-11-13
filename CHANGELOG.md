@@ -30,6 +30,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The plugin manifest schema's `$id`** is
   `https://www.mcp-open-discovery.com/schemas/mcp-plugin.schema.v2.json` (was on
   `mcp-open-discovery.io`). Manifests validate as before, whatever URL their `$schema` names.
+- **Plugin `dist.hash` is `mcpod-dist-v2`**, and the `sha256:<hex>` format is refused everywhere
+  with `DIST_HASH_V1`, with no transition window. Every plugin that is not a built-in has to be
+  re-hashed and re-signed by its publisher, then removed and installed again; the built-ins carry
+  the new format, and their stored rows are rewritten at the first boot.
+  [Moving to mcpod-dist-v2](docs/UPGRADING.md#moving-to-mcpod-dist-v2) is the procedure.
+  - The value is the SHA-256 of a canonical list of every file under `dist/`, with its content
+    SHA-256, size and path, sorted by the bytes of the path. The signature still covers the
+    `dist.hash` string, so no signature made over a `sha256:` value verifies.
+  - A bundle holds `mcp-plugin.json` and `dist/` only. Anything beside them, a name under `dist/`
+    that starts or ends with `.` or uses a character outside `[A-Za-z0-9._@+-]`, two names that
+    differ only in case, a symbolic link, an empty directory and an archive entry whose size or
+    CRC does not match are each refused with their own code. See
+    [Bundle Layout](docs/PLUGIN_AUTHORING.md#bundle-layout).
+  - `manifest.entry` must name a file in `dist/`, and `sbom.path` must start with `dist/`.
+  - `mcp_od_store_verify` and `mcp_od_store_rescan` compare the two values exactly and report a
+    `code` with `match: false`; a row under the old format reads `v1 dist hash: re-sign needed`.
+
+### Security
+
+- **`dist.hash` is `mcpod-dist-v2`, and a bundle holds only what its signature covers.** Each
+  `dist/` tree has one canonical encoding, every site computes it the same way, and nothing but
+  `mcp-plugin.json` may sit beside `dist/`. The retired `sha256:` format is refused everywhere.
+  See [Moving to mcpod-dist-v2](docs/UPGRADING.md#moving-to-mcpod-dist-v2).
+- Installed plugin files are created with mode `0644` and directories with `0755`, so the umask
+  can narrow both and nothing widens them.
 
 ### Changed
 

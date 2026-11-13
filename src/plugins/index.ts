@@ -1,4 +1,5 @@
 export * from './db/plugin-db';
+export * from './integrity/dist-hash-v2';
 export * from './integrity/hash-utils';
 export * from './plugin-loader';
 export * from './integrity/signature-verifier';

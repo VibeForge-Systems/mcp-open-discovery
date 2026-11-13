@@ -7,7 +7,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { appPath } from '../runtime/app-root';
 import { booleanEnv } from '../runtime/boolean-env';
 import type { PluginManifestV2, PluginPermissions } from '../types';
-import { verifyDistHash } from './integrity/hash-utils';
+import { assertManifestEntryInDist, parseDistHash, verifyDistHashString } from './integrity/dist-hash-v2';
+import { assertPluginRootLayout, computeDistHashDetailed } from './integrity/hash-utils';
 import { assertHostDependenciesSatisfiable, bindHostDependencies, isDeclaredHostDependency } from './host-dependencies';
 import { describePermissionDenial } from '../types/tool.types';
 
@@ -721,11 +722,15 @@ export function createCaptureProxy(server: McpServer, captured: CapturedRegistra
   }) as McpServer;
 }
 
-function resolvePluginEntry(rootDir: string, manifest: PluginManifestV2): string {
-  // The integrity hash only covers <rootDir>/dist. The manifest.entry must therefore
-  // resolve to a file INSIDE dist/, or a caller could point entry at ../../evil.js (or an
-  // absolute path) and load code that was never covered by the verified hash. Enforce
-  // containment within dist/ and reject traversal/absolute entries.
+function resolvePluginEntry(rootDir: string, manifest: PluginManifestV2, distFiles?: ReadonlySet<string>): string {
+  // The integrity hash only covers <rootDir>/dist. The manifest.entry must therefore be
+  // "dist/" + p, byte for byte, for a path p that passes the dist path rules and — when the dist
+  // set was just walked, i.e. for every bundle that is not a built-in — is one of its files
+  // (MANIFEST_ENTRY_INVALID otherwise). So the module required is a file the verified hash covers,
+  // named exactly as the hash named it.
+  assertManifestEntryInDist(manifest.entry, distFiles);
+  // Containment, kept as defence in depth: the rule above already excludes absolute paths, dot
+  // segments and anything outside dist/, so neither of these can fire on an entry it accepted.
   if (path.isAbsolute(manifest.entry)) {
     throw new Error(`Plugin entry must be a relative path, got absolute: ${manifest.entry}`);
   }
@@ -778,33 +783,63 @@ export function verifyPluginBundle(
   // and both mean not-a-builtin.
   options: { isBuiltin?: boolean | undefined } = {},
 ): string {
-  validatePluginRoot(rootDir, manifest, !options.isBuiltin);
+  const distFiles = validatePluginRoot(rootDir, manifest, !options.isBuiltin);
   // Before any of the plugin's code runs, and on both placements: a declared host dependency this
   // host cannot honour is refused here by name rather than as a require() failure at import.
   assertHostDependenciesSatisfiable(manifest, { isBuiltin: options.isBuiltin });
-  return resolvePluginEntry(rootDir, manifest);
+  return resolvePluginEntry(rootDir, manifest, distFiles);
 }
 
-function validatePluginRoot(rootDir: string, manifest: PluginManifestV2, verifyHash = true): void {
+/**
+ * Everything checked about a bundle root before any of its code is required. Returns the walked
+ * dist set for a bundle that is not a built-in, so the entry can be checked against it, and
+ * undefined for a built-in, which is not walked.
+ *
+ * For a bundle that is not a built-in, in this order:
+ *   1. the STORED manifest's dist.hash is classified (activation reads manifest_json from the
+ *      database row, not from disk). A retired v1 value is refused by name, with what to do
+ *      about it, before anything is walked: it can never match, and reporting it as a mismatch
+ *      would send an operator hunting for corruption that is not there;
+ *   2. the root holds exactly mcp-plugin.json and dist/, nothing beside them;
+ *   3. dist/ is walked under the path and tree rules;
+ *   4. the computed value must equal the stored one exactly.
+ * A refusal throws before resolvePluginEntry and before require(), so no plugin code runs; boot
+ * collects the failure (plugin-registry initialize) and carries on with the other plugins.
+ *
+ * Built-in plugins are compiled from in-repo source at build time, so their committed hash is
+ * self-referential and not byte-stable across build environments, and their root is a source
+ * tree with src/ and tsconfig.json beside dist/ — all four steps are skipped for them. The entry
+ * rule, dependency policy and static scan always run.
+ */
+function validatePluginRoot(
+  rootDir: string,
+  manifest: PluginManifestV2,
+  verifyHash = true,
+): ReadonlySet<string> | undefined {
   if (manifest.manifestVersion !== '2') {
     throw new Error(`Unsupported manifest version for ${manifest.name}: ${manifest.manifestVersion}`);
   }
 
   const distDir = path.join(rootDir, 'dist');
-  if (!fs.existsSync(distDir)) {
+  let distFiles: ReadonlySet<string> | undefined;
+  if (verifyHash) {
+    const subject = `plugin ${manifest.name}@${manifest.version}`;
+    parseDistHash(manifest.dist?.hash, {
+      subject,
+      v1Remedy:
+        'It was installed under the retired v1 dist-hash format; uninstall it and install the re-signed release.',
+    });
+    assertPluginRootLayout(rootDir);
+    const walked = computeDistHashDetailed(distDir);
+    verifyDistHashString(manifest.dist.hash, walked.hash, { subject });
+    distFiles = new Set(walked.records.map((record) => record.path));
+  } else if (!fs.existsSync(distDir)) {
     throw new Error(`dist directory missing for plugin ${manifest.name}`);
-  }
-
-  // The dist.hash equality check is only meaningful for distributed third-party plugins.
-  // Built-in plugins are compiled from in-repo source at build time, so their committed hash
-  // is self-referential and not byte-stable across build environments — skip it for builtins.
-  // The entry-path containment guard, dependency policy, and static scan always run.
-  if (verifyHash && !verifyDistHash(distDir, manifest.dist.hash)) {
-    throw new Error(`dist hash mismatch for plugin ${manifest.name}`);
   }
 
   validateDependencyPolicy(manifest);
   staticSecurityScan(distDir, manifest);
+  return distFiles;
 }
 
 async function importPluginModule(entryPath: string): Promise<Record<string, unknown>> {

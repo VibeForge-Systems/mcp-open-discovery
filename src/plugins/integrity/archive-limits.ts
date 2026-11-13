@@ -353,6 +353,60 @@ function findCentralDirectoryOffset(buffer: Buffer, what: string): number {
 }
 
 /**
+ * Visit the raw name of each of the first `declared` central-directory records, in order, as a
+ * (start, length) slice of `buffer`. Decodes and allocates nothing.
+ *
+ * It starts where adm-zip starts (findCentralDirectoryOffset), requires the CEN signature at every
+ * record, and throws on the first record that runs past the end of the buffer. So any disagreement
+ * with adm-zip about where the central directory starts, or about how far a record extends, fails
+ * CLOSED.
+ */
+function forEachCentralDirectoryName(
+  buffer: Buffer,
+  declared: number,
+  what: string,
+  visit: (record: number, nameStart: number, nameLength: number) => void,
+): void {
+  let index = findCentralDirectoryOffset(buffer, what);
+  for (let record = 0; record < declared; record += 1) {
+    if (index < 0 || index + CENHDR > buffer.length) {
+      throw new Error(`${what}: central-directory record ${record} of ${declared} runs past the end of the archive`);
+    }
+    if (buffer.readUInt32LE(index) !== CENSIG) {
+      throw new Error(
+        `${what}: central-directory record ${record} of ${declared} has no PK\\x01\\x02 signature ` +
+          `at offset ${index}; refusing to guess at the archive layout`,
+      );
+    }
+    const nameLength = buffer.readUInt16LE(index + CENNAM);
+    const extraLength = buffer.readUInt16LE(index + CENEXT);
+    const commentLength = buffer.readUInt16LE(index + CENCOM);
+    const nameStart = index + CENHDR;
+    if (nameStart + nameLength > buffer.length) {
+      throw new Error(`${what}: central-directory record ${record} of ${declared} has a truncated entry name`);
+    }
+    visit(record, nameStart, nameLength);
+    index = nameStart + nameLength + extraLength + commentLength;
+  }
+}
+
+/**
+ * The raw name of each of the first `declared` central-directory records, in central-directory
+ * order, each read as latin1 so that byte i is unit i.
+ *
+ * No UTF-8 or CP437 decode is applied, so two records whose bytes differ never come back as one
+ * name. `declared` is what openArchiveBounded checked: zip.getEntryCount() read before the entry
+ * list is materialised.
+ */
+export function readRawEntryNames(buffer: Buffer, declared: number, what: string): string[] {
+  const names: string[] = [];
+  forEachCentralDirectoryName(buffer, declared, what, (_record, start, length) => {
+    names.push(buffer.toString('latin1', start, start + length));
+  });
+  return names;
+}
+
+/**
  * Refuse an archive whose entry-name SHAPE would make adm-zip allocate far more objects than it
  * declares records — before adm-zip is given the chance to allocate them.
  *
@@ -408,26 +462,8 @@ function assertArchivePathShapeBounded(buffer: Buffer, declared: number, what: s
   // PHASE 1 — allocation-free. Exactly `declared` records, no name decoded, nothing retained but
   // a (start, length) pair per record.
   const names: Array<{ start: number; length: number }> = [];
-  let index = findCentralDirectoryOffset(buffer, what);
   let work = 0;
-  for (let record = 0; record < declared; record += 1) {
-    if (index < 0 || index + CENHDR > buffer.length) {
-      throw new Error(`${what}: central-directory record ${record} of ${declared} runs past the end of the archive`);
-    }
-    if (buffer.readUInt32LE(index) !== CENSIG) {
-      throw new Error(
-        `${what}: central-directory record ${record} of ${declared} has no PK\\x01\\x02 signature ` +
-          `at offset ${index}; refusing to guess at the archive layout`,
-      );
-    }
-    const nameLength = buffer.readUInt16LE(index + CENNAM);
-    const extraLength = buffer.readUInt16LE(index + CENEXT);
-    const commentLength = buffer.readUInt16LE(index + CENCOM);
-    const nameStart = index + CENHDR;
-    if (nameStart + nameLength > buffer.length) {
-      throw new Error(`${what}: central-directory record ${record} of ${declared} has a truncated entry name`);
-    }
-
+  forEachCentralDirectoryName(buffer, declared, what, (record, nameStart, nameLength) => {
     let depth = 0;
     for (let at = nameStart; at < nameStart + nameLength; at += 1) {
       if (buffer[at] === SLASH) {
@@ -452,8 +488,7 @@ function assertArchivePathShapeBounded(buffer: Buffer, declared: number, what: s
       );
     }
     names.push({ start: nameStart, length: nameLength });
-    index = nameStart + nameLength + extraLength + commentLength;
-  }
+  });
 
   // PHASE 2 — bounded above by PLUGIN_MAX_ARCHIVE_PATH_WORK, which is why it is safe to run at
   // all. A verbatim replication of makeTemporaryFolders' first loop (zipFile.js:30-41): the same
@@ -491,6 +526,22 @@ function assertArchivePathShapeBounded(buffer: Buffer, declared: number, what: s
       }
     }
   }
+}
+
+/**
+ * The bytes each archive opened through openArchiveBounded was parsed from.
+ *
+ * The dist-hash classifier (hash-utils.ts) has to read every entry's LOCAL header extra field as
+ * well as the central-directory one, and adm-zip exposes the local extra bytes through no public
+ * accessor. Keeping the buffer beside the zip it produced, rather than threading it through every
+ * caller, means a zip from this factory can always be classified completely. A WeakMap, so the
+ * buffer lives exactly as long as the zip does.
+ */
+const ARCHIVE_BYTES = new WeakMap<AdmZip, Buffer>();
+
+/** The bytes `zip` was parsed from, when it came from openArchiveBounded; otherwise undefined. */
+export function archiveBytesOf(zip: AdmZip): Buffer | undefined {
+  return ARCHIVE_BYTES.get(zip);
 }
 
 /**
@@ -547,6 +598,7 @@ export function openArchiveBounded(buffer: Buffer, what: string): AdmZip {
   // default, testEntryCountPreflightRunsBeforeMaterialisation fails on the RSS assertion rather
   // than this silently becoming a no-op.
   const zip = new AdmZip(buffer);
+  ARCHIVE_BYTES.set(zip, buffer);
   const declared = zip.getEntryCount();
   const limit = maxEntryCount();
   if (!Number.isFinite(declared) || declared < 0) {
@@ -738,19 +790,19 @@ export interface ArchiveBudget {
    * Charge `bytes` of content that is NOT a zip entry — a file already on disk that is about to
    * be read — against the same allowance, with the same refusal.
    *
-   * WHY THE ON-DISK PATH NEEDS THIS AT ALL. The zip half of the dist hash has been bounded since
-   * computeDistHashFromZip took a budget; the on-disk half (computeDistHashDetailed in
-   * ../integrity/hash-utils.ts) walked the tree and readFileSync'd every file with no bound of any
-   * kind. So a plugin imported as a DIRECTORY got none of the protection the archive path has, and
-   * an archive install got it only until its bytes reached disk — after which plugin-loader
-   * re-hashes the extracted tree through the same unbounded walk on every load.
+   * WHY THE ON-DISK PATH NEEDS THIS AT ALL. The zip half of the dist hash is bounded through read();
+   * the on-disk half (computeDistHashDetailed in ../integrity/hash-utils.ts) once walked the tree
+   * and read every file with no bound of any kind. So a plugin imported as a DIRECTORY got none of
+   * the protection the archive path has, and an archive install got it only until its bytes reached
+   * disk — after which plugin-loader re-hashes the extracted tree through the same walk on every
+   * load.
    *
-   * CHARGE BEFORE THE READ, NOT AFTER. The caller passes the size the filesystem reports for a
-   * regular file, which is exactly the length readFileSync is about to allocate — so a refusal here
-   * lands before the allocation rather than after it, which is the same property readEntryBounded
-   * gets by pushing the remaining allowance into zlib. Note the asymmetry with a zip: an entry's
-   * declared size is attacker text and may say anything (see readEntryBounded, which never reads
-   * it), while st_size for a regular file is what the kernel will hand over.
+   * CHARGE BEFORE THE READ, NOT AFTER. The caller passes the lstat size of a regular file, which is
+   * exactly the length its reader allocates (the reader refuses a file whose size has moved since) —
+   * so a refusal here lands before the allocation rather than after it, which is the same property
+   * readEntryBounded gets by pushing the remaining allowance into zlib. Note the asymmetry with a
+   * zip: an entry's declared size is attacker text and may say anything (see readEntryBounded, which
+   * never reads it), while st_size for a regular file is what the kernel will hand over.
    */
   charge(bytes: number, name: string): void;
   /** Bytes expanded so far. */
@@ -816,11 +868,7 @@ export function createArchiveBudget(what: string): ArchiveBudget {
  *
  * Replaces zip.extractAllTo(targetPath, true). Bounding extraction from OUTSIDE adm-zip is not
  * possible: extractAllTo calls entry.getData() per entry internally (adm-zip.js:784), so the
- * unbounded inflate happens where no caller can reach it. Reproduced against the compiled build
- * before this existed — a 783,417-byte bundle with an honest dist/ whose hash genuinely matched
- * its manifest, plus a declared-size-0 bomb in assets/, returned error=null from
- * importPluginFromFile and wrote 805,306,607 bytes to disk at peak RSS 1,666,116 KB. Nothing
- * hashes assets/, so the dist-only integrity check never sees it.
+ * unbounded inflate happens where no caller can reach it.
  *
  * PARTIAL WRITES ARE THE CALLER'S TO CLEAN UP, and this function does not pretend otherwise.
  * Bytes written before a refusal stay written — measured, a 612,884-byte archive with ten
@@ -832,10 +880,12 @@ export function createArchiveBudget(what: string): ArchiveBudget {
  * `budget` may be supplied so one allowance spans hashing AND extraction of the same import.
  * Omitting it creates a fresh one, which is only correct for a caller that is the sole sink.
  *
- * Behaviourally this is extractAllTo(targetPath, true) with keepOriginalPermission=false:
- * directories created, parent directories created, mode 0666, best-effort utimes. Parity
- * (file count, relative paths, bytes, mode, mtime) verified against extractAllTo on all 11
- * committed builtins.
+ * Behaviourally this is extractAllTo(targetPath, true) with keepOriginalPermission=false —
+ * directories created, parent directories created, best-effort utimes — except for the file mode,
+ * which is 0644 under the umask, never a chmodded 0666 (see writeExtractedEntry). Parity of
+ * file count, relative paths, bytes and mtime was verified against extractAllTo on all 11 committed
+ * builtins. Not on the install path: imports go through extractArchiveWithDistHash, which writes
+ * only mcp-plugin.json and dist/ files.
  */
 export function extractArchiveBounded(
   zip: AdmZip,
@@ -894,18 +944,21 @@ export function resolveExtractionDest(targetPath: string, entryName: string): st
 /**
  * Write ONE already-inflated entry, with extractAllTo(target, true) semantics exactly.
  *
- * Factored out rather than duplicated because there are now two extraction sinks — this one and
+ * Factored out rather than duplicated because there are two extraction sinks — this one and
  * extractArchiveWithDistHash in hash-utils.ts — and file mode and mtime feed loadAndRegisterPlugin.
- * Two hand-copied write loops is precisely how one of them silently stops chmodding.
+ * Two hand-copied write loops is precisely how one of them silently drifts.
  *
- * keepOriginalPermission=false: parent directories created, mode 0666, chmod after the write
- * (adm-zip chmods unconditionally, so the result does not depend on umask), best-effort utimes.
+ * MODE 0644, CREATED THAT WAY AND SUBJECT TO THE UMASK. adm-zip's keepOriginalPermission=false
+ * writes 0666 and then chmods 0666, which ignores the umask, so its extractor is not used here.
+ * Files are created 0644 (the umask can only narrow it) and never chmodded wider; parent directories
+ * are created 0755 the same way. `flag: 'wx'` refuses to write over an existing file: the
+ * classifier has already refused duplicate names, so an existing file here means something else
+ * wrote into a staging tree this import owns. Best-effort utimes, unchanged.
  */
 export function writeExtractedEntry(targetPath: string, entry: IZipEntry, content: Buffer): void {
   const dest = resolveExtractionDest(targetPath, entry.entryName);
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.writeFileSync(dest, content, { mode: 0o666 });
-  fs.chmodSync(dest, 0o666);
+  fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o755 });
+  fs.writeFileSync(dest, content, { mode: 0o644, flag: 'wx' });
   try {
     fs.utimesSync(dest, entry.header.time, entry.header.time);
   } catch {

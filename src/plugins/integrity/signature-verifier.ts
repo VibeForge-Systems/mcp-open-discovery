@@ -2,7 +2,14 @@ import crypto from 'crypto';
 
 import type { PluginManifestV2, SignatureVerificationResult, SigningAlgorithm } from '../../types';
 import { getTrustedSigningKey } from '../db/plugin-db';
+import { isDistTreeError, parseDistHash } from './dist-hash-v2';
 
+/**
+ * The payload is the UTF-8 bytes of the dist.hash string, exactly as the manifest spells it, and
+ * nothing else. The mcpod-dist-v2 tag is inside those bytes, so no signature made over a retired
+ * v1 string can verify a v2 one. Widening the payload to cover more of the manifest is a separate
+ * decision; it is deliberately not made here.
+ */
 export function verifySignature(
   distHash: string,
   signature: string,
@@ -32,9 +39,18 @@ function describeKeyId(keyId: string): string {
 }
 
 export function verifySignatures(manifest: PluginManifestV2): SignatureVerificationResult {
-  const distHash = manifest.dist?.hash;
-  if (!distHash) {
-    return { verified: false, keyId: null, keyType: null, error: 'No dist.hash to verify against' };
+  // Classify the string FIRST. Defence in depth: every install path has already refused a retired
+  // v1 or malformed dist.hash before staging, but a signature check that ran on one would report
+  // "does not match" when the truth is "this format is retired", and would spend a verify per
+  // signature to say so. A v1 value is never handed to a key.
+  let distHash: string;
+  try {
+    distHash = parseDistHash(manifest.dist?.hash).value;
+  } catch (error) {
+    if (!isDistTreeError(error)) {
+      throw error;
+    }
+    return { verified: false, keyId: null, keyType: null, error: error.message, code: error.code };
   }
 
   // Why each signature was passed over. Every one of these used to end in the same sentence, so a key

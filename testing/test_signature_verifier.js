@@ -5,14 +5,20 @@
 //     - return true for a genuine signature over the exact dist hash, and
 //     - return false for a tampered hash, a tampered signature, or a wrong public key,
 //   for BOTH supported algorithms: 'Ed25519' and 'RSA-SHA256'.
+//
+// The payload is the UTF-8 bytes of the dist.hash string, unchanged by the mcpod-dist-v2 cutover.
+// What the cutover adds is the tag INSIDE those bytes, so a signature made over a retired v1 string
+// can never verify a v2 one, even over the same 64 hex digits. Pinned below for both algorithms.
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 
 const { verifySignature } = require('../dist-ts/src/plugins/integrity/signature-verifier.js');
 
-const DIST_HASH = 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-const TAMPERED_HASH = 'sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff';
+const DIST_HASH = 'mcpod-dist-v2:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const TAMPERED_HASH = 'mcpod-dist-v2:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff';
+// The retired v1 spelling of the SAME 64 hex digits as DIST_HASH.
+const V1_SAME_HEX = 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
 // Ed25519: verifier uses crypto.verify(null, payload, publicKeyPem, sig).
 function signEd25519(distHash, privateKey) {
@@ -67,7 +73,14 @@ function testEd25519() {
     'Ed25519: a tampered signature must not verify',
   );
 
-  console.log('  ok Ed25519: valid=true; tampered-hash/wrong-key/tampered-sig=false');
+  // A signature over the v1 string of the same digits does not verify the v2 value.
+  assert.equal(
+    verifySignature(DIST_HASH, signEd25519(V1_SAME_HEX, privateKey), publicKeyPem, 'Ed25519'),
+    false,
+    'Ed25519: a signature over the retired v1 string must not verify the v2 value',
+  );
+
+  console.log('  ok Ed25519: valid=true; tampered-hash/wrong-key/tampered-sig/v1-signature=false');
 }
 
 function testRsaSha256() {
@@ -106,7 +119,13 @@ function testRsaSha256() {
     'RSA-SHA256: a tampered signature must not verify',
   );
 
-  console.log('  ok RSA-SHA256: valid=true; tampered-hash/wrong-key/tampered-sig=false');
+  assert.equal(
+    verifySignature(DIST_HASH, signRsa(V1_SAME_HEX, privateKey), publicKeyPem, 'RSA-SHA256'),
+    false,
+    'RSA-SHA256: a signature over the retired v1 string must not verify the v2 value',
+  );
+
+  console.log('  ok RSA-SHA256: valid=true; tampered-hash/wrong-key/tampered-sig/v1-signature=false');
 }
 
 function main() {
