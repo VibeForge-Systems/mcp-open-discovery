@@ -849,10 +849,12 @@ export function createArchiveBudget(what: string): ArchiveBudget {
  * `budget` may be supplied so one allowance spans hashing AND extraction of the same import.
  * Omitting it creates a fresh one, which is only correct for a caller that is the sole sink.
  *
- * Behaviourally this is extractAllTo(targetPath, true) with keepOriginalPermission=false:
- * directories created, parent directories created, mode 0666, best-effort utimes. Parity
- * (file count, relative paths, bytes, mode, mtime) verified against extractAllTo on all 11
- * committed builtins.
+ * Behaviourally this is extractAllTo(targetPath, true) with keepOriginalPermission=false —
+ * directories created, parent directories created, best-effort utimes — except for the file mode,
+ * which is now 0644 under the umask rather than a chmodded 0666 (see writeExtractedEntry). Parity of
+ * file count, relative paths, bytes and mtime was verified against extractAllTo on all 11 committed
+ * builtins. Not on the install path: imports go through extractArchiveWithDistHash, which writes
+ * only mcp-plugin.json and dist/ files.
  */
 export function extractArchiveBounded(
   zip: AdmZip,
@@ -911,18 +913,23 @@ export function resolveExtractionDest(targetPath: string, entryName: string): st
 /**
  * Write ONE already-inflated entry, with extractAllTo(target, true) semantics exactly.
  *
- * Factored out rather than duplicated because there are now two extraction sinks — this one and
+ * Factored out rather than duplicated because there are two extraction sinks — this one and
  * extractArchiveWithDistHash in hash-utils.ts — and file mode and mtime feed loadAndRegisterPlugin.
- * Two hand-copied write loops is precisely how one of them silently stops chmodding.
+ * Two hand-copied write loops is precisely how one of them silently drifts.
  *
- * keepOriginalPermission=false: parent directories created, mode 0666, chmod after the write
- * (adm-zip chmods unconditionally, so the result does not depend on umask), best-effort utimes.
+ * MODE 0644, CREATED THAT WAY AND SUBJECT TO THE UMASK. This used to replicate adm-zip's
+ * keepOriginalPermission=false exactly: write 0666, then chmod 0666, which ignores the umask. The
+ * result was a WORLD-WRITABLE plugin tree, and plugin-manager's copy into the install root kept that
+ * mode, so any local user could rewrite installed plugin code between activation re-hashes. Files
+ * are now created 0644 (the umask can only narrow it) and never chmodded wider; parent directories
+ * are created 0755 the same way. `flag: 'wx'` refuses to write over an existing file: the
+ * classifier has already refused duplicate names, so an existing file here means something else
+ * wrote into a staging tree this import owns. Best-effort utimes, unchanged.
  */
 export function writeExtractedEntry(targetPath: string, entry: IZipEntry, content: Buffer): void {
   const dest = resolveExtractionDest(targetPath, entry.entryName);
-  fs.mkdirSync(path.dirname(dest), { recursive: true });
-  fs.writeFileSync(dest, content, { mode: 0o666 });
-  fs.chmodSync(dest, 0o666);
+  fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o755 });
+  fs.writeFileSync(dest, content, { mode: 0o644, flag: 'wx' });
   try {
     fs.utimesSync(dest, entry.header.time, entry.header.time);
   } catch {
