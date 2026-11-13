@@ -570,7 +570,7 @@ records count against `PLUGIN_MAX_ARCHIVE_ENTRIES`
 ([Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits)).
 `zip -r` also adds dotfiles, which the installer refuses, so remove them first.
 `signBlessedBundleForValidation` in `src/validate-typed-plugin-manager.ts` signs a packaged archive
-the same way, with a throwaway key. The schema allows up to five signatures, and one that verifies
+the same way, with a throwaway key. The schema allows up to sixteen signatures, and one that verifies
 is enough.
 
 ### How An Operator Trusts Your Key
