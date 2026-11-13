@@ -2,23 +2,12 @@
 
 // Regression tests for the ORDER of the dist hash: unsigned byte order, at every site.
 //
-// THE ORIGINAL DEFECT. Every site that sorted dist-relative paths used `a.localeCompare(b)` with no
-// locale argument, which resolves against the HOST's default locale. The v1 hash was a
-// concatenation in sorted order, so two hosts computed different hashes for byte-identical
-// content. Measured over the 11 committed builtin archives under LC_ALL in {en_US, cs_CZ, et_EE,
-// tr_TR, lt_LT, lv_LV, sk_SK, th_TH, C}: bare localeCompare produced FIVE distinct digests for nine
-// artifacts and SIX for memory-cmdb.
-//
-// THE FIRST FIX pinned an en-US collator at four sites, because byte order would have moved all
-// eleven committed hashes, and moving them meant re-signing everything. It was still not a total
-// order: NFC and NFD forms, control characters and zero-width joiners compare EQUAL under that
-// collator, so for such names the hash depended on readdir or central-directory order. And no test
-// could tell whether a newer Node's ICU tables had moved a committed value.
-//
-// mcpod-dist-v2 IS the re-hash and re-sign, so the order is now what it should always have been:
-// ascending unsigned BYTE order of the UTF-8 path (Buffer.compare), with the shorter path first on
-// a shared prefix. And the path rules refuse every non-ASCII name, so no two distinct accepted
-// paths can ever compare equal. No ICU table, Node build or host locale can move a value.
+// THE ORDER is ascending unsigned BYTE order of the UTF-8 path (Buffer.compare), with the shorter
+// path first on a shared prefix. A locale-aware comparison (localeCompare, Intl.Collator) resolves
+// against the host's locale and ICU tables, and compares some distinct names EQUAL (NFC and NFD
+// forms, control characters, zero-width joiners), so it cannot define a value every host must
+// reproduce. The path rules refuse every non-ASCII name, so no two distinct accepted paths can ever
+// compare equal. No ICU table, Node build or host locale can move a value.
 //
 // THERE ARE FOUR SITES in this repository: the core (src/plugins/integrity/dist-hash-v2.ts), the
 // marketplace plugin's copy behind mcp_od_store_verify, the producer
@@ -152,10 +141,10 @@ const LOCALE_CHILD = `
 `;
 
 function testHashIsInvariantAcrossLocales() {
-  // Byte order makes this invariant by construction. It is still measured, because "by
-  // construction" is what the collator fix believed too, and because a copy that quietly went back
-  // to a locale-sensitive sort would pass every single-locale test there is. lt_LT, lv_LV, sk_SK
-  // and th_TH are here because they moved the v1 artifacts; th_TH moved all eleven.
+  // Byte order makes this invariant by construction. It is still measured, because a copy that
+  // quietly went back to a locale-sensitive sort would pass every single-locale test there is.
+  // lt_LT, lv_LV, sk_SK and th_TH are here because their collation rules differ most from byte
+  // order.
   const locales = [
     'en_US.UTF-8',
     'cs_CZ.UTF-8',
@@ -207,10 +196,8 @@ function testHashIsInvariantAcrossLocales() {
 }
 
 function testTheCommittedValuesFollowByteOrderNotTheCollator() {
-  // What used to be pinned here was the opposite claim: that byte order moved all eleven committed
-  // v1 hashes, so it must not be adopted. Under v2 it has been adopted, and the committed values
-  // were re-hashed with it. Pin the new fact the same way: on the real corpus the two orders really
-  // do differ, and the committed values are the byte-ordered ones.
+  // On the real corpus the two orders really do differ, and the committed values are the
+  // byte-ordered ones.
   const collator = new Intl.Collator('en-US');
   let ordersDiffer = 0;
   for (const file of fs.readdirSync(BUILTIN_DIR).filter((name) => name.endsWith('.zip'))) {
@@ -298,10 +285,8 @@ function testAllSitesOrderByBytes() {
 }
 
 function testEverySiteRefusesADotEntry() {
-  // The marketplace copy and the producer used to SKIP dot-entries while the core INCLUDED them,
-  // so the first plugin to ship a `.keep` would have hashed differently at different sites. Under
-  // v2 no valid tree contains one: every site refuses it (PATH_DOT_SEGMENT), so skip-versus-include
-  // can never diverge again. Refusing, not skipping, is load-bearing: a skipping verifier hashes a
+  // No valid tree contains a dot-entry: every site refuses it (PATH_DOT_SEGMENT), so no two sites
+  // can disagree about one. Refusing, not skipping, is load-bearing: a skipping verifier hashes a
   // tree that lacks `.keep` while `.keep` sits on disk, where require() can reach it.
   for (const dir of fs.readdirSync(SOURCE_DIR, { withFileTypes: true }).filter((e) => e.isDirectory())) {
     const distDir = path.join(SOURCE_DIR, dir.name, 'dist');
@@ -365,7 +350,7 @@ function testEverySiteRefusesADotEntry() {
 // ---------------------------------------------------------------------------------------------
 
 function testComparatorContract() {
-  // The pairs on which byte order and the retired collator disagree, pinned in the new direction.
+  // Pairs on which byte order and an en-US collator disagree, pinned in byte order.
   assert.ok(v2.compareDistPathBytes('LICENSE', 'index.cjs') < 0, "case: 'L' (0x4C) sorts before 'i' (0x69)");
   assert.ok(v2.compareDistPathBytes('inherits.js', 'inherits_browser.js') < 0, "punctuation: '.' sorts before '_'");
   assert.ok(v2.compareDistPathBytes('a', 'a-b') < 0, 'the shorter path wins on a shared prefix');
@@ -374,8 +359,8 @@ function testComparatorContract() {
 
   // A total order over the real corpus, shuffled — a comparator that is not antisymmetric or not
   // transitive makes Array.sort's output depend on input order, which would make the hash depend on
-  // filesystem enumeration order. And on DISTINCT accepted paths it never answers 0, which is what
-  // the collator got wrong.
+  // filesystem enumeration order. And on DISTINCT accepted paths it never answers 0, which a
+  // collator does not guarantee.
   const corpus = realPathCorpus();
   for (const [left, right] of corpus.slice(0, 400).flatMap((a, i) => corpus.slice(i + 1, i + 6).map((b) => [a, b]))) {
     const forward = Math.sign(v2.compareDistPathBytes(left, right));

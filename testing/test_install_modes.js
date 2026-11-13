@@ -8,9 +8,8 @@
 // and it never chmods anything wider. An entry that already exists at the destination is narrowed
 // to the same ceiling and never widened, and a destination directory that is a symlink is refused.
 //
-// The copy used to chmod every file to exactly 0644 while its directories followed the umask, so
-// under umask 077 an installed tree held 0644 files inside 0700 directories. Before that it kept
-// the extractor's 0666, so installed plugin code was world-writable.
+// Files and directories follow the same rule, so under umask 077 an installed tree holds 0600
+// files inside 0700 directories.
 //
 // What is asserted, through the real install() of a signed archive:
 //   1. umask 022: files 0644, directories 0755;

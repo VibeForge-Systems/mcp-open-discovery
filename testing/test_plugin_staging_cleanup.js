@@ -188,9 +188,9 @@ const TRUST_FIXTURE_KEY_JS = `db.insertTrustedKey({
  * A bundle whose dist/ hash is HONEST, so it passes integrity and reaches the extraction sink,
  * where it is refused part-way through writing.
  *
- * Its bombs sit INSIDE dist/ (dist/assets/b<i>.bin). They used to sit in assets/ beside dist/,
- * which mcpod-dist-v2 refuses at classification (ENTRY_OUTSIDE_DIST) before a byte is written,
- * so a fixture laid out that way would no longer reach the sink this file is about. Every bomb
+ * Its bombs sit INSIDE dist/ (dist/assets/b<i>.bin), not in assets/ beside dist/, which
+ * mcpod-dist-v2 refuses at classification (ENTRY_OUTSIDE_DIST) before a byte is written, so a
+ * fixture laid out that way would not reach the sink this file is about. Every bomb
  * but the last two declares its real size and is written; the last two declare 0, so the
  * declared-size pre-check passes and the bounded read refuses the first of them once the total
  * budget has been spent on the honest ones. With the default 6 x 4 MiB at an 8/20 MiB budget,

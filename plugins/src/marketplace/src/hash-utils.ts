@@ -22,9 +22,8 @@ import {
 //   - this file restates the host's on-disk walk (src/plugins/integrity/hash-utils.ts) rule for
 //     rule, its byte budget included (createWalkBudget below).
 // testing/test_dist_hash_v2_parity.js asserts the core copy byte for byte and drives this walk
-// through every case of the shared fixture, so neither half can fork silently. The previous copy
-// skipped dot-entries while the host included them, so this tool and the loader disagreed about
-// the same tree; under v2 a dot-entry is refused by both.
+// through every case of the shared fixture, so neither half can fork silently. A dot-entry is
+// refused by both, so this tool and the loader always agree about the same tree.
 
 // O_NOFOLLOW: a file swapped for a symlink after its lstat is refused rather than followed.
 // O_NONBLOCK: a file swapped for a FIFO after its lstat does not hang the open; fstat then refuses it.

@@ -135,16 +135,9 @@ function testAdmZipSurfacesRawEntryNames() {
 }
 
 async function testBackslashShadowEntryRejected() {
-  // A demonstrated integrity bypass under the retired v1 format, not a theoretical one. An archive
-  // carrying BOTH `dist/index.js` and `dist\index.js`:
-  //   - the guard used to fold '\' to '/' purely to run the traversal check and then throw the
-  //     folded form away, so the backslash entry was ALLOWED;
-  //   - the v1 dist-hash marker /(?:^|\/)dist\// matched the RAW name, so the backslash entry was
-  //     never hashed and the archive hashed byte-identically to the benign one;
-  //   - adm-zip's Utils.canonical folds '\' to '/' at extraction, so both entries resolve to
-  //     <root>/dist/index.js and extractAllTo(overwrite=true) lets the LAST one win.
-  // Net: manifest.dist.hash matched, the signature over it verified, and the extracted
-  // dist/index.js was attacker-controlled.
+  // An archive carrying BOTH `dist/index.js` and `dist\index.js`. adm-zip's Utils.canonical folds
+  // '\' to '/' at extraction, so both entries resolve to <root>/dist/index.js and
+  // extractAllTo(overwrite=true) lets the LAST one win. Such an archive is refused, never extracted.
   const evil = [
     { name: 'dist/index.js', content: 'LEGIT' },
     { name: 'dist\\index.js', content: 'EVIL' },
@@ -152,9 +145,9 @@ async function testBackslashShadowEntryRejected() {
   ];
   const benign = [evil[0], evil[2]];
 
-  // The hash premise is CLOSED under mcpod-dist-v2: the backslash entry is no longer hashed around,
-  // it is refused. `dist\index.js` is not under `dist/` at all, so it is ENTRY_OUTSIDE_DIST; spelled
-  // inside dist/ (`dist/lib\x.js`) it would be PATH_CHARSET. The benign archive still hashes.
+  // Under mcpod-dist-v2 the classifier refuses it: `dist\index.js` is not under `dist/` at all, so it
+  // is ENTRY_OUTSIDE_DIST; spelled inside dist/ (`dist/lib\x.js`) it would be PATH_CHARSET. The
+  // benign archive still hashes.
   assert.equal(
     codeOf(() => distHashOfArchive(buildRawZip(evil))),
     'ENTRY_OUTSIDE_DIST',
@@ -182,14 +175,11 @@ async function testBackslashShadowEntryRejected() {
 }
 
 async function testCaseCollidingShadowEntryRejected() {
-  // THE SAME BYPASS THROUGH A DIFFERENT DOOR, and the one the backslash fix did not close under v1.
-  // The v1 dist marker `/(?:^|\/)dist\//` was CASE-SENSITIVE, so an archive carrying both
-  // `dist/index.js` and `DIST/index.js`:
-  //   - hashed byte-identically to the benign archive, because DIST/ never matched the marker;
-  //   - extracted BOTH names, which on a case-insensitive filesystem (macOS and Windows by default,
-  //     ciopfs on Linux) are ONE file — and the unhashed one wins.
+  // The same shape through letter case. An archive carrying both `dist/index.js` and
+  // `DIST/index.js` extracts BOTH names, which on a case-insensitive filesystem (macOS and Windows by
+  // default, ciopfs on Linux) are ONE file.
   //
-  // Closed by REJECTING the archive, never by folding case: folding would silently change WHICH
+  // Handled by REJECTING the archive, never by folding case: folding would silently change WHICH
   // BYTES are hashed. Under mcpod-dist-v2 `DIST/` is not `dist/`, so it is ENTRY_OUTSIDE_DIST; and two
   // names inside dist/ that differ only by case are CASE_COLLISION.
   const evil = [

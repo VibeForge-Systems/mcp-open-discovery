@@ -739,11 +739,9 @@ async function testSinglePassMatchesItsOwnTreeAndManifest() {
 }
 
 async function testNestedDistIsRefusedNotHashedUnderAnotherName() {
-  // The v1 zip marker /(?:^|\/)dist\// matched at ANY depth, so `vendor/dist/b.js` was hashed from
-  // the archive as `b.js` — a name it does not have on disk — and was invisible to a walk of
-  // `<root>/dist`. That disagreement is why hashing the EXTRACTED tree was once rejected. Under
-  // mcpod-dist-v2 the marker is anchored at the plugin root, so a nested dist/ beside dist/ is
-  // ENTRY_OUTSIDE_DIST, refused before anything is written.
+  // The dist set is the top-level dist/ only. Under mcpod-dist-v2 the marker is anchored at the
+  // plugin root, so a nested dist/ beside dist/ is ENTRY_OUTSIDE_DIST, refused before anything is
+  // written, and the archive and the extracted tree always name the same files.
   const buffer = buildRawZip([
     { name: 'dist/a.js', content: 'AAA' },
     { name: 'vendor/dist/b.js', content: 'BBB' },
@@ -1097,7 +1095,7 @@ function writeDirectoryPlugin(name, padding = 0) {
 async function testDirectoryManifestReadIsBounded() {
   // The DIRECTORY twin of the sink above. A directory install reads mcp-plugin.json before identity
   // validation too, from bytes nobody has vouched for, so it is held to the same
-  // PLUGIN_MAX_MANIFEST_BYTES. It used to be a plain fs.readFile with no bound at all.
+  // PLUGIN_MAX_MANIFEST_BYTES.
   const { root, text } = writeDirectoryPlugin('dir-manifest-bound', 256);
   const previous = process.env.PLUGIN_MAX_MANIFEST_BYTES;
   try {
@@ -1279,8 +1277,7 @@ function testExtractionParityWithAdmZip() {
   // plugin is loadable and whether anything downstream sees a changed timestamp.
   //
   // MODE IS THE ONE DELIBERATE DIFFERENCE. extractAllTo writes 0666 and chmods it there, which
-  // ignores the umask and left every installed plugin file world-writable; the copy into the
-  // install root kept that mode, so any local user could rewrite installed plugin code between
+  // ignores the umask; installed plugin code must not be writable by another local user between
   // activation re-hashes. The bounded extractor writes 0644, and that is asserted per file.
   const archives = fs.readdirSync(BUILTIN_DIR).filter((file) => file.endsWith('.zip'));
   let files = 0;

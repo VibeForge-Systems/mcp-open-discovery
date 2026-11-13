@@ -164,8 +164,8 @@ A signature is over the exact UTF-8 bytes of the manifest's `dist.hash` string a
 `dist/`, each with its own SHA-256, its size and its path, one line per file in byte order of path
 ([How `dist.hash` is computed](PLUGIN_AUTHORING.md#how-disthash-is-computed)). The list cannot be
 read two ways, so two different `dist/` trees never share a value unless SHA-256 collides. The
-retired `sha256:` format, which concatenated contents with no framing and could give two trees one
-value, is refused before any key is consulted, so no signature made over one verifies anything.
+retired `sha256:` format is refused before any key is consulted, so no signature made over one
+verifies anything.
 
 `dist.hash` covers the `dist/` tree only. Nothing else may sit beside it: an archive, a directory
 install and an installed root may hold `mcp-plugin.json` and `dist/` and nothing more, and a name

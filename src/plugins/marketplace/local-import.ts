@@ -265,8 +265,8 @@ export async function importPluginFromFile(
   try {
     // Extraction is a separate hazard with a separate blast radius from hashing: it writes to
     // DISK. The classifier has already refused every entry outside mcp-plugin.json and dist/, so
-    // nothing unhashed is written beside dist/ any more — but the dist/ bytes themselves still
-    // have to be bounded, because a declared size is attacker text.
+    // nothing is written beside dist/ — but the dist/ bytes themselves still have to be bounded,
+    // because a declared size is attacker text.
     //
     // assertArchiveWithinLimits is kept as the cheap fast path, but it reads declared sizes and a
     // bomb simply declares 0. extractArchiveWithDistHash is what actually holds: one bounded

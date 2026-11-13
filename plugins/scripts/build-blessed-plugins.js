@@ -323,8 +323,8 @@ function hashDistFiles(files) {
  *
  * THE REFUSING WALK. Each name is validated before it is lstat'ed; a symlink, FIFO, socket or
  * device is NOT_REGULAR_FILE; a directory with nothing beneath it is EMPTY_DIRECTORY; `rel` is the
- * validated names joined with "/". It used to skip dot-entries and follow symlinks through statSync,
- * so the producer hashed a different tree from the one the host verifies. The staging copy is
+ * validated names joined with "/", so the producer hashes exactly the tree the host verifies. The
+ * staging copy is
  * pruned BEFORE this runs (pruneStagingTree), because the producer is the one party entitled to
  * shape the tree; the source dist/ is walked as tsc left it.
  */

@@ -74,8 +74,8 @@ interface WalkedFile {
  *   - each NAME is validated (dist-hash-v2.ts validateSegment) before it is lstat'ed, and the depth
  *     and length bounds are applied before the walk descends, so the recursion is at most
  *     MAX_PATH_SEGMENTS deep whatever is on disk;
- *   - a symlink, FIFO, socket or device is NOT_REGULAR_FILE. It used to be skipped, which let a
- *     hashed tree differ from the tree Node's require() would see;
+ *   - a symlink, FIFO, socket or device is NOT_REGULAR_FILE, so the hashed tree is the tree Node's
+ *     require() will see;
  *   - a directory with no regular file beneath it is EMPTY_DIRECTORY;
  *   - each file's lstat size is charged to the budget before any content is read, so an oversized
  *     tree is refused with zero files opened, and the count bound is applied per file.

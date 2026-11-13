@@ -563,9 +563,9 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  * marketplace/staging.ts, $PLUGINS_ROOT/.installed here), so neither is guaranteed to be a mount
  * that reports the type. lstat is authoritative on every filesystem, and it is what all three
  * branches below read — one syscall per entry, on an install, to buy a decision that does not
- * depend on the filesystem. A link created in the window BETWEEN that lstat and the read used to be
- * followed, because fs.copyFile has no O_NOFOLLOW. The file is now opened with O_NOFOLLOW, so such
- * a link is refused at the open instead (see the last paragraph of this header).
+ * depend on the filesystem. fs.copyFile has no O_NOFOLLOW, so the file is opened with O_NOFOLLOW
+ * instead, and a link created in the window BETWEEN that lstat and the read is refused at the open
+ * (see the last paragraph of this header).
  *
  * REFUSE RATHER THAN SKIP-AND-LOG, which is the choice this branch makes and the one worth
  * justifying:
@@ -608,9 +608,8 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  * checks the same invariant on the installed copy every time it loads it.
  *
  * MODES: AT MOST 0644 AND 0755, NARROWED BY THE UMASK, NEVER WIDENED. fs.copyFile keeps the source's
- * mode, and the extractor used to write 0666 regardless of umask, so installed plugin code was
- * WORLD-WRITABLE: any local user could rewrite it between activation re-hashes. Each file is now
- * read through an O_NOFOLLOW descriptor (which also closes the lstat-to-read window named earlier in
+ * mode, so it is not used: installed plugin code must not be writable by another local user between
+ * activation re-hashes. Each file is read through an O_NOFOLLOW descriptor (which also closes the lstat-to-read window named earlier in
  * this header: a link swapped in after the lstat is refused, not followed) and created 0644, and
  * each directory is created 0755. ONE RULE FOR BOTH, the same one staging extraction follows
  * (archive-limits.ts writeExtractedEntry): the mode is requested at creation, so the process umask

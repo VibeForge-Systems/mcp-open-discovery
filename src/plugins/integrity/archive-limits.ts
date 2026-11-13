@@ -886,7 +886,7 @@ export function createArchiveBudget(what: string): ArchiveBudget {
  *
  * Behaviourally this is extractAllTo(targetPath, true) with keepOriginalPermission=false —
  * directories created, parent directories created, best-effort utimes — except for the file mode,
- * which is now 0644 under the umask rather than a chmodded 0666 (see writeExtractedEntry). Parity of
+ * which is 0644 under the umask, never a chmodded 0666 (see writeExtractedEntry). Parity of
  * file count, relative paths, bytes and mtime was verified against extractAllTo on all 11 committed
  * builtins. Not on the install path: imports go through extractArchiveWithDistHash, which writes
  * only mcp-plugin.json and dist/ files.
@@ -952,11 +952,9 @@ export function resolveExtractionDest(targetPath: string, entryName: string): st
  * extractArchiveWithDistHash in hash-utils.ts — and file mode and mtime feed loadAndRegisterPlugin.
  * Two hand-copied write loops is precisely how one of them silently drifts.
  *
- * MODE 0644, CREATED THAT WAY AND SUBJECT TO THE UMASK. This used to replicate adm-zip's
- * keepOriginalPermission=false exactly: write 0666, then chmod 0666, which ignores the umask. The
- * result was a WORLD-WRITABLE plugin tree, and plugin-manager's copy into the install root kept that
- * mode, so any local user could rewrite installed plugin code between activation re-hashes. Files
- * are now created 0644 (the umask can only narrow it) and never chmodded wider; parent directories
+ * MODE 0644, CREATED THAT WAY AND SUBJECT TO THE UMASK. adm-zip's keepOriginalPermission=false
+ * writes 0666 and then chmods 0666, which ignores the umask, so its extractor is not used here.
+ * Files are created 0644 (the umask can only narrow it) and never chmodded wider; parent directories
  * are created 0755 the same way. `flag: 'wx'` refuses to write over an existing file: the
  * classifier has already refused duplicate names, so an existing file here means something else
  * wrote into a staging tree this import owns. Best-effort utimes, unchanged.

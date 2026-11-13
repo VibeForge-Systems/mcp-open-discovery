@@ -174,15 +174,15 @@ signature check each refuse the old one with `DIST_HASH_V1`. The signed payload 
 refuses, and every plugin that is not a built-in has to be re-hashed and re-signed by its publisher
 and installed again. [CHANGELOG.md](../CHANGELOG.md) lists the change under Breaking changes.
 
-| What                                    | Before                                     | After                                             |
-| --------------------------------------- | ------------------------------------------ | ------------------------------------------------- |
-| `dist.hash`                             | `sha256:<hex>`                             | `mcpod-dist-v2:<hex>`, compared exactly           |
-| Files beside `dist/` in a bundle        | installed, not hashed                      | refused, `ENTRY_OUTSIDE_DIST`                     |
-| Names under `dist/` that start with `.` | hashed at some sites and skipped at others | refused, `PATH_DOT_SEGMENT`                       |
-| Names outside `[A-Za-z0-9._@+-]`        | hashed, in collation order                 | refused, `PATH_CHARSET`                           |
-| Symbolic links and empty directories    | skipped by the hash                        | refused, `NOT_REGULAR_FILE` and `EMPTY_DIRECTORY` |
-| Installed file mode                     | `0666`, ignoring the umask                 | `0644` files, `0755` directories, under the umask |
-| A row installed under the old format    | activated                                  | refused at activation, listed once at boot        |
+| What                                    | Under mcpod-dist-v2                               |
+| --------------------------------------- | ------------------------------------------------- |
+| `dist.hash`                             | `mcpod-dist-v2:<hex>`, compared exactly           |
+| Files beside `dist/` in a bundle        | refused, `ENTRY_OUTSIDE_DIST`                     |
+| Names under `dist/` that start with `.` | refused, `PATH_DOT_SEGMENT`                       |
+| Names outside `[A-Za-z0-9._@+-]`        | refused, `PATH_CHARSET`                           |
+| Symbolic links and empty directories    | refused, `NOT_REGULAR_FILE` and `EMPTY_DIRECTORY` |
+| Installed file mode                     | `0644` files, `0755` directories, under the umask |
+| A row installed under the old format    | refused at activation, listed once at boot        |
 
 Built-in plugins need nothing: their manifests and bundles in this repository carry the new format,
 and the first boot rewrites each built-in's stored row from them, audited as `builtin_refreshed`.

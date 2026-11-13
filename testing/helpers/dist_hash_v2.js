@@ -2,12 +2,9 @@
 
 // The compiled mcpod-dist-v2 core, re-exported for the suites, and the few helpers they share.
 //
-// WHY THE SUITES NO LONGER CARRY THEIR OWN COPY. Sixteen suites used to restate the v1 digest
-// inline, "so a fixture whose hash came from the module under test could not agree with a broken
-// implementation". The intent was sound and the mechanism was not: six of the sixteen sorted with
-// the default .sort() rather than the collator the code used, so they agreed with the code only
-// because their fixtures happened to sort the same way both ways. The independent check now lives
-// in ONE place: testing/test_dist_hash_v2_parity.js holds the core to the shared fixture
+// WHY THE SUITES DO NOT CARRY THEIR OWN COPY. A suite that restates the digest inline checks the
+// code only as far as its own fixture happens to exercise it, and sixteen such copies drift apart.
+// The independent check lives in ONE place: testing/test_dist_hash_v2_parity.js holds the core to the shared fixture
 // (testing/fixtures/dist-hash-v2-vectors.json), whose 84 cases were computed by a separate
 // reference and confirmed by an independent checker, and pins that fixture by its SHA-256. A
 // broken core goes red there, by name, rather than in sixteen suites that each half-reimplemented

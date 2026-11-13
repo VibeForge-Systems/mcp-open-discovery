@@ -3,11 +3,8 @@
 // THE mcpod-dist-v2 PARITY SUITE: one shared fixture, every implementation in this repository.
 //
 // The plugin dist hash is computed in four places here and two more in the marketplace, and a
-// signature over it is only worth something if all of them agree byte for byte. The v1 format
-// had five implementations that did NOT agree: the core walk included dot-entries, the
-// marketplace plugin's copy and the producer skipped them, the zip half matched dist/ at any
-// depth, and the order came from an ICU collator that ties distinct names. Each disagreement was
-// invisible until an install failed.
+// signature over it is only worth something if all of them agree byte for byte. A disagreement
+// between two of them shows up only when an install fails.
 //
 // So the definition is pinned OUTSIDE the code. testing/fixtures/dist-hash-v2-vectors.json holds
 // 84 cases whose digests were computed by an independent reference and confirmed by a second,
@@ -73,7 +70,7 @@ const producer = require(path.join(REPO, 'plugins/scripts/build-blessed-plugins.
 
 const FIXTURE = path.join(__dirname, 'fixtures', 'dist-hash-v2-vectors.json');
 // The drift locks. Both are hard-coded in the marketplace's parity suite too.
-const FIXTURE_SHA256 = '654483b8d76b50d7ff8b3c00a5f48c71ea5cc402a59e52a62b05f27899ad8b97';
+const FIXTURE_SHA256 = '81daf3e9ccc8f484b28887f29a9c2e2d26e7fe4bbfb51bde814bbd5a1d622c5f';
 const TREE_MAIN = 'mcpod-dist-v2:4d78b3882f68f405100acd0756f56d1132f7bb28eed09d529f4a6067d0ce4759';
 
 // The shared refusal codes, exactly as the spec lists them. A renamed or added code is a change
@@ -172,7 +169,7 @@ const hashStrings = cases.filter((c) => c.kind === 'hash-string');
 function testFixturePins() {
   check('the fixture is the pinned bytes (FIXTURE_SHA256)', () => {
     assert.equal(crypto.createHash('sha256').update(fixtureBytes).digest('hex'), FIXTURE_SHA256);
-    assert.equal(fixtureBytes.length, 30706);
+    assert.equal(fixtureBytes.length, 30199);
   });
   check('the fixture is pure ASCII with LF line ends, one case per line', () => {
     for (let i = 0; i < fixtureBytes.length; i += 1) {

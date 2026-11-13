@@ -100,8 +100,8 @@ function testWrappedAndEmpty() {
   ]);
   assert.strictEqual(hashOf(wrapped), flatHash, 'wrapped archive must hash the same dist/ content as the flat one');
 
-  // 3. A single top-level folder WITHOUT a manifest in it is not a wrapper. It used to be: any lone
-  //    top-level name was stripped, even a file.
+  // 3. A single top-level folder WITHOUT a manifest in it is not a wrapper, and neither is a lone
+  //    top-level file.
   const notAWrapper = zipWith([
     ['plugin@1.0.0/dist/index.js', 'console.log("a");'],
     ['plugin@1.0.0/README.md', 'no manifest here'],
@@ -413,21 +413,20 @@ function testDeclaredSizeIsCheckedNotHashed() {
   console.log('  ok declared uncompressed size is compared, never hashed: a lie is ENTRY_CORRUPT');
 }
 
-function testRetiredDefectsAreClosed() {
-  // These four used to be listed here as NOT covered, because each needed a hash-format change.
-  // mcpod-dist-v2 is that change, so each is now asserted rather than described.
+function testTreeRules() {
+  // Four rules of the mcpod-dist-v2 tree, each asserted on the smallest case that exercises it.
   //
-  // 1. No length framing: {a.js:'b.js\nY'} and {a.js:'', b.js:'Y'} produced the same v1 digest.
+  // 1. Each file is one length-unambiguous record, so bytes cannot move between a path and a
+  //    content without changing the value.
   assert.notEqual(
     distHashOfFiles([{ path: 'a.js', content: 'b.js\nY' }]),
     distHashOfFiles([
       { path: 'a.js', content: '' },
       { path: 'b.js', content: 'Y' },
     ]),
-    'the test-note pair must not collide',
+    'a path and a content must not trade bytes without changing the value',
   );
-  // 2. The dist marker matched `/dist/` at ANY depth, so a vendored `<x>/dist/` was hashed under a
-  //    name it does not have on disk. Only the top-level dist/ is the dist set now.
+  // 2. Only the top-level dist/ is the dist set: a `dist/` anywhere deeper is outside it.
   const nested = buildRawZip([
     { name: 'mcp-plugin.json', content: '{}' },
     { name: 'dist/index.js', content: 'x' },
@@ -437,8 +436,7 @@ function testRetiredDefectsAreClosed() {
     codeOf(() => distHashOfArchive(nested)),
     'ENTRY_OUTSIDE_DIST',
   );
-  // 3. Nothing outside dist/ was hashed, yet everything was extracted onto require()'s path. Now
-  //    nothing but the manifest may sit beside dist/.
+  // 3. Nothing but the manifest may sit beside dist/.
   const beside = buildRawZip([
     { name: 'mcp-plugin.json', content: '{}' },
     { name: 'dist/index.js', content: 'x' },
@@ -448,9 +446,9 @@ function testRetiredDefectsAreClosed() {
     codeOf(() => distHashOfArchive(beside)),
     'ENTRY_OUTSIDE_DIST',
   );
-  // 4. The order came from an ICU collator. It is unsigned byte order now; tree-main in
-  //    test_dist_hash_v2_parity.js pins a tree whose byte, collator and per-directory orders all
-  //    differ. Here, the smallest such pair: 'Z.js' sorts before 'a.js' by bytes.
+  // 4. The order is unsigned byte order; tree-main in test_dist_hash_v2_parity.js pins a tree
+  //    whose byte, collator and per-directory orders all differ. Here, the smallest such pair:
+  //    'Z.js' sorts before 'a.js' by bytes.
   const zFirst = distHashOfFiles([
     { path: 'a.js', content: '1' },
     { path: 'Z.js', content: '2' },
@@ -463,7 +461,7 @@ function testRetiredDefectsAreClosed() {
     ]),
   );
 
-  console.log('  ok the four retired v1 defects are closed: framing, any-depth marker, beside-dist, locale order');
+  console.log('  ok tree rules: one record per file, top-level dist/ only, nothing beside dist/, byte order');
 }
 
 function main() {
@@ -474,7 +472,7 @@ function main() {
   testGenuineDecompressionBombIsRejected();
   testLegitimateArchivesAreNotOverRejected();
   testDeclaredSizeIsCheckedNotHashed();
-  testRetiredDefectsAreClosed();
+  testTreeRules();
   console.log('PASS test_integrity_dist_hash');
 }
 
