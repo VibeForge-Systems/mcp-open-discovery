@@ -393,6 +393,31 @@ async function main() {
         );
         assert.ok(items.every((item) => item.lifecycle_state === 'error'));
       });
+
+      await check('mcp_od_registry_list_plugins reports no capability of a failed plugin as active', async () => {
+        const response = await client.callTool({
+          name: 'mcp_od_registry_list_plugins',
+          arguments: { filter_state: 'all', include_capabilities: true, response_format: 'json', limit: 200 },
+        });
+        assert.notEqual(response.isError, true, JSON.stringify(response.content));
+        const capabilities = response.structuredContent.capabilities;
+        const legacy = capabilities.filter((capability) => capability.pluginId === legacyId);
+        assert.deepEqual(legacy.map((capability) => capability.name).sort(), [...LEGACY_TOOLS].sort());
+        const failedSet = new Set(failedIds);
+        const shownActive = capabilities.filter(
+          (capability) => failedSet.has(capability.pluginId) && capability.active,
+        );
+        assert.deepEqual(
+          shownActive.map((capability) => `${capability.pluginId} ${capability.name}`),
+          [],
+          'a capability of a plugin that failed to activate is listed as active',
+        );
+        // CONTROL: a plugin that did activate still shows its capabilities active.
+        assert.ok(
+          capabilities.some((capability) => capability.pluginId === recoveringId && capability.active),
+          `${recoveringId} lists no active capability`,
+        );
+      });
     } finally {
       await client.close();
       await session.close();
