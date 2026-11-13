@@ -195,10 +195,13 @@ tunnel-only host, pass `--no-amqp`, or bind RabbitMQ to loopback and firewall
 port 5672. The installer defaults `--bind` to `0.0.0.0` for direct LAN clients.
 
 On a loopback bind the server also checks the `Host` header, and `cloudflared` forwards the public
-hostname in it, so with `--bind 127.0.0.1` every tunnelled request is answered `403` until
+hostname in it, so every tunnelled request is answered `403` until
 `/etc/mcp-open-discovery/server.env` names that hostname, as in
-`HTTP_ALLOWED_HOSTS=mcp.example.com,localhost,127.0.0.1`. The local names keep the installer's
-`/health` check and other callers on this host working.
+`HTTP_ALLOWED_HOSTS=mcp.example.com,localhost,127.0.0.1`. The installer writes that line itself
+when it binds loopback and `--public-url` is given, and warns when `--with-tunnel` binds loopback
+without one. A `server.env` that already sets `HTTP_ALLOWED_HOSTS` keeps its value, as every key
+does on a re-run. The local names keep the installer's `/health` check and other callers on this
+host working.
 [Host and Origin checks](ENVIRONMENT_VARIABLES.md#host-and-origin-checks) defines it, and
 `HTTP_ALLOWED_ORIGINS`, which a browser client served from another origin needs.
 

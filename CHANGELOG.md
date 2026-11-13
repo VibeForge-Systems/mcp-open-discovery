@@ -35,7 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `127.0.0.1` or `[::1]`, which closes DNS rebinding. The new `HTTP_ALLOWED_HOSTS` and
   `HTTP_ALLOWED_ORIGINS` replace those lists on any bind. A deployment that sets `TRANSPORT_MODE`
   and a non-loopback `HTTP_HOST`, as the image, compose and the installer's default do, is
-  unaffected. [Upgrading](docs/UPGRADING.md#the-bare-launch-defaults-and-the-host-and-origin-checks)
+  unaffected. Loopback is the address the socket bound, so `127.1` or a name that resolves to
+  loopback counts. The Ubuntu installer writes `HTTP_ALLOWED_HOSTS` for a loopback `--bind` with
+  `--public-url`. [Upgrading](docs/UPGRADING.md#the-bare-launch-defaults-and-the-host-and-origin-checks)
   lists who has to change something.
 - **The plugin manifest schema's `$id`** is
   `https://www.mcp-open-discovery.com/schemas/mcp-plugin.schema.v2.json` (was on

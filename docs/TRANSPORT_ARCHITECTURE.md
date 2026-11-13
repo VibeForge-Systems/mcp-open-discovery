@@ -165,15 +165,18 @@ Anything else is answered `400`; [Limits and errors](#limits-and-errors) lists w
 the middleware from `createHttpRequestValidation()` (`src/transports/core/http-request-validation.ts`)
 ahead of the body parser, the CORS layer and every route, so a refused request is answered `403`
 before its body is read, without an `Access-Control-Allow-Origin` header, and without an MCP server
-being created for it. `resolveHttpRequestValidation()` decides what is checked:
+being created for it. What it checks is decided in the `listening` callback, from the address
+`server.address()` reports, so `HTTP_HOST=127.1` or a name that resolves to `127.0.1.1` is a
+loopback bind like `127.0.0.1`; a request that met the middleware before that would be answered
+`503`, and Node accepts none before it. `resolveHttpRequestValidation()` decides what is checked:
 
-- **Loopback bind, the default outside a container** (`localhost`, `127.0.0.0/8` or `::1`). The
+- **Loopback bind, the default outside a container** (the socket bound `127.0.0.0/8` or `::1`). The
   `Host` header must name `localhost`, `127.0.0.1`, `[::1]` or the bind address, on any port. This
   is the SDK's `hostHeaderValidation` middleware, the replacement its 1.32 release recommends for
   the deprecated `allowedHosts` and `enableDnsRebindingProtection` options of
   `StreamableHTTPServerTransport`. An `Origin` header, when present, must be an `http` or `https`
-  origin naming one of the same hosts; `Origin: null` is refused. The SDK has no Origin middleware,
-  so that one is local.
+  origin naming one of the same hosts, on any port; `Origin: null` is refused. The SDK has no
+  Origin middleware, so that one is local.
 - **Any other bind, such as `0.0.0.0` in the image.** Neither header is checked, because the server
   is reached under names it cannot know: a published port, a proxy, a tunnel.
 - **`HTTP_ALLOWED_HOSTS` or `HTTP_ALLOWED_ORIGINS` set.** The list replaces the default for its

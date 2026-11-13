@@ -82,6 +82,15 @@ Each of these is a gap the server does not close, with what an operator does abo
 - **On a bind wider than loopback, `Host` and `Origin` are not checked unless a list is set, and
   CORS answers `*`.** [Browsers and the loopback address](docs/SECURITY_MODEL.md#browsers-and-the-loopback-address)
   says what that lets a web page do, and the two variables that close it.
+- **On a loopback bind, a page from a loopback origin on any port is trusted.** Any local web
+  server's pages can call `/mcp` while OAuth is off.
+  [Browsers and the loopback address](docs/SECURITY_MODEL.md#browsers-and-the-loopback-address)
+  says how `HTTP_ALLOWED_ORIGINS` pins exact origins.
+- **A client running inside a toolbox or distrobox container gets the container default.** Podman,
+  which both can run on, sets `container`, and both share the host's network. A server such a
+  client launches without `TRANSPORT_MODE` therefore serves HTTP and AMQP, not stdio, with
+  `HTTP_HOST` defaulting to `0.0.0.0`, every interface of the host, and OAuth off. Set
+  `TRANSPORT_MODE=stdio` in the client's entry ([stdio](docs/CLIENTS.md#stdio)).
 - **Under Docker Compose, `HTTP_HOST` cannot keep the port on loopback.**
   [Under Docker Compose](docs/SECURITY_MODEL.md#under-docker-compose) gives the alternatives.
 - **Any client can undo the per-capability gate**

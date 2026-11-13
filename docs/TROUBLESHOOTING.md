@@ -442,7 +442,8 @@ the same host that forwards the public hostname in `Host`, such as `cloudflared`
 
 **Fix.** Set `HTTP_ALLOWED_HOSTS` to the hostnames clients use, such as the tunnel's public name,
 and `HTTP_ALLOWED_ORIGINS` to the origins a browser client is served from. Each replaces its
-default, so add `localhost` and `127.0.0.1` to the host list when local clients connect too.
+default, so add `localhost` and `127.0.0.1` to the host list when local clients connect too. The
+Ubuntu installer writes the host list for a loopback `--bind` with `--public-url`.
 
 ### `403` `Scope 'mcp:read' required`
 

@@ -42,7 +42,13 @@ request that names any host other than `localhost`, `127.0.0.1`, `[::1]` or the 
 (`src/transports/core/http-request-validation.ts`). That stops DNS rebinding, in which a web page
 open in a browser on the same host points a hostname it controls at `127.0.0.1` and calls `/mcp`.
 `HTTP_ALLOWED_HOSTS` and `HTTP_ALLOWED_ORIGINS` replace those lists, on any bind address
-([Host and Origin checks](ENVIRONMENT_VARIABLES.md#host-and-origin-checks)).
+([Host and Origin checks](ENVIRONMENT_VARIABLES.md#host-and-origin-checks)). Loopback means the
+address the socket bound, however `HTTP_HOST` spells it.
+
+The default `Origin` check trusts a page from a loopback origin on any port. Any page another local
+web server serves, such as a development server, a notebook, or `python -m http.server` over a
+downloads folder, can therefore call `/mcp` while OAuth is off. Set `HTTP_ALLOWED_ORIGINS` to the
+exact origins your browser clients use, or turn OAuth on, where such pages may be untrusted.
 
 On any other bind, such as `0.0.0.0` in a container, neither header is checked unless one of those
 variables is set, and CORS, preflight included, is answered with `Access-Control-Allow-Origin: *`
