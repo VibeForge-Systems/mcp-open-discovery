@@ -123,8 +123,8 @@ async function withInstalledPlugin({ dbSignature, lockFile }, fn) {
     }
 
     // Declare the hash the dist tree really has, so an integrity failure cannot be mistaken for
-    // the signature finding under test.
-    const { hashHex } = computeDistHashDetailed(distDir);
+    // the signature finding under test. The plugin copy returns the whole mcpod-dist-v2 value.
+    const { hash } = computeDistHashDetailed(distDir);
     const manifest = {
       manifestVersion: '2',
       name: 'sample-plugin',
@@ -133,7 +133,7 @@ async function withInstalledPlugin({ dbSignature, lockFile }, fn) {
       description: 'Synthetic fixture plugin',
       dependenciesPolicy: 'bundled-only',
       permissions: { fsRead: true },
-      dist: { hash: `sha256:${hashHex}` },
+      dist: { hash },
       capabilities: { tools: ['sample_tool'], resources: [], prompts: [] },
     };
 

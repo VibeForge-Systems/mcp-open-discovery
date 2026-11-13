@@ -542,6 +542,24 @@ export function getActivePlugins(): ActivePluginRecord[] {
     .all() as ActivePluginRecord[];
 }
 
+/**
+ * Every plugin row that is not a built-in, with the dist hash it was installed under, in name order.
+ *
+ * READ-ONLY, and it has to stay that way. Boot uses it to report rows installed under a retired
+ * dist-hash format (plugin-registry.ts). Such a row is what its signature was verified against at
+ * install, so it is never rewritten or deleted from here: the operator uninstalls it and installs
+ * the re-signed release.
+ */
+export function getNonBuiltinDistHashes(): Array<
+  Pick<PluginRecord, 'id' | 'name' | 'version' | 'lifecycle_state' | 'dist_hash'>
+> {
+  return getDb()
+    .prepare(
+      'SELECT id, name, version, lifecycle_state, dist_hash FROM plugins WHERE is_builtin = 0 ORDER BY name ASC, id ASC',
+    )
+    .all() as Array<Pick<PluginRecord, 'id' | 'name' | 'version' | 'lifecycle_state' | 'dist_hash'>>;
+}
+
 export function getAllPlugins(filter?: { state?: PluginLifecycleState }): PluginSummary[] {
   const database = getDb();
   const params: unknown[] = [];

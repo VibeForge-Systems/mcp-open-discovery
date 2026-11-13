@@ -146,21 +146,302 @@ function requireAdmZip() {
   }
 }
 
-// ── Helpers ────────────────────────────────────────────────────────────────
+// ── mcpod-dist-v2: the producer's copy of the dist hash ────────────────────
+//
+// THE PRODUCER'S IMPLEMENTATION. The value is defined once, in src/plugins/integrity/dist-hash-v2.ts,
+// which this cannot import: it is plain CommonJS and runs before dist-ts/ necessarily exists. So it
+// is restated here rule for rule, and testing/test_dist_hash_v2_parity.js drives this copy, the core
+// and the marketplace plugin's copy through every case of the shared fixture
+// (testing/fixtures/dist-hash-v2-vectors.json). A copy that forks goes red there, not on an install.
+//
+//   dist.hash = "mcpod-dist-v2:" + lowerhex(SHA-256(M))
+//   M         = "mcpod-dist-v2\n", then one line per file, in ascending unsigned BYTE order of path:
+//               lowerhex(SHA-256(content)) SP decimal-size SP path LF
+//
+// Paths are refused, never normalised: ASCII [A-Za-z0-9._@+-] with "/" as the separator, no segment
+// starting or ending with ".", 255-byte segments, 1024-byte paths, 32 segments. The tree must be
+// non-empty, with no duplicate, no file that is also a directory prefix, and no two names equal under
+// ASCII case folding. The walk refuses symlinks, special files and empty directories. It never skips
+// anything: a skipping walk hashes a tree that lacks a file require() can still reach.
+//
+// No Intl, no localeCompare, no normalize(), no path.relative to build a path, no statSync.
 
-function collectFiles(dir, base = dir) {
-  const results = [];
-  for (const entry of fs.readdirSync(dir)) {
-    if (entry.startsWith('.')) continue;
-    const full = path.join(dir, entry);
-    const stat = fs.statSync(full);
-    if (stat.isDirectory()) {
-      results.push(...collectFiles(full, base));
-    } else {
-      results.push({ full, rel: path.relative(base, full).replace(/\\/g, '/') });
+const DIST_HASH_TAG = 'mcpod-dist-v2';
+const DIST_HASH_PREFIX = `${DIST_HASH_TAG}:`;
+const V2_DIST_HASH = /^mcpod-dist-v2:[0-9a-f]{64}$/;
+// The retired format, recognised so a manifest still carrying one is named rather than overwritten
+// silently, and so the freshness check can refuse it.
+const V1_DIST_HASH = /^sha256:[0-9a-fA-F]{64}$/;
+const MAX_SEGMENT_BYTES = 255;
+const MAX_PATH_BYTES = 1024;
+const MAX_PATH_SEGMENTS = 32;
+
+/** The shared refusal, carrying the same `.code` strings as the core's DistTreeError. */
+class DistTreeError extends Error {
+  constructor(code, detail) {
+    super(`${code}: ${detail}`);
+    this.name = 'DistTreeError';
+    this.code = code;
+  }
+}
+
+function quoted(value) {
+  const text = String(value);
+  return JSON.stringify(text.length > 160 ? `${text.slice(0, 160)}…` : text);
+}
+
+// [A-Za-z0-9] and - . _ @ +
+function isAllowedUnit(unit) {
+  return (
+    (unit >= 0x30 && unit <= 0x39) ||
+    (unit >= 0x41 && unit <= 0x5a) ||
+    (unit >= 0x61 && unit <= 0x7a) ||
+    unit === 0x2d ||
+    unit === 0x2e ||
+    unit === 0x5f ||
+    unit === 0x40 ||
+    unit === 0x2b
+  );
+}
+
+function validateSegment(segment, where) {
+  if (segment.length === 0) {
+    throw new DistTreeError('PATH_EMPTY_SEGMENT', `${quoted(where)} has an empty path segment`);
+  }
+  for (let i = 0; i < segment.length; i += 1) {
+    if (!isAllowedUnit(segment.charCodeAt(i))) {
+      throw new DistTreeError('PATH_CHARSET', `${quoted(where)} contains a character outside [A-Za-z0-9._@+-]`);
     }
   }
-  return results;
+  if (segment.charCodeAt(0) === 0x2e) {
+    throw new DistTreeError('PATH_DOT_SEGMENT', `${quoted(where)} has a segment starting with "."`);
+  }
+  if (segment.charCodeAt(segment.length - 1) === 0x2e) {
+    throw new DistTreeError('PATH_TRAILING_DOT', `${quoted(where)} has a segment ending with "."`);
+  }
+  if (segment.length > MAX_SEGMENT_BYTES) {
+    throw new DistTreeError('PATH_TOO_LONG', `${quoted(where)} has a segment longer than ${MAX_SEGMENT_BYTES} bytes`);
+  }
+}
+
+function assertPathWithinBounds(relativePath, segmentCount) {
+  if (segmentCount > MAX_PATH_SEGMENTS) {
+    throw new DistTreeError('PATH_TOO_DEEP', `${quoted(relativePath)} is deeper than ${MAX_PATH_SEGMENTS} segments`);
+  }
+  if (relativePath.length > MAX_PATH_BYTES) {
+    throw new DistTreeError('PATH_TOO_LONG', `${quoted(relativePath)} is longer than ${MAX_PATH_BYTES} bytes`);
+  }
+}
+
+function validatePath(relativePath) {
+  if (typeof relativePath !== 'string') {
+    throw new DistTreeError('PATH_CHARSET', `a dist path must be a string, got ${typeof relativePath}`);
+  }
+  const segments = relativePath.split('/');
+  for (const segment of segments) validateSegment(segment, relativePath);
+  assertPathWithinBounds(relativePath, segments.length);
+  return segments;
+}
+
+/** A-Z to a-z and nothing else. Never toLowerCase, which maps non-ASCII too. */
+function asciiFold(value) {
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const unit = value.charCodeAt(i);
+    out += unit >= 0x41 && unit <= 0x5a ? String.fromCharCode(unit + 0x20) : value.charAt(i);
+  }
+  return out;
+}
+
+function validateTree(paths) {
+  if (paths.length === 0) {
+    throw new DistTreeError('DIST_EMPTY', 'dist/ holds no regular file');
+  }
+  const seen = new Set();
+  const directories = new Set();
+  for (const relativePath of paths) {
+    const segments = validatePath(relativePath);
+    if (seen.has(relativePath)) {
+      throw new DistTreeError('DUPLICATE_ENTRY', `${quoted(relativePath)} appears twice`);
+    }
+    seen.add(relativePath);
+    for (let k = 1; k < segments.length; k += 1) directories.add(segments.slice(0, k).join('/'));
+  }
+  for (const relativePath of paths) {
+    if (directories.has(relativePath)) {
+      throw new DistTreeError('FILE_DIR_CONFLICT', `${quoted(relativePath)} is both a file and a directory prefix`);
+    }
+  }
+  const folded = new Map();
+  for (const name of [...paths, ...directories]) {
+    const key = asciiFold(name);
+    const prior = folded.get(key);
+    if (prior !== undefined && prior !== name) {
+      throw new DistTreeError('CASE_COLLISION', `${quoted(prior)} and ${quoted(name)} differ only by letter case`);
+    }
+    folded.set(key, name);
+  }
+  return directories;
+}
+
+function sha256Hex(data) {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+/** M from per-file records, sorted here by BYTES (Buffer.compare), and its digest. */
+function canonicalFromRecords(records) {
+  validateTree(records.map((record) => record.path));
+  const sorted = records
+    .map((record) => ({ record, key: Buffer.from(record.path, 'utf8') }))
+    .sort((left, right) => Buffer.compare(left.key, right.key))
+    .map(({ record }) => record);
+  let canonical = `${DIST_HASH_TAG}\n`;
+  let totalBytes = 0;
+  for (const record of sorted) {
+    canonical += `${record.sha256} ${record.size} ${record.path}\n`;
+    totalBytes += record.size;
+  }
+  return {
+    hash: DIST_HASH_PREFIX + sha256Hex(Buffer.from(canonical, 'utf8')),
+    canonical,
+    fileCount: sorted.length,
+    totalBytes,
+    records: sorted,
+  };
+}
+
+/** The in-memory form: a path -> bytes list, validated before anything is digested. */
+function hashDistFiles(files) {
+  validateTree(files.map((file) => file.path));
+  return canonicalFromRecords(
+    files.map((file) => ({ path: file.path, size: file.content.length, sha256: sha256Hex(file.content) })),
+  );
+}
+
+/**
+ * Every regular file under `dir`, as { full, rel, size }, in canonical (byte) order of `rel`.
+ *
+ * THE REFUSING WALK. Each name is validated before it is lstat'ed; a symlink, FIFO, socket or
+ * device is NOT_REGULAR_FILE; a directory with nothing beneath it is EMPTY_DIRECTORY; `rel` is the
+ * validated names joined with "/", so the producer hashes exactly the tree the host verifies. The
+ * staging copy is
+ * pruned BEFORE this runs (pruneStagingTree), because the producer is the one party entitled to
+ * shape the tree; the source dist/ is walked as tsc left it.
+ */
+function collectFiles(dir) {
+  const top = fs.lstatSync(dir, { throwIfNoEntry: false });
+  if (!top) throw new DistTreeError('DIST_EMPTY', `${quoted(dir)} is missing`);
+  if (!top.isDirectory()) throw new DistTreeError('NOT_REGULAR_FILE', `${quoted(dir)} is not a directory`);
+  const results = [];
+  const walk = (absoluteDir, prefix, depth) => {
+    let beneath = 0;
+    for (const name of fs.readdirSync(absoluteDir)) {
+      const rel = prefix ? `${prefix}/${name}` : name;
+      validateSegment(name, rel);
+      assertPathWithinBounds(rel, depth + 1);
+      const full = path.join(absoluteDir, name);
+      const stats = fs.lstatSync(full);
+      if (stats.isDirectory()) {
+        const found = walk(full, rel, depth + 1);
+        if (found === 0) throw new DistTreeError('EMPTY_DIRECTORY', `${quoted(rel)} holds no regular file`);
+        beneath += found;
+      } else if (stats.isFile()) {
+        results.push({ full, rel, size: stats.size });
+        beneath += 1;
+      } else {
+        throw new DistTreeError('NOT_REGULAR_FILE', `${quoted(rel)} is a symlink, FIFO, socket or device`);
+      }
+    }
+    return beneath;
+  };
+  walk(dir, '', 0);
+  validateTree(results.map((file) => file.rel));
+  return results.sort((left, right) => Buffer.compare(Buffer.from(left.rel, 'utf8'), Buffer.from(right.rel, 'utf8')));
+}
+
+/** One walked file, read through an O_NOFOLLOW descriptor; it must still be the size lstat saw. */
+function readWalkedFile(file) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  let fd;
+  try {
+    fd = fs.openSync(file.full, flags);
+  } catch (error) {
+    if (error && error.code === 'ELOOP') {
+      throw new DistTreeError('NOT_REGULAR_FILE', `${quoted(file.rel)} became a symlink while being read`);
+    }
+    throw error;
+  }
+  try {
+    const stats = fs.fstatSync(fd);
+    if (!stats.isFile()) throw new DistTreeError('NOT_REGULAR_FILE', `${quoted(file.rel)} is not a regular file`);
+    if (stats.size !== file.size) throw new DistTreeError('FILE_CHANGED', `${quoted(file.rel)} changed size`);
+    const content = Buffer.alloc(file.size);
+    let offset = 0;
+    while (offset < file.size) {
+      const read = fs.readSync(fd, content, offset, file.size - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    if (offset !== file.size || fs.readSync(fd, Buffer.alloc(1), 0, 1, file.size) !== 0) {
+      throw new DistTreeError('FILE_CHANGED', `${quoted(file.rel)} changed size`);
+    }
+    return content;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Remove every dot-entry and every directory left with no regular file from a STAGING tree, logging
+ * each removal. The producer constructs the bundle, so it may shape it; a verifier never may. What a
+ * vendored package ships under a dot-name (`.bin/`, `.package-lock.json`, `.github/`) is never loaded
+ * by Node through the bundle's own code, and the refusing walk would otherwise fail the build on it.
+ * Returns the removed staging-relative paths.
+ */
+function pruneStagingTree(stagedDir, label) {
+  const removed = [];
+  const prune = (absoluteDir, prefix) => {
+    let remaining = 0;
+    for (const name of fs.readdirSync(absoluteDir)) {
+      const rel = prefix ? `${prefix}/${name}` : name;
+      const full = path.join(absoluteDir, name);
+      if (name.startsWith('.')) {
+        fs.rmSync(full, { recursive: true, force: true });
+        removed.push(rel);
+        continue;
+      }
+      const stats = fs.lstatSync(full);
+      if (stats.isDirectory()) {
+        if (prune(full, rel) === 0) {
+          fs.rmdirSync(full);
+          removed.push(`${rel}/`);
+          continue;
+        }
+      }
+      remaining += 1;
+    }
+    return remaining;
+  };
+  prune(stagedDir, '');
+  for (const rel of removed) console.log(`[PRUNE] ${label}: dist/${rel}`);
+  return removed;
+}
+
+/** manifest.entry must be "dist/" + a file of the hashed set; sbom.path, when present, under dist/. */
+function assertManifestPointsIntoDist(manifest, files) {
+  const entry = manifest.entry;
+  if (typeof entry !== 'string' || !entry.startsWith('dist/') || !files.has(entry.slice('dist/'.length))) {
+    throw new DistTreeError(
+      'MANIFEST_ENTRY_INVALID',
+      `manifest.entry ${quoted(entry)} must be "dist/" followed by the path of a file in dist/`,
+    );
+  }
+  if (manifest.sbom && manifest.sbom.path !== undefined && !String(manifest.sbom.path).startsWith('dist/')) {
+    throw new DistTreeError(
+      'MANIFEST_ENTRY_INVALID',
+      `manifest.sbom.path ${quoted(manifest.sbom.path)} must start with dist/`,
+    );
+  }
 }
 
 function ensurePosixPath(value) {
@@ -385,6 +666,18 @@ function hostPackageVersion(name) {
   return JSON.parse(fs.readFileSync(path.join(resolvePackageRoot(name), 'package.json'), 'utf8')).version;
 }
 
+/** Every non-directory entry under dir, relative and '/'-joined, byte-ordered. Refuses nothing. */
+function listStagedEntries(dir, prefix = '') {
+  const found = [];
+  for (const name of fs.readdirSync(dir)) {
+    const rel = prefix ? `${prefix}/${name}` : name;
+    const full = path.join(dir, name);
+    if (fs.lstatSync(full).isDirectory()) found.push(...listStagedEntries(full, rel));
+    else found.push(rel);
+  }
+  return found.sort((left, right) => Buffer.compare(Buffer.from(left), Buffer.from(right)));
+}
+
 /**
  * Refuse a staged bundle that carries a compiled addon, wherever it came from.
  *
@@ -395,9 +688,10 @@ function hostPackageVersion(name) {
  * catches the next one before it is committed rather than on the next runner that differs.
  */
 function assertNoCompiledAddons(stagedDistDir) {
-  const addons = collectFiles(stagedDistDir)
-    .map((file) => file.rel)
-    .filter((rel) => /\.node$/i.test(rel));
+  // A plain lstat listing, not the refusing walk: this check exists to NAME the addon, and an
+  // unrelated tree rule (an empty directory, a dot-entry the prune has not yet removed) must not
+  // stand in front of it. The hash still goes through collectFiles, which refuses those.
+  const addons = listStagedEntries(stagedDistDir).filter((rel) => /\.node$/i.test(rel));
   if (addons.length > 0) {
     throw new Error(
       `the bundle would carry compiled addon(s): ${addons.join(', ')}. A .node file pins one Node ABI ` +
@@ -407,50 +701,61 @@ function assertNoCompiledAddons(stagedDistDir) {
   }
 }
 
-function vendorRuntimeDependencies(distDir, packageMap) {
-  if (packageMap.size === 0) {
-    return [];
-  }
+/**
+ * Copy the closure into the staged dist/node_modules, then PRUNE the staging tree: dot-entries and
+ * the directories they leave empty are removed and logged (pruneStagingTree), so the refusing walk
+ * that hashes the bundle sees only what the bundle should carry. The prune runs even with nothing
+ * to vendor, because the staged copy of the plugin's own dist/ is staging too.
+ */
+function vendorRuntimeDependencies(distDir, packageMap, label = path.basename(path.dirname(distDir))) {
+  if (packageMap.size > 0) {
+    const stagedNodeModules = path.join(distDir, 'node_modules');
+    fs.mkdirSync(stagedNodeModules, { recursive: true });
 
-  const stagedNodeModules = path.join(distDir, 'node_modules');
-  fs.mkdirSync(stagedNodeModules, { recursive: true });
-
-  for (const [packageName, packageRoot] of packageMap.entries()) {
-    const destination = path.join(stagedNodeModules, ...packageName.split('/'));
-    copyDirectory(packageRoot, destination);
-    for (const relativeDir of VENDORED_NON_RUNTIME_PATHS.get(packageName) ?? []) {
-      assertNotRuntimePath(packageRoot, packageName, relativeDir);
-      fs.rmSync(path.join(destination, relativeDir), { recursive: true, force: true });
+    for (const [packageName, packageRoot] of packageMap.entries()) {
+      const destination = path.join(stagedNodeModules, ...packageName.split('/'));
+      copyDirectory(packageRoot, destination);
+      for (const relativeDir of VENDORED_NON_RUNTIME_PATHS.get(packageName) ?? []) {
+        assertNotRuntimePath(packageRoot, packageName, relativeDir);
+        fs.rmSync(path.join(destination, relativeDir), { recursive: true, force: true });
+      }
     }
   }
+  pruneStagingTree(distDir, label);
 
   return Array.from(packageMap.keys()).sort();
 }
 
-// THE PRODUCER'S SORT SITE. Pinned to en-US for the same reason as the two verifier sites in
-// src/plugins/integrity/path-order.ts (which this cannot import: it is plain CommonJS and runs
-// before dist-ts/ necessarily exists). A bare localeCompare() here meant the hash a builtin was
-// BUILT with depended on the builder's LC_ALL, while the hash it is VERIFIED against depended on
-// the operator's — producer/verifier divergence with no symptom until an install fails.
-// testing/test_dist_hash_path_order.js asserts this site and the other three agree.
-const PATH_COLLATOR = new Intl.Collator('en-US');
-
 /**
- * Compute sha256 over (relPath + '\n' + fileBytes) for every file in distDir,
- * files sorted by relative POSIX path (matches src/plugins/integrity/hash-utils.ts exactly).
+ * The mcpod-dist-v2 record of `distDir`: { hash, fileCount, totalBytes, canonical, records }. Uses
+ * the refusing walk, so a tree the host would refuse fails the build here instead of an install.
+ * fileCount and totalBytes are the computed values, from the bytes actually read.
  */
+function computeDistHashDetailed(distDir) {
+  const records = collectFiles(distDir).map((file) => {
+    const content = readWalkedFile(file);
+    return { path: file.rel, size: content.length, sha256: sha256Hex(content) };
+  });
+  return canonicalFromRecords(records);
+}
+
+/** The dist.hash string alone: `mcpod-dist-v2:<64 lowercase hex>`. */
 function computeDistHash(distDir) {
-  const files = collectFiles(distDir).sort((left, right) => PATH_COLLATOR.compare(left.rel, right.rel));
-  const h = crypto.createHash('sha256');
-  for (const file of files) {
-    h.update(file.rel + '\n');
-    h.update(fs.readFileSync(file.full));
-  }
-  return 'sha256:' + h.digest('hex');
+  return computeDistHashDetailed(distDir).hash;
+}
+
+/** The three dist fields a manifest records. Picked explicitly: canonical and records never ship. */
+function distRecordOf(distDir) {
+  const { hash, fileCount, totalBytes, records } = computeDistHashDetailed(distDir);
+  return { record: { hash, fileCount, totalBytes }, files: new Set(records.map((record) => record.path)) };
 }
 
 function writeManifest(manifestPath, manifest, distDir) {
-  const { hash, fileCount, totalBytes } = computeDistHashDetailed(distDir);
+  const {
+    record: { hash, fileCount, totalBytes },
+    files,
+  } = distRecordOf(distDir);
+  assertManifestPointsIntoDist(manifest, files);
   const nextManifest = {
     ...manifest,
     dist: {
@@ -496,15 +801,6 @@ function writeManifest(manifestPath, manifest, distDir) {
   return nextManifest;
 }
 
-function computeDistHashDetailed(distDir) {
-  const distFiles = collectFiles(distDir);
-  return {
-    hash: computeDistHash(distDir),
-    fileCount: distFiles.length,
-    totalBytes: distFiles.reduce((sum, file) => sum + fs.statSync(file.full).size, 0),
-  };
-}
-
 /**
  * Is the bundle already on disk byte-for-byte the bundle we are about to build?
  *
@@ -518,8 +814,9 @@ function computeDistHashDetailed(distDir) {
  *
  * THE COMPARISON IS THE EMBEDDED MANIFEST, not the zip bytes, and that is exact rather than
  * approximate. The zip holds two things: mcp-plugin.json and the staged dist tree. That manifest
- * carries dist.hash, computed over (relPath + '\n' + bytes) for EVERY staged file including the
- * vendored runtime dependencies — so an identical manifest means an identical dist. Comparing the
+ * carries dist.hash, the mcpod-dist-v2 digest over every staged file's path, size and SHA-256,
+ * including the vendored runtime dependencies — so an identical manifest means an identical dist
+ * (the canonical manifest is length-unambiguous, so no two trees share it). Comparing the
  * whole manifest rather than only dist.hash also catches a manifest-only edit (a changed
  * capabilities list, a new bundled dependency) that leaves dist untouched but must still be
  * republished, since the manifest travels inside the bundle.
@@ -584,7 +881,7 @@ function main() {
         const hostBoundReached = new Set();
         const runtimePackages = collectRecursiveRuntimePackages(directRuntimeDeps, hostBoundReached);
         assertHostDependenciesDeclared(sourceManifestWithHash, hostBoundReached);
-        const bundledDependencies = vendorRuntimeDependencies(stagedDistDir, runtimePackages);
+        const bundledDependencies = vendorRuntimeDependencies(stagedDistDir, runtimePackages, dir);
         assertNoCompiledAddons(stagedDistDir);
         const zippedManifest = {
           ...sourceManifestWithHash,
@@ -593,11 +890,13 @@ function main() {
             bundledRuntimeDependencies: bundledDependencies,
           },
         };
+        const staged = distRecordOf(stagedDistDir);
+        assertManifestPointsIntoDist(zippedManifest, staged.files);
         const zippedManifestWithHash = {
           ...zippedManifest,
           dist: {
             ...(zippedManifest.dist || {}),
-            ...computeDistHashDetailed(stagedDistDir),
+            ...staged.record,
           },
         };
 
@@ -614,7 +913,9 @@ function main() {
           continue;
         }
 
-        // 3. Zip: include mcp-plugin.json at root + everything inside staged dist/
+        // 3. Zip: mcp-plugin.json at the root and the staged dist/ files, and NOTHING ELSE. The host
+        //    refuses any entry beside dist/ (ENTRY_OUTSIDE_DIST), so a bundle carries exactly the
+        //    manifest and the hashed set. No directory entries are written: only files are added.
         const zip = new AdmZip();
         zip.addFile('mcp-plugin.json', Buffer.from(manifestText, 'utf8'));
         for (const { full, rel } of collectFiles(stagedDistDir)) {
@@ -651,21 +952,30 @@ if (require.main === module) {
   main();
 }
 
-// THE PRODUCER'S HASHING, EXPORTED — deliberately, and for one caller.
+// THE PRODUCER'S HASHING, EXPORTED — deliberately, and for two callers.
 //
 // check-plugin-integrity-freshness.js runs at `stage: commit` and has to answer "does
 // mcp-plugin.json still describe this dist/?" without a build. A commit-stage check that
 // reimplemented the digest would be worse than no check: it would disagree with the value written
-// here and verified in src/plugins/integrity/hash-utils.ts, and disagreement means either a red
-// gate on a correct tree or a green one on a stale record. Sharing THIS function is what makes the
-// two answers the same answer by construction.
+// here, and disagreement means either a red gate on a correct tree or a green one on a stale
+// record. Sharing THIS function is what makes the two answers the same answer by construction.
+// testing/test_dist_hash_v2_parity.js is the other caller: it holds this copy equal to the core
+// (src/plugins/integrity/dist-hash-v2.ts) over the shared fixture.
 //
 // Exporting is why the build lives in main() behind `require.main === module` rather than at top
 // level: requiring this file must hash, not build.
 module.exports = {
+  DIST_HASH_TAG,
+  DIST_HASH_PREFIX,
+  V1_DIST_HASH,
+  V2_DIST_HASH,
+  DistTreeError,
   collectFiles,
   computeDistHash,
   computeDistHashDetailed,
+  hashDistFiles,
+  pruneStagingTree,
+  assertManifestPointsIntoDist,
   // For testing/test_host_dependencies.js, which pins the host-bound list and the range check to their
   // twins in src/plugins/host-dependencies.ts, and drives the declaration and addon refusals.
   HOST_BOUND_PACKAGES,

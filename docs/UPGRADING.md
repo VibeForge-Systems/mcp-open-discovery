@@ -1,7 +1,7 @@
 # Upgrading
 
-This page lists what a deployment has to change when a release renames something it depends on, or
-changes a default it relies on.
+This page lists what a deployment has to change when a release renames or retires something it
+depends on, or changes a default it relies on.
 [Operations](OPERATIONS.md#upgrading) covers the upgrade itself: the backup, then the steps for a
 source checkout, Docker Compose and the Ubuntu installer.
 
@@ -183,3 +183,72 @@ loopback: the image, `docker/compose.yml`, and the installer with its default `-
 The refusal is logged as `Refused an HTTP request whose Host header is not allowed`, or the same for
 `Origin`, with the header it refused, and the client sees `403` `Invalid Host: <hostname>` or
 `Invalid Origin: <origin>`.
+
+## Moving to mcpod-dist-v2
+
+A plugin's `dist.hash` moves from `sha256:<64 hex digits>` to `mcpod-dist-v2:<64 hex digits>`
+([How `dist.hash` is computed](PLUGIN_AUTHORING.md#how-disthash-is-computed)). The server accepts
+only the new format, everywhere, with no transition window: an install, an activation and a
+signature check each refuse the old one with `DIST_HASH_V1`. The signed payload is still the
+`dist.hash` string, so every signature made before the change is over a value the server now
+refuses, and every plugin that is not a built-in has to be re-hashed and re-signed by its publisher
+and installed again. [CHANGELOG.md](../CHANGELOG.md) lists the change under Breaking changes.
+
+| What                                    | Under mcpod-dist-v2                               |
+| --------------------------------------- | ------------------------------------------------- |
+| `dist.hash`                             | `mcpod-dist-v2:<hex>`, compared exactly           |
+| Files beside `dist/` in a bundle        | refused, `ENTRY_OUTSIDE_DIST`                     |
+| Names under `dist/` that start with `.` | refused, `PATH_DOT_SEGMENT`                       |
+| Names outside `[A-Za-z0-9._@+-]`        | refused, `PATH_CHARSET`                           |
+| Symbolic links and empty directories    | refused, `NOT_REGULAR_FILE` and `EMPTY_DIRECTORY` |
+| Installed file mode                     | `0644` files, `0755` directories, under the umask |
+| A row installed under the old format    | refused at activation, listed once at boot        |
+
+Built-in plugins need nothing: their manifests and bundles in this repository carry the new format,
+and the first boot rewrites each built-in's stored row from them, audited as `builtin_refreshed`.
+
+### Before the upgrade
+
+1. List the installed plugins that are not built-ins, with `mcp_od_registry_list_plugins`, and
+   note each one's name, version and where you installed it from.
+2. For each of them, get the release its publisher re-signed under the new format: its
+   `mcp-plugin.json` has a `dist.hash` that starts with `mcpod-dist-v2:`. A release that was not
+   re-signed cannot be installed after the upgrade, so decide now whether to go without it.
+3. Take a backup ([Taking a consistent copy](OPERATIONS.md#taking-a-consistent-copy)). It has to
+   hold the plugin database and `<PLUGINS_ROOT>/.installed/`, and it is the way back.
+
+### The upgrade
+
+1. Remove each plugin from step 1 with `mcp_od_store_remove`. A row blocks an install under the
+   same `name@version`, and a re-signed release usually keeps both, so it cannot be installed over
+   the old row. Removing a plugin after the upgrade works too, but until then it is refused at
+   every start.
+2. Upgrade the server ([Operations](OPERATIONS.md#upgrading)). If any plugin that is not a built-in
+   is still installed under the old format, the boot logs one `WARN`,
+   `<n> installed plugin(s) carry a retired v1 dist hash ...`, listing each one, and changes
+   nothing. Remove each one it lists.
+3. Install each re-signed release with `mcp_od_store_install` or `mcp_od_registry_install`, from
+   the same kind of source as before.
+4. Check each one. `mcp_od_registry_list_plugins` shows it active, and `mcp_od_store_verify`
+   reports `hash.match: true`, the signature verified and no `issues`.
+
+An install refused with `ENTRY_OUTSIDE_DIST`, `PATH_DOT_SEGMENT` or another layout code is a
+bundle that does not follow [Bundle Layout](PLUGIN_AUTHORING.md#bundle-layout). Only its publisher
+can fix it.
+
+### Going back
+
+An earlier release cannot install a bundle in the new format, and this release cannot install one
+in the old format. To go back, restore the backup from step 3 of
+[Before the upgrade](#before-the-upgrade) together with the earlier release's tree or image, as
+[Operations](OPERATIONS.md#upgrading) describes, so the database, the installed plugins and the
+server all date from before the upgrade.
+
+### For plugin publishers
+
+Rebuild each release with the current packager (`npm run build:plugins:blessed`), which writes the
+new `dist.hash`, then sign that value ([Signing A Bundle](PLUGIN_AUTHORING.md#signing-a-bundle)).
+Move everything the plugin needs under `dist/`, and rename anything there that breaks the
+[naming rules](PLUGIN_AUTHORING.md#bundle-layout). The packager removes dot-entries and empty
+directories from its staging copy and prints a `[PRUNE]` line for each, so read its output. A tree
+that hashed under the old format can be refused under the new one, and the error names the entry.

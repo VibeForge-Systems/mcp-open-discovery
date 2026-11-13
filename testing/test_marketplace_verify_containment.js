@@ -14,12 +14,14 @@
 // file — `dist/../SECRET.txt` was read and its digest returned.
 //
 // THE AMPLIFIER, and the reason this is not merely a bug in an unauthenticated tool:
-// signature-verifier.ts signs ONLY `manifest.dist.hash` (it hashes the hash STRING). The checksum
-// `path` entries sit outside the signature payload entirely, so they can be rewritten on a
-// GENUINELY SIGNED, genuinely trusted plugin without invalidating anything. Widening the signature
-// payload is a hash-format change and out of scope for this round; containment at the sink is not.
-// Recorded as `signature-covers-only-dist-hash` in docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md;
-// docs/SECURITY_MODEL.md ("What a signature covers") states the limit as it stands.
+// signature-verifier.ts verifies a signature over ONLY `manifest.dist.hash` (the hash STRING). The
+// checksum `path` entries sit outside the signature payload entirely, so they can be rewritten on
+// a GENUINELY SIGNED, genuinely trusted plugin without invalidating anything. The mcpod-dist-v2
+// cutover left the payload unchanged on purpose; widening it is a separate decision, and
+// containment at the sink is not. Recorded in docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md under
+// "the plugin signature vouches for one string, while the manifest carries other
+// security-relevant fields"; docs/SECURITY_MODEL.md ("What a signature covers") states the limit
+// as it stands.
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -198,17 +200,25 @@ function testHandlerIsWired() {
     'the compiled handler must report an escaping checksum path as an issue rather than reading it',
   );
 
-  // ...and the guard must be invoked BEFORE the read. Asserting on order in compiled JS is
-  // brittle by nature, so this checks the one thing that is stable: the containment call appears
-  // ahead of the readFileSync in the same handler body.
+  // ...and the handler must not read a checksum path at all. It compares each listed digest with
+  // the record the bounded, O_NOFOLLOW walk already made of that file, so no file is opened here
+  // and nothing a checksum path names can be read. The handler body is the compiled text between
+  // its tool name and the next tool's.
   const guardAt = compiled.indexOf('Checksum path escapes dist');
-  const readAt = compiled.indexOf("createHash('sha256').update(fs_1.default.readFileSync(absolutePath))");
   assert.ok(guardAt > -1, 'the escape branch must exist in the compiled handler');
-  if (readAt > -1) {
-    assert.ok(guardAt < readAt, 'containment must be checked BEFORE the file is read, not after');
+  const start = compiled.indexOf("name: 'mcp_od_store_verify'");
+  const end = compiled.indexOf("name: 'mcp_od_store_install'");
+  assert.ok(
+    start > -1 && end > start && guardAt > start && guardAt < end,
+    'could not find the store_verify handler body',
+  );
+  const body = compiled.slice(start, end);
+  for (const read of ['readFileSync', 'openSync', 'createReadStream', 'readSync']) {
+    assert.ok(!body.includes(read), `the store_verify handler must not read a file itself (found ${read})`);
   }
+  assert.match(body, /walked\?\.records/, 'the handler must compare checksums with the walk records');
 
-  console.log('  ok the compiled mcp_od_store_verify handler invokes the guard before reading a checksum path');
+  console.log('  ok the compiled mcp_od_store_verify handler contains the guard and reads no checksum path itself');
 }
 
 // ---------------------------------------------------------------------------------------------

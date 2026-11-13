@@ -170,6 +170,14 @@ const MUST_EXIST = [
   // and a restated figure is how the last set drifted.
   'test_sandbox_memory_figures_cited_once.js',
   // integrity / archive handling — clause (b)
+  //
+  // test_dist_hash_v2_parity.js is the one place the mcpod-dist-v2 definition is held to values
+  // computed OUTSIDE this repository: it pins the shared fixture by digest and drives the core, the
+  // marketplace plugin's copy and the producer through every case. Every other suite now asks the
+  // core what a tree hashes to (testing/helpers/dist_hash_v2.js), so deleting this file would leave
+  // them all agreeing with whatever the core says — including a core that had drifted from the
+  // marketplace's copy of the same fixture.
+  'test_dist_hash_v2_parity.js',
   'test_integrity_dist_hash.js',
   'test_ondisk_dist_hash_bounds.js',
   'test_archive_bomb_bounds.js',

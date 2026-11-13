@@ -6,7 +6,7 @@
   "description": "Zabbix monitoring platform integration — host discovery, metrics, alerts, problems, events and triggers.",
   "entry": "dist/index.js",
   "dist": {
-    "hash": "sha256:97e06a32771b17f5fce44d61095c30616177df6a2f99454d4376e6ebfac9060b",
+    "hash": "mcpod-dist-v2:82cff08beb6613288a9abf07e5014763aa122938ec6a2bb9528e65206a620a03",
     "fileCount": 18,
     "totalBytes": 152448
   },

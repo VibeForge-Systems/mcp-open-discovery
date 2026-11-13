@@ -6,6 +6,7 @@ import path from 'path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import AdmZip from 'adm-zip';
 
+import { parseDistHash } from './plugins/integrity/dist-hash-v2';
 import { appPath } from './runtime/app-root';
 
 interface PluginManifest {
@@ -77,9 +78,13 @@ function describeNameMismatch(kind: string, declared: string[], registered: stri
  * THE PAYLOAD IS PROVEN UNTOUCHED, twice over. `assertOnlyTheManifestChanged` below compares every
  * entry of the re-signed archive against the shipped one and fails if anything but mcp-plugin.json
  * differs, or if the manifest differs by anything but the added `signatures` key. And the install
- * itself recomputes `dist.hash` over the extracted archive (loadInstallArtifact's non-builtin path
- * verifies it), so a harness that corrupted the payload while re-signing it could not get past
- * install() either.
+ * itself classifies the archive and recomputes `dist.hash` over its dist/ entries (loadInstallArtifact's
+ * non-builtin path verifies it), so a harness that corrupted the payload while re-signing it could
+ * not get past install() either.
+ *
+ * THE SHIPPED VALUE IS CLASSIFIED BEFORE IT IS SIGNED. A blessed bundle still carrying a retired v1
+ * `sha256:` dist.hash would otherwise be signed here and then refused by install() with
+ * DIST_HASH_V1; refusing it up front names the actual fix, which is to rebuild the bundles.
  */
 const EPHEMERAL_KEY_ID = 'typed-validation-ephemeral-key';
 const MANIFEST_ENTRY = 'mcp-plugin.json';
@@ -148,6 +153,10 @@ function signBlessedBundleForValidation(
   if (!distHash) {
     throw new Error(`Blessed bundle ${sourceZip} declares no dist.hash, so there is nothing to sign`);
   }
+  parseDistHash(distHash, {
+    subject: `Blessed bundle ${sourceZip}`,
+    v1Remedy: 'Rebuild the bundles with npm run build:plugins && npm run build:plugins:blessed.',
+  });
   if (manifest.signatures) {
     // If the blessed bundles ever ship signed, this harness must stop inventing a key and use the
     // real one — silently adding a second signature would validate a path no operator takes.
@@ -159,7 +168,8 @@ function signBlessedBundleForValidation(
   }
 
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
-  // The signature covers dist.hash, exactly as verifySignatures checks it.
+  // The signature covers the exact UTF-8 bytes of the dist.hash string, exactly as verifySignatures
+  // checks it.
   manifest.signatures = [
     {
       alg: 'Ed25519',

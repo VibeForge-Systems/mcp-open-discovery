@@ -104,6 +104,12 @@ const CONTRACTS = [
     contract: 'ranked',
     why: 'The trust-store listing. Keys that verify now come first, because they decide what installs; revoked keys follow; each group is oldest-added first, with the id as the tiebreak. Not alphabetical.',
   },
+  {
+    clause: 'ORDER BY name ASC, id ASC',
+    surface: 'getNonBuiltinDistHashes',
+    contract: 'sorted',
+    why: 'Feeds the one read-only boot summary of non-built-in rows still recorded under a retired v1 dist hash. Alphabetical by name is the promise, so the operator reads the same list on every boot; id (name@version) breaks the tie between versions of one name.',
+  },
 ];
 
 /**

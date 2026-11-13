@@ -32,9 +32,13 @@
 // (`git cat-file blob :<path>`), never from disk. What is on disk cannot change the answer.
 //
 // WHAT BLOCKS, AND WHAT ONLY WARNS. Blocking claims must be functions of the commit:
+//   BLOCKING  every committed source manifest records its dist.hash as mcpod-dist-v2. A retired
+//             sha256:<hex> value is refused by every host (DIST_HASH_V1), so a commit carrying one
+//             ships a built-in that cannot be verified. Checked for EVERY plugin, in or out of the
+//             change: it reads only manifest text out of the commit, never dist/;
 //   BLOCKING  the bundle a staged manifest claims to have produced exists under that name;
 //   BLOCKING  that bundle carries the same manifest the source declares, modulo the two fields
-//             packaging owns;
+//             packaging owns, and its own dist.hash is an mcpod-dist-v2 value too;
 //   ADVISORY  the recorded dist.hash still describes plugins/src/<dir>/dist.
 // The dist arm is advisory BY CONSTRUCTION, not by timidity: dist/ is gitignored, so no commit ever
 // contains it and no honest gate can block a commit on it. It is still computed and still printed —
@@ -48,8 +52,9 @@
 //      edit. Catching that needs a compile, which is exactly what must not happen at commit stage.
 //   2. THE BUNDLE'S PAYLOAD IS NEVER OPENED. Only its mcp-plugin.json entry is compared, and
 //      comparableManifest() drops `dist` from both sides — so the bundle's own dist block is
-//      compared against nothing at all. Rewrite a committed bundle's embedded dist to
-//      sha256:000…/fileCount 999 and this check still passes it. The stripping is correct (the
+//      compared against nothing but its FORMAT. Rewrite a committed bundle's embedded dist to a
+//      well-formed mcpod-dist-v2:000…/fileCount 999 and this check still passes it (a retired or
+//      malformed value is refused, nothing more). The stripping is correct (the
 //      bundle's dist covers vendored files the source tree does not have), but the consequence is
 //      that a bundle whose vendored payload drifted — after a package.json/package-lock.json
 //      dependency bump, which changes what gets vendored into every zip — is invisible here.
@@ -72,7 +77,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const { computeDistHashDetailed } = require('./build-blessed-plugins.js');
+const { computeDistHashDetailed, V1_DIST_HASH, V2_DIST_HASH } = require('./build-blessed-plugins.js');
 
 const FIX = 'npm run build:plugins && npm run build:plugins:blessed';
 
@@ -83,7 +88,7 @@ const ADVISORY_WHY =
 // The largest committed bundle is about 5 MB, and execFileSync defaults to a 1 MB buffer.
 const MAX_BLOB_BYTES = 256 * 1024 * 1024;
 
-// A change to the producer itself, or to the sort order its digest depends on, puts every RECORDED
+// A change to the producer itself, or to the definition its digest restates, puts every RECORDED
 // DIST HASH in question — but only that. The digest function has no bearing on whether a bundle
 // exists or on whether it carries the manifest beside it, so this fan-out feeds the ADVISORY sweep
 // only. Fanning the blocking arms out to all eleven is what let one in-progress plugin directory
@@ -91,7 +96,7 @@ const MAX_BLOB_BYTES = 256 * 1024 * 1024;
 const PRODUCER_PATHS = new Set([
   'plugins/scripts/build-blessed-plugins.js',
   'plugins/scripts/check-plugin-integrity-freshness.js',
-  'src/plugins/integrity/path-order.ts',
+  'src/plugins/integrity/dist-hash-v2.ts',
   'src/plugins/integrity/hash-utils.ts',
 ]);
 
@@ -400,6 +405,33 @@ function comparableManifest(manifest) {
   return JSON.stringify(copy);
 }
 
+/**
+ * The dist.hash format of a manifest: null when it is an mcpod-dist-v2 value, otherwise what is
+ * wrong with it. Absent is reported too: every built-in manifest carries one once it is built.
+ */
+function distHashFormatProblem(manifest) {
+  const hash = manifest && manifest.dist ? manifest.dist.hash : undefined;
+  if (typeof hash === 'string' && V2_DIST_HASH.test(hash)) return null;
+  if (typeof hash === 'string' && V1_DIST_HASH.test(hash)) {
+    return `records a retired v1 dist hash (${hash.slice(0, 19)}…), which every host refuses as DIST_HASH_V1`;
+  }
+  return `records ${hash === undefined ? 'no dist.hash' : JSON.stringify(String(hash).slice(0, 80))}, not an mcpod-dist-v2 value`;
+}
+
+/**
+ * The format arm, over EVERY plugin the comparison source holds. Blocking, because it reads only
+ * committed manifest text. A manifest that cannot be parsed is left to the blocking arm below,
+ * which reports it for a plugin in scope; out of scope it is not this check's business.
+ */
+function checkDistHashFormat(source, problems) {
+  for (const dir of source.pluginDirs()) {
+    const parsed = source.manifestOf(dir);
+    if (!parsed.ok) continue;
+    const problem = distHashFormatProblem(parsed.manifest);
+    if (problem) problems.push(`${dir}: plugins/src/${dir}/mcp-plugin.json ${problem}`);
+  }
+}
+
 /** The two arms that are pure committed state, and therefore the two that may block. */
 function checkCommittedRecord(source, dir, problems) {
   const label = `plugins/src/${dir}`;
@@ -441,6 +473,8 @@ function checkCommittedRecord(source, dir, problems) {
       `${dir}: plugins/builtin/${bundleName} carries an older manifest than ${label}/mcp-plugin.json — the bundle predates the edit`,
     );
   }
+  const bundledFormat = distHashFormatProblem(bundled);
+  if (bundledFormat) problems.push(`${dir}: plugins/builtin/${bundleName}'s embedded mcp-plugin.json ${bundledFormat}`);
 }
 
 /**
@@ -504,12 +538,14 @@ function main(argv) {
 
   const { blocking, sweep } = selectTouchedPlugins(change.entries, source);
 
-  if (sweep.length === 0) {
+  const problems = [];
+  checkDistHashFormat(source, problems);
+
+  if (sweep.length === 0 && problems.length === 0) {
     console.log('no builtin plugin files in this change; integrity records not re-checked');
     return 0;
   }
 
-  const problems = [];
   for (const dir of blocking) checkCommittedRecord(source, dir, problems);
 
   const advisories = [];

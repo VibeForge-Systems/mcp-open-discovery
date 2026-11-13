@@ -12,3 +12,8 @@ package-lock.json
 .claude/
 
 **/*.d.ts
+
+# The mcpod-dist-v2 parity fixture is pinned BY DIGEST, byte for byte, in this repository and in the
+# marketplace's copy: one case per line, pure ASCII, written by the generator rather than by hand.
+# Reformatting it would move the pin (testing/test_dist_hash_v2_parity.js, FIXTURE_SHA256).
+testing/fixtures/dist-hash-v2-vectors.json

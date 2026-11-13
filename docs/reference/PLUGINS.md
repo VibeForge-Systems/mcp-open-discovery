@@ -49,7 +49,7 @@ Plugin store interface — search, verify, install, inspect, and audit installed
 - **Declared permissions:** `fsRead`
 - **External binaries:** none
 - **Credential store:** not used
-- **Environment variables read:** `DATA_DIR`, `PLUGINS_ROOT`, `PLUGIN_ALLOW_NATIVE`, `PLUGIN_ALLOW_RUNTIME_DEPS`, `PLUGIN_REQUIRE_SIGNED`, `PLUGIN_STRICT_CAPABILITIES`, `REQUIRE_SIGNATURES`, `SANDBOX_AVAILABLE`, `SCHEMA_PATH`, `STRICT_CAPABILITIES`, `STRICT_INTEGRITY`, `STRICT_SBOM`
+- **Environment variables read:** `DATA_DIR`, `PLUGINS_ROOT`, `PLUGIN_ALLOW_NATIVE`, `PLUGIN_ALLOW_RUNTIME_DEPS`, `PLUGIN_MAX_ARCHIVE_ENTRIES`, `PLUGIN_MAX_ARCHIVE_ENTRY_BYTES`, `PLUGIN_MAX_ARCHIVE_TOTAL_BYTES`, `PLUGIN_REQUIRE_SIGNED`, `PLUGIN_STRICT_CAPABILITIES`, `REQUIRE_SIGNATURES`, `SANDBOX_AVAILABLE`, `SCHEMA_PATH`, `STRICT_CAPABILITIES`, `STRICT_INTEGRITY`, `STRICT_SBOM`
 - **Tools (9):** [`mcp_od_store_install`](TOOLS.md#mcp_od_store_install), [`mcp_od_store_list`](TOOLS.md#mcp_od_store_list), [`mcp_od_store_list_policies`](TOOLS.md#mcp_od_store_list_policies), [`mcp_od_store_remove`](TOOLS.md#mcp_od_store_remove), [`mcp_od_store_rescan`](TOOLS.md#mcp_od_store_rescan), [`mcp_od_store_search`](TOOLS.md#mcp_od_store_search), [`mcp_od_store_security_report`](TOOLS.md#mcp_od_store_security_report), [`mcp_od_store_show`](TOOLS.md#mcp_od_store_show), [`mcp_od_store_verify`](TOOLS.md#mcp_od_store_verify)
 
 ## `memory-cmdb`

@@ -39,7 +39,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const DIST_HASH = 'sha256:' + 'c'.repeat(64);
+// An opaque signed payload: no tree is walked against it. It must still be an mcpod-dist-v2
+// value, because verifySignatures refuses a retired sha256:<hex> one before any key is consulted.
+const DIST_HASH = 'mcpod-dist-v2:' + 'c'.repeat(64);
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-revoke-'));
 process.env.DATA_DIR = dataDir;
 process.env.PLUGIN_DB_PATH = path.join(dataDir, 'plugin_store.db');

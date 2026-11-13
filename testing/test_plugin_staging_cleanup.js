@@ -127,14 +127,13 @@ async function withEnv(overrides, run) {
 
 // --- fixtures ---------------------------------------------------------------------------------
 
+const distHashV2 = require('./helpers/dist_hash_v2.js');
+
+// mcpod-dist-v2, by the core itself (testing/helpers/dist_hash_v2.js). This suite used to restate
+// the retired v1 digest inline; the independent check on the core is now
+// testing/test_dist_hash_v2_parity.js, which holds it to the shared fixture.
 function distHash(files) {
-  const hash = crypto.createHash('sha256');
-  for (const file of files) {
-    hash.update(file.rel);
-    hash.update('\n');
-    hash.update(file.content);
-  }
-  return `sha256:${hash.digest('hex')}`;
+  return distHashV2.distHashOfFiles(files);
 }
 
 // FIXTURE SIGNING. A local-path install is signature-checked UNCONDITIONALLY now
@@ -185,9 +184,27 @@ const TRUST_FIXTURE_KEY_JS = `db.insertTrustedKey({
 // on — where an UNSIGNED bundle is precisely the thing under test. The builtin-bootstrap case
 // installs real in-repo source with { isBuiltin: true } and is the exemption proof; it stays
 // unsigned as well.
-/** A bundle whose dist/ hash is HONEST — so it passes integrity and reaches the extraction sink. */
+/**
+ * A bundle whose dist/ hash is HONEST, so it passes integrity and reaches the extraction sink,
+ * where it is refused part-way through writing.
+ *
+ * Its bombs sit INSIDE dist/ (dist/assets/b<i>.bin), not in assets/ beside dist/, which
+ * mcpod-dist-v2 refuses at classification (ENTRY_OUTSIDE_DIST) before a byte is written, so a
+ * fixture laid out that way would not reach the sink this file is about. Every bomb
+ * but the last two declares its real size and is written; the last two declare 0, so the
+ * declared-size pre-check passes and the bounded read refuses the first of them once the total
+ * budget has been spent on the honest ones. With the default 6 x 4 MiB at an 8/20 MiB budget,
+ * 16 MiB has been written to staging when the refusal fires; at 4 x 2 MiB and 4/5 MiB, 4 MiB has.
+ * A forged size alone is not enough under v2: an entry that inflates within its allowance but
+ * not to its declared size is ENTRY_CORRUPT on its own first read, before anything follows it.
+ */
 function hostileBundle(name = 'leak-probe', bombCount = 6, bombBytes = 4 * MIB) {
-  const distFiles = [{ rel: 'index.js', content: Buffer.from('module.exports = {};\n') }];
+  const bombs = Array.from({ length: bombCount }, (_, index) => ({
+    rel: `assets/b${index}.bin`,
+    content: Buffer.alloc(bombBytes),
+    forged: index >= bombCount - 2,
+  }));
+  const distFiles = [{ rel: 'index.js', content: Buffer.from('module.exports = {};\n') }, ...bombs];
   const manifest = {
     manifestVersion: '2',
     name,
@@ -196,13 +213,13 @@ function hostileBundle(name = 'leak-probe', bombCount = 6, bombBytes = 4 * MIB) 
     dist: { hash: distHash(distFiles) },
   };
   return buildRawZip([
-    ...distFiles.map((file) => ({ name: `dist/${file.rel}`, content: file.content })),
+    { name: 'dist/index.js', content: distFiles[0].content },
     { name: 'mcp-plugin.json', content: JSON.stringify(manifest) },
-    ...Array.from({ length: bombCount }, (_, index) => ({
-      name: `assets/b${index}.bin`,
-      content: Buffer.alloc(bombBytes),
+    ...bombs.map((bomb) => ({
+      name: `dist/${bomb.rel}`,
+      content: bomb.content,
       method: 'deflate',
-      forgedUncompressedSize: 0,
+      ...(bomb.forged ? { forgedUncompressedSize: 0 } : {}),
     })),
   ]);
 }
@@ -320,7 +337,7 @@ async function testRejectedImportStrandsNothing() {
       } catch (caught) {
         error = caught;
       }
-      assert.ok(error, 'a bundle whose assets/ exceed the budget must be refused');
+      assert.ok(error, 'a bundle whose dist/assets/ exceed the budget must be refused');
       assert.match(error.message, /decompression bomb/, error.message);
     },
   );
@@ -591,7 +608,9 @@ async function testCleanupWorksThroughASymlinkedDataDir() {
     const fixture = tempDir('mcpod-symlink-fixture-');
     const bundlePath = path.join(fixture, 'hostile.zip');
     fs.writeFileSync(bundlePath, hostileBundle('symlink-leak-probe', 4, 2 * MIB));
-    await withEnv({ PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: String(4 * MIB) }, async () => {
+    // 5 MiB, not 4: two honest 2 MiB bombs and dist/index.js must fit under the declared-size
+    // pre-check so that they are written before the refusal (see hostileBundle).
+    await withEnv({ PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: String(5 * MIB) }, async () => {
       await assert.rejects(() => importPluginFromFile(bundlePath), /decompression bomb|budget/);
     });
     assert.equal(stagingDirs(root).length, 0, 'a rejected import must strand no staging directory');
