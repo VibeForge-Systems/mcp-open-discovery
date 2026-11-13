@@ -1,27 +1,21 @@
 'use strict';
 
-// Regression test for the mcp_od_store_verify ARBITRARY-FILE CONFIRMATION ORACLE.
+// mcp_od_store_verify holds every checksum path inside dist/ before it looks one up.
 //
-// THE DEFECT. The verify handler walked `manifest.dist.checksums.files[].path` — attacker-supplied
-// JSON out of a plugin manifest — through nothing but
+// THE RULE. The verify handler takes each `manifest.dist.checksums.files[].path`, strips a leading
+// `dist/` or `./`, joins it to the plugin's dist/ directory, and passes the result through
+// assertContainedIn (plugins/src/marketplace/src/path-safety.ts). A path that resolves outside
+// dist/ is reported as `Checksum path escapes dist/` and is not looked up. A path inside it is
+// compared with the walk's own record of that file; the handler opens no file itself.
 //
-//     entry.path.replace(/^dist\//, '').replace(/^\.\//, '')
+// WHY. A plugin signature covers `manifest.dist.hash` and no other manifest field
+// (signature-verifier.ts), so a checksum path is unauthenticated input on a signed plugin as much
+// as on an unsigned one, and stripping a prefix does not contain a path. docs/SECURITY_MODEL.md
+// ("What a signature covers") states what a signature covers.
 //
-// before `path.join(distDir, …)`, and then READ the resulting file and returned its sha256 to the
-// caller in the `mismatches` array. Stripping a prefix is not containment:
-// `dist/../../../../../../etc/passwd` normalises to `../../../../../../etc/passwd`, which
-// path.join resolves straight out of the plugin's directory. Reproduced live against a planted
-// file — `dist/../SECRET.txt` was read and its digest returned.
-//
-// THE AMPLIFIER, and the reason this is not merely a bug in an unauthenticated tool:
-// signature-verifier.ts verifies a signature over ONLY `manifest.dist.hash` (the hash STRING). The
-// checksum `path` entries sit outside the signature payload entirely, so they can be rewritten on
-// a GENUINELY SIGNED, genuinely trusted plugin without invalidating anything. The mcpod-dist-v2
-// cutover left the payload unchanged on purpose; widening it is a separate decision, and
-// containment at the sink is not. Recorded in docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md under
-// "the plugin signature vouches for one string, while the manifest carries other
-// security-relevant fields"; docs/SECURITY_MODEL.md ("What a signature covers") states the limit
-// as it stands.
+// This suite pins three things: escaping shapes are refused by the guard and legitimate ones are
+// accepted; the marketplace copy of assertContainedIn agrees with the host's on the same vectors;
+// and the compiled handler calls the guard and reads no file itself.
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
@@ -50,7 +44,7 @@ function normalise(entryPath) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 1. The oracle, demonstrated end to end against the pre-fix logic, then closed.
+// 1. Traversal shapes escape after normalisation alone, and the guard refuses each of them.
 // ---------------------------------------------------------------------------------------------
 
 function testTraversalIsRefusedAtTheSink() {
@@ -77,24 +71,24 @@ function testTraversalIsRefusedAtTheSink() {
   for (const hostile of hostilePaths) {
     const joined = path.join(distDir, normalise(hostile));
 
-    // (a) THE PRE-FIX BEHAVIOUR, demonstrated rather than described: normalisation alone leaves
-    //     the path outside distDir. If this stops being true the fixture has gone stale and the
-    //     test below would be asserting nothing.
+    // (a) Normalisation alone leaves the path outside distDir. If this stops being true the
+    //     fixture has gone stale and the guard check below would be asserting nothing.
     const escapes = path.relative(distDir, joined).startsWith('..') || path.isAbsolute(path.relative(distDir, joined));
     assert.ok(escapes, `fixture problem: ${hostile} no longer escapes distDir after normalisation`);
 
-    // (b) ...and for the lock-file cases it really was READABLE, with its digest returned to the
-    //     caller. That is the oracle: a caller learns the sha256 of any file the service can read.
+    // (b) For the lock-file cases the out-of-tree file is real and readable, so the guard is what
+    //     stands between a caller and that file's digest. If it stopped existing the case would
+    //     prove nothing.
     if (joined.endsWith('install.lock.json')) {
       assert.ok(fs.existsSync(joined), `fixture problem: ${hostile} should resolve to a real file`);
       assert.equal(
         crypto.createHash('sha256').update(fs.readFileSync(joined)).digest('hex'),
         crypto.createHash('sha256').update(secret).digest('hex'),
-        'the pre-fix path really does read the out-of-tree file',
+        'fixture problem: the out-of-tree file must be readable for this case to mean anything',
       );
     }
 
-    // (c) THE FIX: the guard refuses it.
+    // (c) The guard refuses it.
     assert.throws(
       () => pluginGuard(distDir, joined, 'Checksum path'),
       /escapes its root/,

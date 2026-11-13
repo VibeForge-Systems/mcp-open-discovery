@@ -9,19 +9,11 @@ import path from 'node:path';
  * original is the honest arrangement, and testing/test_marketplace_verify_containment.js asserts
  * the two agree on the same vector set.
  *
- * WHAT IT CLOSES HERE. mcp_od_store_verify walked `manifest.dist.checksums.files[].path` —
- * attacker-controlled JSON — through nothing but
- * `.replace(/^dist\//, '').replace(/^\.\//, '')` before `path.join(distDir, …)`, then READ the
- * resulting file and returned its sha256 to the caller. That is an arbitrary-file confirmation
- * oracle: `dist/../../../../../../etc/passwd` normalises to `../../../../../../etc/passwd`, which
- * path.join resolves clean out of the plugin's dist directory. Reproduced live against a planted
- * file — `dist/../SECRET.txt` was read and its digest returned.
- *
- * The amplifier, recorded in docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md: signature-verifier.ts
- * verifies a signature over ONLY `manifest.dist.hash`. The checksum `path` entries are outside the
- * signature payload, so these strings can be rewritten on a GENUINELY SIGNED plugin without
- * breaking its signature. Widening the signature payload is out of scope here; containment at the
- * sink is not.
+ * WHY THE PATH IS CHECKED WHERE IT IS USED. A plugin signature covers `manifest.dist.hash` and
+ * nothing else in the manifest, so every other manifest field is unauthenticated input, on a signed
+ * plugin as much as on an unsigned one. mcp_od_store_verify turns one of those fields,
+ * `dist.checksums.files[].path`, into a filesystem path, so each such path is resolved and held
+ * inside dist/ before it is looked up.
  *
  * Uses path.relative rather than a string prefix so `/a/b-evil` does not pass for base `/a/b`.
  * An empty relative path (candidate === base) is rejected too. Resolves lexically and does not
