@@ -13,6 +13,13 @@
  *   2. The builders below check the value again, for any caller, and percent-encode every segment.
  *   3. proxmoxApiRequest in client.ts refuses any endpoint that is not a canonical path under
  *      /api2/json (assertApiPath), before it reads a credential or opens a connection.
+ *
+ * The encoding in layer 2 is defence in depth. Layer 3 admits only letters, digits, hyphens and
+ * underscores in a segment, which encodeURIComponent leaves as they are, so a segment that encoding
+ * would change is refused before it reaches the network. That is deliberate. An endpoint that takes
+ * another identifier needs both steps: a check of that identifier against its own Proxmox format,
+ * and a deliberate widening of CANONICAL_API_PATH. A storage ID (pve-storage-id) may contain a dot,
+ * for example, and a volume ID contains a colon and a slash.
  */
 
 export const API_ROOT = '/api2/json';
