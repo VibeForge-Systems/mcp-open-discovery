@@ -49,7 +49,7 @@ git clone https://github.com/VibeForge-Systems/mcp-open-discovery
 cd mcp-open-discovery
 npm ci
 npm run build
-HTTP_HOST=127.0.0.1 npm run start:http
+npm run start:http
 ```
 
 Check that it is up. A running server answers with `"status":"healthy"`:
@@ -60,14 +60,15 @@ curl -s http://127.0.0.1:6270/health
 
 - **`npm run build` compiles the runtime and the built-in plugins.**
   [From source](docs/INSTALL.md#from-source) says when to run it again.
-- **`HTTP_HOST=127.0.0.1` keeps the server on loopback.** Without it, the HTTP transport binds every
-  interface, and OAuth is off by default. See [Deploying it](#deploying-it) before the server is
+- **The server listens on loopback.** Outside a container `HTTP_HOST` defaults to `127.0.0.1`, and
+  the server refuses a request whose `Host` or `Origin` names another host. OAuth is off by
+  default, so see [Deploying it](#deploying-it) before you set a wider `HTTP_HOST` or the server is
   reachable from a network you do not fully control.
 - **Port 6270 has to be free.** When another process holds it, `npm run start:http` logs that it is
   listening and then returns to the prompt; [From source](docs/INSTALL.md#from-source) says how to
   check the port and pick another.
-- **On Windows**, `VAR=value npm run …` is POSIX shell syntax; [Windows](docs/INSTALL.md#windows)
-  gives the forms other shells take.
+- **On Windows**, a command these pages write as `VAR=value npm run …` is POSIX shell syntax;
+  [Windows](docs/INSTALL.md#windows) gives the forms other shells take.
 
 [From source](docs/INSTALL.md#from-source) has the full procedure, and
 [Troubleshooting](docs/TROUBLESHOOTING.md) covers a server that does not start.
@@ -90,7 +91,8 @@ curl -s http://127.0.0.1:6270/health
 }
 ```
 
-Set `TRANSPORT_MODE` explicitly; [stdio](docs/CLIENTS.md#stdio) says why.
+Outside a container, a server launched without `TRANSPORT_MODE` serves stdio only, so the `env` line
+states the default; [stdio](docs/CLIENTS.md#stdio) says why it is worth keeping.
 [Connecting a client](docs/CLIENTS.md) covers stdio, HTTP and AMQP clients and how to check the
 connection.
 
@@ -280,7 +282,8 @@ and upgrading.
 **Before it leaves your desk:**
 
 - **Exposure.** Both the compose file and the installer expose port `6270` on every interface by
-  default, with OAuth off.
+  default, with OAuth off and no `Host` or `Origin` check. A bare `npm start` or stdio launch opens
+  no HTTP port, and `npm run start:http` binds loopback.
 - **Who can reach it.** Anyone who reaches `/mcp` can run every tool on this page. That includes
   `mcp_od_credentials_get` with `reveal=true`, which decrypts stored secrets, and installing any
   plugin your trust store accepts.

@@ -27,6 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The npm package is `@vibeforge-systems/mcp-open-discovery` (was `mcp-open-discovery-3`).
   - The image `docker/compose.yml` builds is `vibeforgesystems/mcp-open-discovery`, tagged with the
     product version (was `vibeforgesystems/mcp-open-discovery-3.0-server:alpha`).
+- **A launch outside a container serves stdio only, on a loopback HTTP host, and a loopback bind
+  checks `Host` and `Origin`.** With `TRANSPORT_MODE` unset, the server outside a container serves
+  `stdio` (was `stdio,http` without a terminal), and `HTTP_HOST` defaults to `127.0.0.1` there (was
+  `0.0.0.0`). A container keeps `http,amqp` on `0.0.0.0`. On a loopback bind the HTTP transport
+  answers `403` to a request whose `Host` or `Origin` names a host other than `localhost`,
+  `127.0.0.1` or `[::1]`, which closes DNS rebinding. The new `HTTP_ALLOWED_HOSTS` and
+  `HTTP_ALLOWED_ORIGINS` replace those lists on any bind. A deployment that sets `TRANSPORT_MODE`
+  and a non-loopback `HTTP_HOST`, as the image, compose and the installer's default do, is
+  unaffected. [Upgrading](docs/UPGRADING.md#the-bare-launch-defaults-and-the-host-and-origin-checks)
+  lists who has to change something.
 - **The plugin manifest schema's `$id`** is
   `https://www.mcp-open-discovery.com/schemas/mcp-plugin.schema.v2.json` (was on
   `mcp-open-discovery.io`). Manifests validate as before, whatever URL their `$schema` names.

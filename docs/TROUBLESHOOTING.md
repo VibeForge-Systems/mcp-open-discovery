@@ -197,8 +197,8 @@ server.
 listening. A server whose only transport is HTTP then exits with status 0 and no further log line;
 under systemd that status is not a failure, so the service is not restarted. A server that also
 runs stdio or AMQP keeps running without HTTP. Requests to the port reach whatever holds it, which
-can be another instance of this server, such as one a stdio client launched without `TRANSPORT_MODE`
-([below](#a-stdio-servers-log-shows-enabledstdiohttp)).
+can be another instance of this server, such as one a stdio client launched with `http` in
+`TRANSPORT_MODE` ([below](#a-stdio-servers-log-shows-enabledstdiohttp)).
 
 **Fix.** Find the process that holds the port, and stop it or move one of the two to another port
 with `HTTP_PORT` ([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime), which also says why a
@@ -239,10 +239,11 @@ and `where node` in a Windows command prompt ([stdio](CLIENTS.md#stdio)).
 
 ### A stdio server's log shows `"enabled":["stdio","http"]`
 
-**Cause.** The client's entry does not set `TRANSPORT_MODE`. A server started without a terminal
-and without `TRANSPORT_MODE` serves stdio and HTTP, so each launch also binds the HTTP port, on
-every interface unless `HTTP_HOST` says otherwise. It then holds the port another server on the
-host needs, or, when that port is taken, logs `HTTP transport listening` without listening
+**Cause.** `TRANSPORT_MODE` reaches the server with `http` in it, from the client's entry or from
+the environment the client passes on. With `TRANSPORT_MODE` unset, a server outside a container
+serves stdio only. With `http` added, each launch also binds the HTTP port, on `HTTP_HOST`. It then
+holds the port another server on the host needs, or, when that port is taken, logs
+`HTTP transport listening` without listening
 ([above](#the-log-says-http-transport-listening-but-another-process-answers-on-the-port)).
 
 **Fix.** Add `"env": { "TRANSPORT_MODE": "stdio" }` to the client's entry ([stdio](CLIENTS.md#stdio)).
@@ -262,9 +263,9 @@ JSON-RPC, and `start:stdio` prints a second banner for the `build:ts` step it ru
 `-s` hides curl's own error. With `-sS` it shows `curl: (7) Failed to connect to 127.0.0.1 port 6270`.
 
 **Cause.** Nothing accepts connections there. The server is not running or has exited (look for the
-first error in its log), it serves another port (`HTTP_PORT`), or it runs without HTTP
-(`TRANSPORT_MODE=stdio`). From another machine, a server bound to loopback (`HTTP_HOST=127.0.0.1`)
-or a firewall gives the same answer.
+first error in its log), it serves another port (`HTTP_PORT`), or it runs without HTTP, which is
+what a server outside a container does unless `TRANSPORT_MODE` names `http`. From another machine,
+a server bound to loopback, the default outside a container, or a firewall gives the same answer.
 
 **Fix.** Start the server as one of the routes in [Installing](INSTALL.md) describes, and check
 `HTTP_PORT`, `HTTP_HOST` and `TRANSPORT_MODE` ([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)).
@@ -427,6 +428,21 @@ missing or names another URL.
 **Fix.** Make the mapper and `OAUTH_AUDIENCE` name the same URL, and restart
 ([Changing a public URL or the authorization server](OAUTH_DEPLOYMENT.md#changing-a-public-url-or-the-authorization-server)).
 Unsetting `OAUTH_AUDIENCE` turns the audience check off.
+
+### `403` `Invalid Host: <hostname>` or `Invalid Origin: <origin>`
+
+The server logs `Refused an HTTP request whose Host header is not allowed` or the same for
+`Origin`, with the header it refused.
+
+**Cause.** The [Host and Origin checks](ENVIRONMENT_VARIABLES.md#host-and-origin-checks) refused the
+request. On a loopback bind, the default outside a container, the `Host` header must name
+`localhost`, `127.0.0.1` or `[::1]`, and a browser's `Origin` one of the same. A proxy or tunnel on
+the same host that forwards the public hostname in `Host`, such as `cloudflared` in front of
+`HTTP_HOST=127.0.0.1`, is refused, and so is a browser client served from another origin.
+
+**Fix.** Set `HTTP_ALLOWED_HOSTS` to the hostnames clients use, such as the tunnel's public name,
+and `HTTP_ALLOWED_ORIGINS` to the origins a browser client is served from. Each replaces its
+default, so add `localhost` and `127.0.0.1` to the host list when local clients connect too.
 
 ### `403` `Scope 'mcp:read' required`
 
