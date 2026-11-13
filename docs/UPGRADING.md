@@ -22,7 +22,7 @@ changes.
 | Compose project of the redeploy scripts   | `mcp-open-discovery-3`                                            | `mcp-open-discovery`                                                    |
 | npm package                               | `mcp-open-discovery-3`                                            | `@vibeforge-systems/mcp-open-discovery`                                 |
 | Image that `docker/compose.yml` builds    | `vibeforgesystems/mcp-open-discovery-3.0-server:alpha`            | `vibeforgesystems/mcp-open-discovery:<version>`, such as `1.0.0-beta.1` |
-| `$id` of `mcp-plugin.schema.v2.json`      | `https://mcp-open-discovery.io/schemas/mcp-plugin.schema.v2.json` | `https://www.mcp-open-discovery.com/schemas/mcp-plugin.schema.v2.json`  |
+| `$id` of `mcp-plugin.schema.v2.json`      | `https://mcp-open-discovery.io/schemas/mcp-plugin.schema.v2.json` | `https://www.mcp-open-discovery.org/schemas/mcp-plugin.schema.v2.json`  |
 
 Only the defaults changed. A variable your deployment sets keeps its value. The Ubuntu installer
 keeps every key already in `/etc/mcp-open-discovery/server.env` when it is re-run

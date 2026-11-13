@@ -10,13 +10,13 @@ every image are served from the site's own origin.
 | `www.mcp-open-discovery.org` | This site: the open-source project, under the project's own license      |
 | `www.mcp-open-discovery.com` | The hosted marketplace, a separate service operated by VibeForge Systems |
 
-| Path                        | What it is                                                                                              |
-| --------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `src/`                      | The site as authored. Everything in it is published.                                                    |
-| `src/_headers`              | Response headers in the Cloudflare Pages format: the Content-Security-Policy and caching                |
-| `src/fonts/`                | Fraunces, Instrument Sans and IBM Plex Mono, latin subset, under the SIL OFL 1.1                        |
-| `og-card.html`              | The source of `src/og.png`, the 1200×630 social preview. Not published                                  |
-| `../scripts/build-site.mjs` | Assembles `dist/` from `src/`, points the marketplace links, and checks every link it can check offline |
+| Path                        | What it is                                                                                                                        |
+| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `src/`                      | The site as authored. Everything in it is published.                                                                              |
+| `src/_headers`              | Response headers in the Cloudflare Pages format: the Content-Security-Policy and caching                                          |
+| `src/fonts/`                | Fraunces, Instrument Sans and IBM Plex Mono, latin subset, under the SIL OFL 1.1                                                  |
+| `og-card.html`              | The source of `src/og.png`, the 1200×630 social preview. Not published                                                            |
+| `../scripts/build-site.mjs` | Assembles `dist/` from `src/`, adds the manifest schema, points the marketplace links, and checks every link it can check offline |
 
 ## Build and preview
 
@@ -33,9 +33,17 @@ The build fails, and publishes nothing, when:
 - a root-relative link or asset is missing from `dist/`;
 - an in-page `#fragment` names no id on the page;
 - a link to a file in this repository on `main` names a file or a Markdown heading that does not
-  exist in the working tree.
+  exist in the working tree;
+- the manifest schema's `$id` is not the URL this site serves it at.
 
 ## What the build adds
+
+**The plugin manifest schema.** This site is the schema's home.
+`docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json` names
+`https://www.mcp-open-discovery.org/schemas/mcp-plugin.schema.v2.json` as its `$id`, and the build
+copies it to that path. The identifier plugin authors copy into their manifests therefore resolves
+on the open project's site, under the schema's own MPL-2.0 license, and does not depend on where the
+marketplace runs. There is one copy in this repository and no second one to drift.
 
 **The marketplace's address.** Every marketplace link in `src/` is written against
 `https://www.mcp-open-discovery.com`, and no other link uses that origin. Set `MARKETPLACE_ORIGIN`
@@ -45,13 +53,6 @@ path, and it cannot be this site's own origin.
 ```bash
 MARKETPLACE_ORIGIN=https://marketplace.example.com node scripts/build-site.mjs
 ```
-
-**The plugin manifest schema, when this site is its home.** The build publishes
-`docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json` at
-`/schemas/mcp-plugin.schema.v2.json` only when the schema's `$id` names that URL on this site. A
-schema's `$id` names its canonical home, and a copy served anywhere else would be a second,
-unofficial one. The build says on its last line which case applied. The page links to the schema's
-file in this repository, which is correct either way.
 
 ## Deploy
 

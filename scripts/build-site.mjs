@@ -9,14 +9,14 @@
 //   MARKETPLACE_ORIGIN  the hosted marketplace's public origin, written into every marketplace
 //                       link. Default https://www.mcp-open-discovery.com
 //
-// It does three things a copy would not:
-//   1. Points every marketplace link at MARKETPLACE_ORIGIN.
-//   2. Publishes the plugin manifest schema at /schemas/ when, and only when, the schema's $id
-//      names this site. Its $id names its canonical home; a copy served anywhere else would be a
-//      second, unofficial one.
-//   3. Checks every link it can check offline, and fails the build on a broken one: root-relative
-//      paths against the built output, in-page fragments against the page's ids, and links to this
-//      repository's files on main against the working tree, headings included.
+// It does three things a copy would not, and fails the build when any of them fails:
+//   1. Publishes the plugin manifest schema at /schemas/, from the copy this repository vendors,
+//      after checking that the schema's $id names that URL. This site is the schema's home: the
+//      $id plugin authors copy into their manifests resolves here, under the schema's own license.
+//   2. Points every marketplace link at MARKETPLACE_ORIGIN.
+//   3. Checks every link it can check offline: root-relative paths against the built output,
+//      in-page fragments against the page's ids, and links to this repository's files on main
+//      against the working tree, headings included.
 
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -134,11 +134,11 @@ try {
 } catch (err) {
   fail(`${relative(ROOT, SCHEMA_SRC)} is not valid JSON: ${err.message}`);
 }
-const schemaPublished = schema.$id === SITE_ORIGIN + SCHEMA_PATH;
-if (schemaPublished) {
-  mkdirSync(join(OUT, 'schemas'), { recursive: true });
-  writeFileSync(join(OUT, SCHEMA_PATH), schemaText);
+if (schema.$id !== SITE_ORIGIN + SCHEMA_PATH) {
+  fail(`the schema's $id is ${JSON.stringify(schema.$id)}; this site serves it at ${SITE_ORIGIN + SCHEMA_PATH}`);
 }
+mkdirSync(join(OUT, 'schemas'), { recursive: true });
+writeFileSync(join(OUT, SCHEMA_PATH), schemaText);
 
 const pages = walk(OUT).filter((f) => f.endsWith('.html'));
 for (const page of pages) {
@@ -158,9 +158,4 @@ const bytes = files.reduce((sum, f) => sum + statSync(f).size, 0);
 console.log(
   `build-site: ${files.length} files, ${(bytes / 1024).toFixed(0)} KiB, in ${relative(process.cwd(), OUT) || '.'}; ` +
     `marketplace links point at ${marketplace}`,
-);
-console.log(
-  schemaPublished
-    ? `build-site: published the manifest schema at ${SITE_ORIGIN + SCHEMA_PATH}`
-    : `build-site: the manifest schema's $id is ${schema.$id}, not on this site; not published here`,
 );
