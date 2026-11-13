@@ -616,7 +616,12 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  * (archive-limits.ts writeExtractedEntry): the mode is requested at creation, so the process umask
  * narrows files and directories alike, and nothing is ever chmodded wider. A file or directory that
  * already exists at the destination keeps only the bits it has within that ceiling (narrowMode), so
- * a wider mode left there by something else is narrowed rather than inherited. The one bit kept
+ * a wider mode left there by something else is narrowed rather than inherited. An existing file is
+ * narrowed before its new content is written, so no open made after that point gets a write the
+ * ceiling does not allow. What narrowing cannot do is revoke a descriptor opened before it: a
+ * process that already held the old, wider file open for writing can still write to it. So a
+ * narrowed destination is not proof that nobody else can write it. The activation re-hash of the
+ * installed tree is what checks its bytes. The one bit kept
  * beyond the ceiling is a directory's set-group-ID, inherited from a set-group-ID parent: it decides
  * group inheritance, not access. A destination directory that is a symlink is refused rather than
  * followed.
@@ -728,10 +733,11 @@ async function copyRegularFile(sourcePath: string, destinationPath: string): Pro
     const content = await source.readFile();
     const destination = await fs.open(destinationPath, OPEN_DESTINATION_NOFOLLOW, INSTALLED_FILE_MODE);
     try {
-      await destination.writeFile(content);
-      // A file that already existed keeps its old mode through O_CREAT, so narrow it here. A new
-      // one was created 0644 under the umask and is left as the umask made it, like its directory.
+      // A file that already existed keeps its old mode through O_CREAT, so narrow it BEFORE the new
+      // content is written, never after. A new one was created 0644 under the umask and is left as
+      // the umask made it, like its directory.
       await narrowMode(destination, INSTALLED_FILE_MODE);
+      await destination.writeFile(content);
     } finally {
       await destination.close();
     }

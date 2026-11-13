@@ -19,7 +19,8 @@
 //   4. under a set-group-ID install root, directories keep set-group-ID (group inheritance, not
 //      access) and every other bit follows rule 1;
 //   5. a destination that already holds a 0666 file and 0777 directories is narrowed to the ceiling;
-//   6. a destination directory that is a symlink is refused, and nothing lands where it points.
+//   6. an existing destination file is narrowed before the new content is written into it;
+//   7. a destination directory that is a symlink is refused, and nothing lands where it points.
 //
 // Every key, name and file here is synthetic and generated per run. Binds nothing.
 
@@ -205,6 +206,35 @@ async function main() {
       assert.equal(result.pluginId, id);
       assert.deepEqual(octal(modesUnder(target)), { ...expectedModes(0o644, 0o755), 'mcp-plugin.json': '600' });
       assert.equal(fs.readFileSync(path.join(target, 'dist', 'index.js'), 'utf8'), DIST_FILES[0].content);
+    });
+
+    await check('an existing destination file is narrowed before the new content is written into it', async () => {
+      const id = 'modes-narrow-first@1.0.0';
+      const stale = path.join(INSTALL_ROOT, id, 'dist', 'index.js');
+      fs.mkdirSync(path.dirname(stale), { recursive: true });
+      fs.writeFileSync(stale, 'stale\n');
+      fs.chmodSync(stale, 0o666);
+      const staleInode = fs.statSync(stale).ino;
+      // The mode each FileHandle write lands under, read from the descriptor being written and keyed
+      // by inode, so only the copy into the stale file is judged.
+      const probe = await fs.promises.open(stale, 'r');
+      const fileHandle = Object.getPrototypeOf(probe);
+      await probe.close();
+      const realWriteFile = fileHandle.writeFile;
+      const modeAtWrite = new Map();
+      fileHandle.writeFile = function recordModeThenWrite(...args) {
+        const stats = fs.fstatSync(this.fd);
+        modeAtWrite.set(stats.ino, stats.mode & 0o7777);
+        return realWriteFile.apply(this, args);
+      };
+      try {
+        await installUnder(0o022, 'modes-narrow-first');
+      } finally {
+        fileHandle.writeFile = realWriteFile;
+      }
+      assert.ok(modeAtWrite.has(staleInode), 'the copy must have written into the existing file');
+      assert.equal(modeAtWrite.get(staleInode).toString(8), '644', 'the new content was written under the old mode');
+      assert.equal(fs.readFileSync(stale, 'utf8'), DIST_FILES[0].content);
     });
 
     await check('a destination directory that is a symlink is refused, and nothing lands where it points', async () => {
