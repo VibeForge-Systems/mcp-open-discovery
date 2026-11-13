@@ -27,6 +27,13 @@
 // Deliberately not a general-purpose zip library: no encryption, no data
 // descriptors, and ZIP64 only to the extent the EOCD needs it (records
 // themselves stay 32-bit). Enough to build a hostile fixture and nothing more.
+//
+// The mcpod-dist-v2 classifier added a handful of levers, each optional and each
+// one a field a well-behaved writer never sets on its own: the RAW name bytes (a
+// CP437 byte with no UTF-8 flag), the general-purpose flags (the encrypted bit,
+// the UTF-8 bit), a method id other than the payload's (bzip2's 12), extra
+// fields in the local and the central header (the 0x7075 Unicode Path field) and
+// a CRC that does not match the stored bytes.
 
 const zlib = require('node:zlib');
 
@@ -49,11 +56,23 @@ function crc32(buffer) {
 /**
  * @param {Array<{
  *   name: string,
+ *   rawName?: Buffer,
  *   content?: string | Buffer,
  *   method?: 'store' | 'deflate',
+ *   methodId?: number,
+ *   flags?: number,
+ *   localExtra?: Buffer,
+ *   centralExtra?: Buffer,
  *   externalAttr?: number,
  *   forgedUncompressedSize?: number,
+ *   forgedCrc?: number,
  * }>} entries
+ *   rawName       the name's bytes, verbatim; `name` is then only a label.
+ *   methodId      the method id written in both headers; the payload is still `method`'s.
+ *   flags         general-purpose bit flags, in both headers (default 0).
+ *   localExtra    extra field bytes in the local header only.
+ *   centralExtra  extra field bytes in the central-directory header only.
+ *   forgedCrc     the CRC-32 written in both headers instead of the true one.
  * @param {{
  *   zip64?: boolean,
  *   comment?: Buffer | string,
@@ -76,20 +95,23 @@ function buildRawZip(entries, options = {}) {
   let offset = 0;
 
   for (const entry of entries) {
-    const name = Buffer.from(entry.name, 'utf8');
+    const name = Buffer.isBuffer(entry.rawName) ? entry.rawName : Buffer.from(entry.name, 'utf8');
     const raw = Buffer.isBuffer(entry.content) ? entry.content : Buffer.from(entry.content ?? '', 'utf8');
     const deflated = entry.method === 'deflate';
     const payload = deflated ? zlib.deflateRawSync(raw) : raw;
-    const method = deflated ? 8 : 0;
-    const crc = crc32(raw);
+    const method = entry.methodId ?? (deflated ? 8 : 0);
+    const crc = entry.forgedCrc === undefined ? crc32(raw) : entry.forgedCrc >>> 0;
+    const flags = entry.flags ?? 0;
+    const localExtra = entry.localExtra ?? Buffer.alloc(0);
+    const centralExtra = entry.centralExtra ?? Buffer.alloc(0);
     // The declared uncompressed size is attacker-controlled in a real archive.
     // Keeping it separate from `raw.length` is the whole point of this writer.
     const declaredSize = entry.forgedUncompressedSize ?? raw.length;
 
-    const local = Buffer.alloc(30 + name.length);
+    const local = Buffer.alloc(30 + name.length + localExtra.length);
     local.writeUInt32LE(LOCAL_SIG, 0);
     local.writeUInt16LE(20, 4); // version needed
-    local.writeUInt16LE(0, 6); // flags (no data descriptor)
+    local.writeUInt16LE(flags, 6); // flags (never a data descriptor)
     local.writeUInt16LE(method, 8);
     local.writeUInt16LE(DOS_TIME, 10);
     local.writeUInt16LE(DOS_DATE, 12);
@@ -97,14 +119,15 @@ function buildRawZip(entries, options = {}) {
     local.writeUInt32LE(payload.length, 18);
     local.writeUInt32LE(declaredSize, 22);
     local.writeUInt16LE(name.length, 26);
-    local.writeUInt16LE(0, 28); // extra length
+    local.writeUInt16LE(localExtra.length, 28);
     name.copy(local, 30);
+    localExtra.copy(local, 30 + name.length);
 
-    const central = Buffer.alloc(46 + name.length);
+    const central = Buffer.alloc(46 + name.length + centralExtra.length);
     central.writeUInt32LE(CENTRAL_SIG, 0);
     central.writeUInt16LE(0x031e, 4); // version made by (unix)
     central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(flags, 8);
     central.writeUInt16LE(method, 10);
     central.writeUInt16LE(DOS_TIME, 12);
     central.writeUInt16LE(DOS_DATE, 14);
@@ -112,13 +135,14 @@ function buildRawZip(entries, options = {}) {
     central.writeUInt32LE(payload.length, 20);
     central.writeUInt32LE(declaredSize, 24);
     central.writeUInt16LE(name.length, 28);
-    central.writeUInt16LE(0, 30); // extra
+    central.writeUInt16LE(centralExtra.length, 30);
     central.writeUInt16LE(0, 32); // comment
     central.writeUInt16LE(0, 34); // disk start
     central.writeUInt16LE(0, 36); // internal attrs
     central.writeUInt32LE(entry.externalAttr ?? 0o644 << 16, 38);
     central.writeUInt32LE(offset, 42);
     name.copy(central, 46);
+    centralExtra.copy(central, 46 + name.length);
 
     locals.push(local, payload);
     centrals.push(central);
