@@ -383,7 +383,191 @@ function testSuppliedBudgetIsSharedAcrossCalls() {
   console.log('  ok a supplied budget is charged, shared across calls, and does not leak into a fresh one');
 }
 
-function main() {
+// ---------------------------------------------------------------------------------------------
+// 6. mcp_od_store_verify OPENS NO FILE BEYOND THE WALK. It compares every file listed in
+//    manifest.dist.checksums with the walk's own record of it. When the walk refuses dist/, no
+//    listed file is opened, however large it is and wherever it points.
+// ---------------------------------------------------------------------------------------------
+
+const DB_DIR = path.join(REPO_ROOT, 'dist-ts', 'src', 'plugins', 'db');
+const MARKETPLACE_INDEX = path.join(REPO_ROOT, 'plugins', 'src', 'marketplace', 'dist', 'index.js');
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+
+/**
+ * Install one synthetic plugin row over `build(distDir)`, then call the COMPILED store_verify
+ * handler with fs counters scoped to dist/. Returns the counters, with `.response` set.
+ */
+async function storeVerifyWithCounters(build, checksums, env = {}) {
+  const dataDir = tempDir('mcpod-verify-bounds-');
+  const saved = { DATA_DIR: process.env.DATA_DIR, PLUGIN_DB_PATH: process.env.PLUGIN_DB_PATH };
+  process.env.DATA_DIR = dataDir;
+  process.env.PLUGIN_DB_PATH = path.join(dataDir, 'plugin_store.db');
+  const purge = () => {
+    for (const key of Object.keys(require.cache)) {
+      if (key.startsWith(DB_DIR + path.sep)) delete require.cache[key];
+    }
+  };
+  purge();
+  try {
+    const pluginDb = require(path.join(DB_DIR, 'plugin-db.js'));
+    const pluginId = 'bounds-fixture@1.0.0';
+    const extractionRoot = path.join(dataDir, 'plugin_extractions', 'bounds-fixture_at_1.0.0');
+    const distDir = path.join(extractionRoot, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    build(distDir, extractionRoot);
+    const hash = `mcpod-dist-v2:${'0'.repeat(64)}`;
+    const manifest = {
+      manifestVersion: '2',
+      name: 'bounds-fixture',
+      version: '1.0.0',
+      entry: 'dist/index.js',
+      dist: { hash, checksums: { files: checksums } },
+      capabilities: { tools: [], resources: [], prompts: [] },
+    };
+    pluginDb.insertPlugin({
+      id: pluginId,
+      name: 'bounds-fixture',
+      version: '1.0.0',
+      manifest_json: JSON.stringify(manifest),
+      bundle_blob: Buffer.from(''),
+      dist_hash: hash,
+      bundle_size_bytes: 0,
+      signature_data: null,
+      signature_verified: 0,
+      signer_key_id: null,
+      signer_type: null,
+      lifecycle_state: 'installed',
+      is_builtin: 0,
+      installed_at: '2026-01-01T00:00:00.000Z',
+      installed_by: 'test',
+      source_url: null,
+      source_type: 'local',
+    });
+    pluginDb.saveExtractionRecord(pluginId, extractionRoot, hash);
+
+    const tools = new Map();
+    await require(MARKETPLACE_INDEX).createPlugin(
+      { registerTool: (name, _config, handler) => tools.set(name, handler) },
+      { pluginDb, pluginManager: null },
+    );
+    const verify = tools.get('mcp_od_store_verify');
+    assert.ok(verify, 'mcp_od_store_verify must be registered');
+
+    // The handler is async but awaits nothing, so all of its fs work happens inside this call and
+    // under these counters. The accepted control in case (d) asserts the counters saw the walk
+    // read every file, so a handler that moved its work past an await would fail there rather
+    // than let the refusal cases pass vacuously.
+    let pending;
+    const counters = withEnv(env, () =>
+      withFsCounters(distDir, () => {
+        pending = verify({ pluginId });
+      }),
+    );
+    counters.response = await pending;
+    return counters;
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    purge();
+  }
+}
+
+async function testStoreVerifyOpensNoFileBeyondTheWalk() {
+  const big = Buffer.alloc(3 * MIB, 0x61);
+  const listed = [
+    { path: 'dist/big.bin', sha256: sha256(big) },
+    { path: 'dist/.a', sha256: sha256(Buffer.from('a')) },
+  ];
+  const dotEntryAndBigFile = (distDir) => {
+    fs.writeFileSync(path.join(distDir, '.a'), 'a');
+    fs.writeFileSync(path.join(distDir, 'big.bin'), big);
+  };
+
+  // (a) A dot-entry refuses dist/ whatever readdir order the filesystem uses, and the walk reads
+  //     nothing before it has collected every name. So the refusal is a tree rule, and nothing
+  //     may be opened after it. Before this, the handler went on to read big.bin whole.
+  const refused = await storeVerifyWithCounters(dotEntryAndBigFile, listed);
+  assert.equal(refused.error, undefined, `store_verify threw: ${refused.error?.message}`);
+  const report = refused.response.structuredContent;
+  assert.ok(report, `store_verify must return a report: ${refused.response.content?.[0]?.text}`);
+  assert.equal(
+    report.hash.code,
+    'PATH_DOT_SEGMENT',
+    `the walk must refuse the dot-entry: ${JSON.stringify(report.hash)}`,
+  );
+  assert.ok(report.issues.includes('checksums not checked: dist/ refused'), `issues: ${report.issues.join(' | ')}`);
+  assert.equal(report.checksums.checked, false, 'the checksums must be reported as not checked');
+  assert.equal(refused.reads, 0, `no file under dist/ may be opened once the walk refused it; opened ${refused.reads}`);
+  assert.equal(refused.bytesRead, 0, `nothing under dist/ may be read; read ${refused.bytesRead} bytes`);
+
+  // (b) The same tree with big.bin over the per-entry limit. Whether the budget or the dot-entry
+  //     refuses first depends on readdir order; either way no file is opened.
+  const oversized = await storeVerifyWithCounters(dotEntryAndBigFile, listed, {
+    PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: MIB,
+    PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: MIB,
+  });
+  assert.equal(oversized.error, undefined, `store_verify threw: ${oversized.error?.message}`);
+  assert.equal(oversized.reads, 0, `an oversized listed file must never be opened; opened ${oversized.reads}`);
+  assert.equal(oversized.bytesRead, 0, `nothing under dist/ may be read; read ${oversized.bytesRead} bytes`);
+
+  // (c) A listed symlink is never followed: the walk refuses it, and nothing reads through it.
+  const linked = await storeVerifyWithCounters(
+    (distDir, extractionRoot) => {
+      fs.writeFileSync(path.join(distDir, 'index.js'), 'module.exports = 1;\n');
+      fs.writeFileSync(path.join(extractionRoot, 'outside.txt'), 'outside dist/');
+      fs.symlinkSync(path.join(extractionRoot, 'outside.txt'), path.join(distDir, 'link.js'));
+    },
+    [{ path: 'dist/link.js', sha256: sha256(Buffer.from('outside dist/')) }],
+  );
+  assert.equal(linked.response.structuredContent.hash.code, 'NOT_REGULAR_FILE');
+  assert.ok(linked.stats > 0, 'fixture problem: the counters must see the walk lstat link.js');
+  assert.equal(linked.reads, 0, `a listed symlink must never be opened; opened ${linked.reads}`);
+
+  // (d) CONTROL: on an accepted tree every listed file is still compared, from the walk's record.
+  //     The walk reads each file once and the checksum pass reads nothing more.
+  const indexJs = Buffer.from('module.exports = 1;\n');
+  const utilJs = Buffer.from('module.exports = 2;\n');
+  const honest = await storeVerifyWithCounters(
+    (distDir) => {
+      fs.mkdirSync(path.join(distDir, 'sub'));
+      fs.writeFileSync(path.join(distDir, 'index.js'), indexJs);
+      fs.writeFileSync(path.join(distDir, 'sub', 'util.js'), utilJs);
+    },
+    [
+      { path: 'dist/index.js', sha256: sha256(indexJs) },
+      { path: './sub/util.js', sha256: '0'.repeat(64) },
+      { path: 'dist/missing.js', sha256: '0'.repeat(64) },
+      { path: 'dist/../outside.txt', sha256: '0'.repeat(64) },
+    ],
+  );
+  const accepted = honest.response.structuredContent;
+  assert.equal(accepted.checksums.checked, true, 'an accepted tree has its checksums checked');
+  assert.equal(
+    accepted.checksums.mismatchesCount,
+    1,
+    `one listed digest is wrong: ${JSON.stringify(accepted.checksums)}`,
+  );
+  assert.deepEqual(accepted.checksums.mismatches, [
+    { path: './sub/util.js', declared: '0'.repeat(64), actual: sha256(utilJs) },
+  ]);
+  assert.ok(accepted.issues.includes('Checksum path missing: dist/missing.js'), accepted.issues.join(' | '));
+  assert.ok(accepted.issues.includes('Checksum path escapes dist/: dist/../outside.txt'), accepted.issues.join(' | '));
+  assert.equal(
+    honest.reads,
+    2,
+    `the walk reads each of the 2 files once and nothing else reads; opened ${honest.reads}`,
+  );
+  assert.equal(honest.bytesRead, indexJs.length + utilJs.length, `read ${honest.bytesRead} bytes`);
+
+  console.log(
+    '  ok mcp_od_store_verify compares listed checksums with the walk and opens nothing itself ' +
+      '(a dot-entry with a 3 MiB listed file, the same over the limit, a listed symlink, and an accepted control)',
+  );
+}
+
+async function main() {
   try {
     const messages = WALKS.map(([label, walk]) => {
       const refusals = [
@@ -399,16 +583,15 @@ function main() {
     assert.deepEqual(messages[1], messages[0], "the plugin copy must refuse with the core's exact messages");
     console.log('  ok the marketplace plugin copy refuses with the same messages as the core');
     testSuppliedBudgetIsSharedAcrossCalls();
+    await testStoreVerifyOpensNoFileBeyondTheWalk();
     console.log('PASS test_ondisk_dist_hash_bounds');
   } finally {
     cleanupTempDirs();
   }
 }
 
-try {
-  main();
-} catch (error) {
+main().catch((error) => {
   console.error('FAIL test_ondisk_dist_hash_bounds');
   console.error(error);
   process.exit(1);
-}
+});

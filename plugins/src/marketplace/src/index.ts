@@ -345,16 +345,25 @@ const toolDefinitions: ToolRegistration[] = [
         const checksumEntries = plugin.manifest.dist.checksums?.files ?? [];
         const seen = new Set<string>();
         const mismatches: Array<Record<string, string>> = [];
-        for (const entry of checksumEntries) {
+        // EACH LISTED FILE IS COMPARED WITH THE WALK'S OWN RECORD OF IT, and no file is opened
+        // here. The walk charged every file to the host's byte and entry limits before reading it,
+        // read it through an O_NOFOLLOW descriptor, and checked it did not change while it was
+        // read. When the walk refused dist/, there is no record to compare with, so the
+        // checksums are reported as not checked.
+        const walkedDigests = new Map((check.walked?.records ?? []).map((record) => [record.path, record.sha256]));
+        if (!check.walked && checksumEntries.length > 0) {
+          issues.push('checksums not checked: dist/ refused');
+        }
+        for (const entry of check.walked ? checksumEntries : []) {
           if (!entry.path || !entry.sha256) {
             continue;
           }
           const normalizedPath = entry.path.replace(/^dist\//, '').replace(/^\.\//, '');
           // NORMALISATION IS NOT CONTAINMENT. Stripping a `dist/` or `./` prefix does nothing to
-          // `dist/../../../../../../etc/passwd`, and the next two statements read the file and
-          // return its sha256 to the caller — an arbitrary-file confirmation oracle over
-          // attacker-controlled manifest JSON. Reproduced. Contained here, at the sink, before
-          // existsSync so the refusal does not itself leak whether the path exists.
+          // `dist/../../../../../../etc/passwd`. This handler once read the file that path names
+          // and returned its sha256 to the caller: an arbitrary-file confirmation oracle over
+          // attacker-controlled manifest JSON. Contained here, so an escaping path is reported as
+          // escaping whether or not it exists.
           let absolutePath: string;
           try {
             absolutePath = assertContainedIn(distDir, path.join(distDir, normalizedPath), 'Checksum path');
@@ -362,20 +371,23 @@ const toolDefinitions: ToolRegistration[] = [
             issues.push(`Checksum path escapes dist/: ${entry.path}`);
             continue;
           }
-          if (!fs.existsSync(absolutePath)) {
+          // The walk records each file under its validated names joined by '/'.
+          const walkedPath = path.relative(distDir, absolutePath).split(path.sep).join('/');
+          const actualHash = walkedDigests.get(walkedPath);
+          if (actualHash === undefined) {
             issues.push(`Checksum path missing: ${entry.path}`);
             continue;
           }
-          const actualHash = require('node:crypto')
-            .createHash('sha256')
-            .update(fs.readFileSync(absolutePath))
-            .digest('hex');
-          if (actualHash.toLowerCase() !== entry.sha256.toLowerCase()) {
+          if (actualHash !== entry.sha256.toLowerCase()) {
             mismatches.push({ path: entry.path, declared: entry.sha256, actual: actualHash });
           }
-          seen.add(normalizedPath);
+          seen.add(walkedPath);
         }
-        report.checksums = { mismatchesCount: mismatches.length, mismatches: mismatches.slice(0, 5) };
+        report.checksums = {
+          checked: check.walked !== null,
+          mismatchesCount: mismatches.length,
+          mismatches: mismatches.slice(0, 5),
+        };
         if (mismatches.length) {
           issues.push(`${mismatches.length} checksum mismatches`);
         }

@@ -128,6 +128,9 @@ unless it was installed from a directory: its files are gone, so activation fail
   `dist/` under the same limits as an install and an activation
   ([Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits)), so
   a `dist/` over one of them fails the call with a refusal that names the variable.
+  `mcp_od_store_verify` compares each per-file checksum with that walk's own digest of the file and
+  opens no file itself. When the walk refuses `dist/`, it reports `checksums.checked: false` and
+  lists `checksums not checked: dist/ refused` under `issues`.
 - **`mcp_od_store_security_report`** summarises every installed plugin: effective policies,
   `unsignedPlugins`, `pluginsWithUntrustedSigner` (signed under a key the trust store no longer
   holds active), and the two lock-file counts below.
