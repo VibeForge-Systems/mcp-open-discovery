@@ -120,7 +120,11 @@ unless it was installed from a directory: its files are gone, so activation fail
   the manifest's `dist.hash`, checks the per-file checksums the manifest declares, and reports the
   signature verdict and where the signer's key stands now (`active`, `revoked`, `absent` or
   `unknown`). Every problem it finds is listed under `issues`. `mcp_od_store_rescan` recomputes the
-  hash alone.
+  hash alone. `mcp_od_store_verify` reports `hash.match`, and `mcp_od_store_rescan` `match`, as
+  `true` only when the recomputed `mcpod-dist-v2` value equals the declared one exactly, and both
+  give a `code` when it does not: `DIST_HASH_MISMATCH`, a
+  layout rule the tree on disk breaks, or `DIST_HASH_V1` for a plugin installed under the retired
+  `sha256:` format, which they list as `v1 dist hash: re-sign needed` and never compare.
 - **`mcp_od_store_security_report`** summarises every installed plugin: effective policies,
   `unsignedPlugins`, `pluginsWithUntrustedSigner` (signed under a key the trust store no longer
   holds active), and the two lock-file counts below.
@@ -139,7 +143,11 @@ server does by itself, at boot or after a sandbox restart, is recorded as `syste
 `system_startup` or `system_bootstrap`. At boot, a built-in whose stored row no longer matches the
 manifest in `plugins/src/<name>/` has its row rewritten and audited as `builtin_refreshed`, with
 `previousDistHash` and `distHash`. Nothing is installed and its version does not change. A refresh
-that fails is logged at `ERROR` and does not stop the boot.
+that fails is logged at `ERROR` and does not stop the boot. The first boot of a release that moved
+to `mcpod-dist-v2` refreshes every built-in row this way. Rows of other plugins are never
+rewritten: the boot logs one `WARN` that lists every one still recorded under the retired
+`sha256:` format (`<n> installed plugin(s) carry a retired v1 dist hash ...`), and changes
+nothing. [Moving to mcpod-dist-v2](UPGRADING.md#moving-to-mcpod-dist-v2) is the procedure.
 
 **Signature status comes from the plugin database**, written when the install verified the
 signature, and every readout says so (`source: "database"`). It never comes from the plugin's own
@@ -204,6 +212,15 @@ revoked key, when, by whom and why.
 - **A plugin that no longer activates after a limit was lowered.** Activation hashes `dist/` under
   the archive limits, so a limit below the plugin's size refuses it, naming the variable. Raise the
   limit, or remove the plugin.
+- **`DIST_HASH_V1` at install or activation.** The bundle, or the installed row, carries the
+  retired `sha256:` dist hash, which this server refuses everywhere. An install is refused before
+  anything is staged. An installed plugin keeps its row and is refused at every activation, and
+  the row blocks a reinstall under the same id, so remove it with `mcp_od_store_remove` and install
+  the release its publisher re-signed ([Moving to mcpod-dist-v2](UPGRADING.md#moving-to-mcpod-dist-v2)).
+- **A layout code at install or activation** (`ENTRY_OUTSIDE_DIST`, `PATH_DOT_SEGMENT`,
+  `CASE_COLLISION` and the others in
+  [Bundle Layout](PLUGIN_AUTHORING.md#bundle-layout)). The bundle breaks a packaging rule, and the
+  message names the entry. Only its publisher can fix it, by repackaging and re-signing.
 
 ## Disk Use And Cleanup
 

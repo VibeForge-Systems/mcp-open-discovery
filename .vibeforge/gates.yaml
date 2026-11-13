@@ -216,11 +216,16 @@ checks:
       commit that touches none costs one `git diff`: measured 0.6 s for one
       plugin, 2.0 s for all eleven, against ~4 min at push.
 
-      WHAT IT BLOCKS ON IS ONLY WHAT THE COMMIT CONTAINS. Two arms block: the
-      bundle a staged manifest claims to have produced exists under that name,
-      and that bundle carries the same manifest the source declares, modulo the
-      two fields packaging owns. Both sides of both comparisons are read from
-      the index, so the working tree cannot change the answer. That matters
+      WHAT IT BLOCKS ON IS ONLY WHAT THE COMMIT CONTAINS. Three arms block: the
+      bundle a staged manifest claims to have produced exists under that name;
+      that bundle carries the same manifest the source declares, modulo the
+      two fields packaging owns; and every committed plugins/src/*/mcp-plugin.json,
+      and the manifest embedded in each touched bundle, records an
+      mcpod-dist-v2 value. The format arm is NOT scoped to the change: every
+      host refuses a retired sha256:<hex> record as DIST_HASH_V1, so a v1
+      record anywhere is a built-in no server will activate, whichever plugin
+      the commit touched. All three read only the index, so the working tree
+      cannot change the answer. That matters
       because the fix this check prints — build:plugins && build:plugins:blessed
       — rewrites TRACKED files in the working tree: an earlier revision read
       those files back off disk, so running the fix and re-running `git commit`
@@ -240,16 +245,20 @@ checks:
       its own copy of the digest is worse than no check at all — the copy
       drifts from the value the push-stage suite verifies, and then it either
       reddens a correct tree or greens a stale record. There is no second
-      implementation here to drift; see the four-sort-sites note in
-      src/plugins/integrity/path-order.ts for what that costs when it happens.
+      implementation here to drift. The producer's own mcpod-dist-v2 walk is
+      held to the shared vector fixture by testing/test_dist_hash_v2_parity.js,
+      beside the core and the marketplace plugin's copy; "the integrity hash
+      depended on the host's locale, at four sites including the producer" in
+      docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md records what drifting
+      copies cost before that.
 
       WHAT IT DOES NOT CATCH, said out loud. (1) dist.hash covers COMPILED
       output, so a plugin .ts edited and never compiled leaves manifest and
       bundle consistent with a dist/ that merely predates the edit. (2) The
       bundle's PAYLOAD is never opened, and the comparison drops the `dist`
-      block from both sides, so the bundle's own dist block is compared against
-      nothing — a bundle whose vendored payload drifted after a dependency bump
-      is invisible here. Both need a build, which is precisely what must not run
+      block from both sides, so the bundle's own dist value is checked for its
+      format and compared against nothing else — a bundle whose vendored
+      payload drifted after a dependency bump is invisible here. Both need a build, which is precisely what must not run
       at commit stage, so both stay at push. What it does catch without a
       compiler: a manifest edited and never republished into the bundle, and a
       version bumped with no bundle to match.
@@ -303,7 +312,8 @@ checks:
       holds the security regressions: plugin signature verification, DATA_DIR
       resolution, env template parity, dist integrity hashes, the archive
       expansion and entry-count bounds, plugin staging cleanup, the dist-hash
-      path ordering, and mcp_od_store_verify containment.
+      byte ordering, the mcpod-dist-v2 parity fixture, and mcp_od_store_verify
+      containment.
 
       Every one of those runs through `test:policy` and is therefore BLOCKING,
       not advisory. The `security-suites-wired` check below exists because that
@@ -546,7 +556,8 @@ checks:
       PR #22, and adm-zip — GHSA-xcpc-8h2w-3j85 / CVE-2026-39244, an unbounded
       allocation driven by the archive's own declared uncompressed size — is
       fixed in 0.6.0. That one was not academic here: computeDistHashFromZip
-      calls entry.getData() on every dist/ entry BEFORE the manifest-hash
+      (since removed for the single-pass extractArchiveWithDistHash) called
+      entry.getData() on every dist/ entry BEFORE the manifest-hash
       comparison and before signature verification, so a ~1 KB archive
       declaring 500 MB was reachable pre-authentication from a downloaded
       plugin archive. Reproduced, and pinned by a regression test in

@@ -103,9 +103,9 @@ regular file.
 
 **The installer refuses a bundle that contains a symbolic link**
 ([What The Installer Refuses](PLUGIN_AUTHORING.md#what-the-installer-refuses)). `copyDirectory` in
-`src/plugins/plugin-manager.ts` reads each entry's kind with `lstat` for the same reason, and an
-archive entry whose attributes mark it as a link is extracted as a regular file holding the target
-text.
+`src/plugins/plugin-manager.ts` reads each entry's kind with `lstat` for the same reason. An
+archive entry whose attributes mark it as a link is refused before anything is extracted
+(`NOT_REGULAR_FILE`), and so is a link in a directory install.
 `testing/test_plugin_install_symlink_refusal.js` drives a real install over a staged tree with a link
 in it and asserts the refusal, that no link is under the install root, and that the target's bytes
 are not there either. `assertContainedIn` in `src/plugins/manifest-identity.ts` depends on that

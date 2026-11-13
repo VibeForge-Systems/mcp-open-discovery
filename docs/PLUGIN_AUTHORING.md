@@ -364,17 +364,61 @@ the host's version and buys no portability: vendor it.
 ### Bundle Layout
 
 `dist.hash` covers the files under the bundle's top-level `dist/` and nothing else, and a signature
-covers only that hash ([What a signature covers](SECURITY_MODEL.md#what-a-signature-covers)). Lay
-the bundle out so that everything the plugin runs is inside it:
+covers only that hash ([What a signature covers](SECURITY_MODEL.md#what-a-signature-covers)). The
+installer therefore refuses anything else a bundle carries, so lay it out so that everything the
+plugin runs is inside `dist/`:
 
 - Ship `mcp-plugin.json` and a single `dist/` at the archive root, or both inside one top-level
-  folder, and nothing else.
+  folder that holds the `mcp-plugin.json`, and nothing else. A README, `LICENSE`, `package.json`, a
+  root `node_modules/`, a second `dist/` nested deeper, `__MACOSX/` or a dotfile beside `dist/` is
+  refused (`ENTRY_OUTSIDE_DIST`). Put a README or licence text under `dist/` if it should ship.
 - Put every file the plugin loads under that `dist/`, vendored dependencies included
-  (`dist/node_modules/`). `manifest.entry` must resolve inside `dist/`.
-- Under `dist/`, ship no file or directory whose name starts with `.`, such as `.keep` or `.bin/`.
+  (`dist/node_modules/`). `manifest.entry` must be `dist/` followed by the path of a file in
+  `dist/`, byte for byte (`MANIFEST_ENTRY_INVALID`), and `sbom.path`, when present, must start with
+  `dist/`.
+- Name every file and directory under `dist/` with ASCII letters, digits and `.` `_` `@` `+` `-`
+  only, separated by `/` (`PATH_CHARSET`). No name starts with `.`, such as `.keep`, `.env` or
+  `.bin/` (`PATH_DOT_SEGMENT`), and none ends with `.` (`PATH_TRAILING_DOT`). A name is at most 255
+  bytes, a path at most 1,024 bytes and 32 segments deep (`PATH_TOO_LONG`, `PATH_TOO_DEEP`).
+- Ship only regular files and the directories that hold them: no symbolic link, device or FIFO
+  (`NOT_REGULAR_FILE`), no empty directory (`EMPTY_DIRECTORY`), no two names that differ only in
+  ASCII case, such as `Index.js` and `index.js` (`CASE_COLLISION`), no file with the name of a
+  directory (`FILE_DIR_CONFLICT`), no name twice (`DUPLICATE_ENTRY`) and at least one file
+  (`DIST_EMPTY`).
+- Write each archive entry stored or deflated, unencrypted, without zip64 records and without an
+  Info-ZIP Unicode Path field (`ENTRY_UNSUPPORTED`). Each entry must inflate to exactly the size
+  and CRC-32 the archive declares for it (`ENTRY_CORRUPT`).
 - Keep the bundle inside the server's
   [archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits). They apply
   at install, to an archive or a directory, and to `dist/` again at every activation.
+
+Nothing is skipped, folded or renamed to make a tree fit: one entry that breaks a rule refuses the
+whole bundle, with an error that starts with the code named above and names the entry.
+
+#### How `dist.hash` is computed
+
+The format is `mcpod-dist-v2`, and the value is `mcpod-dist-v2:` followed by 64 lowercase hex
+digits. Those digits are the SHA-256 of a canonical text: the line `mcpod-dist-v2`, then one line
+per file under `dist/`, each holding the SHA-256 of the file's content in lowercase hex, a space, its
+size in bytes, a space and its path relative to `dist/`. The lines are sorted by the bytes of the
+path, every line ends with a line feed, and nothing follows the last one. Directory entries are not
+hashed, and nothing outside `dist/` is.
+
+The packager writes the value (see [Packaging A Bundle](#packaging-a-bundle)). To check one by hand
+on Linux, for a tree that follows the rules above:
+
+```bash
+cd <bundle>/dist && find . -type f -printf '%P\n' | LC_ALL=C sort | while IFS= read -r p; do
+  printf '%s %s %s\n' "$(sha256sum < "$p" | cut -c1-64)" "$(stat -c %s "$p")" "$p"; done |
+  { printf 'mcpod-dist-v2\n'; cat; } | sha256sum
+```
+
+It prints the 64 hex digits that follow `mcpod-dist-v2:`. It does not apply the rules, so it is a
+debugging aid, not a check. The server compares the whole string exactly, so an upper-case digit or
+surrounding whitespace is refused (`DIST_HASH_MALFORMED`). The retired format, `sha256:` and 64 hex
+digits, is refused wherever it appears (`DIST_HASH_V1`), and a bundle that carries it has to be
+re-hashed and re-signed by its publisher. `src/plugins/integrity/dist-hash-v2.ts` is the
+implementation, and `testing/fixtures/dist-hash-v2-vectors.json` holds the shared test vectors.
 
 ### What The Installer Refuses
 
@@ -385,29 +429,46 @@ Each of these stops an install, with an error that names the rule:
   100 characters) and `version` must match `^\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$` (at most 64
   characters). These are the manifest schema's patterns, enforced by `assertValidPluginIdentity` in
   `src/plugins/manifest-identity.ts`.
-- **An unsafe archive entry name**: empty, absolute, drive-prefixed (`C:`), containing a backslash,
-  or climbing out with `..` (`assertSafeZipEntry` in `src/plugins/marketplace/local-import.ts`).
-  Separate path segments with `/`.
-- **Two entry names that differ only in case**, such as `dist/Index.js` and `dist/index.js`
-  (`assertNoCaseCollidingEntries`, same file). They are one file on a case-insensitive filesystem.
-- **A symbolic link** anywhere in the staged bundle (`SYMLINK_IN_BUNDLE`, raised by `copyDirectory`
-  in `src/plugins/plugin-manager.ts`). This refusal comes after the install has written its database
-  row, so it leaves that row and a partial directory behind; `mcp_od_store_remove` clears both (see
+- **A `dist.hash` that is not an `mcpod-dist-v2` value**: `DIST_HASH_V1` for the retired
+  `sha256:<hex>` form, `DIST_HASH_MALFORMED` for anything else. This is checked right after the
+  identity, before anything is staged or any signature is looked at (`importPluginFromFile` in
+  `src/plugins/marketplace/local-import.ts`).
+- **An archive or directory that breaks a rule in [Bundle Layout](#bundle-layout).** Every entry
+  of an archive is classified before any of it is extracted (`classifyArchive` in
+  `src/plugins/integrity/hash-utils.ts`), and a directory install of a plugin that is not a
+  built-in must hold exactly `mcp-plugin.json` and `dist/` (`assertPluginRootLayout`, same file).
+  The older checks stay behind it: an entry name that is empty, absolute, drive-prefixed (`C:`),
+  holds a backslash or climbs out with `..` is refused by `assertSafeZipEntry`, and two names that
+  differ only in case by `assertNoCaseCollidingEntries`, both in `local-import.ts`.
+- **A symbolic link that appears in the staged bundle after extraction** (`SYMLINK_IN_BUNDLE`,
+  raised by `copyDirectory` in `src/plugins/plugin-manager.ts`). An archive cannot carry one, but
+  another process can write into the staging directory. This refusal comes after the install has
+  written its database row, so it leaves that row and a partial directory behind;
+  `mcp_od_store_remove` clears both (see
   [When An Operation Fails](PLUGIN_OPERATIONS.md#when-an-operation-fails)).
-- **An archive with no `mcp-plugin.json`** at its root or inside its single top-level folder, or one
-  over an [expansion limit](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits).
-- **A `dist/` whose hash does not match `dist.hash`** (`dist hash mismatch`), from an archive or a
-  directory (`importPluginFromFile` in `src/plugins/marketplace/local-import.ts`).
+- **An archive with no `mcp-plugin.json`** at its root or inside its single top-level folder
+  (`MANIFEST_MISSING`), or one over an
+  [expansion limit](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits).
+- **A `dist/` whose hash does not equal `dist.hash` exactly** (`DIST_HASH_MISMATCH`, with both
+  values in the message), from an archive or a directory.
 - **A URL download whose `Content-Type` is neither a zip type nor `application/octet-stream`**
   (`loadInstallArtifact` in `src/plugins/plugin-manager.ts`).
 - **A bundle without a signature the server trusts**, except where the operator has allowed unsigned
   URL installs; [When an install needs a signature](SECURITY_MODEL.md#when-an-install-needs-a-signature)
   sets out exactly when.
 
+Installed files are written with mode `0644` and directories with `0755`, whatever the archive
+declares.
+
 Activation, at every start and every activate, refuses:
 
-- **A `dist/` whose hash no longer matches** the manifest.
-- **An `entry` that is absolute, resolves outside `dist/`, does not exist, or exports no
+- **A plugin installed under the retired `sha256:` format** (`DIST_HASH_V1`), before its files are
+  read. Uninstall it and install the re-signed release.
+- **An installed root that holds anything but `mcp-plugin.json` and `dist/`**, and a `dist/` that
+  breaks a rule in [Bundle Layout](#bundle-layout) or whose hash no longer equals the manifest's.
+  Built-in plugins, which run from this repository's own `plugins/src/<name>/`, are exempt from
+  this item and the one above.
+- **An `entry` that is not `dist/` and the path of a hashed file, does not exist, or exports no
   `createPlugin`** ([The Entry Point](#the-entry-point)).
 - **What the static scan of `dist/` finds**, vendored packages included: a restricted core module
   the `permissions` block does not admit
@@ -436,14 +497,19 @@ signature from a key the operator trusts.
 `plugins/scripts/build-blessed-plugins.js`. For each directory under `plugins/src/` that has an
 `mcp-plugin.json` and a compiled `dist/`, it:
 
-- writes the `dist` block of the source manifest;
+- writes the `dist` block of the source manifest, with `dist.hash` in the `mcpod-dist-v2` format;
 - stages a copy of `dist/` with every package the compiled code requires vendored under
   `dist/node_modules/`, resolved from the repository's own `node_modules`, apart from
   `@modelcontextprotocol/sdk` and the host-bound packages;
-- refuses the build under the host-dependency rules above, or when the staged copy holds a `.node`
-  file;
-- writes `plugins/builtin/<name>@<version>.zip`, with a manifest whose `dist` block describes the
-  `dist/` in that archive, and leaves a bundle whose content has not changed untouched.
+- removes from that staged copy every entry whose name starts with `.` (a vendored package's
+  `.bin/` or `.package-lock.json`, say) and every directory left empty, and prints a
+  `[PRUNE] <name>: dist/<path>` line for each one. It never changes the plugin's own `dist/`;
+- refuses the build under the host-dependency rules above, when the staged copy holds a `.node`
+  file, when the staged copy breaks any other rule in [Bundle Layout](#bundle-layout), or when
+  `manifest.entry` does not name a file in it;
+- writes `plugins/builtin/<name>@<version>.zip` holding `mcp-plugin.json` and the staged `dist/`,
+  nothing else, with a manifest whose `dist` block describes the `dist/` in that archive, and leaves
+  a bundle whose content has not changed untouched.
 
 Compile the plugin first: `node scripts/tsc-build.js -p plugins/src/<name>/tsconfig.json`, which is
 what `npm run build:plugin:<name>` runs for a built-in. The packager skips a directory with no
@@ -473,8 +539,13 @@ array, and the server reads two of its fields (`verifySignatures` in
 
 - `keyId`, the id the operator trusts the key under. A signature whose `keyId` names no active key
   in the trust store does not verify, even when the key itself is trusted under another id.
-- `signature`, the base64-encoded signature of the manifest's `dist.hash` value, verified with the
-  algorithm the trust store records for that key: Ed25519 or RSA-SHA256. `alg` is informational.
+- `signature`, the base64-encoded signature of the UTF-8 bytes of the manifest's `dist.hash`
+  string, `mcpod-dist-v2:` tag included, verified with the algorithm the trust store records for
+  that key: Ed25519 or RSA-SHA256. `alg` is informational.
+
+A signature over a retired `sha256:` value verifies nothing, because the server refuses that value
+before it consults any key. To re-sign a release built with older tooling, rebuild it with the
+current packager and sign the new value.
 
 Sign the manifest inside the packaged archive, which is the one the server reads. An Ed25519 key
 pair can come from OpenSSL: `openssl genpkey -algorithm ed25519 -out publisher.key` writes the
@@ -492,10 +563,12 @@ manifest.signatures = [{ alg: 'Ed25519', keyId: 'example-publisher-1', signature
 Then write `mcp-plugin.json` back into the archive. Nothing under `dist/` changes, so `dist.hash`
 still matches. With Info-ZIP, `unzip -p <archive> mcp-plugin.json` prints the packaged manifest,
 and `zip <archive> mcp-plugin.json`, run in the directory that holds the signed copy, replaces that
-one entry and leaves the others as they are. To build an archive from a directory tree instead, use
-`zip -r -D`: without `-D`, `zip -r` also writes a record for every directory, and those records
-count against `PLUGIN_MAX_ARCHIVE_ENTRIES`
+one entry and leaves the others as they are. To build an archive from a directory tree instead,
+run `zip -r -D <archive> mcp-plugin.json dist` in the directory that holds the two, so nothing
+beside them is added. Without `-D`, `zip -r` also writes a record for every directory, and those
+records count against `PLUGIN_MAX_ARCHIVE_ENTRIES`
 ([Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits)).
+`zip -r` also adds dotfiles, which the installer refuses, so remove them first.
 `signBlessedBundleForValidation` in `src/validate-typed-plugin-manager.ts` signs a packaged archive
 the same way, with a throwaway key. The schema allows up to five signatures, and one that verifies
 is enough.
