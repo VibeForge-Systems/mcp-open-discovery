@@ -28,7 +28,7 @@
   "dependencies": [],
   "dependenciesPolicy": "bundled-only",
   "dist": {
-    "hash": "sha256:ddf37c621f6c63a0c793688bad79318f00b0380e084c0cb0a0f11b63d89a4013",
+    "hash": "mcpod-dist-v2:aa8573ee7004ea26cb90fbbaf7b713770f4e9f6f255a1975e4741534f77e0359",
     "fileCount": 12,
     "totalBytes": 58040
   }

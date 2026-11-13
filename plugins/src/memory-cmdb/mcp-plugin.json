@@ -6,12 +6,17 @@
   "description": "CMDB / Configuration Item memory with SQLite persistence. NOT encrypted at rest: values are stored as plaintext JSON in the SQLite file, so keep secrets out of CMDB memory. Stores infrastructure CI objects keyed by ci:type:identifier.",
   "entry": "dist/index.js",
   "dist": {
-    "hash": "sha256:a8cad609871f8e60dc79c31bb34198a96595b281b3bf68ae39859de54be4bcef",
+    "hash": "mcpod-dist-v2:084578a72e6e7cb97e2c7237c8ee900a44272aaf68428921e346bccb3c0cd452",
     "fileCount": 15,
     "totalBytes": 58855
   },
   "dependenciesPolicy": "bundled-only",
-  "hostDependencies": [{ "name": "better-sqlite3", "version": "^12.8.0" }],
+  "hostDependencies": [
+    {
+      "name": "better-sqlite3",
+      "version": "^12.8.0"
+    }
+  ],
   "permissions": {
     "fsRead": true
   },
