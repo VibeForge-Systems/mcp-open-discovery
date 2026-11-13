@@ -28,3 +28,4 @@ test_plugin_fs_permission_semantics.js
 test_discovery_claims_zabbix_extractor.js
 test_discovery_claims_seam.js
 test_tool_input_arrays_bounded.js
+test_memory_cmdb_query_matcher.js

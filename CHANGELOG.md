@@ -31,6 +31,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `https://www.mcp-open-discovery.com/schemas/mcp-plugin.schema.v2.json` (was on
   `mcp-open-discovery.io`). Manifests validate as before, whatever URL their `$schema` names.
 
+### Changed
+
+- **`mcp_od_memory_query` matches each key in one left-to-right pass, after a substring prefilter.**
+  Per key, a query costs at most that key's length times the pattern's, whatever the pattern holds,
+  and it selects the same keys as before. Its input schema now declares the 512-character limit the
+  store already applied to `pattern`, so a longer pattern is refused by input validation, with the
+  SDK's validation error in place of the tool's own message.
+- **`mcp_od_memory_set` and `mcp_od_memory_merge` refuse a key longer than 1,024 characters**, which
+  bounds what one key can add to a query. The input schema declares the limit, so the refusal is an
+  input-validation error. A longer key already in the database, or imported with
+  `mcp_od_memory_migrate_from_filesystem`, still loads and stays readable and queryable; set and
+  merge refuse it.
+
 ## [1.0.0-beta.1]
 
 The first public release.
