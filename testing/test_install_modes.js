@@ -16,8 +16,10 @@
 //   1. umask 022: files 0644, directories 0755;
 //   2. umask 077: files 0600, directories 0700 (the umask narrows files too);
 //   3. umask 000: files 0644, directories 0755 (the ceiling holds with no umask at all);
-//   4. a destination that already holds a 0666 file and 0777 directories is narrowed to the ceiling;
-//   5. a destination directory that is a symlink is refused, and nothing lands where it points.
+//   4. under a set-group-ID install root, directories keep set-group-ID (group inheritance, not
+//      access) and every other bit follows rule 1;
+//   5. a destination that already holds a 0666 file and 0777 directories is narrowed to the ceiling;
+//   6. a destination directory that is a symlink is refused, and nothing lands where it points.
 //
 // Every key, name and file here is synthetic and generated per run. Binds nothing.
 
@@ -166,6 +168,26 @@ async function main() {
         },
       );
     }
+
+    await check(
+      'under a set-group-ID install root, directories keep set-group-ID and nothing else widens',
+      async () => {
+        // The flag is group inheritance, not access, so narrowing keeps it. It is set on a scratch
+        // install root, never on anything outside this run's temp directory.
+        const previous = fs.statSync(INSTALL_ROOT).mode & 0o7777;
+        fs.chmodSync(INSTALL_ROOT, 0o2755);
+        try {
+          if ((fs.statSync(INSTALL_ROOT).mode & 0o2000) === 0) {
+            console.log('  note: this filesystem does not keep set-group-ID on directories; the case did not run');
+            return;
+          }
+          const result = await installUnder(0o022, 'modes-setgid');
+          assert.deepEqual(octal(modesUnder(path.join(INSTALL_ROOT, result.pluginId))), expectedModes(0o644, 0o2755));
+        } finally {
+          fs.chmodSync(INSTALL_ROOT, previous);
+        }
+      },
+    );
 
     await check('a destination left with a 0666 file and 0777 directories is narrowed, never widened', async () => {
       const id = 'modes-preexisting@1.0.0';

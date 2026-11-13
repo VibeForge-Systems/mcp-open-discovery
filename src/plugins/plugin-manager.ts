@@ -616,8 +616,10 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  * (archive-limits.ts writeExtractedEntry): the mode is requested at creation, so the process umask
  * narrows files and directories alike, and nothing is ever chmodded wider. A file or directory that
  * already exists at the destination keeps only the bits it has within that ceiling (narrowMode), so
- * a wider mode left there by something else is narrowed rather than inherited. A destination
- * directory that is a symlink is refused rather than followed.
+ * a wider mode left there by something else is narrowed rather than inherited. The one bit kept
+ * beyond the ceiling is a directory's set-group-ID, inherited from a set-group-ID parent: it decides
+ * group inheritance, not access. A destination directory that is a symlink is refused rather than
+ * followed.
  */
 async function copyDirectory(sourceDir: string, destinationDir: string): Promise<void> {
   assertPluginRootLayout(sourceDir);
@@ -633,16 +635,23 @@ const OPEN_DIRECTORY_NOFOLLOW =
 /** The widest mode an installed file or directory may have. The umask can only narrow it. */
 const INSTALLED_FILE_MODE = 0o644;
 const INSTALLED_DIRECTORY_MODE = 0o755;
+/**
+ * Set-group-ID on a directory, which a new directory inherits from a set-group-ID parent. It
+ * decides which group new entries get, not who may read or write them, so it is kept rather than
+ * cleared: clearing it would change the group of everything copied beneath it.
+ */
+const DIRECTORY_SETGID = 0o2000;
 
 /**
- * Clear every permission bit of an open file or directory that lies outside `ceiling`, and add
- * none. An entry this copy created was requested at `ceiling`, so the umask has already narrowed it
- * and it is left exactly as created; one that already existed keeps only the bits it had within
- * the ceiling. Through the descriptor (fchmod), so the entry checked is the entry changed.
+ * Clear every permission bit of an open file or directory that lies outside `ceiling` (and
+ * `keep`), and add none. An entry this copy created was requested at `ceiling`, so the umask has
+ * already narrowed it and it is left exactly as created; one that already existed keeps only the
+ * bits it had within the ceiling. Through the descriptor (fchmod), so the entry checked is the
+ * entry changed.
  */
-async function narrowMode(handle: fs.FileHandle, ceiling: number): Promise<void> {
+async function narrowMode(handle: fs.FileHandle, ceiling: number, keep = 0): Promise<void> {
   const current = (await handle.stat()).mode & 0o7777;
-  const narrowed = current & ceiling;
+  const narrowed = current & (ceiling | keep);
   if (narrowed !== current) {
     await handle.chmod(narrowed);
   }
@@ -665,7 +674,7 @@ async function narrowDirectoryMode(directoryPath: string): Promise<void> {
     throw error;
   }
   try {
-    await narrowMode(directory, INSTALLED_DIRECTORY_MODE);
+    await narrowMode(directory, INSTALLED_DIRECTORY_MODE, DIRECTORY_SETGID);
   } finally {
     await directory.close();
   }
