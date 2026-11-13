@@ -288,6 +288,11 @@ const MUST_EXIST = [
   // OAuth: the request-path authorization controls — clause (b)
   'test_oauth_scope_enforcement.js',
   'test_oauth_token_identity.js',
+  // test_http_exposure_default.js pins the SHIPPED DEFAULT of what a bare launch exposes: stdio
+  // only and a loopback bind outside a container, and the Host and Origin checks on that bind.
+  // Clause (c): the old default had no local symptom. A desktop client's stdio launch worked, and
+  // the HTTP port it also opened, unauthenticated, was visible only to someone scanning the host.
+  'test_http_exposure_default.js',
   // test_env_flag_parsing.js is the only check that every boolean security flag (OAUTH_ENABLED,
   // REQUIRE_SIGNATURES, the PLUGIN_ALLOW_* relaxations, MCP_ALLOW_RUNTIME_TRUST_ANCHOR) is parsed
   // by the one rule and that an unreadable value refuses the boot. Clauses (b) and (c): the bug it

@@ -18,10 +18,11 @@ HTTP routes that answer without a token whatever the transport's settings.
 
 ### The HTTP transport
 
-`HTTP_HOST` defaults to `0.0.0.0` (`createAppConfig` in `src/server.ts`), and
-`docker/compose.yml` and `scripts/install_ubuntu.sh` set the same. OAuth is off unless
-`OAUTH_ENABLED` turns it on. With those defaults `/mcp` serves every tool to anyone who can reach
-the port.
+Outside a container, `HTTP_HOST` defaults to `127.0.0.1`; in one, to `0.0.0.0` (`createAppConfig`
+in `src/server.ts`). The image and `docker/compose.yml` set `0.0.0.0`, and
+`scripts/install_ubuntu.sh` sets `0.0.0.0` unless `--bind` names another address. OAuth is off
+unless `OAUTH_ENABLED` turns it on. On every interface with OAuth off, `/mcp` serves every tool to
+anyone who can reach the port.
 
 With OAuth on, `/mcp` requires a bearer token that carries `mcp:read`
 (`startStreamableHttpTransport` in `src/transports/core/streamable-http-transport.ts`), and that
@@ -36,23 +37,36 @@ and defines the other variables.
 
 ### Browsers and the loopback address
 
-The HTTP transport validates neither the `Origin` nor the `Host` header, and answers CORS,
-preflight included, with `Access-Control-Allow-Origin: *` (`setupCors` in
-`src/transports/core/streamable-http-transport.ts`). With OAuth off, a web page open in a browser
-that can reach the port can call tools on `/mcp` and read the results. Binding to `127.0.0.1` does
-not prevent that when the browser runs on the same host. Wherever such a browser may open pages you
-do not trust, enable OAuth, or put the server behind a reverse proxy that rejects any request whose
-`Origin` is not on an allowlist. [Not provided](TRANSPORT_ARCHITECTURE.md#not-provided) lists what
-else the transport does not check.
+On a loopback bind the HTTP transport checks the `Host` and `Origin` headers and answers `403` to a
+request that names any host other than `localhost`, `127.0.0.1`, `[::1]` or the bind address
+(`src/transports/core/http-request-validation.ts`). That stops DNS rebinding, in which a web page
+open in a browser on the same host points a hostname it controls at `127.0.0.1` and calls `/mcp`.
+`HTTP_ALLOWED_HOSTS` and `HTTP_ALLOWED_ORIGINS` replace those lists, on any bind address
+([Host and Origin checks](ENVIRONMENT_VARIABLES.md#host-and-origin-checks)). Loopback means the
+address the socket bound, however `HTTP_HOST` spells it.
+
+The default `Origin` check trusts a page from a loopback origin on any port. Any page another local
+web server serves, such as a development server, a notebook, or `python -m http.server` over a
+downloads folder, can therefore call `/mcp` while OAuth is off. Set `HTTP_ALLOWED_ORIGINS` to the
+exact origins your browser clients use, or turn OAuth on, where such pages may be untrusted.
+
+On any other bind, such as `0.0.0.0` in a container, neither header is checked unless one of those
+variables is set, and CORS, preflight included, is answered with `Access-Control-Allow-Origin: *`
+(`setupCors` in `src/transports/core/streamable-http-transport.ts`). With OAuth off, a web page
+open in a browser that can reach the port can then call tools on `/mcp` and read the results.
+Wherever such a browser may open pages you do not trust, enable OAuth, or set
+`HTTP_ALLOWED_HOSTS` and `HTTP_ALLOWED_ORIGINS` to the names and origins your clients use.
+[Not provided](TRANSPORT_ARCHITECTURE.md#not-provided) lists what else the transport does not
+check.
 
 ### Which transports start
 
 With `TRANSPORT_MODE` unset, the server picks its transports from its environment
-([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)). An MCP client
-that launches the server over stdio connects through pipes, not a terminal, so outside a container
-the server starts stdio **and** HTTP: the client gets its stdio session, and `/mcp` also listens on
-`HTTP_HOST` and `HTTP_PORT`, with OAuth off. Put `TRANSPORT_MODE=stdio` in the client's server
-entry, as [Connecting a client](CLIENTS.md#stdio) shows.
+([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)): `http,amqp` in a container, and `stdio`
+everywhere else. An MCP client that launches the server over stdio therefore gets its stdio session
+and nothing else; the server opens no HTTP port unless `TRANSPORT_MODE` names `http`. Setting
+`TRANSPORT_MODE=stdio` in the client's server entry, as [Connecting a client](CLIENTS.md#stdio)
+shows, states the same choice explicitly.
 
 ### Under Docker Compose
 

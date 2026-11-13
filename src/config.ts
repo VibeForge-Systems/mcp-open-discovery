@@ -66,6 +66,10 @@ export interface AppConfig {
   transportModes: TransportMode[];
   port: number;
   host: string;
+  /** HTTP_ALLOWED_HOSTS: null when unset, so the bind address decides; ['*'] turns the check off. */
+  allowedHosts: string[] | null;
+  /** HTTP_ALLOWED_ORIGINS: null when unset, so the Host check decides; ['*'] turns the check off. */
+  allowedOrigins: string[] | null;
   pluginsRoot: string;
   dataDir: string;
   logLevel: string;

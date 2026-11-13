@@ -55,13 +55,19 @@ export interface StartTransportOptions {
   amqpRuntime?: AmqpTransportRuntime;
 }
 
+/**
+ * True inside a container: the image (DOCKER_CONTAINER), Kubernetes, or a manager that sets
+ * `container`, as podman does. The one predicate both the default transports and the default
+ * HTTP_HOST in src/server.ts are derived from.
+ */
+export function isContainerEnvironment(): boolean {
+  return Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST || process.env.container);
+}
+
 function detectEnvironment(): EnvironmentInfo {
-  const isContainer = Boolean(
-    process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST || process.env.container,
-  );
   const isInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   return {
-    isContainer,
+    isContainer: isContainerEnvironment(),
     isInteractive,
     nodeEnv: process.env.NODE_ENV || 'development',
     transportMode: process.env.TRANSPORT_MODE,
@@ -84,10 +90,9 @@ export function determineEnabledTransports(
   if (environment.isContainer) {
     return ['http', 'amqp'];
   }
-  if (environment.isInteractive) {
-    return ['stdio'];
-  }
-  return ['stdio', 'http'];
+  // stdio alone outside a container, with or without a terminal. See detectDefaultTransportModes in
+  // src/server.ts: a client launching the server over stdio must not also open an HTTP port.
+  return ['stdio'];
 }
 
 function buildHealthResponse(config: AppConfig, amqpStatus?: AmqpStatus): HealthResponse {
@@ -121,6 +126,9 @@ function createHttpConfig(config: AppConfig): HttpTransportConfig {
     healthPath: '/health',
     mcpPath: '/mcp',
     oauthEnabled: config.oauth.enabled,
+    // `?? null` for callers that build the config by hand without these fields: unset, not off.
+    allowedHosts: config.allowedHosts ?? null,
+    allowedOrigins: config.allowedOrigins ?? null,
   };
 }
 

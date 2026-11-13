@@ -1,7 +1,7 @@
 # Upgrading
 
 This page lists what a deployment has to change when a release renames or retires something it
-depends on.
+depends on, or changes a default it relies on.
 [Operations](OPERATIONS.md#upgrading) covers the upgrade itself: the backup, then the steps for a
 source checkout, Docker Compose and the Ubuntu installer.
 
@@ -163,6 +163,26 @@ use the project `docker`, which is unchanged.
   schema up by its `$id`. The schema allows any extra top-level key, so a manifest whose `$schema`
   names the old URL validates as before. A tool of your own that loads the schema and resolves it
   by the old `$id` has to use the new one.
+
+## The bare-launch defaults and the Host and Origin checks
+
+Outside a container, a server started without `TRANSPORT_MODE` serves stdio only, and `HTTP_HOST`
+defaults to `127.0.0.1`. On a loopback bind the HTTP transport refuses, with `403`, a request whose
+`Host` or `Origin` names a host other than `localhost`, `127.0.0.1` or `[::1]`
+([Host and Origin checks](ENVIRONMENT_VARIABLES.md#host-and-origin-checks)). In a container nothing
+changes, and neither does a deployment that sets `TRANSPORT_MODE` and an `HTTP_HOST` other than
+loopback: the image, `docker/compose.yml`, and the installer with its default `--bind 0.0.0.0`.
+
+| Deployment                                                                                                                                                            | What to change                                                                                                                                                     |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Started outside a container without `TRANSPORT_MODE`, and relying on the HTTP port it opened                                                                          | Set `TRANSPORT_MODE=stdio,http`, or `http`                                                                                                                         |
+| Started outside a container without `HTTP_HOST`, and reached from another machine                                                                                     | Set `HTTP_HOST=0.0.0.0`, with OAuth on or a firewall                                                                                                               |
+| Bound to loopback behind a proxy on the same host that forwards the public hostname in `Host`, such as an installer host with `--bind 127.0.0.1` behind `cloudflared` | Set `HTTP_ALLOWED_HOSTS` to that hostname plus `localhost,127.0.0.1`. Re-running the installer with `--public-url` writes it when `server.env` does not set it yet |
+| Bound to loopback and used from a browser page served from another origin                                                                                             | Set `HTTP_ALLOWED_ORIGINS` to that origin                                                                                                                          |
+
+The refusal is logged as `Refused an HTTP request whose Host header is not allowed`, or the same for
+`Origin`, with the header it refused, and the client sees `403` `Invalid Host: <hostname>` or
+`Invalid Origin: <origin>`.
 
 ## Moving to mcpod-dist-v2
 

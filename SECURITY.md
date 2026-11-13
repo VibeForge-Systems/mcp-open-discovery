@@ -54,10 +54,14 @@ you would `npm install` of an unaudited package. The server exposes infrastructu
 and a credential store, and [docs/SECURITY_MODEL.md](docs/SECURITY_MODEL.md) states what it
 enforces. The operator takes on the rest:
 
-- **Decide who can reach `/mcp` before the port leaves the host.** Bind the server to loopback, or
-  enable OAuth and set `OAUTH_AUDIENCE`. [Who can call tools](docs/SECURITY_MODEL.md#who-can-call-tools)
+- **Decide who can reach `/mcp` before the port leaves the host.** Outside a container the server
+  serves stdio only unless `TRANSPORT_MODE` names `http`, and binds loopback unless `HTTP_HOST` says
+  otherwise. The image, compose and the installer bind every interface: there, enable OAuth and set
+  `OAUTH_AUDIENCE`, or firewall the port. [Who can call tools](docs/SECURITY_MODEL.md#who-can-call-tools)
   states what the shipped defaults expose.
-- **Keep untrusted web pages away from the port, loopback included, unless OAuth is on.** See
+- **On a bind wider than loopback, keep untrusted web pages away from the port unless OAuth is on,
+  or set `HTTP_ALLOWED_HOSTS` and `HTTP_ALLOWED_ORIGINS`.** A loopback bind refuses a foreign `Host`
+  or `Origin` by default. See
   [Browsers and the loopback address](docs/SECURITY_MODEL.md#browsers-and-the-loopback-address).
 - **Treat the AMQP broker's accounts as the access control for that transport.** See
   [The AMQP transport](docs/SECURITY_MODEL.md#the-amqp-transport).
@@ -75,9 +79,18 @@ enforces. The operator takes on the rest:
 
 Each of these is a gap the server does not close, with what an operator does about it.
 
-- **A stdio launch without `TRANSPORT_MODE` also opens HTTP, with OAuth off.**
-  [Which transports start](docs/SECURITY_MODEL.md#which-transports-start) says when, and gives the
-  setting that prevents it.
+- **On a bind wider than loopback, `Host` and `Origin` are not checked unless a list is set, and
+  CORS answers `*`.** [Browsers and the loopback address](docs/SECURITY_MODEL.md#browsers-and-the-loopback-address)
+  says what that lets a web page do, and the two variables that close it.
+- **On a loopback bind, a page from a loopback origin on any port is trusted.** Any local web
+  server's pages can call `/mcp` while OAuth is off.
+  [Browsers and the loopback address](docs/SECURITY_MODEL.md#browsers-and-the-loopback-address)
+  says how `HTTP_ALLOWED_ORIGINS` pins exact origins.
+- **A client running inside a toolbox or distrobox container gets the container default.** Podman,
+  which both can run on, sets `container`, and both share the host's network. A server such a
+  client launches without `TRANSPORT_MODE` therefore serves HTTP and AMQP, not stdio, with
+  `HTTP_HOST` defaulting to `0.0.0.0`, every interface of the host, and OAuth off. Set
+  `TRANSPORT_MODE=stdio` in the client's entry ([stdio](docs/CLIENTS.md#stdio)).
 - **Under Docker Compose, `HTTP_HOST` cannot keep the port on loopback.**
   [Under Docker Compose](docs/SECURITY_MODEL.md#under-docker-compose) gives the alternatives.
 - **Any client can undo the per-capability gate**

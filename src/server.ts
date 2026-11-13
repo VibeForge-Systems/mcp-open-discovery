@@ -17,7 +17,13 @@ import {
   logTokenValidationPosture,
 } from './runtime/oauth';
 import { clearManagedTransports } from './runtime/transport-state';
-import { startConfiguredTransports, stopConfiguredTransports, type ManagedTransports } from './transports';
+import {
+  isContainerEnvironment,
+  startConfiguredTransports,
+  stopConfiguredTransports,
+  type ManagedTransports,
+} from './transports';
+import { parseAllowedHosts, parseAllowedOrigins } from './transports/core/http-request-validation';
 import { createLogger } from './utils';
 
 let serverInstance: McpServer | null = null;
@@ -55,6 +61,16 @@ export function getLastShutdownTrace(): ShutdownTrace | null {
 
 const logger = createLogger('SERVER');
 
+/**
+ * The transports to serve when TRANSPORT_MODE is unset: HTTP and AMQP in a container, stdio
+ * everywhere else.
+ *
+ * STDIO ALONE OUTSIDE A CONTAINER, terminal or not. A desktop MCP client launches its servers with
+ * stdin and stdout on pipes, and this used to answer that launch with stdio AND HTTP, so every
+ * client that started the server without setting TRANSPORT_MODE also opened :6270, on every
+ * interface and with OAuth off. A process that wants HTTP outside a container says so with
+ * TRANSPORT_MODE, as `npm run start:http`, the installer and the image all do.
+ */
 function detectDefaultTransportModes(): Array<'stdio' | 'http' | 'amqp'> {
   const environmentValue = process.env.TRANSPORT_MODE;
   if (environmentValue) {
@@ -64,17 +80,7 @@ function detectDefaultTransportModes(): Array<'stdio' | 'http' | 'amqp'> {
       .filter((entry): entry is 'stdio' | 'http' | 'amqp' => entry === 'stdio' || entry === 'http' || entry === 'amqp');
   }
 
-  const isContainer = Boolean(
-    process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST || process.env.container,
-  );
-  const isInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
-  if (isContainer) {
-    return ['http', 'amqp'];
-  }
-  if (isInteractive) {
-    return ['stdio'];
-  }
-  return ['stdio', 'http'];
+  return isContainerEnvironment() ? ['http', 'amqp'] : ['stdio'];
 }
 
 function serverLog(
@@ -133,7 +139,11 @@ export function createAppConfig(): AppConfig {
     nodeEnv: process.env.NODE_ENV || 'development',
     transportModes: detectDefaultTransportModes(),
     port,
-    host: process.env.HTTP_HOST || '0.0.0.0',
+    // Loopback outside a container. Inside one, 0.0.0.0 is the only bind a published port reaches,
+    // and the image and docker/compose.yml set it explicitly anyway.
+    host: process.env.HTTP_HOST || (isContainerEnvironment() ? '0.0.0.0' : '127.0.0.1'),
+    allowedHosts: parseAllowedHosts(process.env.HTTP_ALLOWED_HOSTS),
+    allowedOrigins: parseAllowedOrigins(process.env.HTTP_ALLOWED_ORIGINS),
     pluginsRoot: resolvePluginsRoot(),
     dataDir: resolveDataDir(),
     logLevel: process.env.LOG_LEVEL || 'info',

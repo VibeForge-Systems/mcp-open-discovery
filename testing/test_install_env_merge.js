@@ -62,6 +62,7 @@ const PLACEHOLDERS = {
   NODE_ENV: 'development',
   HTTP_PORT: '6270',
   HTTP_BIND: '127.0.0.1',
+  HTTP_ALLOWED_HOSTS: '',
   DATA_DIR: '/var/lib/mcp-open-discovery',
   APP_DIR: '/opt/mcp-open-discovery',
   MCP_CREDS_KEY: 'SYNTHETIC-NOT-A-REAL-KEY+aa/bb==',
@@ -713,6 +714,76 @@ function testInstallerNamesRealKeysForItsFlags() {
   );
 }
 
+function allowedHostsInBash(bind, publicUrl) {
+  const result = spawnSync(
+    'bash',
+    ['-c', 'set -euo pipefail; . "$1"; env_render_allowed_hosts "$2" "$3"', 'bash', MERGE_LIB, bind, publicUrl],
+    { encoding: 'utf8' },
+  );
+  return { status: result.status, value: result.stdout.trim(), stderr: result.stderr };
+}
+
+// A loopback bind refuses a Host header other than localhost, 127.0.0.1 and
+// [::1], and cloudflared forwards the public hostname. The installer's own
+// advice for a tunnel is --bind 127.0.0.1, and its health wait probes
+// 127.0.0.1, so before this a tunnelled install finished green while every
+// request through the tunnel got 403. It now renders HTTP_ALLOWED_HOSTS from
+// --public-url for a loopback bind, and the merge treats that key like any
+// other: added to a server.env that lacks it, never over one the operator set.
+function testLoopbackBindBehindAPublicUrlListsItsHostname(dir) {
+  const expected = 'mcp.example.com,localhost,127.0.0.1';
+  for (const [bind, publicUrl, want] of [
+    ['127.0.0.1', 'https://mcp.example.com', expected],
+    ['127.0.0.1', 'https://MCP.example.com:8443/mcp?x=1', expected],
+    ['localhost', 'https://mcp.example.com/', expected],
+    ['::1', 'https://mcp.example.com', expected],
+    ['127.0.0.1', '', ''],
+    ['0.0.0.0', 'https://mcp.example.com', ''],
+    ['192.0.2.10', 'https://mcp.example.com', ''],
+  ]) {
+    const { status, value, stderr } = allowedHostsInBash(bind, publicUrl);
+    assert.strictEqual(status, 0, `env_render_allowed_hosts ${bind} '${publicUrl}' exited ${status}: ${stderr}`);
+    assert.strictEqual(value, want, `--bind ${bind} --public-url '${publicUrl}'`);
+  }
+  const unreadable = allowedHostsInBash('127.0.0.1', 'https://*.example.com');
+  assert.strictEqual(unreadable.status, 1, 'a public URL with no usable hostname must be reported, not rendered');
+  assert.strictEqual(unreadable.value, '');
+
+  // What it renders is what the server accepts. The parser stops the boot on a
+  // malformed entry, so a value it refused would trade a 403 for a dead unit.
+  const { parseAllowedHosts } = require('../dist-ts/src/transports/core/http-request-validation.js');
+  assert.deepStrictEqual(parseAllowedHosts(expected), ['mcp.example.com', 'localhost', '127.0.0.1']);
+  assert.strictEqual(parseAllowedHosts(''), null, 'the empty value rendered for other binds must mean unset');
+
+  const rendered = render({ HTTP_ALLOWED_HOSTS: expected });
+  assert.strictEqual(parseEnv(mergeInBash(dir, rendered, null).merged).get('HTTP_ALLOWED_HOSTS'), expected);
+
+  // A host installed before the key existed: the re-run adds it.
+  const before = render()
+    .split('\n')
+    .filter((line) => !line.startsWith('HTTP_ALLOWED_HOSTS='))
+    .join('\n');
+  assert.strictEqual(parseEnv(mergeInBash(dir, rendered, before).merged).get('HTTP_ALLOWED_HOSTS'), expected);
+
+  // The operator's own list wins, as every other key does.
+  const edited = render({ HTTP_ALLOWED_HOSTS: 'proxy.example.net,localhost' });
+  const kept = mergeInBash(dir, rendered, edited);
+  assert.strictEqual(parseEnv(kept.merged).get('HTTP_ALLOWED_HOSTS'), 'proxy.example.net,localhost');
+  assert.ok(notesByKind(kept.notes).kept.includes('HTTP_ALLOWED_HOSTS'), 'the kept value must be reported');
+
+  const installer = fs.readFileSync(INSTALLER, 'utf8');
+  assert.match(
+    installer,
+    /allowed_hosts="\$\(env_render_allowed_hosts "\$effective_bind" "\$PUBLIC_URL"\)"/,
+    'install_ubuntu.sh no longer derives HTTP_ALLOWED_HOSTS from the bind and --public-url',
+  );
+  assert.match(
+    installer,
+    /rendered="\$\{rendered\/\/\\\{\\\{HTTP_ALLOWED_HOSTS\\\}\\\}\/\$allowed_hosts\}"/,
+    'install_ubuntu.sh no longer substitutes {{HTTP_ALLOWED_HOSTS}}',
+  );
+}
+
 function main() {
   assert.ok(fs.existsSync(MERGE_LIB), `missing ${MERGE_LIB}`);
 
@@ -728,6 +799,7 @@ function main() {
     testSecretValuesAreNeverPrinted(dir);
     testInstallerUsesTheMerge();
     testInstallerNamesRealKeysForItsFlags();
+    testLoopbackBindBehindAPublicUrlListsItsHostname(dir);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

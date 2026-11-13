@@ -116,8 +116,8 @@ The installer itself waits for `/health` at the end of a run
 
 A server that runs only the stdio transport has no HTTP endpoint. Its health is what its client
 reports, such as the client's server list, and
-[Checking the connection](CLIENTS.md#checking-the-connection) gives a check from a shell. A stdio
-launch without `TRANSPORT_MODE` serves HTTP as well
+[Checking the connection](CLIENTS.md#checking-the-connection) gives a check from a shell. Outside a
+container, a launch without `TRANSPORT_MODE` serves stdio only
 ([Which transports start](SECURITY_MODEL.md#which-transports-start)).
 
 ## Logging

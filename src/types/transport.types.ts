@@ -16,6 +16,13 @@ export interface HttpTransportConfig extends BaseTransportConfig {
   healthPath: string;
   mcpPath: string;
   oauthEnabled: boolean;
+  /**
+   * HTTP_ALLOWED_HOSTS as parsed: null when unset, ['*'] when turned off. See
+   * src/transports/core/http-request-validation.ts for what the transport does with each.
+   */
+  allowedHosts?: string[] | null;
+  /** HTTP_ALLOWED_ORIGINS as parsed: null when unset, ['*'] when turned off. */
+  allowedOrigins?: string[] | null;
 }
 
 export interface AmqpTransportConfig extends BaseTransportConfig {

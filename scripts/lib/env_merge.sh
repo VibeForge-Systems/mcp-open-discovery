@@ -293,3 +293,45 @@ env_merge_flag_report() {
 		esac
 	done
 }
+
+# env_render_allowed_hosts <bind-address> <public-url>
+#
+# The HTTP_ALLOWED_HOSTS value the installer renders into server.env. Not part
+# of the merge: it lives here because this is the server.env library the
+# installer sources, and so the test can drive it as bash.
+#
+# On a loopback bind the server refuses a Host header that names anything but
+# localhost, 127.0.0.1 or [::1] (src/transports/core/http-request-validation.ts),
+# and a proxy on this host that serves the public URL, cloudflared above all,
+# forwards the public hostname in Host. So for a loopback bind with a public URL
+# this prints that hostname and the local names, which keep the installer's own
+# /health wait and other callers on this host working. For any other bind, or
+# without a public URL, it prints nothing, and the empty value leaves the
+# server's default.
+#
+# Returns 1, printing nothing, when the URL holds no usable hostname, so the
+# caller can say so instead of rendering an entry that stops the server.
+env_render_allowed_hosts() {
+	local bind="${1,,}" public_url="$2" rest host
+
+	case "$bind" in
+		127.*|localhost|::1|'[::1]') ;;
+		*) return 0 ;;
+	esac
+	[[ -n "$public_url" ]] || return 0
+
+	rest="${public_url#*://}"
+	rest="${rest%%[/?#]*}"
+	rest="${rest##*@}"
+	if [[ "$rest" == \[* ]]; then
+		host="${rest%%]*}]"
+	else
+		host="${rest%%:*}"
+	fi
+	host="${host,,}"
+
+	if [[ ! "$host" =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ && ! "$host" =~ ^\[[0-9a-f:.]+\]$ ]]; then
+		return 1
+	fi
+	printf '%s,localhost,127.0.0.1\n' "$host"
+}

@@ -14,6 +14,7 @@ import type {
 import { sandboxStatus } from '../../plugins/plugin-tier-runtime';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
 import { createLogger } from '../../utils/logger';
+import { createHttpRequestValidation, describeHttpRequestValidation } from './http-request-validation';
 
 export interface HttpTransportRuntime {
   app: Express;
@@ -336,6 +337,13 @@ function listeningPortOf(server: HttpServer, configuredPort: number): number {
   return address && typeof address === 'object' ? address.port : configuredPort;
 }
 
+// The IP address the socket bound, which HTTP_HOST may only name: `localhost`, `127.1` and a machine
+// name mapped to 127.0.1.1 all come back as a loopback address here. The same fallback as above.
+function listeningAddressOf(server: HttpServer, configuredHost: string): string {
+  const address = server.address();
+  return address && typeof address === 'object' ? address.address : configuredHost;
+}
+
 export async function startStreamableHttpTransport(
   serverFactory: McpServerFactory,
   config: HttpTransportConfig,
@@ -355,13 +363,26 @@ export async function startStreamableHttpTransport(
     app.set('trust proxy', trustProxy);
   }
 
+  // FIRST, ahead of the body parser, the CORS headers and every route: a request naming a host or
+  // origin this server does not answer to is refused before anything else reads it. What it checks
+  // is decided once the socket is bound, from the address it bound.
+  const requestValidation = createHttpRequestValidation(config);
+  app.use(requestValidation.handler);
+
   const sessions: Record<string, StreamableHTTPServerTransport> = {};
   setupCors(app);
   setupRoutes(app, serverFactory, sessions, config, options);
 
   const runtime = await new Promise<HttpTransportRuntime>((resolve, reject) => {
     const httpServer = app.listen(config.port, config.host, () => {
-      log('info', 'HTTP transport listening', { host: config.host, port: listeningPortOf(httpServer, config.port) });
+      const boundAddress = listeningAddressOf(httpServer, config.host);
+      const policy = requestValidation.decide(boundAddress);
+      log('info', 'HTTP transport listening', {
+        host: config.host,
+        address: boundAddress,
+        port: listeningPortOf(httpServer, config.port),
+        ...describeHttpRequestValidation(policy),
+      });
       resolve({ app, server: httpServer, sessions });
     });
     httpServer.on('error', reject);

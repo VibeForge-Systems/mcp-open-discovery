@@ -149,13 +149,13 @@ Each step downloads from the hosts listed for it.
 4. Start the server over HTTP, bound to loopback.
 
    ```bash
-   HTTP_HOST=127.0.0.1 npm run start:http
+   npm run start:http
    ```
 
-   `start:http` sets `TRANSPORT_MODE=http` and, unless it is already set, `HTTP_PORT=6270`. Without
-   `HTTP_HOST` the server binds every interface (see
-   [Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)). [Windows](#windows) gives the forms other
-   shells take. The server runs in the foreground until Ctrl-C stops it.
+   `start:http` sets `TRANSPORT_MODE=http` and, unless it is already set, `HTTP_PORT=6270`. Outside
+   a container `HTTP_HOST` defaults to `127.0.0.1`, and `HTTP_HOST=0.0.0.0` binds every interface
+   instead (see [Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)). [Windows](#windows) gives
+   the forms other shells take. The server runs in the foreground until Ctrl-C stops it.
 
    Port 6270 has to be free. When another process holds it, the server logs
    `HTTP transport listening` and returns to the prompt, and the check below reaches that other

@@ -43,3 +43,4 @@ test_discovery_claims_tools.js
 test_env_flag_parsing.js
 test_foreign_cwd_boot.js
 test_generated_reference_fresh.js
+test_http_exposure_default.js

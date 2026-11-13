@@ -71,6 +71,10 @@ const SECURITY_RELEVANT = [
   'TRUST_PROXY',
   'NODE_ENV',
   'HTTP_HOST',
+  // The Host and Origin checks. `*` in either turns a DNS-rebinding protection off, and a loopback
+  // bind behind cloudflared answers every tunnelled request 403 until the public hostname is listed.
+  'HTTP_ALLOWED_HOSTS',
+  'HTTP_ALLOWED_ORIGINS',
 ];
 
 function main() {
