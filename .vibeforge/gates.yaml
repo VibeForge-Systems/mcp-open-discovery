@@ -424,9 +424,9 @@ checks:
         disappearance has to be argued for out loud.
 
       The check id is kept as `security-suites-wired` although its scope is now
-      every suite, because testing/helpers/suite-list.js, other suites and the
-      archived docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md refer to it by
-      that name, and `--explain security-suites-wired` should keep working.
+      every suite, because testing/helpers/suite-list.js and other suites refer
+      to it by that name, and `--explain security-suites-wired` should keep
+      working.
 
       Implemented in testing/test_suite_coverage.js rather than inline here, so
       that the invariant has ONE implementation: this check runs it at commit
@@ -564,9 +564,8 @@ checks:
       an entry UNBOUNDED when it declares size 0 (inflater.js applies
       maxOutputLength only when expectedLength > 0), so the archive bounds this
       repo relies on are its own, in src/plugins/integrity/archive-limits.ts —
-      not the dependency's. See dist-hash-decompression-bomb in
-      docs/archive/LAUNCH_READINESS_AUDIT_2026-07.md, the limits in
-      docs/ENVIRONMENT_VARIABLES.md, and testing/test_archive_bomb_bounds.js.
+      not the dependency's. See the limits in docs/ENVIRONMENT_VARIABLES.md
+      and testing/test_archive_bomb_bounds.js.
 
       Nor does the upgrade bound OBJECT count. adm-zip allocates one entry per
       central-directory record on getEntries(); a 14.6 MB ZIP64 archive

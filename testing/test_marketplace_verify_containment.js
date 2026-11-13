@@ -44,7 +44,7 @@ function normalise(entryPath) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 1. The oracle, demonstrated end to end against the pre-fix logic, then closed.
+// 1. Traversal shapes escape after normalisation alone, and the guard refuses each of them.
 // ---------------------------------------------------------------------------------------------
 
 function testTraversalIsRefusedAtTheSink() {
@@ -71,24 +71,24 @@ function testTraversalIsRefusedAtTheSink() {
   for (const hostile of hostilePaths) {
     const joined = path.join(distDir, normalise(hostile));
 
-    // (a) THE PRE-FIX BEHAVIOUR, demonstrated rather than described: normalisation alone leaves
-    //     the path outside distDir. If this stops being true the fixture has gone stale and the
-    //     test below would be asserting nothing.
+    // (a) Normalisation alone leaves the path outside distDir. If this stops being true the
+    //     fixture has gone stale and the guard check below would be asserting nothing.
     const escapes = path.relative(distDir, joined).startsWith('..') || path.isAbsolute(path.relative(distDir, joined));
     assert.ok(escapes, `fixture problem: ${hostile} no longer escapes distDir after normalisation`);
 
-    // (b) ...and for the lock-file cases it really was READABLE, with its digest returned to the
-    //     caller. That is the oracle: a caller learns the sha256 of any file the service can read.
+    // (b) For the lock-file cases the out-of-tree file is real and readable, so the guard is what
+    //     stands between a caller and that file's digest. If it stopped existing the case would
+    //     prove nothing.
     if (joined.endsWith('install.lock.json')) {
       assert.ok(fs.existsSync(joined), `fixture problem: ${hostile} should resolve to a real file`);
       assert.equal(
         crypto.createHash('sha256').update(fs.readFileSync(joined)).digest('hex'),
         crypto.createHash('sha256').update(secret).digest('hex'),
-        'the pre-fix path really does read the out-of-tree file',
+        'fixture problem: the out-of-tree file must be readable for this case to mean anything',
       );
     }
 
-    // (c) THE FIX: the guard refuses it.
+    // (c) The guard refuses it.
     assert.throws(
       () => pluginGuard(distDir, joined, 'Checksum path'),
       /escapes its root/,

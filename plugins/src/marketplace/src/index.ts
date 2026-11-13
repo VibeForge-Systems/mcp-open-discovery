@@ -359,10 +359,10 @@ const toolDefinitions: ToolRegistration[] = [
           }
           const normalizedPath = entry.path.replace(/^dist\//, '').replace(/^\.\//, '');
           // NORMALISATION IS NOT CONTAINMENT. Stripping a `dist/` or `./` prefix does nothing to
-          // `dist/../../../../../../etc/passwd`. This handler once read the file that path names
-          // and returned its sha256 to the caller: an arbitrary-file confirmation oracle over
-          // attacker-controlled manifest JSON. Contained here, so an escaping path is reported as
-          // escaping whether or not it exists.
+          // `dist/../../../../../../etc/passwd`, and a checksum path is unsigned manifest input. So
+          // every path is contained in dist/ before it is looked up, and an escaping path is
+          // reported as escaping whether or not the file it names exists. Nothing outside dist/ is
+          // read, hashed or confirmed to exist.
           let absolutePath: string;
           try {
             absolutePath = assertContainedIn(distDir, path.join(distDir, normalizedPath), 'Checksum path');
