@@ -585,6 +585,29 @@ function testDiskOnlyCases() {
       fs.rmSync(raw, { force: true });
     }
   });
+  // The root-layout check decides by NAME before it lstats anything. lstat-first could not find a
+  // name that reads back as U+FFFD and failed with a raw ENOENT instead of the shared code. The
+  // same function guards activation (below) and the copy into the install root.
+  check('disk-only: a name beside dist/ holding the invalid UTF-8 byte 0xE9 is ENTRY_OUTSIDE_DIST', () => {
+    const root = fresh('invalid-utf8-root');
+    const raw = Buffer.concat([Buffer.from(`${root}/R`), Buffer.from([0xe9]), Buffer.from('AD')]);
+    fs.writeFileSync(raw, 'x');
+    try {
+      assertCode(
+        outcome(() => core.walkPluginRoot(root)),
+        'ENTRY_OUTSIDE_DIST',
+        'core walkPluginRoot',
+      );
+      const manifest = JSON.parse(installManifest({ name: 'invalid-utf8-root' }, 905, TREE_MAIN));
+      assertCode(
+        outcome(() => verifyPluginBundle(root, manifest)),
+        'ENTRY_OUTSIDE_DIST',
+        'activation',
+      );
+    } finally {
+      fs.rmSync(raw, { force: true });
+    }
+  });
 
   // FILE_CHANGED: a file that grows after the walk took its lstat size and before it is read.
   // One-shot patch of openSync: the first open of the target appends a byte with the real

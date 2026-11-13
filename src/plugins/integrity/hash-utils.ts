@@ -222,12 +222,22 @@ export function computeDistHash(distDir: string, budget?: ArchiveBudget): DistHa
  * the signature or any scanner, all of which walk dist/ only. The manifest is the one exception,
  * because it cannot be inside the hash it carries.
  *
- * Checked with lstat, so a symlinked manifest or dist is NOT_REGULAR_FILE rather than followed.
+ * The NAME decides first, and only the two allowed names are ever lstat'ed. A name that is not
+ * valid UTF-8 reads back from readdir with U+FFFD in it, so lstat cannot find it and would fail
+ * with a raw ENOENT instead of ENTRY_OUTSIDE_DIST. The two allowed names are checked with lstat, so
+ * a symlinked manifest or dist is NOT_REGULAR_FILE rather than followed.
  */
 export function assertPluginRootLayout(rootDir: string): void {
   let manifest = false;
   let dist = false;
   for (const name of fs.readdirSync(rootDir)) {
+    if (name !== PLUGIN_MANIFEST_FILE && name !== 'dist') {
+      throw new DistTreeError(
+        'ENTRY_OUTSIDE_DIST',
+        `${quoteForMessage(name)} sits beside dist/. A plugin root holds only ${PLUGIN_MANIFEST_FILE} and dist/; ` +
+          'move it under dist/ or leave it out of the bundle.',
+      );
+    }
     const stats = fs.lstatSync(path.join(rootDir, name));
     if (name === PLUGIN_MANIFEST_FILE) {
       if (!stats.isFile()) {
@@ -237,17 +247,11 @@ export function assertPluginRootLayout(rootDir: string): void {
         );
       }
       manifest = true;
-    } else if (name === 'dist') {
+    } else {
       if (!stats.isDirectory()) {
         throw new DistTreeError('NOT_REGULAR_FILE', 'dist is not a directory (a symlinked dist/ is refused).');
       }
       dist = true;
-    } else {
-      throw new DistTreeError(
-        'ENTRY_OUTSIDE_DIST',
-        `${quoteForMessage(name)} sits beside dist/. A plugin root holds only ${PLUGIN_MANIFEST_FILE} and dist/; ` +
-          'move it under dist/ or leave it out of the bundle.',
-      );
     }
   }
   if (!manifest) {
