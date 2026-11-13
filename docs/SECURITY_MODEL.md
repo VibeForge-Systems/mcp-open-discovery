@@ -235,7 +235,9 @@ layout rule is therefore refused for that before its `dist.hash` is read. A dire
 plugin that is not a built-in checks the root layout first, then reads the manifest, validates the
 name and version and checks `dist.hash` the same way, and then walks `dist/`. Those steps run on
 bytes nobody has vouched for yet, chosen by whoever can reach an install tool, so each one is
-bounded, and a retired or malformed `dist.hash` is refused before anything is staged. The archive
+bounded: on both paths the manifest is read under `PLUGIN_MAX_MANIFEST_BYTES`, and a directory's
+manifest is read without following a symlink. A retired or malformed `dist.hash` is refused before
+anything is staged. The archive
 and manifest checks are listed under
 [What The Installer Refuses](PLUGIN_AUTHORING.md#what-the-installer-refuses), and the
 decompression bounds under

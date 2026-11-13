@@ -393,8 +393,9 @@ they may be tuned, not removed.
 | `PLUGIN_MAX_ARCHIVE_PATH_PREFIXES` | entries       | `16384`               | `32768`               | Distinct directory prefixes across all entry names, which is the number of objects the zip library allocates, at roughly 10 KB each.                      |
 | `PLUGIN_MAX_ARCHIVE_PATH_WORK`     | segment-bytes | `33554432` (2^25)     | `268435456` (2^28)    | The sum of depth times name length across entries, which bounds the CPU spent building those prefixes.                                                    |
 
-- **Not only archives.** A plugin installed from a directory has its `dist/` checked on disk against
-  the per-entry, total and entry-count limits, and so does every installed plugin each time it
+- **Not only archives.** A plugin installed from a directory has its `mcp-plugin.json` read under
+  `PLUGIN_MAX_MANIFEST_BYTES` and its `dist/` checked on disk against the per-entry, total and
+  entry-count limits, and the `dist/` check runs again for every installed plugin each time it
   activates, and each time `mcp_od_store_verify` or `mcp_od_store_rescan` re-walks it. Lowering one
   of those three below an installed plugin's size stops that plugin activating at the next start,
   with a refusal that names the variable. Every built-in plugin fits within the defaults.

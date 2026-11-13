@@ -4,13 +4,14 @@ import path from 'path';
 
 import type { PluginManifestV2 } from '../../types';
 import {
+  ARCHIVE_LIMIT_CODE,
   assertArchiveWithinLimits,
   createArchiveBudget,
   maxManifestBytes,
   openArchiveBounded,
   readEntryBounded,
 } from '../integrity/archive-limits';
-import { parseDistHash, verifyDistHashString } from '../integrity/dist-hash-v2';
+import { DistTreeError, parseDistHash, verifyDistHashString } from '../integrity/dist-hash-v2';
 import {
   assertPluginRootLayout,
   classifyArchive,
@@ -71,13 +72,86 @@ function assertInstallableDistHash(manifest: PluginManifestV2): void {
   });
 }
 
+// O_NOFOLLOW: a manifest swapped for a symlink after the root layout check is refused, not followed.
+// O_NONBLOCK: one swapped for a FIFO does not hang the open; fstat then refuses it.
+const MANIFEST_OPEN_FLAGS =
+  fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0) | (fsSync.constants.O_NONBLOCK ?? 0);
+const MANIFEST_READ_CHUNK = 64 * 1024;
+
+function manifestNotRegular(cause?: unknown): DistTreeError {
+  return new DistTreeError(
+    'NOT_REGULAR_FILE',
+    `${PLUGIN_MANIFEST_FILE} is not a regular file (symlinks are refused).`,
+    cause === undefined ? undefined : { cause },
+  );
+}
+
+function manifestTooLarge(limit: number): Error & { code: string } {
+  const error = new Error(
+    `Plugin manifest ${PLUGIN_MANIFEST_FILE} is larger than the ${limit}-byte limit; refusing to read it. ` +
+      'The limit comes from PLUGIN_MAX_MANIFEST_BYTES (a byte count).',
+  ) as Error & { code: string };
+  error.code = ARCHIVE_LIMIT_CODE;
+  return error;
+}
+
+/**
+ * A directory's mcp-plugin.json, read under the archive path's bound: at most maxManifestBytes()
+ * bytes, through an O_NOFOLLOW descriptor that must be a regular file. The read stops one chunk past
+ * the limit, so a file that grows after its fstat is refused rather than read whole.
+ */
+function readDirectoryManifest(manifestPath: string): Buffer {
+  const limit = maxManifestBytes();
+  let fd: number;
+  try {
+    fd = fsSync.openSync(manifestPath, MANIFEST_OPEN_FLAGS);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ELOOP') {
+      throw manifestNotRegular(error);
+    }
+    if (code === 'ENOENT') {
+      throw new Error('Plugin directory is missing mcp-plugin.json', { cause: error });
+    }
+    throw error;
+  }
+  try {
+    const stats = fsSync.fstatSync(fd);
+    if (!stats.isFile()) {
+      throw manifestNotRegular();
+    }
+    if (stats.size > limit) {
+      throw manifestTooLarge(limit);
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(MANIFEST_READ_CHUNK);
+      const read = fsSync.readSync(fd, chunk, 0, chunk.length, null);
+      if (read === 0) {
+        break;
+      }
+      total += read;
+      if (total > limit) {
+        throw manifestTooLarge(limit);
+      }
+      chunks.push(chunk.subarray(0, read));
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    fsSync.closeSync(fd);
+  }
+}
+
 async function importPluginFromDirectory(
   directoryPath: string,
   options: LocalImportOptions = {},
 ): Promise<LocalImportResult> {
   const verify = options.verifyDistHash !== false;
   // A non-built-in root holds exactly mcp-plugin.json and dist/, checked with lstat BEFORE the
-  // manifest is read, so a symlinked manifest is refused rather than followed and parsed.
+  // manifest is read, so a symlinked manifest is refused rather than followed and parsed. The read
+  // itself is bounded and does not follow a link either (readDirectoryManifest), so a manifest
+  // swapped after that lstat is refused too.
   if (verify) {
     assertPluginRootLayout(directoryPath);
   }
@@ -86,7 +160,7 @@ async function importPluginFromDirectory(
     throw new Error('Plugin directory is missing mcp-plugin.json');
   }
 
-  const manifest = JSON.parse(await fs.readFile(manifestPath, 'utf8')) as PluginManifestV2;
+  const manifest = JSON.parse(readDirectoryManifest(manifestPath).toString('utf8')) as PluginManifestV2;
   if (manifest.manifestVersion !== '2') {
     throw new Error('Plugin directory must contain a v2 manifest');
   }

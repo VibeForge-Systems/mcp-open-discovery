@@ -39,6 +39,7 @@ const path = require('node:path');
 const AdmZip = require('adm-zip');
 
 const {
+  ARCHIVE_LIMIT_CODE,
   assertArchiveWithinLimits,
   createArchiveBudget,
   extractArchiveBounded,
@@ -1073,6 +1074,83 @@ async function testManifestSinkIsBounded() {
   console.log(`  ok manifest sink: ${bundle.length}-byte bundle with a declared-0 640 MiB manifest refused by size`);
 }
 
+/** A directory plugin root: mcp-plugin.json (padded by `padding` spaces) and a one-file dist/. */
+function writeDirectoryPlugin(name, padding = 0) {
+  const root = tempDir('mcpod-dir-manifest-');
+  const files = [{ rel: 'index.js', content: 'module.exports = {};\n' }];
+  fs.mkdirSync(path.join(root, 'dist'));
+  fs.writeFileSync(path.join(root, 'dist', 'index.js'), files[0].content);
+  const manifest = {
+    manifestVersion: '2',
+    name,
+    version: '1.0.0',
+    description: 'directory manifest bound fixture',
+    entry: 'dist/index.js',
+    dist: { hash: distHashOfFiles(files) },
+    capabilities: { tools: [], resources: [], prompts: [] },
+  };
+  const text = JSON.stringify(manifest) + ' '.repeat(padding);
+  fs.writeFileSync(path.join(root, 'mcp-plugin.json'), text);
+  return { root, manifestPath: path.join(root, 'mcp-plugin.json'), text };
+}
+
+async function testDirectoryManifestReadIsBounded() {
+  // The DIRECTORY twin of the sink above. A directory install reads mcp-plugin.json before identity
+  // validation too, from bytes nobody has vouched for, so it is held to the same
+  // PLUGIN_MAX_MANIFEST_BYTES. It used to be a plain fs.readFile with no bound at all.
+  const { root, text } = writeDirectoryPlugin('dir-manifest-bound', 256);
+  const previous = process.env.PLUGIN_MAX_MANIFEST_BYTES;
+  try {
+    // The control: at exactly its own size the manifest is accepted, so the refusal below comes
+    // from the bound and not from a broken fixture.
+    process.env.PLUGIN_MAX_MANIFEST_BYTES = String(text.length);
+    const accepted = await importPluginFromFile(root);
+    assert.equal(accepted.manifest.name, 'dir-manifest-bound', 'the control fixture must import');
+
+    process.env.PLUGIN_MAX_MANIFEST_BYTES = String(text.length - 1);
+    await assert.rejects(
+      importPluginFromFile(root),
+      (error) => error.code === ARCHIVE_LIMIT_CODE && /PLUGIN_MAX_MANIFEST_BYTES/.test(error.message),
+      'a directory manifest one byte over PLUGIN_MAX_MANIFEST_BYTES must be refused, naming the variable',
+    );
+  } finally {
+    if (previous === undefined) delete process.env.PLUGIN_MAX_MANIFEST_BYTES;
+    else process.env.PLUGIN_MAX_MANIFEST_BYTES = previous;
+  }
+  console.log(`  ok directory manifest sink: a ${text.length}-byte mcp-plugin.json is refused one byte under its size`);
+}
+
+async function testDirectoryManifestSwappedForASymlinkIsNotFollowed() {
+  // The root layout check lstats mcp-plugin.json, and the read comes after it. A manifest replaced
+  // by a symlink in between must be refused at the read, not followed. The swap is made inside the
+  // layout check's own lstat, so it lands in that window every time rather than by timing.
+  const { root, manifestPath, text } = writeDirectoryPlugin('dir-manifest-swap');
+  const elsewhere = path.join(tempDir('mcpod-dir-manifest-target-'), 'mcp-plugin.json');
+  fs.writeFileSync(elsewhere, text);
+  const realLstatSync = fs.lstatSync;
+  let swapped = false;
+  fs.lstatSync = function lstatThenSwap(target, ...rest) {
+    const stats = realLstatSync.call(this, target, ...rest);
+    if (!swapped && path.resolve(String(target)) === manifestPath) {
+      swapped = true;
+      fs.rmSync(manifestPath);
+      fs.symlinkSync(elsewhere, manifestPath);
+    }
+    return stats;
+  };
+  try {
+    await assert.rejects(
+      importPluginFromFile(root),
+      (error) => error.code === 'NOT_REGULAR_FILE',
+      'a manifest swapped for a symlink after the layout check must be refused, not followed',
+    );
+  } finally {
+    fs.lstatSync = realLstatSync;
+  }
+  assert.ok(swapped, 'the swap must have happened inside the layout check, or this case proves nothing');
+  console.log('  ok directory manifest sink: a manifest swapped for a symlink after the layout check is not followed');
+}
+
 // ---------------------------------------------------------------------------------------------
 // 6. Integrity checks the replacement must not have dropped.
 // ---------------------------------------------------------------------------------------------
@@ -1262,6 +1340,8 @@ async function main() {
   testLimitEnvIsValidatedAndCapped();
   testCumulativeBudgetStopsMidStream();
   await testManifestSinkIsBounded();
+  await testDirectoryManifestReadIsBounded();
+  await testDirectoryManifestSwappedForASymlinkIsNotFollowed();
   testCrcAndMethodChecksSurvive();
   testBudgetRefusesAnExhaustedAllowance();
   testExtractionParityWithAdmZip();
