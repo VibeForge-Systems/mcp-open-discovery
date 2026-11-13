@@ -31,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `https://www.mcp-open-discovery.com/schemas/mcp-plugin.schema.v2.json` (was on
   `mcp-open-discovery.io`). Manifests validate as before, whatever URL their `$schema` names.
 
+### Changed
+
+- **The Proxmox tools accept `node` and `vmid` only in the formats the Proxmox VE API declares for
+  them.** `node` is a node name (`pve-node`: letters, digits and hyphens, not starting or ending
+  with a hyphen, at most 63 characters). `vmid` is a VMID (`pve-vmid`: 100 to 999999999, still
+  passed as a string). Any other value returns an error result that names the field, and no request
+  is sent. On `mcp_od_proxmox_get_metrics`, an empty `vmid` is now refused instead of being read as a
+  request for node metrics. Leave `vmid` out to get node metrics.
+
 ## [1.0.0-beta.1]
 
 The first public release.
