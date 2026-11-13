@@ -17,7 +17,12 @@ import {
   logTokenValidationPosture,
 } from './runtime/oauth';
 import { clearManagedTransports } from './runtime/transport-state';
-import { startConfiguredTransports, stopConfiguredTransports, type ManagedTransports } from './transports';
+import {
+  isContainerEnvironment,
+  startConfiguredTransports,
+  stopConfiguredTransports,
+  type ManagedTransports,
+} from './transports';
 import { parseAllowedHosts, parseAllowedOrigins } from './transports/core/http-request-validation';
 import { createLogger } from './utils';
 
@@ -55,10 +60,6 @@ export function getLastShutdownTrace(): ShutdownTrace | null {
 }
 
 const logger = createLogger('SERVER');
-
-function isContainerEnvironment(): boolean {
-  return Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST || process.env.container);
-}
 
 /**
  * The transports to serve when TRANSPORT_MODE is unset: HTTP and AMQP in a container, stdio

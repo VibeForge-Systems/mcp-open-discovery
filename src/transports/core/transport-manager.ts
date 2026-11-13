@@ -55,13 +55,19 @@ export interface StartTransportOptions {
   amqpRuntime?: AmqpTransportRuntime;
 }
 
+/**
+ * True inside a container: the image (DOCKER_CONTAINER), Kubernetes, or a manager that sets
+ * `container`, as podman does. The one predicate both the default transports and the default
+ * HTTP_HOST in src/server.ts are derived from.
+ */
+export function isContainerEnvironment(): boolean {
+  return Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST || process.env.container);
+}
+
 function detectEnvironment(): EnvironmentInfo {
-  const isContainer = Boolean(
-    process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST || process.env.container,
-  );
   const isInteractive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   return {
-    isContainer,
+    isContainer: isContainerEnvironment(),
     isInteractive,
     nodeEnv: process.env.NODE_ENV || 'development',
     transportMode: process.env.TRANSPORT_MODE,
