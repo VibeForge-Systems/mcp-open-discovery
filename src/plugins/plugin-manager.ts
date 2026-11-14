@@ -1167,9 +1167,42 @@ function awaitsNetworkReview(isNetwork: boolean, signatureVerified: boolean): bo
   return isNetwork && !signatureVerified && !booleanEnv('PLUGIN_ALLOW_NETWORK_AUTOACTIVATE');
 }
 
+const BUILTIN_SOURCE_REFUSAL =
+  "An install flagged isBuiltin must come from the built-in's own directory under the built-in source root";
+
+/**
+ * Refuse an install flagged `isBuiltin` unless its source is `<BUILTIN_SOURCE_ROOT>/<manifest name>`.
+ *
+ * The flag waives the signature check and the dist-hash checks, and it writes `is_builtin`, which
+ * the tier decision reads. bootstrapBuiltinPlugins is the only caller that sets it, with a
+ * directory it found under BUILTIN_SOURCE_ROOT. This holds any other caller to the rule
+ * findBuiltinPluginRoot states, by calling it. The comparison is lexical, like that resolver's.
+ *
+ * Checked twice: the source before anything is read or fetched, and the manifest's name once it is
+ * known. A URL is refused outright.
+ */
+function assertBuiltinInstallSource(source: string, manifest?: PluginManifestV2): void {
+  if (/^https?:\/\//i.test(source)) {
+    throw new Error(BUILTIN_SOURCE_REFUSAL);
+  }
+  const resolved = path.resolve(source);
+  if (path.dirname(resolved) !== path.resolve(BUILTIN_SOURCE_ROOT)) {
+    throw new Error(BUILTIN_SOURCE_REFUSAL);
+  }
+  if (manifest && findBuiltinPluginRoot(manifest.name) !== resolved) {
+    throw new Error(BUILTIN_SOURCE_REFUSAL);
+  }
+}
+
 export async function install(source: string, options: PluginInstallOptions = {}): Promise<PluginInstallResult> {
+  if (options.isBuiltin) {
+    assertBuiltinInstallSource(source);
+  }
   const artifact = await loadInstallArtifact(source, options);
   try {
+    if (options.isBuiltin) {
+      assertBuiltinInstallSource(source, artifact.manifest);
+    }
     return await performInstall(artifact, options);
   } finally {
     // Release the staging directory on EVERY path — success, refusal, or throw. Placed here, at
@@ -1228,8 +1261,9 @@ async function performInstall(
   // Built-in first-party plugins stay exempt: they are compiled from in-repo source (the same
   // rationale as the dist-hash exemption at loadInstallArtifact), enforcement must not brick their
   // bootstrap, and the eleven install unsigned on every boot. `isBuiltin` is set by
-  // plugin-registry.ts and never by anything a bundle can reach. verifySignatures still runs for
-  // them and classifies the dist.hash first; its verdict is recorded, not enforced.
+  // plugin-registry.ts and never by anything a bundle can reach, and install() refuses it for any
+  // source but a built-in's own directory (assertBuiltinInstallSource). verifySignatures still runs
+  // for them and classifies the dist.hash first; its verdict is recorded, not enforced.
   const unsignedInstallPermitted = isNetwork && allowUnsignedNetwork && !envRequireSignatures;
   const requireSignatures = !options.isBuiltin && !unsignedInstallPermitted;
   if (requireSignatures && !signatureStatus.verified) {
@@ -2238,6 +2272,12 @@ async function uninstallInner(
   if (!plugin) {
     throw new Error(`Plugin not found: ${pluginIdValue}`);
   }
+  // Refused before anything below runs. The withdrawal, the unregister and the 'uninstalling' state
+  // cannot be undone here, so a refusal any later leaves the built-in off every session until the
+  // next boot. deletePlugin refuses a built-in too, and stays the guard in front of the disk.
+  if (plugin.is_builtin) {
+    throw new Error(`Cannot uninstall built-in plugin: ${pluginIdValue}`);
+  }
 
   // Read the extraction row BEFORE deletePlugin: it is the only record of where the bytes are, and
   // deletePlugin takes it with it (explicitly, and again via ON DELETE CASCADE).
@@ -2248,8 +2288,8 @@ async function uninstallInner(
 
   const removal = unregisterCaptured(pluginIdValue);
   setPluginLifecycleState(pluginIdValue, 'uninstalling');
-  // deletePlugin FIRST, and specifically before anything touches disk: it is what refuses to
-  // uninstall a builtin, and a builtin's recorded extraction path is in-repo plugin SOURCE.
+  // deletePlugin before anything touches disk: it refuses a builtin as well, and a builtin's
+  // recorded extraction path is in-repo plugin SOURCE.
   deletePlugin(pluginIdValue);
   // BEFORE the bytes go away. The child holds the loaded module and a rootDir; a withdrawal still
   // in flight when the directory is reclaimed leaves the sandbox holding a plugin whose bundle no

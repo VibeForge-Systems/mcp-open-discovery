@@ -101,6 +101,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Uninstalling a built-in is refused before anything is withdrawn.** `mcp_od_store_remove` on a
+  built-in still answers `Cannot uninstall built-in plugin: <id>`, and the built-in keeps serving.
+  Before, the refusal came after the built-in had been withdrawn from every session and its row set
+  to `uninstalling`, so it served nothing until the next restart. An install marked built-in is now
+  refused unless it comes from the built-in's own directory, `<app>/plugins/src/<name>`. Only the
+  boot sequence marks an install built-in, and it always does so from that directory.
 - **A plugin that fails to activate at boot is logged, listed as `error`, and no longer counted as
   served.** The server still starts without it. Each failure is now one `ERROR` line,
   `Plugin failed to activate at boot and is not served`, with the plugin's id, an error `code` such

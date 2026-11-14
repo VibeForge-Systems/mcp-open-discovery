@@ -235,7 +235,11 @@ function main() {
   fs.mkdirSync(netZipDir, { recursive: true });
   const unsignedNetworkZip = buildArchiveBundle(netZipDir, 'unsigned-network-zip');
   const signedDir = buildDirectoryBundle(path.join(fixtures, 'signed-dir'), 'signed-local-dir', signFor);
+  // Unsigned and outside <app>/plugins/src. The isBuiltin flag does not make it exempt: install()
+  // refuses the flag for any source but a built-in's own directory.
   const builtinDir = buildDirectoryBundle(path.join(fixtures, 'builtin-dir'), 'builtin-local-dir');
+  // A real built-in: the directory bootstrapBuiltinPlugins installs from.
+  const realBuiltinSource = path.join(REPO_ROOT, 'plugins', 'src', 'prompts');
 
   // The signed control differs from the unsigned probe in the SIGNATURE and nothing else. Without
   // this, a control that passed for some unrelated reason would still look like a control.
@@ -387,10 +391,17 @@ function main() {
   });
 
   check('CONTROL: a builtin install is still exempt from the local-path signature check', () => {
-    const r = runInstall({ source: builtinDir.source, options: { isBuiltin: true, actor: 'suite' } });
+    const r = runInstall({ source: realBuiltinSource, options: { isBuiltin: true, actor: 'suite' } });
     assert.equal(r.ok, true, `a builtin install must not be signature-checked; got: ${r.error}`);
     assert.equal(r.rows, 1, 'the builtin install must leave exactly one plugins row');
     assert.equal(r.rowIsBuiltin, 1, 'the row must be marked builtin');
+  });
+
+  check('an unsigned directory flagged isBuiltin from outside plugins/src is refused', () => {
+    const r = runInstall({ source: builtinDir.source, options: { isBuiltin: true, actor: 'suite' } });
+    assert.equal(r.ok, false, 'the isBuiltin flag must not exempt a directory outside the built-in source root');
+    assert.match(r.error, /must come from the built-in's own directory under the built-in source root/);
+    assert.equal(r.rows, 0, 'a refused install must leave no plugins row');
   });
 
   if (failures > 0) {

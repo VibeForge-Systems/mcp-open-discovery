@@ -75,9 +75,9 @@ inactive for review unless `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is on. Activate i
 | uninstall                                 | `mcp_od_store_remove` with `pluginId`                                    | Removes the plugin's database rows and `<PLUGINS_ROOT>/.installed/<id>`, and nothing else.                                                                                                |
 
 Built-ins cannot be uninstalled. `mcp_od_store_remove` on a built-in is refused
-(`Cannot uninstall built-in plugin: <id>`), but only after the built-in has been withdrawn from every
-session, so it stops serving until the next restart. To stop serving one across restarts, disable
-its capabilities, which any caller can enable again
+(`Cannot uninstall built-in plugin: <id>`) before anything is withdrawn, so the built-in keeps
+serving. To stop serving one across restarts, disable its capabilities, which any caller can enable
+again
 ([The per-capability gate](SECURITY_MODEL.md#the-per-capability-gate)).
 
 Uninstall never deletes a directory it did not create. A plugin installed from a directory runs from
