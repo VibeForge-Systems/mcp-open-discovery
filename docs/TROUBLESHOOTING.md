@@ -639,10 +639,10 @@ says what a routed plugin can rely on.
 
 ### `Mixed Zod versions detected in object shape.` or `inputSchema must be a Zod schema or raw shape, received an unrecognized object`
 
-**Cause.** A tool's `inputSchema` is a `z.object(...)` or a JSON Schema object rather than a zod raw
-shape, or its fields mix zod 3 and zod 4. The plugin does not activate.
+**Cause.** A tool's `inputSchema` is a JSON Schema object rather than a zod raw shape or a
+`z.object(...)`, or the fields of one raw shape mix zod 3 and zod 4. The plugin does not activate.
 
-**Fix.** Pass a raw shape built with one zod major
+**Fix.** Pass a raw shape built with one zod major, or a `z.object(...)`
 ([Tool Input Schemas](PLUGIN_AUTHORING.md#tool-input-schemas)).
 
 ### `External dependency '<name>' denied (PLUGIN_ALLOW_RUNTIME_DEPS disabled)`
