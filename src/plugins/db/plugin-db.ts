@@ -256,14 +256,24 @@ export function insertPlugin(pluginData: InsertPluginInput): void {
   transaction();
 }
 
-export function setPluginLifecycleState(
-  pluginId: string,
-  state: PluginLifecycleState,
-  detail: string | null = null,
-): void {
+/** What last_error holds for an 'error' row whose failure left no message of its own. */
+export const UNRECORDED_LAST_ERROR = 'UNRECORDED: no message was recorded for this failure';
+
+/**
+ * Set a plugin's lifecycle state, and for 'error' the message that goes with it.
+ *
+ * An 'error' row ALWAYS carries a message: the type requires one, and the SQL keeps the row's
+ * existing message, or writes UNRECORDED_LAST_ERROR, for a caller that passes none. update() used to
+ * restore 'error' after a failed update with no detail, which left last_error NULL. Any other state
+ * leaves last_error as it was.
+ */
+export function setPluginLifecycleState(pluginId: string, state: 'error', detail: string): void;
+export function setPluginLifecycleState(pluginId: string, state: Exclude<PluginLifecycleState, 'error'>): void;
+export function setPluginLifecycleState(pluginId: string, state: PluginLifecycleState, detail?: string): void {
   const database = getDb();
   const now = new Date().toISOString();
   const isActive = state === 'active';
+  const errorDetail = state === 'error' && typeof detail === 'string' && detail.trim() !== '' ? detail : null;
 
   const transaction = database.transaction(() => {
     database
@@ -273,12 +283,12 @@ export function setPluginLifecycleState(
         SET lifecycle_state = ?,
             last_activated = CASE WHEN ? = 'active' THEN ? ELSE last_activated END,
             last_deactivated = CASE WHEN ? = 'inactive' THEN ? ELSE last_deactivated END,
-            last_error = CASE WHEN ? = 'error' THEN ? ELSE last_error END,
+            last_error = CASE WHEN ? = 'error' THEN COALESCE(?, last_error, ?) ELSE last_error END,
             activation_count = CASE WHEN ? = 'active' THEN activation_count + 1 ELSE activation_count END
         WHERE id = ?
         `,
       )
-      .run(state, state, now, state, now, state, detail, state, pluginId);
+      .run(state, state, now, state, now, state, errorDetail, UNRECORDED_LAST_ERROR, state, pluginId);
 
     setPluginCapabilityActiveState(pluginId, isActive);
   });

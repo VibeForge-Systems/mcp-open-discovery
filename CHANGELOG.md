@@ -136,8 +136,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is audited as `activation_failed`, so `registry.activePlugins`, `activeTools`, `activeResources`
   and `activePrompts` in `/health` and in the `runtime started` line, and
   `mcp_od_registry_list_plugins`, report what is served. Each start tries an `error` plugin again,
-  and one that activates is `active` again. Before, the failure was not reported and the plugin
-  stayed `active` and counted.
+  and one that activates is `active` again. A failed update of an `error` plugin leaves it `error`
+  with its recorded error, where it used to clear it. Before, the failure was not reported and the
+  plugin stayed `active` and counted.
   [When An Operation Fails](docs/PLUGIN_OPERATIONS.md#when-an-operation-fails) says what to do.
 
 ### Added
