@@ -12,7 +12,19 @@ let defaultLevel: RuntimeLogLevel = LOG_LEVELS.includes((process.env.LOG_LEVEL |
   ? (process.env.LOG_LEVEL as RuntimeLogLevel)
   : 'info';
 
+/**
+ * Each HTTP session's own notification level, keyed by the transport's session id.
+ *
+ * Only a live HTTP session gets an entry, because emitLog reads this map for those sessions alone.
+ * The HTTP transport removes the entry when the session closes (forgetSessionLevel), so the map
+ * holds at most one entry per open session.
+ */
 const sessionLevels = new Map<string, RuntimeLogLevel>();
+
+function isLiveHttpSession(sessionId: string): boolean {
+  const sessions = getManagedTransports()?.http?.sessions;
+  return sessions !== undefined && Object.prototype.hasOwnProperty.call(sessions, sessionId);
+}
 
 export function setDefaultLevel(level: string): boolean {
   if (!LOG_LEVELS.includes(level as RuntimeLogLevel)) {
@@ -27,11 +39,23 @@ export function getDefaultLevel(): RuntimeLogLevel {
 }
 
 export function setSessionLevel(sessionId: string | undefined, level: string): boolean {
-  if (!sessionId || !LOG_LEVELS.includes(level as RuntimeLogLevel)) {
+  if (!sessionId || !LOG_LEVELS.includes(level as RuntimeLogLevel) || !isLiveHttpSession(sessionId)) {
     return false;
   }
   sessionLevels.set(sessionId, level as RuntimeLogLevel);
   return true;
+}
+
+/** Drop a session's own level. The HTTP transport calls it when the session closes. */
+export function forgetSessionLevel(sessionId: string | undefined): void {
+  if (sessionId) {
+    sessionLevels.delete(sessionId);
+  }
+}
+
+/** How many sessions hold a level of their own. EXPORTED FOR TEST. */
+export function sessionLevelCount(): number {
+  return sessionLevels.size;
 }
 
 export function getSessionLevel(sessionId?: string): RuntimeLogLevel {
@@ -88,18 +112,18 @@ export async function logAndNotify(
   }
 }
 
-export function createSetLevelHandler(): (request: {
-  params?: { level?: string; _meta?: { sessionId?: string } };
-}) => Promise<Record<string, never>> {
-  return async (request) => {
+export function createSetLevelHandler(): (
+  request: { params?: { level?: string } },
+  extra?: { sessionId?: string },
+) => Promise<Record<string, never>> {
+  return async (request, extra) => {
     const level = request.params?.level;
-    const sessionId = request.params?._meta?.sessionId;
 
     if (level) {
       setDefaultLevel(level);
-      if (sessionId) {
-        setSessionLevel(sessionId, level);
-      }
+      // The transport's own session id, which the SDK passes in `extra`. It used to be read from
+      // request.params._meta, which the client writes: any string, or another session's id.
+      setSessionLevel(extra?.sessionId, level);
     }
 
     return {};

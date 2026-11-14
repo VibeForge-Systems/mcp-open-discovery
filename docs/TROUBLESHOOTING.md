@@ -458,12 +458,23 @@ For clients that register themselves, the realm side is under
 ### Startup warns `OAUTH_AUDIENCE is unset, so token audience is NOT validated.`
 
 **Cause.** `OAUTH_AUDIENCE` is unset, so the server accepts tokens its authorization server issued
-for other resources. In the `OAuth token validation posture` line before it, `issuer: enforced (null)`
-means `OAUTH_AUTHORIZATION_SERVER` is unset too, and the issuer is not checked either.
+for other resources. If `OAUTH_AUTHORIZATION_SERVER` is unset too, the issuer is not checked either,
+and the line before this one is the warning below.
 
 **Fix.** Set both, with an audience mapper that matches
 ([What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)).
 The Docker Compose stack passes the container neither; add them in an override file
+([Docker Compose](OAUTH_DEPLOYMENT.md#docker-compose)).
+
+### Startup warns `OAUTH_AUTHORIZATION_SERVER is unset, so the token issuer is NOT validated.`
+
+**Cause.** OAuth is on and `OAUTH_VALIDATE_ISSUER` is not turned off, but there is no issuer to
+compare `iss` with, so every token passes the issuer check. The `OAuth token validation posture`
+line reads `"issuer":"NOT CHECKED — set OAUTH_AUTHORIZATION_SERVER to enable"`.
+
+**Fix.** Set `OAUTH_AUTHORIZATION_SERVER` to the issuer the realm publishes
+([Changing a public URL or the authorization server](OAUTH_DEPLOYMENT.md#changing-a-public-url-or-the-authorization-server)
+shows how to compare them). The Docker Compose stack does not pass it; add it in an override file
 ([Docker Compose](OAUTH_DEPLOYMENT.md#docker-compose)).
 
 ## AMQP

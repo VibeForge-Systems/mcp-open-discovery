@@ -139,6 +139,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and one that activates is `active` again. Before, the failure was not reported and the plugin
   stayed `active` and counted.
   [When An Operation Fails](docs/PLUGIN_OPERATIONS.md#when-an-operation-fails) says what to do.
+- **A session's log level is removed when the session ends, and is set only for the session that
+  asked.** The level a `logging/setLevel` request sets for its own session was keyed by a
+  `_meta.sessionId` the client wrote, and never removed. It is now keyed by the transport's session
+  id, kept only for a live HTTP session, and removed when that session closes. A `logging/setLevel`
+  request still replaces the process-wide default as well.
+- **The OAuth posture line no longer reads `issuer: enforced (null)`.** With
+  `OAUTH_AUTHORIZATION_SERVER` unset the issuer is not checked, and the line now says
+  `NOT CHECKED — set OAUTH_AUTHORIZATION_SERVER to enable`, followed by a warning, as it does for an
+  unset `OAUTH_AUDIENCE`.
 
 ### Added
 

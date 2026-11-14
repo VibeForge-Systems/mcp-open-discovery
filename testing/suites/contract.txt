@@ -46,3 +46,4 @@ test_generated_reference_fresh.js
 test_http_exposure_default.js
 test_http_error_responses.js
 test_structured_content_is_object.js
+test_log_level_sessions.js
