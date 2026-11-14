@@ -41,6 +41,7 @@
     "test:sandbox-escapes": "npm run build:ts && npm run build:plugins && node -e \"process.env.MCPOD_SANDBOX_ESCAPES='1'; require('./testing/test_plugin_sandbox_escapes.js')\"",
     "sync:shared": "node plugins/scripts/sync-shared.js",
     "docs:reference": "npm run build && node scripts/gen-tool-reference.js",
+    "site:build": "node scripts/build-site.mjs",
     "docs:reference:check": "npm run build && node scripts/gen-tool-reference.js --check",
     "validate:typed-plugin-manager": "npm run build:ts && node dist-ts/src/validate-typed-plugin-manager.js",
     "validate:typed-plugin:net-utils": "npm run build:ts && node dist-ts/src/validate-typed-plugin-manager.js net-utils",

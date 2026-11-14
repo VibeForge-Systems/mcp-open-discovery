@@ -1,0 +1,23 @@
+# Response headers, in the Cloudflare Pages _headers format. A host that does not read this file
+# needs the same headers set in its own configuration; site/README.md lists them.
+#
+# The page loads nothing from another origin: fonts, styles, the one script and every image are
+# served from here, so the policy can be 'self' throughout. The JSON-LD block is data and is not
+# executed, so it needs no script-src allowance.
+
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()
+  Cross-Origin-Opener-Policy: same-origin
+  Strict-Transport-Security: max-age=31536000
+
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# The manifest schema's $id resolves here. Editors and validators fetch it from other origins.
+/schemas/*
+  Content-Type: application/schema+json; charset=utf-8
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=3600

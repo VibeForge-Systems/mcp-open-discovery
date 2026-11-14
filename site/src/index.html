@@ -1,0 +1,932 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>MCP Open Discovery</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta
+      name="description"
+      content="Infrastructure discovery for AI agents. One open-source MCP server with 83 tools for network scanning, SNMP, Proxmox, Zabbix and a CMDB-shaped memory, extended by signed plugins it verifies before it loads them. Speaks stdio, HTTP and AMQP."
+    />
+    <link rel="canonical" href="https://www.mcp-open-discovery.org/" />
+    <link rel="icon" type="image/svg+xml" href="/mark.svg" />
+    <link rel="preload" href="/fonts/instrument-sans-latin-wght.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/fraunces-latin-opsz.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/fonts/fonts.css" />
+    <link rel="stylesheet" href="/styles.css" />
+    <meta name="theme-color" content="#f7f5ef" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f1614" media="(prefers-color-scheme: dark)" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="MCP Open Discovery" />
+    <meta property="og:title" content="MCP Open Discovery: infrastructure discovery for AI agents" />
+    <meta
+      property="og:description"
+      content="One open-source MCP server for network discovery, SNMP, Proxmox, Zabbix and a CMDB-shaped memory, extended by signed plugins. Over stdio, HTTP or AMQP."
+    />
+    <meta property="og:url" content="https://www.mcp-open-discovery.org/" />
+    <meta property="og:image" content="https://www.mcp-open-discovery.org/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="MCP Open Discovery: infrastructure discovery for AI agents." />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareSourceCode",
+        "name": "MCP Open Discovery",
+        "description": "Infrastructure discovery for AI agents: one MCP server with built-in discovery plugins, extended by signed plugins it verifies before it loads them.",
+        "url": "https://www.mcp-open-discovery.org/",
+        "codeRepository": "https://github.com/VibeForge-Systems/mcp-open-discovery",
+        "programmingLanguage": "TypeScript",
+        "runtimePlatform": "Node.js",
+        "license": "https://spdx.org/licenses/MPL-2.0.html",
+        "version": "1.0.0-beta.1",
+        "author": { "@type": "Organization", "name": "VibeForge Systems, Inc.", "url": "https://vibeforgesystems.com/" }
+      }
+    </script>
+    <script src="/site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <header class="masthead">
+      <div class="wrap masthead__row">
+        <a class="brand" href="#top" aria-label="MCP Open Discovery, back to top">
+          <span class="brand__tile" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+              <g
+                stroke="currentColor"
+                fill="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 1.6 21 6.8v10.4L12 22.4 3 17.2V6.8z" fill="none" />
+                <path d="M12 12V22.4M12 12 3 6.8M12 12l9-5.2" fill="none" />
+                <circle cx="12" cy="6.8" r="1.5" stroke="none" />
+                <circle cx="7.5" cy="14.6" r="1.5" stroke="none" />
+                <circle cx="16.5" cy="14.6" r="1.5" stroke="none" />
+              </g>
+            </svg>
+          </span>
+          <span class="brand__name">MCP Open Discovery</span>
+        </a>
+        <nav class="nav" aria-label="Sections">
+          <a href="#plugins">Plugins</a>
+          <a href="#build">Build</a>
+          <a href="#trust">Trust</a>
+          <a href="#amqp">AMQP</a>
+          <a href="#deploy">Run it</a>
+          <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/docs/README.md">Docs</a>
+        </nav>
+        <div class="masthead__actions">
+          <a class="btn btn--quiet" href="https://github.com/VibeForge-Systems/mcp-open-discovery">
+            <svg class="gh" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"
+              />
+            </svg>
+            <span>GitHub</span>
+          </a>
+          <a class="btn btn--ink" href="https://www.mcp-open-discovery.com/marketplace">Marketplace</a>
+        </div>
+      </div>
+    </header>
+
+    <main id="main">
+      <!-- ============================================================ HERO -->
+      <section class="hero" id="top" aria-labelledby="hero-title">
+        <div class="wrap hero__grid">
+          <div class="hero__copy">
+            <p class="eyebrow">
+              <span>Open source</span><span aria-hidden="true">·</span><span>MPL-2.0</span
+              ><span aria-hidden="true">·</span><span class="mono">1.0.0-beta.1</span>
+            </p>
+            <h1 id="hero-title">Infrastructure discovery for AI agents</h1>
+            <p class="lede">
+              One MCP server that scans networks, resolves names, walks SNMP trees, queries Proxmox and Zabbix, and
+              keeps a CMDB-shaped memory that survives restarts. Extend it with signed plugins, which it verifies before
+              it loads them. Your agent connects once, over stdio, HTTP or AMQP.
+            </p>
+            <div class="cta-row">
+              <a class="btn btn--ink btn--lg" href="https://github.com/VibeForge-Systems/mcp-open-discovery"
+                >Get it on GitHub</a
+              >
+              <a class="btn btn--line btn--lg" href="https://www.mcp-open-discovery.com/marketplace"
+                >Browse the Marketplace <span aria-hidden="true">→</span></a
+              >
+            </div>
+            <dl class="facts">
+              <div>
+                <dt>Tools</dt>
+                <dd class="mono">83</dd>
+              </div>
+              <div>
+                <dt>Built-in plugins</dt>
+                <dd class="mono">11</dd>
+              </div>
+              <div>
+                <dt>Transports</dt>
+                <dd>stdio · HTTP · AMQP</dd>
+              </div>
+              <div>
+                <dt>Third-party code</dt>
+                <dd>signed, or it does not load</dd>
+              </div>
+            </dl>
+          </div>
+
+          <figure class="term" aria-labelledby="qs-caption">
+            <div class="term__bar">
+              <span class="term__title">Quick start</span>
+              <button class="copy" type="button" data-copy="qs-code" hidden>Copy</button>
+            </div>
+            <pre class="term__body"><code id="qs-code"><span class="p">$</span> git clone \
+    https://github.com/VibeForge-Systems/mcp-open-discovery
+<span class="p">$</span> cd mcp-open-discovery
+<span class="p">$</span> npm ci &amp;&amp; npm run build
+<span class="p">$</span> npm run start:http
+<span class="p">$</span> curl -s http://127.0.0.1:6270/health
+<span class="c"># a running server answers "status":"healthy"</span></code></pre>
+            <figcaption id="qs-caption" class="term__cap">
+              Node.js <span class="mono">^22.15</span> or <span class="mono">≥24</span>. The server listens on loopback
+              until you decide otherwise. Point your client at <span class="mono">http://127.0.0.1:6270/mcp</span>.
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
+      <!-- ============================================================ WHY -->
+      <section class="section" id="why" aria-labelledby="why-title">
+        <div class="wrap">
+          <header class="section__head">
+            <p class="eyebrow">Why one host</p>
+            <h2 id="why-title">One connection instead of a server entry per capability</h2>
+          </header>
+          <div class="why">
+            <article class="why__item">
+              <h3>One connection</h3>
+              <p>
+                Your MCP client connects to Open Discovery once, and every plugin's tools arrive on that connection. You
+                do not need a server entry per capability in every client you use.
+              </p>
+            </article>
+            <article class="why__item">
+              <h3>Signed before it runs</h3>
+              <p>
+                The server refuses a third-party package whose <code>dist/</code> signature does not verify against a
+                key in its own trust store. A new server trusts no key, so nothing from outside loads until you decide
+                whose to trust.
+              </p>
+            </article>
+            <article class="why__item">
+              <h3>One memory</h3>
+              <p>
+                What an agent records goes into a CMDB-shaped store keyed <code>ci:type:identifier</code>. It survives
+                restarts, and every client of the same server reads it.
+              </p>
+            </article>
+            <article class="why__item">
+              <h3>One credential store</h3>
+              <p>
+                Secrets are encrypted at rest with AES-256-GCM in one store, instead of scattered across a dozen
+                servers' environments. The key that seals them is never logged and never handed to a sandboxed child.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================ PLUGINS -->
+      <section class="section" id="plugins" aria-labelledby="plugins-title">
+        <div class="wrap">
+          <header class="section__head">
+            <p class="eyebrow">What's in the box</p>
+            <h2 id="plugins-title">Eleven built-in plugins, 83 tools, nothing to install</h2>
+            <p class="section__lede">
+              Every capability is an MCP tool or prompt. A client lists them, calls them and gets structured results
+              back. Ask an agent to sweep <span class="mono">192.0.2.0/24</span> and it comes back with hosts, ports and
+              services rather than a wall of stdout.
+            </p>
+          </header>
+
+          <div class="register" role="region" aria-labelledby="plugins-title" tabindex="0">
+            <table>
+              <caption class="sr-only">
+                Built-in plugins, what each does, how many tools it serves, and where its code runs
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Plugin</th>
+                  <th scope="col">What it does</th>
+                  <th scope="col" class="num">Tools</th>
+                  <th scope="col">Runs in</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">net-utils</th>
+                  <td>ping, wget, nslookup, netstat, telnet, route, ifconfig, arp and whois</td>
+                  <td class="num">9</td>
+                  <td data-label="Runs in">host process</td>
+                </tr>
+                <tr>
+                  <th scope="row">nmap</th>
+                  <td>Ping sweep, TCP SYN and connect scans, UDP scan, service-version detection</td>
+                  <td class="num">5</td>
+                  <td data-label="Runs in">host process</td>
+                </tr>
+                <tr>
+                  <th scope="row">snmp</th>
+                  <td>
+                    v1, v2c and v3 sessions; GET, GETNEXT, WALK and TABLE; agent discovery, device inventory, interface
+                    and service discovery, topology mapping, system health
+                  </td>
+                  <td class="num">12</td>
+                  <td data-label="Runs in">host process</td>
+                </tr>
+                <tr>
+                  <th scope="row">proxmox</th>
+                  <td>Nodes, VMs, containers, storage, networks, metrics and cluster resources</td>
+                  <td class="num">10</td>
+                  <td data-label="Runs in">host process</td>
+                </tr>
+                <tr>
+                  <th scope="row">zabbix</th>
+                  <td>Host discovery, metrics, alerts, problems, events, triggers and inventory</td>
+                  <td class="num">7</td>
+                  <td data-label="Runs in">host process, or the sandbox if you route it</td>
+                </tr>
+                <tr>
+                  <th scope="row">memory-cmdb</th>
+                  <td>CMDB-shaped memory keyed <code>ci:type:identifier</code>, persisted in SQLite</td>
+                  <td class="num">9</td>
+                  <td data-label="Runs in">host process</td>
+                </tr>
+                <tr>
+                  <th scope="row">credentials</th>
+                  <td>
+                    An encrypted credential store with key rotation. The Proxmox tools take their credentials from it
+                  </td>
+                  <td class="num">6</td>
+                  <td data-label="Runs in">host process</td>
+                </tr>
+                <tr>
+                  <th scope="row">openapi-bridge</th>
+                  <td>Turns an OpenAPI 3.x spec into MCP tools, one per operation, with upstream auth per spec</td>
+                  <td class="num">2 <span class="plus">+ 1 per operation</span></td>
+                  <td data-label="Runs in">sandbox child</td>
+                </tr>
+                <tr>
+                  <th scope="row">prompts</th>
+                  <td>
+                    Prompts for CMDB classification, topology analysis, security assessment, capacity planning, incident
+                    response and Proxmox cluster validation
+                  </td>
+                  <td class="num">0 <span class="plus">prompts only</span></td>
+                  <td data-label="Runs in">sandbox child</td>
+                </tr>
+                <tr>
+                  <th scope="row">registry-tools</th>
+                  <td>
+                    Plugin lifecycle: install, activate, deactivate and update; switch single capabilities off and on;
+                    the audit log; the signing-key trust store
+                  </td>
+                  <td class="num">12</td>
+                  <td data-label="Runs in">host process</td>
+                </tr>
+                <tr>
+                  <th scope="row">marketplace</th>
+                  <td>
+                    The local plugin store: search, inspect, install and remove, verify files and signatures, a security
+                    report
+                  </td>
+                  <td class="num">9</td>
+                  <td data-label="Runs in">host process</td>
+                </tr>
+                <tr class="register__server">
+                  <th scope="row">server</th>
+                  <td>The server's own tools for discovery claims: stage them, then export them over OTLP</td>
+                  <td class="num">2</td>
+                  <td data-label="Runs in">host process</td>
+                </tr>
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th scope="row">Total</th>
+                  <td>On a server started with an empty data directory and no configuration</td>
+                  <td class="num">83</td>
+                  <td data-label="Runs in"></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+          <p class="note">
+            The <span class="mono">nmap</span>, <span class="mono">snmp</span> and
+            <span class="mono">net-utils</span> tools run system binaries.
+            <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/docs/reference/TOOLS.md"
+              >The tool reference</a
+            >
+            lists every tool with its input schema, and
+            <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/docs/reference/PLUGINS.md"
+              >the plugin reference</a
+            >
+            says what each plugin runs and reads. Both are generated from the code.
+          </p>
+
+          <aside class="claims" aria-labelledby="claims-title">
+            <div class="claims__head">
+              <p class="eyebrow">Findings as OpenTelemetry events</p>
+              <h3 id="claims-title">Discovery claims, exported to any OTLP collector</h3>
+            </div>
+            <div class="claims__body">
+              <p>
+                A probe tool can return what it found as discovery claims: provisional, timestamped assertions about an
+                entity, keyed by registry-named alias keys. <code>mcp_od_claims_assert</code> exports a staged batch, so
+                a host that Zabbix reports arrives carrying the same alias keys any other source uses for it. Today one
+                tool extracts claims: <code>mcp_od_zabbix_host_discover</code>.
+              </p>
+              <ul class="ticks">
+                <li>It never resolves identity. A downstream reconciler decides what is the same thing.</li>
+                <li>It never claims what it did not observe.</li>
+                <li>It sends nothing until <code>CLAIMS_ENABLED</code> is set.</li>
+              </ul>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============================================================ BUILD -->
+      <section class="section" id="build" aria-labelledby="build-title">
+        <div class="wrap">
+          <header class="section__head">
+            <p class="eyebrow">Build your own</p>
+            <h2 id="build-title">Three ways to add a capability</h2>
+            <p class="section__lede">
+              A plugin is a package for an Open Discovery server. Its tools, prompts and resources arrive on the
+              connection your clients already have, with no new server entry to configure.
+            </p>
+          </header>
+
+          <div class="ways">
+            <article class="way">
+              <h3>Write a typed plugin</h3>
+              <p>
+                Export <code>createPlugin(server)</code> and register tools, prompts and resources with the MCP SDK's
+                own calls. Package it, sign its <code>dist/</code> tree, and any server that trusts your key can install
+                it.
+              </p>
+              <div class="code">
+                <div class="code__bar">
+                  <span class="code__label">src/index.ts</span>
+                  <button class="copy" type="button" data-copy="plugin-code" hidden>Copy</button>
+                </div>
+                <pre><code id="plugin-code"><span class="k">export function</span> <span class="f">createPlugin</span>(server) {
+  server.<span class="f">registerTool</span>(<span class="s">'example_echo'</span>, {
+    description: <span class="s">'Echo the text.'</span>,
+    inputSchema: { text: z.<span class="f">string</span>() },
+  }, <span class="k">async</span> ({ text }) =&gt; ({
+    content: [{ type: <span class="s">'text'</span>, text }],
+  }));
+}</code></pre>
+              </div>
+              <ul class="links">
+                <li>
+                  <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/docs/PLUGIN_AUTHORING.md"
+                    >Plugin authoring guide</a
+                  >
+                </li>
+                <li>
+                  <a href="/schemas/mcp-plugin.schema.v2.json">Manifest schema</a>
+                  <span class="muted">MPL-2.0</span>
+                </li>
+              </ul>
+            </article>
+
+            <article class="way">
+              <h3>Compose it in the Builder</h3>
+              <p>
+                Create a package in the marketplace's browser IDE. Design each input schema as a table or as raw JSON,
+                write the handler beside a live preview and a Problems panel, and keep drafts you can branch. Publish a
+                release privately at once, or submit it for review.
+              </p>
+              <div class="ide" aria-hidden="true">
+                <div class="ide__tree">
+                  <span class="ide__h">Package</span>
+                  <span class="ide__h">Tools</span>
+                  <span class="ide__i ide__i--on">lookup-asset</span>
+                  <span class="ide__i">open-ticket</span>
+                  <span class="ide__h">Prompts</span>
+                  <span class="ide__i">triage</span>
+                  <span class="ide__h">Resources</span>
+                  <span class="ide__i">mcp://resource/{id}</span>
+                </div>
+                <div class="ide__pane">
+                  <span class="ide__row"><b>assetTag</b><i>string</i><em>required</em></span>
+                  <span class="ide__row"><b>site</b><i>enum</i></span>
+                  <span class="ide__row"><b>includeHistory</b><i>boolean</i></span>
+                  <span class="ide__ship">Build · <strong>Ship</strong></span>
+                </div>
+              </div>
+              <ul class="links">
+                <li><a href="https://www.mcp-open-discovery.com/my-plugins/new">Open the Builder</a></li>
+                <li><a href="https://www.mcp-open-discovery.com/marketplace">See what others published</a></li>
+              </ul>
+            </article>
+
+            <article class="way">
+              <h3>Bridge an OpenAPI spec</h3>
+              <p>
+                Point <code>openapi-bridge</code> at an OpenAPI 3.x document and each operation becomes an MCP tool,
+                with upstream authentication configured per spec. It ships with every server and runs in the sandbox
+                child by default.
+              </p>
+              <div class="bridge" aria-hidden="true">
+                <span class="bridge__op"><b>GET</b> /devices/{id}</span>
+                <span class="bridge__arrow">→</span>
+                <span class="bridge__tool">get_device</span>
+                <span class="bridge__op"><b>POST</b> /tickets</span>
+                <span class="bridge__arrow">→</span>
+                <span class="bridge__tool">create_ticket</span>
+                <span class="bridge__op"><b>GET</b> /sites</span>
+                <span class="bridge__arrow">→</span>
+                <span class="bridge__tool">list_sites</span>
+              </div>
+              <ul class="links">
+                <li>
+                  <a
+                    href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/docs/reference/PLUGINS.md#openapi-bridge"
+                    >openapi-bridge reference</a
+                  >
+                </li>
+              </ul>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================ TRUST -->
+      <section class="section" id="trust" aria-labelledby="trust-title">
+        <div class="wrap">
+          <header class="section__head">
+            <p class="eyebrow">The signature path</p>
+            <h2 id="trust-title">A package loads only if its signature checks out</h2>
+            <p class="section__lede">
+              The same chain for every third-party package, checked at both ends. Green marks what was verified. Amber
+              marks what an author only declares.
+            </p>
+          </header>
+
+          <ol class="chain">
+            <li class="chain__step chain__step--claim">
+              <span class="chain__tag">Declared</span>
+              <h3>An author builds a package</h3>
+              <p>
+                Built code and a manifest. The manifest also declares the network, file and process access the code
+                reaches for.
+              </p>
+            </li>
+            <li class="chain__step chain__step--seal">
+              <span class="chain__tag">Signed</span>
+              <h3>The marketplace signs the release</h3>
+              <p>
+                A moderator approves it for public listing, and the marketplace signs its <code>dist/</code> tree with
+                its own key.
+              </p>
+            </li>
+            <li class="chain__step chain__step--ink">
+              <span class="chain__tag">Your decision</span>
+              <h3>Your server trusts that key</h3>
+              <p>
+                Seeded once, out of band, by you. Compare the fingerprint the server prints with the one the marketplace
+                publishes.
+              </p>
+            </li>
+            <li class="chain__step chain__step--seal">
+              <span class="chain__tag">Verified</span>
+              <h3>The signature verifies, or nothing loads</h3>
+              <p>No environment variable re-opens the requirement for a package installed from a local path.</p>
+            </li>
+          </ol>
+
+          <div class="limits">
+            <div class="limits__head">
+              <h3>What it will not do</h3>
+              <p>Read this before you install anything you did not write.</p>
+            </div>
+            <dl class="limits__list">
+              <div>
+                <dt>Isolate a package you install</dt>
+                <dd>
+                  An installed plugin runs in the server's own process, as the server's user. Installing one is
+                  equivalent to running its code. The sandbox child carries only the built-ins <code>prompts</code> and
+                  <code>openapi-bridge</code> by default.
+                </dd>
+              </div>
+              <div>
+                <dt>Vouch for what an author declares</dt>
+                <dd>
+                  The permissions block is the author's claim, useful for review. The signature covers the
+                  <code>dist/</code> hash and nothing else.
+                </dd>
+              </div>
+              <div>
+                <dt>Bound a plugin's network access</dt>
+                <dd>Nothing limits where a plugin connects, in any tier. Review its declared reach as a claim.</dd>
+              </div>
+            </dl>
+            <p class="limits__more">
+              <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/docs/SECURITY_MODEL.md"
+                >Read the security model</a
+              >
+              <span class="muted">and</span>
+              <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/docs/PLUGIN_SANDBOXING.md"
+                >how sandboxing works</a
+              >
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================ AMQP -->
+      <section class="section section--deep" id="amqp" aria-labelledby="amqp-title">
+        <div class="wrap">
+          <header class="section__head">
+            <p class="eyebrow">MCP over AMQP</p>
+            <h2 id="amqp-title">An MCP server that opens no port</h2>
+            <p class="section__lede">
+              <a href="https://github.com/VibeForge-Systems/amqp-mcp-transport">amqp-mcp-transport</a> carries the Model
+              Context Protocol between client and server through RabbitMQ. Open Discovery uses it as its AMQP transport,
+              and any app on the MCP TypeScript SDK can use it too.
+            </p>
+          </header>
+
+          <div class="amqp">
+            <div class="amqp__points">
+              <div>
+                <h3>Both ends dial out</h3>
+                <p>
+                  Server and client connect to the broker. A server in a network that accepts no inbound connections is
+                  still reachable.
+                </p>
+              </div>
+              <div>
+                <h3>Clients address an exchange, not a host</h3>
+                <p>
+                  A server can restart or move without reconfiguring its clients. The transport reconnects on its own,
+                  and
+                  <code>AmqpServerRuntime</code> rebuilds the server after an outage.
+                </p>
+              </div>
+              <div>
+                <h3>It runs on messaging you already operate</h3>
+                <p>Authentication, TLS, virtual hosts, per-user permissions and monitoring are the broker's.</p>
+              </div>
+            </div>
+
+            <figure class="wire" aria-labelledby="wire-cap">
+              <div class="wire__scroll">
+                <svg class="wire__svg" viewBox="0 0 640 300" role="img" aria-labelledby="wire-title wire-desc">
+                  <title id="wire-title">How a request crosses the broker</title>
+                  <desc id="wire-desc">
+                    The client publishes to a topic exchange with the routing key mcp.request.tools.call. The exchange
+                    routes it to the server's endpoint queue. The server answers straight to the client's exclusive
+                    reply queue, matched by correlation id.
+                  </desc>
+                  <defs>
+                    <marker
+                      id="ah"
+                      viewBox="0 0 10 10"
+                      refX="9"
+                      refY="5"
+                      markerWidth="7"
+                      markerHeight="7"
+                      orient="auto-start-reverse"
+                    >
+                      <path class="wire__head" d="M0 0 10 5 0 10z" />
+                    </marker>
+                  </defs>
+                  <rect class="wire__node" x="6" y="104" width="148" height="64" rx="6" />
+                  <text class="wire__label" x="80" y="132" text-anchor="middle">MCP client</text>
+                  <text class="wire__sub" x="80" y="152" text-anchor="middle">AMQPClientTransport</text>
+
+                  <rect class="wire__ex" x="236" y="20" width="168" height="64" rx="32" />
+                  <text class="wire__label" x="320" y="48" text-anchor="middle">topic exchange</text>
+                  <text class="wire__sub" x="320" y="68" text-anchor="middle">‹exchange›.mcp.routing</text>
+
+                  <rect class="wire__q" x="236" y="216" width="168" height="56" rx="6" />
+                  <text class="wire__label" x="320" y="240" text-anchor="middle">reply queue</text>
+                  <text class="wire__sub" x="320" y="258" text-anchor="middle">exclusive, per client</text>
+
+                  <rect class="wire__node" x="486" y="104" width="148" height="64" rx="6" />
+                  <text class="wire__label" x="560" y="132" text-anchor="middle">MCP server</text>
+                  <text class="wire__sub" x="560" y="152" text-anchor="middle">endpoint queue</text>
+
+                  <path class="wire__line" d="M100 104 C100 64 170 52 232 52" marker-end="url(#ah)" />
+                  <text class="wire__key" x="14" y="36">mcp.request.tools.call</text>
+
+                  <path class="wire__line" d="M404 52 C470 52 540 60 540 100" marker-end="url(#ah)" />
+                  <text class="wire__key" x="470" y="36">routed by key</text>
+
+                  <path
+                    class="wire__line wire__line--reply"
+                    d="M540 168 C540 230 470 244 408 244"
+                    marker-end="url(#ah)"
+                  />
+                  <text class="wire__key" x="456" y="292">reply · correlationId</text>
+
+                  <path
+                    class="wire__line wire__line--reply"
+                    d="M236 244 C170 244 100 220 100 172"
+                    marker-end="url(#ah)"
+                  />
+                </svg>
+              </div>
+              <figcaption id="wire-cap">
+                Requests route by key through one durable topic exchange. Responses skip it and go straight to the
+                asking client. The server rewrites every request id, so two clients can both send <code>id: 1</code>.
+              </figcaption>
+            </figure>
+          </div>
+
+          <div class="amqp__lower">
+            <div class="code code--wide">
+              <div class="code__bar">
+                <span class="code__label">server.ts</span>
+                <button class="copy" type="button" data-copy="amqp-code" hidden>Copy</button>
+              </div>
+              <pre><code id="amqp-code"><span class="k">const</span> transport = <span class="k">new</span> <span class="f">AMQPServerTransport</span>({
+  amqpUrl: process.env.AMQP_URL,
+  exchangeName: <span class="s">'mcp.examples'</span>,
+  queuePrefix: <span class="s">'mcp.example'</span>,
+});
+<span class="k">await</span> server.<span class="f">connect</span>(transport); <span class="c">// an McpServer from the SDK</span></code></pre>
+            </div>
+            <div class="routes" role="region" aria-label="Routing keys" tabindex="0">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Routing key</th>
+                    <th scope="col">Published by</th>
+                    <th scope="col">Consumed by</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>mcp.request.‹method›</code></td>
+                    <td>clients</td>
+                    <td>the server's endpoint queue</td>
+                  </tr>
+                  <tr>
+                    <td><code>mcp.client-notification.‹method›</code></td>
+                    <td>clients</td>
+                    <td>the server's endpoint queue</td>
+                  </tr>
+                  <tr>
+                    <td><code>mcp.server-notification.‹method›</code></td>
+                    <td>the server</td>
+                    <td>every client</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="release">
+            <dl class="release__facts">
+              <div>
+                <dt>Version</dt>
+                <dd class="mono">1.3.0</dd>
+              </div>
+              <div>
+                <dt>License</dt>
+                <dd>Apache-2.0</dd>
+              </div>
+              <div>
+                <dt>MCP SDK</dt>
+                <dd class="mono">≥1.17.1 &lt;2</dd>
+              </div>
+              <div>
+                <dt>Next</dt>
+                <dd>2.0.0 implements MCP 2026-07-28</dd>
+              </div>
+            </dl>
+            <p class="release__links">
+              <a href="https://github.com/VibeForge-Systems/amqp-mcp-transport#install">Install</a>
+              <a href="https://github.com/VibeForge-Systems/amqp-mcp-transport/blob/main/docs/getting-started.md"
+                >Getting started</a
+              >
+              <a href="https://github.com/VibeForge-Systems/amqp-mcp-transport/blob/main/docs/BINDING.md"
+                >The proposed AMQP binding</a
+              >
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================ EDGE -->
+      <section class="section" id="edge" aria-labelledby="edge-title">
+        <div class="wrap edge">
+          <header class="edge__head">
+            <p class="eyebrow"><span class="pill">In development</span> Edge execution</p>
+            <h2 id="edge-title">Edge workers that dial out and listen</h2>
+            <p class="section__lede">
+              <a href="https://github.com/VibeForge-Systems/amqp-mcp-edge">amqp-mcp-edge</a> is the worker side of an
+              MCP edge deployment. An edge holds one outbound connection to the broker and listens on its own queue. A
+              control plane drops execution jobs there, and the edge reports acknowledgement, progress, results and
+              failures back. Nothing connects into the edge's site.
+            </p>
+          </header>
+          <ul class="edge__list">
+            <li>
+              <b>Typed contracts.</b> Versioned envelopes for jobs and lifecycle events, validated at the boundary.
+            </li>
+            <li>
+              <b>Identity from the broker.</b> Every event carries the node's broker-validated AMQP
+              <code>user_id</code>.
+            </li>
+            <li><b>Least privilege.</b> In passive topology mode a node runs without the configure permission.</li>
+            <li><b>Testable without a broker.</b> An in-memory edge channel for fast unit tests.</li>
+          </ul>
+          <p class="edge__status">
+            <span class="mono">0.1.0</span>, pre-1.0, MIT. It is a separate library from the transport: jobs and events
+            on their own exchanges, no JSON-RPC, and both can share a broker.
+          </p>
+        </div>
+      </section>
+
+      <!-- ============================================================ DEPLOY -->
+      <section class="section" id="deploy" aria-labelledby="deploy-title">
+        <div class="wrap">
+          <header class="section__head">
+            <p class="eyebrow">Run it</p>
+            <h2 id="deploy-title">From a laptop to a systemd service</h2>
+          </header>
+          <div class="deploy">
+            <dl class="deploy__list">
+              <div>
+                <dt>From source</dt>
+                <dd>
+                  <code>npm ci</code>, <code>npm run build</code>, then <code>npm run start:http</code>. A bare
+                  <code>npm start</code> serves stdio only.
+                </dd>
+              </div>
+              <div>
+                <dt>Docker Compose</dt>
+                <dd>
+                  <code>npm run docker:up</code> builds and starts the server. <code>npm run docker:up:lab</code> adds
+                  AMQP, OAuth, SNMP and Zabbix lab profiles.
+                </dd>
+              </div>
+              <div>
+                <dt>Ubuntu 26.04 LTS</dt>
+                <dd>
+                  <code>sudo ./scripts/install_ubuntu.sh</code> sets up an unprivileged user, a systemd service and a
+                  local RabbitMQ. <code>--with-oauth</code> adds Keycloak and enforces OAuth on <code>/mcp</code>.
+                </dd>
+              </div>
+              <div>
+                <dt>Windows</dt>
+                <dd><code>npm run deploy:ps</code> rebuilds and redeploys the Compose stack from PowerShell.</dd>
+              </div>
+            </dl>
+
+            <div class="deploy__side">
+              <div class="code">
+                <div class="code__bar">
+                  <span class="code__label">Client config, over stdio</span>
+                  <button class="copy" type="button" data-copy="stdio-code" hidden>Copy</button>
+                </div>
+                <pre><code id="stdio-code">{
+  <span class="s">"mcpServers"</span>: {
+    <span class="s">"open-discovery"</span>: {
+      <span class="s">"command"</span>: <span class="s">"node"</span>,
+      <span class="s">"args"</span>: [<span class="s">"/path/to/mcp-open-discovery/dist-ts/src/main.js"</span>],
+      <span class="s">"env"</span>: { <span class="s">"TRANSPORT_MODE"</span>: <span class="s">"stdio"</span> }
+    }
+  }
+}</code></pre>
+              </div>
+              <div class="caution" role="note">
+                <p class="caution__title">Before it leaves your desk</p>
+                <p>
+                  Anyone who reaches <code>/mcp</code> can run every tool, including the one that decrypts stored
+                  credentials. Turn OAuth on before you widen <code>HTTP_HOST</code>, or stay on loopback.
+                </p>
+                <p class="caution__links">
+                  <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/docs/OAUTH_DEPLOYMENT.md"
+                    >OAuth deployment</a
+                  >
+                  <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/docs/INSTALL.md"
+                    >Installing</a
+                  >
+                  <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/docs/CLIENTS.md"
+                    >Connecting a client</a
+                  >
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================ CTA -->
+      <section class="closer" aria-labelledby="closer-title">
+        <div class="wrap closer__grid">
+          <div class="closer__copy">
+            <h2 id="closer-title">Read the source. Then install from the register.</h2>
+            <p>
+              The server, its built-in plugins and the manifest schema are open under MPL-2.0. The marketplace signs
+              every release it lists, and its Open Discovery page gives you the address, signing key and fingerprint to
+              connect a server in four steps.
+            </p>
+          </div>
+          <div class="closer__actions">
+            <a class="btn btn--paper btn--lg" href="https://github.com/VibeForge-Systems/mcp-open-discovery"
+              >Get it on GitHub</a
+            >
+            <a class="btn btn--outline-paper btn--lg" href="https://www.mcp-open-discovery.com/open-discovery"
+              >Connect a server to the Marketplace</a
+            >
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="wrap footer__grid">
+        <div class="footer__col">
+          <p class="footer__h">Open Discovery</p>
+          <ul>
+            <li><a href="https://github.com/VibeForge-Systems/mcp-open-discovery">Source on GitHub</a></li>
+            <li>
+              <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/docs/README.md"
+                >Documentation</a
+              >
+            </li>
+            <li>
+              <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/CHANGELOG.md">Changelog</a>
+            </li>
+            <li>
+              <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/blob/main/CONTRIBUTING.md"
+                >Contributing</a
+              >
+            </li>
+          </ul>
+        </div>
+        <div class="footer__col">
+          <p class="footer__h">Libraries</p>
+          <ul>
+            <li>
+              <a href="https://github.com/VibeForge-Systems/amqp-mcp-transport">amqp-mcp-transport</a>
+              <span class="muted">Apache-2.0</span>
+            </li>
+            <li>
+              <a href="https://github.com/VibeForge-Systems/amqp-mcp-edge">amqp-mcp-edge</a>
+              <span class="muted">MIT</span>
+            </li>
+            <li>
+              <a href="/schemas/mcp-plugin.schema.v2.json">Plugin manifest schema</a>
+              <span class="muted">MPL-2.0</span>
+            </li>
+          </ul>
+        </div>
+        <div class="footer__col">
+          <p class="footer__h">Marketplace</p>
+          <ul>
+            <li><a href="https://www.mcp-open-discovery.com/marketplace">Browse packages</a></li>
+            <li><a href="https://www.mcp-open-discovery.com/open-discovery">Connect a server</a></li>
+            <li><a href="https://www.mcp-open-discovery.com/my-plugins/new">Build a package</a></li>
+          </ul>
+        </div>
+        <div class="footer__col">
+          <p class="footer__h">Support</p>
+          <ul>
+            <li>
+              <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/issues/new/choose"
+                >Report a bug or request a feature</a
+              >
+            </li>
+            <li>
+              <a href="https://github.com/VibeForge-Systems/mcp-open-discovery/security/advisories/new"
+                >Report a vulnerability privately</a
+              >
+            </li>
+            <li><a href="https://vibeforgesystems.com/">Commercial support from VibeForge Systems</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="wrap footer__base">
+        <p>© 2026 VibeForge Systems, Inc. MCP Open Discovery is licensed under MPL-2.0.</p>
+        <p>
+          The hosted marketplace,
+          <a href="https://www.mcp-open-discovery.com/marketplace">www.mcp-open-discovery.com</a>, is a separate service
+          operated by VibeForge Systems.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>

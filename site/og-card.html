@@ -1,0 +1,110 @@
+<!doctype html>
+<!--
+  Source of src/og.png, the 1200x630 social preview. Not deployed. To regenerate, serve the built
+  site (site/dist) so /fonts resolves, open this file through the same server, and screenshot the
+  .card element at 1200x630, deviceScaleFactor 1. site/README.md has the command.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="/fonts/fonts.css" />
+    <style>
+      body {
+        margin: 0;
+      }
+      .card {
+        width: 1200px;
+        height: 630px;
+        box-sizing: border-box;
+        padding: 72px 80px 64px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        background: hsl(45 30% 96%);
+        color: hsl(165 28% 10%);
+        font-family: 'Instrument Sans', system-ui, sans-serif;
+        border-bottom: 14px solid hsl(161 84% 24%);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        font-family: 'Fraunces', Georgia, serif;
+        font-size: 34px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+      }
+      .tile {
+        width: 60px;
+        height: 60px;
+        border-radius: 14px;
+        background: hsl(161 84% 24%);
+        color: #fff;
+        display: grid;
+        place-items: center;
+      }
+      h1 {
+        margin: 0;
+        font-family: 'Fraunces', Georgia, serif;
+        font-weight: 560;
+        font-size: 96px;
+        line-height: 1.02;
+        letter-spacing: -0.018em;
+        max-width: 900px;
+      }
+      .row {
+        display: flex;
+        justify-content: space-between;
+        align-items: end;
+        font-size: 25px;
+        color: hsl(165 12% 32%);
+      }
+      .facts {
+        display: flex;
+        gap: 34px;
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 23px;
+      }
+      .facts b {
+        color: hsl(165 28% 10%);
+        font-weight: 500;
+      }
+      .url {
+        font-family: 'IBM Plex Mono', monospace;
+        font-size: 23px;
+        color: hsl(165 28% 10%);
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="brand">
+        <span class="tile">
+          <svg viewBox="0 0 24 24" width="38" height="38" fill="none">
+            <g
+              stroke="currentColor"
+              fill="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 1.6 21 6.8v10.4L12 22.4 3 17.2V6.8z" fill="none" />
+              <path d="M12 12V22.4M12 12 3 6.8M12 12l9-5.2" fill="none" />
+              <circle cx="12" cy="6.8" r="1.5" stroke="none" />
+              <circle cx="7.5" cy="14.6" r="1.5" stroke="none" />
+              <circle cx="16.5" cy="14.6" r="1.5" stroke="none" />
+            </g>
+          </svg>
+        </span>
+        MCP Open Discovery
+      </div>
+      <h1>Infrastructure discovery for AI agents</h1>
+      <div class="row">
+        <div class="facts">
+          <span><b>83</b> tools</span><span><b>11</b> plugins</span><span>stdio · HTTP · AMQP</span>
+        </div>
+        <div class="url">mcp-open-discovery.org</div>
+      </div>
+    </div>
+  </body>
+</html>

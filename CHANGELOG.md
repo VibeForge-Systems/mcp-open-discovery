@@ -40,8 +40,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--public-url`. [Upgrading](docs/UPGRADING.md#the-bare-launch-defaults-and-the-host-and-origin-checks)
   lists who has to change something.
 - **The plugin manifest schema's `$id`** is
-  `https://www.mcp-open-discovery.com/schemas/mcp-plugin.schema.v2.json` (was on
-  `mcp-open-discovery.io`). Manifests validate as before, whatever URL their `$schema` names.
+  `https://www.mcp-open-discovery.org/schemas/mcp-plugin.schema.v2.json` (was on
+  `mcp-open-discovery.io`), and the project website serves the schema at that URL. Manifests
+  validate as before, whatever URL their `$schema` names.
 - **Plugin `dist.hash` is `mcpod-dist-v2`**, and the `sha256:<hex>` format is refused everywhere
   with `DIST_HASH_V1`, with no transition window. Every plugin that is not a built-in has to be
   re-hashed and re-signed by its publisher, then removed and installed again; the built-ins carry
@@ -111,6 +112,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and one that activates is `active` again. Before, the failure was not reported and the plugin
   stayed `active` and counted.
   [When An Operation Fails](docs/PLUGIN_OPERATIONS.md#when-an-operation-fails) says what to do.
+
+### Added
+
+- **The project website, `www.mcp-open-discovery.org`, is in `site/`.** `npm run site:build` builds
+  it into `site/dist/` with no dependencies beyond Node, and fails on a link to a file or heading
+  this repository does not have. [site/README.md](site/README.md) covers building, previewing and
+  deploying it. The server is unchanged.
 
 ## [1.0.0-beta.1]
 
