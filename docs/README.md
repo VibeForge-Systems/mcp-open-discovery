@@ -110,3 +110,5 @@ For changing the code or the docs.
   requests, releasing, writing documentation, and the Developer Certificate of Origin.
 - [Changelog](../CHANGELOG.md): what changed in each release.
 - [Code of conduct](../CODE_OF_CONDUCT.md): the standards for taking part in the project.
+- [Support](../SUPPORT.md): where to ask for help, which versions are supported, and the versioning
+  policy.

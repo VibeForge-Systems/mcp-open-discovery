@@ -307,8 +307,8 @@ eight files, and no test checks that they agree:
 - `docker/compose.yml` and `docker/compose.amqp-smoke.yml`: the tag of the `mcp-server` image,
   `vibeforgesystems/mcp-open-discovery:<version>`;
 - `README.md`: the Version badge, whose shields.io label writes each `-` in the version as `--`;
-- `SECURITY.md`: the current version under Supported Versions. Check its table as well when the
-  release changes which versions receive fixes.
+- `SECURITY.md`: the current version under Supported Versions. Check its table, and the support
+  window in `SUPPORT.md`, as well when the release changes which versions receive fixes.
 
 The same release commit also updates `CHANGELOG.md`:
 
@@ -343,7 +343,7 @@ convention `v<version>`, such as `v1.0.0-beta.1`.
   `plugins/src/`, `src/` or the schema and then regenerated; the [writing rules](#writing-rules)
   apply to that source.
 - Project policy files live at the repository root, where GitHub looks for them: `SECURITY.md`,
-  `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, this file, and any new one such as a support policy.
+  `CODE_OF_CONDUCT.md`, `SUPPORT.md`, `CHANGELOG.md`, this file, and any new one.
 - Add every new page to [the documentation index](docs/README.md) once, under the reader it serves.
   A new ADR goes in the ADR index instead, and an archived page in the archive index.
 - Keep a live page at its path. Tests, `scripts/install_ubuntu.sh`, `scripts/server.env.template`
@@ -401,7 +401,7 @@ moves, so a doc move or rewrite lands in the same commit as the test change it n
   templates carry no relative links. A file git ignores is not checked and counts as missing when
   a page links to it. `docs/README.md` links, exactly once, every page and JSON file under `docs/`
   except the individual ADRs and the archive, plus `SECURITY.md`, `CONTRIBUTING.md`,
-  `CHANGELOG.md`, `CODE_OF_CONDUCT.md` and, once it exists, `SUPPORT.md`; `docs/adr/README.md` links
+  `CHANGELOG.md`, `CODE_OF_CONDUCT.md` and `SUPPORT.md`; `docs/adr/README.md` links
   every ADR, and `docs/archive/README.md` every archived file. `README.md` and
   `docs/QUICK_REFERENCE.md` also resolve each code span naming a doc file and still reference every
   target in `REQUIRED_REFERENCES`; README's "How plugin code runs" section says "host process" and

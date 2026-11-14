@@ -312,6 +312,8 @@ onboarding for MCP Open Discovery deployments. Get in touch through
 [GitHub security advisory](https://github.com/VibeForge-Systems/mcp-open-discovery/security/advisories/new),
 never a public issue. [SECURITY.md](SECURITY.md) describes the process and the supported versions.
 
+[SUPPORT.md](SUPPORT.md) gathers these channels with the support window and the versioning policy.
+
 ---
 
 ## Built to be checked
