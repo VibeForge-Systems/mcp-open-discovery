@@ -86,7 +86,8 @@ export function verifySignatures(manifest: PluginManifestV2): SignatureVerificat
     }
   }
 
-  // The schema caps signatures at 5, but this runs on whatever the manifest holds, so bound it here too.
+  // The schema caps signatures at 16, but this runs on whatever the manifest holds, so the message
+  // names at most five rejections and counts the rest.
   const shown = rejected.slice(0, 5);
   const more = rejected.length > shown.length ? `; and ${rejected.length - shown.length} more` : '';
   const detail = signatures.length === 0 ? 'the manifest carries no signatures' : `${shown.join('; ')}${more}`;

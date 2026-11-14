@@ -71,6 +71,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **A plugin manifest may carry up to 16 `signatures` (was 5).** Signing-key rotation fills the
+  slots: a publisher may sign a release under both the outgoing and the incoming key during a
+  rotation's overlap, entries under keys retired earlier stay on it, and an author's own entries are
+  never removed, so five ran out after a few rotations. The cap is `maxItems` in
+  `docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json`, and
+  [the manifest reference](docs/reference/PLUGIN_MANIFEST.md#signatures) is regenerated from it.
+  Installs are unaffected: the server does not validate a manifest against that file, and the
+  install-time check already examined every entry and accepts the bundle when one verifies.
 - **`mcp_od_memory_query` matches each key in one left-to-right pass, after a substring prefilter.**
   Per key, a query costs at most that key's length times the pattern's, whatever the pattern holds,
   and it selects the same keys as before. Its input schema now declares the 512-character limit the
