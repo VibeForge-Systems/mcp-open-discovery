@@ -1,6 +1,6 @@
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
-import express, { type Express, type Request, type Response } from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
 
@@ -327,6 +327,55 @@ function setupRoutes(
   });
 }
 
+/** The status an error asks for, when it names one in the 4xx or 5xx range; 500 otherwise. */
+function httpStatusOf(error: unknown): number {
+  const record =
+    error !== null && typeof error === 'object' ? (error as { status?: unknown; statusCode?: unknown }) : {};
+  const raw = record.status ?? record.statusCode;
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= 400 && raw <= 599 ? raw : 500;
+}
+
+const CLIENT_ERROR_MESSAGES: Readonly<Record<number, string>> = {
+  413: 'Request body too large',
+  415: 'Unsupported request body encoding',
+};
+
+/**
+ * The last middleware. It answers every error that reaches Express with a JSON-RPC error and no
+ * stack trace.
+ *
+ * Without it Express's own handler answers, and outside NODE_ENV=production its HTML page carries
+ * the error's stack. A body sent as JSON that does not parse is one such error: express.json raises
+ * it before any route runs. NODE_ENV does not decide this. It defaults to development, and
+ * docker/compose.yml passes that default through.
+ *
+ * A 5xx is logged with its message. A 4xx is the client's own error and is not logged.
+ *
+ * EXPORTED FOR TEST.
+ */
+export function answerUnhandledError(error: unknown, request: Request, response: Response, next: NextFunction): void {
+  if (response.headersSent) {
+    // Nothing can be answered any more. Express's handler then closes the socket and writes nothing.
+    next(error);
+    return;
+  }
+  const status = httpStatusOf(error);
+  let rpcError: { code: number; message: string };
+  if ((error as { type?: unknown } | null)?.type === 'entity.parse.failed') {
+    rpcError = { code: -32700, message: 'Parse error' };
+  } else if (status < 500) {
+    rpcError = { code: -32600, message: CLIENT_ERROR_MESSAGES[status] ?? 'Bad request' };
+  } else {
+    log('error', 'Unhandled HTTP request error', {
+      method: request.method,
+      path: request.path,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    rpcError = { code: -32603, message: 'Internal server error' };
+  }
+  response.status(status).json({ jsonrpc: '2.0', error: rpcError, id: null });
+}
+
 // The port a client can actually connect to. A configured port of 0 asks the
 // kernel to assign one, so echoing the configured value back would report
 // "listening on 127.0.0.1:0" — a number nothing is reachable on. Falls back to
@@ -372,6 +421,8 @@ export async function startStreamableHttpTransport(
   const sessions: Record<string, StreamableHTTPServerTransport> = {};
   setupCors(app);
   setupRoutes(app, serverFactory, sessions, config, options);
+  // LAST, after every route, so every error any of them raises reaches it.
+  app.use(answerUnhandledError);
 
   const runtime = await new Promise<HttpTransportRuntime>((resolve, reject) => {
     const httpServer = app.listen(config.port, config.host, () => {
