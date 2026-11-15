@@ -68,6 +68,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   See [Moving to mcpod-dist-v2](docs/UPGRADING.md#moving-to-mcpod-dist-v2).
 - Installed plugin files are created with mode `0644` and directories with `0755`, so the umask
   can narrow both and nothing widens them.
+- **The HTTP transport never answers with a stack trace.** A request that fails before it reaches
+  the MCP layer, such as one whose body is not valid JSON, used to get Express's error page, which
+  outside `NODE_ENV=production` carries the error's stack. `NODE_ENV` defaults to `development`, and
+  `docker/compose.yml` passes that default through. Such a request is now answered with a JSON-RPC
+  error: `400` and `-32700` for a body that does not parse, `413` or `415` with `-32600`, and `500`
+  with `-32603` for anything else, which is also logged.
 
 ### Changed
 

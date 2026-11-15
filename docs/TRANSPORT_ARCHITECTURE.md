@@ -353,8 +353,10 @@ read timeout shorter than 15 seconds still closes an idle stream between keepali
 
 - **Body size and parsing.** Express's JSON parser (`express.json`, registered in `setupCors()`) runs
   before the MCP layer, with a 10 MB limit. A body sent as `application/json` that does not parse is
-  answered `400`, and one over the limit `413`. Either answer is Express's default error response, not
-  a JSON-RPC error, and outside `NODE_ENV=production` it includes a stack trace.
+  answered `400` with JSON-RPC error `-32700`, `Parse error`. One over the limit is answered `413`, and
+  one with an unknown `Content-Encoding` `415`, each with `-32600`. Any other error that reaches
+  Express is answered `500` with `-32603`, `Internal server error`, and logged with its message.
+  `answerUnhandledError()` writes these answers. None carries a stack trace, whatever `NODE_ENV` says.
 - **Not a JSON-RPC message.** A body that parses but is not a single JSON-RPC 2.0 message (a batch
   array, for example), sent without a live session, is answered `400` with JSON-RPC error `-32000`,
   `Bad Request: No valid session ID provided or invalid request`.
