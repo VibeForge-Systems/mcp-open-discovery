@@ -200,7 +200,9 @@ code may do.
 
 - **Built-in plugins**, which the boot sequence installs from this repository's own source
   (`src/plugins/plugin-registry.ts`). They install unsigned the first time the boot sequence finds
-  them, and activate unsigned on every boot.
+  them, and activate unsigned on every boot. The exemption follows the directory: `install()`
+  refuses an install marked built-in unless its source is `<app>/plugins/src/<name>` and the
+  manifest there is named `<name>`.
 - **A URL install on a deployment that set `PLUGIN_ALLOW_UNSIGNED_NETWORK`** and set neither
   `REQUIRE_SIGNATURES` nor `PLUGIN_REQUIRE_SIGNED`. Such an install needs no signature at all.
 
