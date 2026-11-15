@@ -542,6 +542,115 @@ async function main() {
     }
   });
 
+  // -----------------------------------------------------------------------------------------------
+  // 7. A tool whose inputSchema is a z.object, in either major.
+  //
+  // The SDK takes a schema as well as a raw shape. The flags used to be merged by spread, which
+  // copies a schema's internals rather than its fields: a zod 4 object listed only the flags and
+  // failed every call, a zod 3 object listed no fields at all, and once the flags matched the
+  // schema's major the SDK refused the shape as mixed. The flags now go through the schema's own
+  // .extend(), which keeps its strictness and refinements.
+  // -----------------------------------------------------------------------------------------------
+
+  const ALL_FIELDS = ['action_id', 'batch_id', 'dry_run', 'text'];
+  const objectSchemas = [
+    ['zod 4', () => z4.object({ text: z4.string().describe('The text to echo back.') })],
+    ['zod 3', () => z3.object({ text: z3.string().describe('The text to echo back.') })],
+  ];
+
+  for (const [major, objectSchema] of objectSchemas) {
+    await check(`a ${major} z.object lists its own fields and the flags on a real server`, async () => {
+      const { listed, close } = await realServerWith(objectSchema());
+      try {
+        assert.deepEqual(Object.keys(listed.inputSchema.properties).sort(), ALL_FIELDS);
+        assert.deepEqual(listed.inputSchema.required, ['text']);
+      } finally {
+        await close();
+      }
+    });
+
+    await check(`a ${major} z.object is called without the flags, and the flags are validated`, async () => {
+      const { client, seen, close } = await realServerWith(objectSchema());
+      try {
+        const ok = await client.callTool({ name: 'mcp_od_echo', arguments: { text: 'hi', dry_run: true } });
+        assert.equal(ok.isError ?? false, false, JSON.stringify(ok));
+        assert.deepEqual(seen, [{ text: 'hi' }], 'the plugin sees only the field it declared');
+        const refused = await client.callTool({ name: 'mcp_od_echo', arguments: { text: 'hi', batch_id: '' } });
+        assert.equal(refused.isError, true, 'an empty batch_id must fail the flag bounds');
+        assert.equal(seen.length, 1, 'a refused call never reaches the plugin');
+      } finally {
+        await close();
+      }
+    });
+  }
+
+  await check('a strict zod 4 z.object still refuses a field it does not declare', async () => {
+    const { client, seen, close } = await realServerWith(z4.object({ text: z4.string() }).strict());
+    try {
+      const refused = await client.callTool({ name: 'mcp_od_echo', arguments: { text: 'hi', other: 1 } });
+      assert.equal(refused.isError, true, 'strictness must survive the extension');
+      const ok = await client.callTool({ name: 'mcp_od_echo', arguments: { text: 'hi', dry_run: false } });
+      assert.equal(ok.isError ?? false, false, 'the flags are declared fields of the extended schema');
+      assert.deepEqual(seen, [{ text: 'hi' }]);
+    } finally {
+      await close();
+    }
+  });
+
+  await check("a zod 4 z.object's refinement still runs", async () => {
+    const refined = z4.object({ text: z4.string() }).refine((value) => value.text !== 'no', 'not that one');
+    const { client, seen, close } = await realServerWith(refined);
+    try {
+      const refused = await client.callTool({ name: 'mcp_od_echo', arguments: { text: 'no' } });
+      assert.equal(refused.isError, true, 'the refinement must survive the extension');
+      assert.equal(seen.length, 0);
+    } finally {
+      await close();
+    }
+  });
+
+  await check('a schema with no .extend() is registered as declared, without the flags, and said so once', async () => {
+    // A zod 3 .refine() is a ZodEffects, which has no .extend().
+    const effects = z3.object({ text: z3.string() }).refine(() => true);
+    const written = [];
+    const original = console.error;
+    console.error = (...parts) => written.push(parts.join(' '));
+    let first;
+    let second;
+    try {
+      first = await realServerWith(effects);
+      second = await realServerWith(effects);
+    } finally {
+      console.error = original;
+    }
+    try {
+      // What the SDK itself lists for this schema, registered with no host in between.
+      const direct = new McpServer({ name: 'claims-seam-direct', version: '1.0.0' });
+      direct.registerTool('mcp_od_echo', { description: 'echo', inputSchema: effects }, async () => ({
+        content: [],
+      }));
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const directClient = new Client({ name: 'claims-seam-direct-client', version: '1.0.0' }, { capabilities: {} });
+      await direct.connect(serverTransport);
+      await directClient.connect(clientTransport);
+      const [asDeclared] = (await directClient.listTools()).tools;
+      await directClient.close();
+      assert.deepEqual(first.listed.inputSchema, asDeclared.inputSchema);
+      for (const flag of CLAIM_FLAG_NAMES) {
+        assert.ok(!(flag in (first.listed.inputSchema.properties ?? {})), `${flag} must not be advertised`);
+      }
+      const ok = await first.client.callTool({ name: 'mcp_od_echo', arguments: { text: 'hi' } });
+      assert.equal(ok.isError ?? false, false, JSON.stringify(ok));
+      assert.deepEqual(first.seen, [{ text: 'hi' }]);
+      const notes = written.filter((line) => line.includes('registered without the discovery-claim flags'));
+      assert.equal(notes.length, 1, `expected one note across two registrations, got:\n${written.join('\n')}`);
+      assert.match(notes[0], /mcp_od_echo/);
+    } finally {
+      await first.close();
+      await second.close();
+    }
+  });
+
   if (failures > 0) {
     console.error(`FAIL test_discovery_claims_seam (${failures} check(s) failed)`);
     process.exit(1);

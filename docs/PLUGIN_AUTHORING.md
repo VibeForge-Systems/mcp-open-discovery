@@ -144,23 +144,26 @@ restricted core module.
 
 ### Tool Input Schemas
 
-A tool's `inputSchema` is a zod **raw shape**: a plain object whose values are zod types, such as
-`{}` for a tool that takes no arguments or `{ host: z.string() }` for one that does. Every built-in
-passes one. Two other forms fail:
+A tool's `inputSchema` is a zod **raw shape**, a plain object whose values are zod types, or a
+`z.object(...)`. A raw shape is `{}` for a tool that takes no arguments or `{ host: z.string() }` for
+one that does; every built-in passes one. The loader adds the discovery-claims flag fields
+(`dry_run`, `batch_id`, `action_id`) to every tool's schema (`withClaimFlags` in
+`src/plugins/plugin-loader.ts`):
 
+- **A raw shape** gets them by object spread.
+- **A `z.object(...)`**, zod 3 or zod 4, gets them through its own `.extend()`, so a `.strict()`
+  object stays strict and a `.refine()` on a zod 4 object still runs.
+- **A schema with no `.extend()`**, such as a zod 3 `.refine()` or a zod 4-mini object, is
+  registered as it is, without the flag fields. The server says so once, on standard error:
+  `Tool <name> declares an input schema with no usable .extend(), so it is registered without the discovery-claim flags`.
 - **A JSON Schema object is refused.** On the host path, where every installed bundle runs, nothing
   converts it, and the plugin does not activate:
   `registerTool` throws `inputSchema must be a Zod schema or raw shape, received an unrecognized object`.
-- **A `z.object(...)` does not survive the host's own extension.** The loader adds the
-  discovery-claims flag fields to every tool's shape by object spread (`withClaimFlags` in
-  `src/plugins/plugin-loader.ts`), and only a raw shape survives the spread. With a `z.object`, the
-  plugin activates, but on every client session the tool lists only the flag fields the loader
-  added, none of its own, and every call to it returns an error.
 
 **Build every field of one shape with one zod major.** The server runs zod 4. A bundle that vendors
 zod 3 must build all of a shape's fields with it, because the SDK refuses a shape that mixes the two
-with the message `Mixed Zod versions detected in object shape.` The loader matches the flag fields
-it adds to the shape's own version (`isZod3Shape` in `src/plugins/plugin-loader.ts`).
+with the message `Mixed Zod versions detected in object shape.` The loader builds the flag fields it
+adds in the schema's own major (`isZod3Shape` in `src/plugins/plugin-loader.ts` for a raw shape).
 
 ### Never Write To Stdout
 

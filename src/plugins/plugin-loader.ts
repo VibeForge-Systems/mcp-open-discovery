@@ -1022,20 +1022,68 @@ function toolDeclaresInputSchema(config: unknown): boolean {
 }
 
 /**
- * A captured config with the sink's flag fields merged into its input schema.
+ * A captured config with the sink's flag fields merged into its input schema, and whether they were.
  *
  * One edit at one chokepoint, rather than a field added to every plugin's own shape: this function
  * holds every registered tool's schema already, so the flags reach all of them uniformly and no
  * plugin can decline them. Spread, never mutated — the captured config is replayed onto every
  * session server, so writing to it would compound across sessions.
+ *
+ * TWO FORMS OF SCHEMA, because the SDK takes both:
+ *   - a RAW SHAPE (`{ host: z.string() }`, what every built-in passes) gets the flags by spread;
+ *   - a SCHEMA, such as `z.object({...})`, gets them through its own `.extend()`, with the flag
+ *     fields built in the schema's own major. A spread would copy the schema's internals (`def`,
+ *     `type` for zod 4; `_def` and its methods for zod 3) instead of its fields, which the SDK then
+ *     refused as a mixed shape or registered with only the flags. `.extend()` keeps the schema's own
+ *     settings, strictness and refinements included.
+ *
+ * A schema with no `.extend()` (a zod 3 `.refine()`, a zod 4-mini object), or whose `.extend()`
+ * throws, is registered exactly as declared, without the flags. Its handler then reads no flags
+ * either; see applyCapturedRegistrations.
  */
-function withClaimFlags(config: unknown, sink: DiscoveryClaimSink): unknown {
+function withClaimFlags(config: unknown, sink: DiscoveryClaimSink): { config: unknown; flagged: boolean } {
   if (!config || typeof config !== 'object') {
-    return config;
+    return { config, flagged: false };
   }
-  const typed = config as { inputSchema?: Record<string, unknown> };
-  const flags = isZod3Shape(typed.inputSchema) ? sink.flagShapeZod3 : sink.flagShape;
-  return { ...typed, inputSchema: { ...typed.inputSchema, ...flags } };
+  const typed = config as { inputSchema?: unknown };
+  const schema = typed.inputSchema;
+  if (!schema || typeof schema !== 'object') {
+    return { config, flagged: false };
+  }
+  if (!isSchemaInstance(schema)) {
+    const shape = schema as Record<string, unknown>;
+    const flags = isZod3Shape(shape) ? sink.flagShapeZod3 : sink.flagShape;
+    return { config: { ...typed, inputSchema: { ...shape, ...flags } }, flagged: true };
+  }
+  const extend = (schema as { extend?: unknown }).extend;
+  if (typeof extend === 'function') {
+    const flags = '_zod' in schema ? sink.flagShape : sink.flagShapeZod3;
+    try {
+      return { config: { ...typed, inputSchema: extend.call(schema, flags) as unknown }, flagged: true };
+    } catch {
+      // Registered as declared, below.
+    }
+  }
+  return { config, flagged: false };
+}
+
+/** Whether a value is a zod schema rather than a raw shape: zod 4 carries `_zod`, zod 3 `_def`. */
+function isSchemaInstance(value: object): boolean {
+  return '_zod' in value || '_def' in value;
+}
+
+/** Tools already reported as registered without the flags, so the note is written once each. */
+const reportedUnflaggedTools = new Set<string>();
+
+function reportUnflaggedTool(toolName: string): void {
+  if (reportedUnflaggedTools.has(toolName)) {
+    return;
+  }
+  reportedUnflaggedTools.add(toolName);
+  console.error(
+    `[Plugin Loader] Tool ${toolName} declares an input schema with no usable .extend(), so it is ` +
+      'registered without the discovery-claim flags (dry_run, batch_id, action_id).',
+  );
 }
 
 /**
@@ -1182,11 +1230,17 @@ export async function applyCapturedRegistrations(
 
   for (const tool of captured.tools) {
     // Both derived once per tool, because the arity rule and the schema extension have to agree:
-    // flags are only advertised on a tool that declared a schema, and only read back from one.
+    // flags are only advertised on a tool that declared a schema, and only read back from one whose
+    // schema actually took them.
     const declaresInputSchema = toolDeclaresInputSchema(tool.config);
-    const config = sink && declaresInputSchema ? withClaimFlags(tool.config, sink) : tool.config;
+    const extended =
+      sink && declaresInputSchema ? withClaimFlags(tool.config, sink) : { config: tool.config, flagged: false };
+    if (sink && declaresInputSchema && !extended.flagged) {
+      reportUnflaggedTool(tool.name);
+    }
+    const config = extended.config;
     const handler = sink
-      ? observeDiscoveryClaims(tool.name, classifyRuntimeRefusals(tool.name, tool.handler), sink, declaresInputSchema)
+      ? observeDiscoveryClaims(tool.name, classifyRuntimeRefusals(tool.name, tool.handler), sink, extended.flagged)
       : classifyRuntimeRefusals(tool.name, tool.handler);
     if (typeof server.registerTool === 'function') {
       // The plugin tool-definition shapes are structurally compatible with the SDK's

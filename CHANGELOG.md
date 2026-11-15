@@ -95,6 +95,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   input-validation error. A longer key already in the database, or imported with
   `mcp_od_memory_migrate_from_filesystem`, still loads and stays readable and queryable; set and
   merge refuse it.
+- **A plugin tool's `inputSchema` may be a `z.object(...)`, zod 3 or zod 4.** The loader adds the
+  discovery-claims flag fields through the schema's own `.extend()`, which keeps a `.strict()` object
+  strict and a zod 4 refinement running. Before, the fields were spread into it, so a zod 4 object
+  listed only the flags and failed every call, a zod 3 object listed no fields, and the error, when
+  there was one, was `Mixed Zod versions detected in object shape.` A schema with no `.extend()` is
+  registered as it is, without the flags, and the server says so once on standard error.
+  [Tool Input Schemas](docs/PLUGIN_AUTHORING.md#tool-input-schemas) has the rules.
 
 ### Changed
 
