@@ -211,8 +211,10 @@ async function main() {
     const alertCalls = stub.callsTo('alert.get');
     assert.equal(alertCalls.length, 1);
     assert.equal('hostids' in alertCalls[0].params, false, 'an absent hostFilter must not invent a host scope');
-    assert.equal(response.structuredContent.length, 1, 'the alert must still be returned');
-    assert.equal(response.structuredContent[0].alertId, '80001');
+    // A list result's structuredContent is { items: [...] }: MCP requires an object there
+    // (testing/test_structured_content_is_object.js).
+    assert.equal(response.structuredContent.items.length, 1, 'the alert must still be returned');
+    assert.equal(response.structuredContent.items[0].alertId, '80001');
   });
 
   await check('an empty actionIds array fails instead of widening to every alert', async () => {

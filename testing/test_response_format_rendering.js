@@ -12,6 +12,8 @@
 // Asserted here, for every plugin's BUILT shared.js plus the host twin in src/types/tool.types.ts:
 //   markdown -> content[0].text is the markdown, and NO structuredContent key at all
 //   json     -> content[0].text is the pretty-printed data, and structuredContent deep-equals it
+//               (DATA is an object; arrays and primitives are wrapped, which
+//               test_structured_content_is_object.js asserts)
 //   buildDualResponse -> always both, regardless of format (proxy/passthrough tools)
 // Plus one end-to-end pass through a real net-utils executor, so a plugin that stops threading
 // input.response_format into buildTextResponse fails here too.

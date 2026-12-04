@@ -74,6 +74,31 @@ export type ResultType = 'complete' | 'input_required';
 
 export const RESULT_TYPE_COMPLETE: ResultType = 'complete';
 
+/**
+ * What a tool's `data` becomes on the wire as `structuredContent`: MCP types it as a JSON OBJECT,
+ * and the SDK's client rejects an array, `null` or a primitive with -32602. An array travels as
+ * `{ items: [...] }`, any other non-object as `{ value: ... }`, an object unchanged. Mirrors
+ * plugins/scripts/shared-canonical.ts, which carries the full reasoning;
+ * testing/test_structured_content_is_object.js measures both copies through a real Client.
+ */
+export type StructuredContent<T> = unknown extends T
+  ? Record<string, unknown>
+  : T extends readonly unknown[]
+    ? { items: T }
+    : T extends object
+      ? T
+      : { value: T };
+
+export function toStructuredContent<T>(data: T): StructuredContent<T> {
+  if (Array.isArray(data)) {
+    return { items: data } as StructuredContent<T>;
+  }
+  if (data !== null && typeof data === 'object') {
+    return data as StructuredContent<T>;
+  }
+  return { value: data } as StructuredContent<T>;
+}
+
 export interface ToolResponse<T = unknown> {
   content: TextContent[];
   structuredContent?: T;
@@ -132,12 +157,16 @@ export function paginateResults<T>(allResults: T[], limit = 20, offset = 0): Pag
 // `structuredContent` is attached ONLY for the json format: MCP clients that support structured
 // output render it in preference to content[0].text, which otherwise makes the markdown branch
 // unreachable and returns a JSON object to a caller who asked for markdown.
-export function buildTextResponse<T>(data: T, markdownText: string, format: ResponseFormat): ToolResponse<T> {
+export function buildTextResponse<T>(
+  data: T,
+  markdownText: string,
+  format: ResponseFormat,
+): ToolResponse<StructuredContent<T>> {
   if (format === 'json') {
     return {
       resultType: RESULT_TYPE_COMPLETE,
       content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-      structuredContent: data,
+      structuredContent: toStructuredContent(data),
     };
   }
   return {
@@ -151,19 +180,19 @@ export function buildTextResponse<T>(data: T, markdownText: string, format: Resp
  * response_format branch. For passthrough/proxy tools whose text is an upstream response body
  * rather than a markdown rendering of `data`, and whose structured envelope is load-bearing.
  */
-export function buildDualResponse<T>(data: T, text: string): ToolResponse<T> {
+export function buildDualResponse<T>(data: T, text: string): ToolResponse<StructuredContent<T>> {
   return {
     resultType: RESULT_TYPE_COMPLETE,
     content: [{ type: 'text', text }],
-    structuredContent: data,
+    structuredContent: toStructuredContent(data),
   };
 }
 
-export function buildJsonResponse<T>(data: T): ToolResponse<T> {
+export function buildJsonResponse<T>(data: T): ToolResponse<StructuredContent<T>> {
   return {
     resultType: RESULT_TYPE_COMPLETE,
     content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-    structuredContent: data,
+    structuredContent: toStructuredContent(data),
   };
 }
 

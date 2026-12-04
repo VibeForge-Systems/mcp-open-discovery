@@ -32,6 +32,41 @@ export type ResultType = 'complete' | 'input_required';
 
 export const RESULT_TYPE_COMPLETE: ResultType = 'complete';
 
+/**
+ * What a tool's `data` becomes on the wire as `structuredContent`.
+ *
+ * MCP types structuredContent as a JSON OBJECT, and the SDK's client rejects anything else: an
+ * array, `null` or a primitive fails the whole tools/call with -32602 "Invalid tools/call result".
+ * Every list tool (Proxmox nodes, VMs, storage, ...) passed its array straight through, so asking
+ * for response_format 'json' broke the call outright. Measured, not inferred:
+ * testing/test_structured_content_is_object.js drives a real Client over a real transport.
+ *
+ * So an array travels as `{ items: [...] }`, any other non-object as `{ value: ... }`, and an
+ * object unchanged. `unknown extends T` keeps untyped data an open object rather than resolving it
+ * to the `{ value }` branch.
+ *
+ * The builders RETURN ToolResponse<StructuredContent<T>>; ToolResponse itself keeps a plain
+ * `structuredContent?: T`. Putting this conditional inside the interface instead makes TypeScript
+ * measure T as non-covariant, and then ToolResponse<X> no longer assigns to ToolResponse<unknown>.
+ */
+export type StructuredContent<T> = unknown extends T
+  ? Record<string, unknown>
+  : T extends readonly unknown[]
+    ? { items: T }
+    : T extends object
+      ? T
+      : { value: T };
+
+export function toStructuredContent<T>(data: T): StructuredContent<T> {
+  if (Array.isArray(data)) {
+    return { items: data } as StructuredContent<T>;
+  }
+  if (data !== null && typeof data === 'object') {
+    return data as StructuredContent<T>;
+  }
+  return { value: data } as StructuredContent<T>;
+}
+
 export interface ToolResponse<T = unknown> {
   content: TextContent[];
   structuredContent?: T;
@@ -45,12 +80,16 @@ export interface ToolResponse<T = unknown> {
 // still saw a JSON object. Emitting it only for json is what makes response_format actually
 // control what the caller sees. Tools that must always carry both renderings regardless of
 // format (HTTP passthrough/proxy) use buildDualResponse instead.
-export function buildTextResponse<T>(data: T, markdownText: string, format: ResponseFormat): ToolResponse<T> {
+export function buildTextResponse<T>(
+  data: T,
+  markdownText: string,
+  format: ResponseFormat,
+): ToolResponse<StructuredContent<T>> {
   if (format === 'json') {
     return {
       resultType: RESULT_TYPE_COMPLETE,
       content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-      structuredContent: data,
+      structuredContent: toStructuredContent(data),
     };
   }
   return {
@@ -65,19 +104,19 @@ export function buildTextResponse<T>(data: T, markdownText: string, format: Resp
  * whose text is an upstream response body rather than a markdown rendering of `data`, and whose
  * structured envelope (status/headers/body) is load-bearing for callers.
  */
-export function buildDualResponse<T>(data: T, text: string): ToolResponse<T> {
+export function buildDualResponse<T>(data: T, text: string): ToolResponse<StructuredContent<T>> {
   return {
     resultType: RESULT_TYPE_COMPLETE,
     content: [{ type: 'text', text }],
-    structuredContent: data,
+    structuredContent: toStructuredContent(data),
   };
 }
 
-export function buildJsonResponse<T>(data: T): ToolResponse<T> {
+export function buildJsonResponse<T>(data: T): ToolResponse<StructuredContent<T>> {
   return {
     resultType: RESULT_TYPE_COMPLETE,
     content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-    structuredContent: data,
+    structuredContent: toStructuredContent(data),
   };
 }
 

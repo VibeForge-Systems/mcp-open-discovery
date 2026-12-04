@@ -105,6 +105,14 @@ async function testNmap() {
   assertAccepts(plugin, 'mcp_od_nmap_ping_scan', { target: 'scanme.nmap.org' }, 'nmap');
   assertRejects(plugin, 'mcp_od_nmap_ping_scan', {}, 'nmap'); // missing required target
   assertRejects(plugin, 'mcp_od_nmap_ping_scan', { target: 123 }, 'nmap'); // non-string target
+  assertAccepts(
+    plugin,
+    'mcp_od_nmap_ping_scan',
+    { target: '10.0.0.0/24', privileged: true, timing_template: 4 },
+    'nmap',
+  );
+  assertRejects(plugin, 'mcp_od_nmap_ping_scan', { target: '10.0.0.1', privileged: 'yes' }, 'nmap'); // not a boolean
+  assertRejects(plugin, 'mcp_od_nmap_ping_scan', { target: '10.0.0.1', timing_template: 6 }, 'nmap'); // timing > 5
 
   // tcp_syn_scan: timing_template number 0-5.
   assertAccepts(
