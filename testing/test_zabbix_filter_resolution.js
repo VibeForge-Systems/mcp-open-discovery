@@ -197,7 +197,9 @@ async function testUnresolvableGroupFails() {
       !hostCall.params.filter || hostCall.params.filter.groupids === undefined,
       'groupids belongs at the top level of host.get, not inside filter',
     );
-    assert.equal(response.structuredContent.length, 1);
+    // A list result's structuredContent is { items: [...] }: MCP requires an object there
+    // (testing/test_structured_content_is_object.js).
+    assert.equal(response.structuredContent.items.length, 1);
   });
 }
 
@@ -238,7 +240,7 @@ async function testTemplateFilterIsWiredUp() {
     const [hostCall] = zabbix.callsTo('host.get');
     assert.ok(hostCall, 'hosts must actually be queried');
     assert.equal(hostCall.params.templateids, '3001', 'the resolved template id must reach host.get');
-    assert.equal(response.structuredContent.length, 1);
+    assert.equal(response.structuredContent.items.length, 1);
   });
 
   await check('both filters resolve and are applied together', async () => {
@@ -267,7 +269,7 @@ async function testUnfilteredDiscoveryStillWorks() {
     const { response, zabbix } = await hostDiscover({ 'host.get': () => ESTATE }, {});
 
     assert.notEqual(response.isError, true, 'an absent filter must never be an error');
-    assert.equal(response.structuredContent.length, ESTATE.length);
+    assert.equal(response.structuredContent.items.length, ESTATE.length);
     const [hostCall] = zabbix.callsTo('host.get');
     assert.equal(hostCall.params.groupids, undefined);
     assert.equal(hostCall.params.templateids, undefined);
@@ -278,7 +280,7 @@ async function testUnfilteredDiscoveryStillWorks() {
   await check('an empty-string filter is treated as absent, not as a miss', async () => {
     const { response } = await hostDiscover({ 'host.get': () => ESTATE }, { groupFilter: '', templateFilter: '' });
     assert.notEqual(response.isError, true);
-    assert.equal(response.structuredContent.length, ESTATE.length);
+    assert.equal(response.structuredContent.items.length, ESTATE.length);
   });
 }
 

@@ -22,6 +22,14 @@ export const ScanAnnotations: ToolAnnotationHints = {
 
 export const PingScanInputShape = {
   target: z.string().describe('Target specification (hostname, IP, network, e.g., scanme.nmap.org, 192.168.1.0/24)'),
+  privileged: z
+    .boolean()
+    .optional()
+    .describe(
+      'Run with --privileged: on the local segment, discover hosts by ARP, which finds hosts that firewall ' +
+        'ports 80 and 443. Needs raw sockets (root or CAP_NET_RAW); without them the scan fails.',
+    ),
+  timing_template: z.number().min(0).max(5).optional().describe('Timing template (-T<0-5>)'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 

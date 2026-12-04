@@ -23,12 +23,15 @@ type ToolRegistration = {
 const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_nmap_ping_scan',
-    description: 'Nmap Ping Scan (-sn): Discovers online hosts without port scanning.',
+    description:
+      'Nmap Ping Scan (-sn): Discovers online hosts without port scanning. Unprivileged, it probes TCP ' +
+      '80 and 443 only, so hosts that firewall both are reported down; set privileged to discover by ARP ' +
+      'on the local segment.',
     inputSchema: PingScanInputShape,
     annotations: ScanAnnotations,
-    handler: async ({ response_format, target }) => {
+    handler: async ({ response_format, ...args }) => {
       try {
-        const result = await runPingScan(target);
+        const result = await runPingScan(args);
         return buildTextResponse(result, result.output, response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Nmap ping scan failed');

@@ -82,6 +82,12 @@ const PARITY_CASES = [
   ['buildTextResponse (json)', 'buildTextResponse', [DATA, MARKDOWN, 'json']],
   ['buildDualResponse', 'buildDualResponse', [DATA, 'upstream body']],
   ['buildJsonResponse', 'buildJsonResponse', [DATA]],
+  // Non-object data, which the builders wrap so structuredContent stays an MCP object
+  // (testing/test_structured_content_is_object.js). Both copies must wrap identically.
+  ['buildTextResponse (json, array)', 'buildTextResponse', [[{ node: 'a' }], MARKDOWN, 'json']],
+  ['buildTextResponse (json, null)', 'buildTextResponse', [null, MARKDOWN, 'json']],
+  ['buildJsonResponse (number)', 'buildJsonResponse', [3]],
+  ['buildDualResponse (array)', 'buildDualResponse', [[1, 2], 'upstream body']],
   ['buildErrorResponse (string)', 'buildErrorResponse', ['Plugin not found']],
   ['buildErrorResponse (Error)', 'buildErrorResponse', [new Error('credential not found')]],
   ['buildErrorResponse (refusal)', 'buildErrorResponse', [accessDenied()]],

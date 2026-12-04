@@ -30,3 +30,4 @@ test_discovery_claims_seam.js
 test_tool_input_arrays_bounded.js
 test_proxmox_path_segments.js
 test_memory_cmdb_query_matcher.js
+test_nmap_ping_scan_command.js

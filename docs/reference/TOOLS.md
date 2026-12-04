@@ -2072,13 +2072,15 @@ Version `1.0.0`. Runs in the host process; it cannot be routed to the sandbox ch
 
 ### `mcp_od_nmap_ping_scan`
 
-Nmap Ping Scan (-sn): Discovers online hosts without port scanning.
+Nmap Ping Scan (-sn): Discovers online hosts without port scanning. Unprivileged, it probes TCP 80 and 443 only, so hosts that firewall both are reported down; set privileged to discover by ARP on the local segment.
 
 Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: true`.
 
 Parameters:
 
 - `target`: string, **required**. Target specification (hostname, IP, network, e.g., scanme.nmap.org, 192.168.1.0/24)
+- `privileged`: boolean. Run with --privileged: on the local segment, discover hosts by ARP, which finds hosts that firewall ports 80 and 443. Needs raw sockets (root or CAP\_NET\_RAW); without them the scan fails.
+- `timing_template`: number; minimum `0`, maximum `5`. Timing template (-T&lt;0-5&gt;)
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -2092,6 +2094,16 @@ Parameters:
     "target": {
       "type": "string",
       "description": "Target specification (hostname, IP, network, e.g., scanme.nmap.org, 192.168.1.0/24)"
+    },
+    "privileged": {
+      "description": "Run with --privileged: on the local segment, discover hosts by ARP, which finds hosts that firewall ports 80 and 443. Needs raw sockets (root or CAP_NET_RAW); without them the scan fails.",
+      "type": "boolean"
+    },
+    "timing_template": {
+      "description": "Timing template (-T<0-5>)",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 5
     },
     "response_format": {
       "default": "markdown",

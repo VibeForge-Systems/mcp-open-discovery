@@ -114,6 +114,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A tool asked for `response_format: 'json'` no longer fails when its result is a list.** MCP
+  requires `structuredContent` to be an object, and the SDK's client rejected anything else with
+  `MCP error -32602: Invalid tools/call result`. The builders passed a tool's data through as is, so
+  every list tool, such as `mcp_od_proxmox_list_nodes`, failed outright in JSON format. An array
+  now travels as `structuredContent: { items: [...] }`, and `null` or another non-object value as
+  `{ value: ... }`. An object is unchanged, and so is the text block, which still holds the data as
+  pretty-printed JSON. The response builders in the published package (`src/types/tool.types.ts`)
+  behave the same way, and export `toStructuredContent` and the `StructuredContent<T>` type.
 - **Uninstalling a built-in is refused before anything is withdrawn.** `mcp_od_store_remove` on a
   built-in still answers `Cannot uninstall built-in plugin: <id>`, and the built-in keeps serving.
   Before, the refusal came after the built-in had been withdrawn from every session and its row set
@@ -134,6 +142,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`mcp_od_nmap_ping_scan` takes `privileged` and `timing_template`.** Without privileges, `nmap -sn`
+  probes TCP ports 80 and 443 only, so a host that firewalls both is reported down. With
+  `privileged: true` the scan runs with `--privileged` and finds hosts on the local segment by ARP.
+  It needs raw sockets (root or `CAP_NET_RAW`); without them nmap refuses and the call fails. Both
+  options are optional, and leaving them out runs the same command as before.
 - **The project website, `www.mcp-open-discovery.org`, is in `site/`.** `npm run site:build` builds
   it into `site/dist/` with no dependencies beyond Node, and fails on a link to a file or heading
   this repository does not have. [site/README.md](site/README.md) covers building, previewing and
