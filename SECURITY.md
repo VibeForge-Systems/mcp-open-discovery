@@ -16,7 +16,8 @@ next 1.0 pre-release. Earlier pre-releases are not patched.
 Report security vulnerabilities **privately**. Do not open a public issue for a security problem.
 
 Open a private report through GitHub Security Advisories at
-https://github.com/VibeForge-Systems/mcp-open-discovery/security/advisories/new.
+https://github.com/VibeForge-Systems/mcp-open-discovery/security/advisories/new, or send it by email
+to security@vibeforgesystems.com.
 
 A report includes the vulnerability and its impact, the affected version or commit, steps to
 reproduce (ideally a minimal proof of concept), and any suggested remediation.

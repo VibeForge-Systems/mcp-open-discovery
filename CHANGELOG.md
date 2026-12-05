@@ -157,6 +157,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `privileged: true` the scan runs with `--privileged` and finds hosts on the local segment by ARP.
   It needs raw sockets (root or `CAP_NET_RAW`); without them nmap refuses and the call fails. Both
   options are optional, and leaving them out runs the same command as before.
+- **`SUPPORT.md`** says where to ask for help, which versions are supported and the versioning
+  policy. `CODE_OF_CONDUCT.md` names conduct@vibeforgesystems.com for reports, and `SECURITY.md`
+  adds security@vibeforgesystems.com beside the private GitHub advisory.
 - **The project website, `www.mcp-open-discovery.org`, is in `site/`.** `npm run site:build` builds
   it into `site/dist/` with no dependencies beyond Node, and fails on a link to a file or heading
   this repository does not have. [site/README.md](site/README.md) covers building, previewing and
