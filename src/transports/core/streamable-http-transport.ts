@@ -12,6 +12,7 @@ import type {
   TransportStartResult,
 } from '../../types';
 import { sandboxStatus } from '../../plugins/plugin-tier-runtime';
+import { forgetSessionLevel } from '../../runtime/logging';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
 import { createLogger } from '../../utils/logger';
 import { createHttpRequestValidation, describeHttpRequestValidation } from './http-request-validation';
@@ -107,6 +108,7 @@ async function createSessionTransport(
     if (persistSession && transport.sessionId && sessions[transport.sessionId]) {
       delete sessions[transport.sessionId];
     }
+    forgetSessionLevel(transport.sessionId);
     serverFactory.release?.(server);
   };
 
@@ -456,6 +458,7 @@ export async function stopStreamableHttpTransport(runtime: HttpTransportRuntime,
   );
   for (const sessionId of Object.keys(runtime.sessions)) {
     delete runtime.sessions[sessionId];
+    forgetSessionLevel(sessionId);
   }
 
   // 2. Stop accepting new connections and force-drop lingering sockets so close() can complete.

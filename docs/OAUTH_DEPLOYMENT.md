@@ -47,8 +47,8 @@ them, so a token carrying `mcp:read` reaches every tool, as
 Deciding who can obtain a token with `mcp:read` is the access-control decision.
 
 The server logs which of these are in force at startup, and warns when the
-audience is not among them. Read `issuer: enforced (null)` as no issuer check:
-it means `OAUTH_AUTHORIZATION_SERVER` is unset. `scope: enforced per endpoint`
+audience or the issuer is not among them. `issuer: NOT CHECKED` means
+`OAUTH_AUTHORIZATION_SERVER` is unset. `scope: enforced per endpoint`
 is the one `mcp:read` check above. No line warns that `OAUTH_INTROSPECTION_ENDPOINT`
 is unset; every token is then refused
 ([`401` `Token is invalid or expired`](TROUBLESHOOTING.md#401-token-is-invalid-or-expired)).
@@ -526,8 +526,8 @@ this, along with the `X-Forwarded-Proto` behaviour above.
 - [ ] `OAUTH_AUTHORIZATION_SERVER` set to the issuer the realm publishes
       ([Changing a public URL or the authorization server](#changing-a-public-url-or-the-authorization-server)
       shows how to compare them), and `OAUTH_VALIDATE_ISSUER` not turned off. The startup posture
-      line then reads `"issuer":"enforced (<issuer>)"`; `enforced (null)` or
-      `DISABLED by OAUTH_VALIDATE_ISSUER` means no issuer is checked.
+      line then reads `"issuer":"enforced (<issuer>)"`; `NOT CHECKED — set OAUTH_AUTHORIZATION_SERVER to enable`
+      or `DISABLED by OAUTH_VALIDATE_ISSUER` means no issuer is checked.
 - [ ] `OAUTH_AUDIENCE` set to the server's public URL, with the realm's `mcp-audience` mapper
       emitting the same value. The posture line then reads `"audience":"enforced (<url>)"`;
       `NOT CHECKED — set OAUTH_AUDIENCE to enable` means a token the realm issued for any other

@@ -136,10 +136,16 @@ export function logTokenValidationPosture(config: OAuthConfig): void {
     return;
   }
   logger.info('OAuth token validation posture', {
-    issuer: config.validateIssuer ? `enforced (${config.authorizationServer})` : 'DISABLED by OAUTH_VALIDATE_ISSUER',
+    issuer: describeIssuerPosture(config),
     audience: config.audience ? `enforced (${config.audience})` : 'NOT CHECKED — set OAUTH_AUDIENCE to enable',
     scope: 'enforced per endpoint',
   });
+  if (config.validateIssuer && !config.authorizationServer) {
+    logger.warn(
+      'OAUTH_AUTHORIZATION_SERVER is unset, so the token issuer is NOT validated. A token from any ' +
+        'issuer the introspection endpoint vouches for will be accepted here.',
+    );
+  }
   if (!config.audience) {
     logger.warn(
       'OAUTH_AUDIENCE is unset, so token audience is NOT validated. Any token this authorization ' +
@@ -147,6 +153,21 @@ export function logTokenValidationPosture(config: OAuthConfig): void {
         'audience mapper, which scripts/install_ubuntu.sh provisions.',
     );
   }
+}
+
+/**
+ * What the issuer check does, as validateIssuer below decides it. With no authorization server
+ * configured there is nothing to compare `iss` with, so the check passes every token: that is "not
+ * checked", whatever OAUTH_VALIDATE_ISSUER says. It used to print as `enforced (null)`.
+ */
+function describeIssuerPosture(config: OAuthConfig): string {
+  if (!config.validateIssuer) {
+    return 'DISABLED by OAUTH_VALIDATE_ISSUER';
+  }
+  if (!config.authorizationServer) {
+    return 'NOT CHECKED — set OAUTH_AUTHORIZATION_SERVER to enable';
+  }
+  return `enforced (${config.authorizationServer})`;
 }
 
 export function validateAudience(tokenData: { aud?: string | string[] }, expected: string | null): boolean {

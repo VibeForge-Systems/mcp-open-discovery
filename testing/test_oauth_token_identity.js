@@ -160,6 +160,67 @@ function main() {
     assert.doesNotMatch(output, /is unset/, 'no gap warning when there is no gap');
   });
 
+  /** The posture output for a config that differs from a fully configured one by `overrides`. */
+  function postureFor(overrides) {
+    const captured = [];
+    const originals = { out: process.stdout.write, err: process.stderr.write };
+    process.stdout.write = (chunk) => {
+      captured.push(String(chunk));
+      return true;
+    };
+    process.stderr.write = (chunk) => {
+      captured.push(String(chunk));
+      return true;
+    };
+    try {
+      oauth.logTokenValidationPosture({
+        enabled: true,
+        realm: 'r',
+        protectedEndpoints: ['/mcp'],
+        supportedScopes: ['mcp:read'],
+        authorizationServer: ISSUER,
+        introspectionEndpoint: 'http://127.0.0.1/introspect',
+        clientId: 'c',
+        clientSecret: 's',
+        resourceServerUri: AUDIENCE,
+        audience: AUDIENCE,
+        validateIssuer: true,
+        tokenCacheTtl: 300,
+        requireHttps: true,
+        ...overrides,
+      });
+    } finally {
+      process.stdout.write = originals.out;
+      process.stderr.write = originals.err;
+    }
+    const output = captured.join('');
+    const line = output.split('\n').find((entry) => entry.includes('OAuth token validation posture'));
+    assert.ok(line, `no posture line in:\n${output}`);
+    return { output, posture: JSON.parse(line.slice(line.indexOf(' {') + 1)) };
+  }
+
+  check('with no authorization server the issuer is reported NOT CHECKED, never enforced (null)', () => {
+    const { output, posture } = postureFor({ authorizationServer: null });
+    assert.equal(posture.issuer, 'NOT CHECKED — set OAUTH_AUTHORIZATION_SERVER to enable');
+    assert.doesNotMatch(output, /enforced \(null\)/);
+    assert.match(output, /OAUTH_AUTHORIZATION_SERVER is unset, so the token issuer is NOT validated/);
+    // What the line reports is what validateIssuer does: with nothing to compare, every iss passes.
+    assert.equal(oauth.validateIssuer({ iss: 'https://some-other-issuer' }, null, true), true);
+  });
+
+  check('a configured authorization server is reported as the enforced issuer, with no warning', () => {
+    const { output, posture } = postureFor({});
+    assert.equal(posture.issuer, `enforced (${ISSUER})`);
+    assert.doesNotMatch(output, /OAUTH_AUTHORIZATION_SERVER is unset/);
+  });
+
+  check('OAUTH_VALIDATE_ISSUER off is reported as disabled, with or without an authorization server', () => {
+    assert.equal(postureFor({ validateIssuer: false }).posture.issuer, 'DISABLED by OAUTH_VALIDATE_ISSUER');
+    const unset = postureFor({ validateIssuer: false, authorizationServer: null });
+    assert.equal(unset.posture.issuer, 'DISABLED by OAUTH_VALIDATE_ISSUER');
+    assert.doesNotMatch(unset.output, /OAUTH_AUTHORIZATION_SERVER is unset/);
+  });
+
   if (failures > 0) {
     console.error(`FAIL test_oauth_token_identity (${failures} assertion(s) failed)`);
     process.exit(1);

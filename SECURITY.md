@@ -106,8 +106,7 @@ Each of these is a gap the server does not close, with what an operator does abo
   notes give its peak memory, but installs of different plugins run side by side. Restrict who can
   call `mcp_od_registry_install` and `mcp_od_store_install`, and keep a memory limit on the server.
 - **HTTP sessions have no idle timeout and no cap.** A session lasts until its client deletes it or
-  the server stops, and one that sets its log level leaves an entry behind, so a client that keeps
-  opening sessions grows the server's memory. Enable OAuth, or put the port behind a proxy that
+  the server stops, so a client that keeps opening sessions grows the server's memory. Enable OAuth, or put the port behind a proxy that
   limits connections per client. See [Not provided](docs/TRANSPORT_ARCHITECTURE.md#not-provided).
 - **Any client can change the log notification level for every client.** A `logging/setLevel`
   request replaces the process-wide default that `LOG_LEVEL` seeds as well as the caller's own
