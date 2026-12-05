@@ -101,7 +101,8 @@ that is serving. The new release carries a version that is not installed yet: th
    directory. The superseded version's row stays, inactive, as a record.
 
 If the new version fails to activate, the old one is activated again if it was serving, and the new
-one is removed. An unsigned URL release waiting for review is left installed and inactive while the
+one is removed. An old version that was not serving goes back to the state it had, and one listed as
+`error` keeps the error recorded for it. An unsigned URL release waiting for review is left installed and inactive while the
 old version keeps serving. In each of these cases, and when step 1 fails, the update call returns an
 error, and the old version's audit log records `hot_swap_failed` with the `stage` that failed:
 `install`, `review` or `activate`.

@@ -18,6 +18,7 @@ import type {
   PluginInstallOptions,
   PluginInstallResult,
   PluginManifestV2,
+  PluginRecord,
   PluginRegistrationRemovalFailure,
   PluginSummary,
   PluginUninstallResult,
@@ -39,6 +40,7 @@ import {
   setCapabilityRowEnabled,
   setPluginCapabilityActiveState,
   setPluginLifecycleState,
+  UNRECORDED_LAST_ERROR,
 } from './db/plugin-db';
 import {
   applyCapturedRegistrations,
@@ -1980,6 +1982,19 @@ async function deactivateInner(
   };
 }
 
+/**
+ * Put a row back in the state it had before a failed update, and, for 'error', the message it had.
+ * update() is the only caller. It used to restore 'error' with no message, which left last_error
+ * NULL on the row.
+ */
+function restoreLifecycleState(previous: PluginRecord): void {
+  if (previous.lifecycle_state === 'error') {
+    setPluginLifecycleState(previous.id, 'error', previous.last_error ?? UNRECORDED_LAST_ERROR);
+  } else {
+    setPluginLifecycleState(previous.id, previous.lifecycle_state);
+  }
+}
+
 export async function update(
   pluginName: string,
   newSource: string,
@@ -2026,7 +2041,7 @@ async function updateInner(
   try {
     installed = await install(newSource, { actor: options.actor });
   } catch (error) {
-    setPluginLifecycleState(previous.id, previousState);
+    restoreLifecycleState(previous);
     auditLog(previous.id, previous.name, previous.version, 'hot_swap_failed', actor, {
       stage: 'install',
       reason: error instanceof Error ? error.message : String(error),
@@ -2043,7 +2058,7 @@ async function updateInner(
   // order withdrew the previous version anyway, which left nothing serving. Instead, the previous
   // version keeps serving and the new one stays installed for review.
   if (awaitsNetworkReview(true, installed.signatureVerified)) {
-    setPluginLifecycleState(previous.id, previousState);
+    restoreLifecycleState(previous);
     auditLog(previous.id, previous.name, previous.version, 'hot_swap_failed', actor, {
       stage: 'review',
       newVersion: current.id,
@@ -2075,7 +2090,7 @@ async function updateInner(
         }`;
       }
     } else {
-      setPluginLifecycleState(previous.id, previousState);
+      restoreLifecycleState(previous);
     }
     let newVersionOutcome = 'was removed';
     try {
