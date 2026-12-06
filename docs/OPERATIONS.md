@@ -590,7 +590,9 @@ the refs before the hook runs and ignores the hook's exit status.
 
 **What a deploy does**, in order:
 
-1. It refuses a tag that is not on `main`.
+1. It refuses a tag that is not on `main`, and a tag older than the live release: one whose commit
+   the live commit already contains. Only root on the host can deploy an older tag, with
+   `od-deploy --allow-older <tag>`.
 2. It builds the tag in `/opt/mcp-open-discovery.new-<commit>`, from `git archive`, with `npm ci`,
    `npm run build` and `npm prune --omit=dev` as `mcpod`. The live release keeps serving, and a
    build that fails leaves the host as it was.
@@ -622,7 +624,8 @@ deploy again, for a tag the host already has, run `od-deploy <tag>` there: pushi
 repository already has starts nothing.
 
 **Requiring signed tags.** Give the setup an allowed-signers file, in the format `ssh-keygen` and
-git use, and `od-deploy` refuses a tag that carries no SSH signature from a key in it:
+git use, and `od-deploy` refuses a tag that carries no SSH signature from a key in it, or that was
+signed under another name:
 
 ```bash
 echo "release@example.com namespaces=\"git\" $(cat signing-key.pub)" > signers

@@ -5,8 +5,9 @@
 # set up, from a bare repository on that same host. docs/OPERATIONS.md,
 # "Push to deploy", is the operator's guide.
 #
-#   od-deploy <tag>        build the tag beside the live release, then switch
-#   od-deploy --rollback   put back the release and the state the last deploy replaced
+#   od-deploy <tag>                build the tag beside the live release, then switch
+#   od-deploy --allow-older <tag>  the same, for a tag older than the live release
+#   od-deploy --rollback           put back the release and the state the last deploy replaced
 #
 # It runs as root, normally started by the repository's post-receive hook
 # through one sudoers rule. It is INSTALLED as /usr/local/sbin/od-deploy by
@@ -15,8 +16,9 @@
 # runs.
 #
 # The order is what makes it safe to run unattended:
-#   1. refuse anything that is not a release tag on `main` (and, when an
-#      allowed-signers file is installed, not signed by a listed key);
+#   1. refuse anything that is not a release tag on `main`, a tag older than
+#      the live release, and, when an allowed-signers file is installed, a
+#      tag not signed under its own name by a listed key;
 #   2. build the new tree BESIDE the live one. The old release keeps serving,
 #      and a build that fails leaves the host exactly as it was;
 #   3. stop, copy DATA_DIR and the env file, rename the trees, start;
@@ -66,22 +68,32 @@ die() {
 
 usage() {
 	cat >&2 <<'EOF'
-usage: od-deploy <tag>        deploy a release tag (v1.2.3, v1.0.0-beta.2)
-       od-deploy --rollback   restore the release and state the last deploy replaced
+usage: od-deploy <tag>                deploy a release tag (v1.2.3, v1.0.0-beta.2)
+       od-deploy --allow-older <tag>  deploy a tag older than the live release
+       od-deploy --rollback           restore the release and state the last deploy replaced
 EOF
 	exit 1
 }
 
-# EXACTLY one argument, in one of two shapes. The sudoers rule that lets the
+# THREE argument lists, and nothing else. The sudoers rule that lets the
 # deploy account start this is a wildcard (`od-deploy v*`), and a sudoers
 # wildcard also matches spaces, so `v1 --rollback` or `v1 anything` arrives
-# here as two arguments. Refusing every count but one keeps that rule from
-# granting more than "deploy a tag".
-[[ $# -eq 1 ]] || usage
+# here as two arguments whose FIRST starts with `v`. Only root can put an
+# option first, which is what keeps --allow-older and --rollback root's: the
+# rule grants "deploy a tag that moves the host forward" and no more.
 MODE=deploy
 TAG=""
+ALLOW_OLDER=false
+if [[ $# -eq 2 && "$1" == --allow-older ]]; then
+	ALLOW_OLDER=true
+	shift
+fi
+[[ $# -eq 1 ]] || usage
 case "$1" in
-	--rollback) MODE=rollback ;;
+	--rollback)
+		[[ "$ALLOW_OLDER" == false ]] || usage
+		MODE=rollback
+		;;
 	*)
 		[[ "$1" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]] || usage
 		TAG="$1"
@@ -99,13 +111,19 @@ esac
 # step that leaves the service down. HUP is ignored, and `tee -p` keeps
 # writing the file when the pipe back to the pusher has closed.
 trap '' HUP
-mkdir -p "$LOG_DIR"
+# Root's alone: the log names paths and commits on a production host. The
+# tight umask is for the log file only, which the tee below creates; the
+# tree that gets built keeps the modes an installer run gives it.
+install -d -m 700 "$LOG_DIR"
+previous_umask="$(umask)"
+umask 077
 LOG_FILE="${LOG_DIR}/$(date -u +%Y%m%dT%H%M%SZ)-${TAG:-rollback}.log"
 exec > >(
 	trap '' HUP INT TERM
 	exec tee -p -a "$LOG_FILE"
 ) 2>&1
 TEE_PID=$!
+umask "$previous_umask"
 # A tree being built that must not outlive a failure; empty once it is live.
 HALF_BUILT=""
 finish() {
@@ -245,8 +263,15 @@ repo_git merge-base --is-ancestor "$commit" "$MAIN_REF" 2>/dev/null \
 # With an allowed-signers file installed, only a tag signed by a key in it
 # deploys. The file is root's, so the account that pushes cannot extend it.
 if [[ -f "$ALLOWED_SIGNERS" ]]; then
-	repo_git cat-file tag "refs/tags/${TAG}" 2>/dev/null | grep -q -- '-----BEGIN SSH SIGNATURE-----' \
+	tag_object="$(repo_git cat-file tag "refs/tags/${TAG}" 2>/dev/null || true)"
+	grep -q -- '-----BEGIN SSH SIGNATURE-----' <<<"$tag_object" \
 		|| die "${TAG} carries no SSH signature, and ${ALLOWED_SIGNERS} requires one (git tag -s)"
+	# The signature covers the tag OBJECT, which records the name it was
+	# signed under; the ref it is pushed as is the pusher's choice. Without
+	# this, the signed object for v1.0.0 pushed as refs/tags/v2.0.0 verifies.
+	signed_name="$(sed -n '1,/^$/s/^tag //p' <<<"$tag_object" | head -n 1)"
+	[[ "$signed_name" == "$TAG" ]] \
+		|| die "the tag pushed as ${TAG} was signed under the name '${signed_name}'"
 	repo_git -c "gpg.ssh.allowedSignersFile=${ALLOWED_SIGNERS}" verify-tag "refs/tags/${TAG}" \
 		|| die "the signature on ${TAG} is not from a key in ${ALLOWED_SIGNERS}"
 	info "signature verified against ${ALLOWED_SIGNERS}"
@@ -258,6 +283,19 @@ info "${TAG} is ${commit}, on ${MAIN_REF#refs/heads/}"
 if [[ -f "${APP_DIR}/REVISION" && "$(cat "${APP_DIR}/REVISION")" == "$commit" ]]; then
 	say "${TAG} is already the live release; nothing to do"
 	exit 0
+fi
+
+# A release older than the live one is refused unless root asks for it. The
+# account that pushes can otherwise put back any old release, signed or not,
+# with the faults it was replaced for. "Older" is ancestry, not version
+# strings: the tag's commit is one the live commit already contains.
+# REVISION is a file the service account can write, so it is used as a
+# commit id only when it looks like one.
+live_commit="$(cat "${APP_DIR}/REVISION" 2>/dev/null || true)"
+if [[ "$ALLOW_OLDER" == false && "$live_commit" =~ ^[0-9a-f]{40,64}$ ]] \
+	&& repo_git cat-file -e "${live_commit}^{commit}" 2>/dev/null \
+	&& repo_git merge-base --is-ancestor "$commit" "$live_commit" 2>/dev/null; then
+	die "${TAG} (${short}) is older than the live release (${live_commit:0:12}); as root, run: od-deploy --allow-older ${TAG}"
 fi
 
 free_mb="$(df -Pm "$(dirname "$APP_DIR")" | awk 'NR==2 {print $4}')"
@@ -326,7 +364,9 @@ fi
 # ---------------------------------------------------------- failed: put back --
 
 say "DEPLOY FAILED: ${TAG} did not report healthy as ${new_version}; rolling back"
-journalctl -u "$SERVICE" -n 25 --no-pager 2>/dev/null || true
+# The service's own log is not copied here: this output goes to whoever
+# pushed, and the journal is root's to read.
+info "why: journalctl -u ${SERVICE} --since '@${started_at}', on the host"
 if restore_previous "$backup" "${APP_DIR}.withdrawn-${stamp}"; then
 	rm -rf -- "$backup"
 	say "Rolled back. The previous release is live again; the tree that failed is ${APP_DIR}.withdrawn-${stamp}"

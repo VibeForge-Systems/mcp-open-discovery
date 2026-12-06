@@ -17,7 +17,7 @@
 //
 // HOW. The script is bash, so it is run as bash, against a temporary directory: every path it
 // touches is a variable, and the commands that need root or systemd (systemctl, runuser, curl,
-// npm, journalctl, sudo) are stubs on PATH. git, rsync, flock, tar and ssh-keygen are the real
+// npm, sudo) are stubs on PATH. git, rsync, flock, tar and ssh-keygen are the real
 // ones. The stubs model the two things the rollback promise is about: `systemctl start` appends a
 // line to a file in DATA_DIR, as a server migrating its database in place would, and the health
 // endpoint answers for whatever tree is live, unhealthy when that tree is the broken fixture.
@@ -64,7 +64,6 @@ function stub(name, body) {
 stub('runuser', 'shift 3\nexec "$@"');
 // sudo -n <command...>
 stub('sudo', 'shift 1\nexec "$@"');
-stub('journalctl', 'exit 0');
 stub(
   'systemctl',
   [
@@ -149,6 +148,8 @@ function signedTag(tag, key) {
 }
 signedTag('v1.0.1-signed', 'listed');
 signedTag('v1.0.1-forged', 'unlisted');
+// The genuinely signed tag object again, under a name it was not signed as.
+git('update-ref', 'refs/tags/v1.0.5', git('rev-parse', 'refs/tags/v1.0.1-signed'));
 const SIGNERS = path.join(TMP, 'allowed-signers');
 fs.writeFileSync(
   SIGNERS,
@@ -305,7 +306,7 @@ check('a tag that is not on main is refused', () => {
   assert.match(missing.output, /no tag v7\.7\.7/);
 });
 
-check('exactly one argument, and only a release tag or --rollback', () => {
+check('only a release tag, --allow-older with one, or --rollback', () => {
   // The sudoers rule is `od-deploy v*`, and a sudoers wildcard matches spaces: each of the
   // multi-argument lists below is something that rule lets the deploy account type.
   const refused = [
@@ -318,6 +319,11 @@ check('exactly one argument, and only a release tag or --rollback', () => {
     ['v$(id)'],
     ['v../../etc'],
     ['--force'],
+    ['v1.0.1', '--allow-older'],
+    ['--allow-older'],
+    ['--allow-older', '--rollback'],
+    ['--allow-older', 'main'],
+    ['--allow-older', 'v1.0.1', 'v1.0.0'],
     ['refs/tags/v1.0.1'],
   ];
   for (const args of refused) {
@@ -336,6 +342,7 @@ check('with an allowed-signers file, only a tag signed by a listed key deploys',
     ['v1.0.1', /carries no SSH signature/],
     ['v1.0.1-annotated', /carries no SSH signature/],
     ['v1.0.1-forged', /is not from a key in/],
+    ['v1.0.5', /was signed under the name 'v1\.0\.1-signed'/],
   ]) {
     const box = sandbox();
     const result = deploy(box, [tag], signed);
@@ -348,6 +355,38 @@ check('with an allowed-signers file, only a tag signed by a listed key deploys',
   assert.strictEqual(result.status, 0, result.output);
   assert.match(result.output, /signature verified/);
   assert.strictEqual(revision(box), commits['v1.0.1']);
+});
+
+check('a tag older than the live release needs --allow-older', () => {
+  const box = sandbox();
+  assert.strictEqual(deploy(box, ['v1.0.1']).status, 0);
+  nextSecond();
+
+  // What the deploy account can type: the sudoers rule requires the first argument to start
+  // with `v`, so --allow-older is root's.
+  const older = deploy(box, ['v1.0.0']);
+  assert.strictEqual(older.status, 1, older.output);
+  assert.match(older.output, /is older than the live release/);
+  assert.strictEqual(revision(box), commits['v1.0.1']);
+  assert.strictEqual(calls(box).length, 2, 'the service was not touched');
+
+  const allowed = deploy(box, ['--allow-older', 'v1.0.0']);
+  assert.strictEqual(allowed.status, 0, allowed.output);
+  assert.strictEqual(revision(box), commits['v1.0.0']);
+
+  // REVISION is writable by the service account. Text that is not a commit id is not handed to
+  // git, and the deploy goes ahead on the other checks.
+  const odd = sandbox();
+  fs.writeFileSync(path.join(odd.app, 'REVISION'), '--upload-pack=touch /tmp/x\n');
+  assert.strictEqual(deploy(odd, ['v1.0.1']).status, 0);
+});
+
+check('the deploy log is readable by its owner only', () => {
+  const box = sandbox();
+  assert.strictEqual(deploy(box, ['v1.0.1']).status, 0);
+  assert.strictEqual(fs.statSync(box.logs).mode & 0o777, 0o700);
+  const [log] = fs.readdirSync(box.logs);
+  assert.strictEqual(fs.statSync(path.join(box.logs, log)).mode & 0o077, 0);
 });
 
 check('one rollback point is kept, and --rollback returns to it', () => {
