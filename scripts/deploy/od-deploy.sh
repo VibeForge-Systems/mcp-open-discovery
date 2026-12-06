@@ -46,6 +46,9 @@ APP_USER="${OD_APP_USER:-mcpod}"
 DATA_DIR="${OD_DATA_DIR:-/var/lib/mcp-open-discovery}"
 ENV_FILE="${OD_ENV_FILE:-/etc/mcp-open-discovery/server.env}"
 BACKUP_ROOT="${OD_BACKUP_ROOT:-/var/backups/mcp-open-discovery}"
+# Root's own record of which commit is live. APP_DIR/REVISION says the same,
+# for people, but the service account can rewrite that file.
+LIVE_RECORD="${OD_LIVE_RECORD:-/var/lib/od-deploy/live-commit}"
 LOG_DIR="${OD_LOG_DIR:-/var/log/mcp-open-discovery-deploy}"
 LOCK_FILE="${OD_LOCK_FILE:-/run/lock/od-deploy.lock}"
 SERVICE="${OD_SERVICE:-mcp-open-discovery}"
@@ -150,7 +153,21 @@ as_app() { runuser -u "$APP_USER" -- env HOME="$DATA_DIR" "$@"; }
 # git runs as the account that owns the repository, never as root: a
 # repository is input from whoever may push, and git reads configuration from
 # it. (git also refuses a repository owned by someone else outright.)
-repo_git() { runuser -u "$REPO_USER" -- git --git-dir="$REPO" "$@"; }
+#
+# --no-replace-objects: a replace ref makes git read one object in place of
+# another, and whoever may push can push one. With them honoured, the commit
+# the checks below look at need not be the commit that gets built.
+repo_git() { runuser -u "$REPO_USER" -- git --no-replace-objects --git-dir="$REPO" "$@"; }
+
+live_record() { [[ -f "$LIVE_RECORD" ]] && head -n 1 "$LIVE_RECORD" || true; }
+set_live_record() {
+	if [[ -n "$1" ]]; then
+		install -d -m 700 "$(dirname "$LIVE_RECORD")"
+		printf '%s\n' "$1" >"$LIVE_RECORD"
+	else
+		rm -f -- "$LIVE_RECORD"
+	fi
+}
 
 health_body() { curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null; }
 
@@ -225,6 +242,9 @@ restore_previous() {
 	if [[ -f "${backup}/server.env" ]] && ! cmp -s "${backup}/server.env" "$ENV_FILE"; then
 		cp -p -- "${backup}/server.env" "$ENV_FILE"
 	fi
+	# The record goes back to what it said before that deploy, which may be
+	# nothing: the tree a first deploy replaced was not one od-deploy built.
+	set_live_record "$(cat "${backup}/prev-commit" 2>/dev/null || true)"
 	systemctl start "$SERVICE"
 	wait_healthy "$(tree_version "$APP_DIR")"
 }
@@ -252,7 +272,11 @@ fi
 
 say "Checking ${TAG}"
 [[ -d "$REPO" ]] || die "no repository at ${REPO}"
-commit="$(repo_git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}")" || die "no tag ${TAG} in ${REPO}"
+# The ref is read ONCE. Everything after this line names objects by id, so a
+# push that moves the tag while this runs changes nothing that is checked,
+# and what is checked is what is built.
+tag_oid="$(repo_git rev-parse --verify --quiet "refs/tags/${TAG}")" || die "no tag ${TAG} in ${REPO}"
+commit="$(repo_git rev-parse --verify --quiet "${tag_oid}^{commit}")" || die "${TAG} does not name a commit"
 short="${commit:0:12}"
 
 # A release is a commit that went through review and the merge bar, which is
@@ -263,7 +287,7 @@ repo_git merge-base --is-ancestor "$commit" "$MAIN_REF" 2>/dev/null \
 # With an allowed-signers file installed, only a tag signed by a key in it
 # deploys. The file is root's, so the account that pushes cannot extend it.
 if [[ -f "$ALLOWED_SIGNERS" ]]; then
-	tag_object="$(repo_git cat-file tag "refs/tags/${TAG}" 2>/dev/null || true)"
+	tag_object="$(repo_git cat-file tag "$tag_oid" 2>/dev/null || true)"
 	grep -q -- '-----BEGIN SSH SIGNATURE-----' <<<"$tag_object" \
 		|| die "${TAG} carries no SSH signature, and ${ALLOWED_SIGNERS} requires one (git tag -s)"
 	# The signature covers the tag OBJECT, which records the name it was
@@ -272,7 +296,7 @@ if [[ -f "$ALLOWED_SIGNERS" ]]; then
 	signed_name="$(sed -n '1,/^$/s/^tag //p' <<<"$tag_object" | head -n 1)"
 	[[ "$signed_name" == "$TAG" ]] \
 		|| die "the tag pushed as ${TAG} was signed under the name '${signed_name}'"
-	repo_git -c "gpg.ssh.allowedSignersFile=${ALLOWED_SIGNERS}" verify-tag "refs/tags/${TAG}" \
+	repo_git -c "gpg.ssh.allowedSignersFile=${ALLOWED_SIGNERS}" verify-tag "$tag_oid" \
 		|| die "the signature on ${TAG} is not from a key in ${ALLOWED_SIGNERS}"
 	info "signature verified against ${ALLOWED_SIGNERS}"
 else
@@ -280,7 +304,16 @@ else
 fi
 info "${TAG} is ${commit}, on ${MAIN_REF#refs/heads/}"
 
-if [[ -f "${APP_DIR}/REVISION" && "$(cat "${APP_DIR}/REVISION")" == "$commit" ]]; then
+# What is live, by root's record when there is one. A host od-deploy has not
+# deployed to yet has none, and APP_DIR/REVISION, when someone wrote one by
+# hand, only answers "is this tag already live".
+live_commit="$(live_record)"
+recorded=true
+if [[ -z "$live_commit" ]]; then
+	recorded=false
+	live_commit="$(cat "${APP_DIR}/REVISION" 2>/dev/null || true)"
+fi
+if [[ "$live_commit" == "$commit" ]]; then
 	say "${TAG} is already the live release; nothing to do"
 	exit 0
 fi
@@ -289,13 +322,17 @@ fi
 # account that pushes can otherwise put back any old release, signed or not,
 # with the faults it was replaced for. "Older" is ancestry, not version
 # strings: the tag's commit is one the live commit already contains.
-# REVISION is a file the service account can write, so it is used as a
-# commit id only when it looks like one.
-live_commit="$(cat "${APP_DIR}/REVISION" 2>/dev/null || true)"
-if [[ "$ALLOW_OLDER" == false && "$live_commit" =~ ^[0-9a-f]{40,64}$ ]] \
-	&& repo_git cat-file -e "${live_commit}^{commit}" 2>/dev/null \
-	&& repo_git merge-base --is-ancestor "$commit" "$live_commit" 2>/dev/null; then
-	die "${TAG} (${short}) is older than the live release (${live_commit:0:12}); as root, run: od-deploy --allow-older ${TAG}"
+#
+# It fails CLOSED: with a record that this repository cannot place (not a
+# commit id, or a commit it does not have), nothing can be said about older
+# or newer, and the deploy is refused. Only a host with no record at all,
+# which is one od-deploy has never deployed to, skips the check.
+if [[ "$ALLOW_OLDER" == false && "$recorded" == true ]]; then
+	[[ "$live_commit" =~ ^[0-9a-f]{40,64}$ ]] && repo_git cat-file -e "${live_commit}^{commit}" 2>/dev/null \
+		|| die "the live release (${live_commit:0:12}) is not a commit in ${REPO}, so ${TAG} cannot be shown to be newer; as root, run: od-deploy --allow-older ${TAG}"
+	if repo_git merge-base --is-ancestor "$commit" "$live_commit" 2>/dev/null; then
+		die "${TAG} (${short}) is older than the live release (${live_commit:0:12}); as root, run: od-deploy --allow-older ${TAG}"
+	fi
 fi
 
 free_mb="$(df -Pm "$(dirname "$APP_DIR")" | awk 'NR==2 {print $4}')"
@@ -342,6 +379,7 @@ mkdir -p -- "$BACKUP_ROOT"
 chmod 700 "$BACKUP_ROOT"
 mkdir -- "$backup"
 printf '%s\n' "$prev_dir" >"${backup}/prev-dir"
+live_record >"${backup}/prev-commit"
 started_at="$(date +%s)"
 systemctl stop "$SERVICE"
 # Copied with the server stopped, so the SQLite files and the credential
@@ -351,6 +389,7 @@ rsync -a --exclude .npm "${DATA_DIR}/" "${backup}/data/"
 mv -- "$APP_DIR" "$prev_dir"
 mv -- "$new_dir" "$APP_DIR"
 HALF_BUILT=""
+set_live_record "$commit"
 systemctl start "$SERVICE"
 
 if wait_healthy "$new_version"; then

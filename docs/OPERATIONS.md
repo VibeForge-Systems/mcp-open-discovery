@@ -606,7 +606,8 @@ the refs before the hook runs and ignores the hook's exit status.
    back because a server changes its plugin database in place when it starts
    ([Before you upgrade](#before-you-upgrade)).
 
-The deployed commit is in `/opt/mcp-open-discovery/REVISION`. Each run's output is also kept in
+The deployed commit is in `/opt/mcp-open-discovery/REVISION`, and in root's own record,
+`/var/lib/od-deploy/live-commit`, which is the one the older-tag check reads. Each run's output is also kept in
 `/var/log/mcp-open-discovery-deploy/`, and a deploy carries on when the connection that started it
 drops. One previous tree and one state copy are kept, and each deploy removes the older ones. The
 build needs the npm registry ([Network access](INSTALL.md#network-access)).

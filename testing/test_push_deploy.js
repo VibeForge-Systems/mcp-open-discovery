@@ -193,6 +193,7 @@ function sandbox() {
     OD_BACKUP_ROOT: dirs.backups,
     OD_LOG_DIR: dirs.logs,
     OD_LOCK_FILE: path.join(root, 'lock'),
+    OD_LIVE_RECORD: path.join(root, 'state', 'live-commit'),
     OD_ALLOWED_SIGNERS: path.join(root, 'no-signers-file'),
     OD_MIN_FREE_MB: '1',
     OD_HEALTH_TRIES: '2',
@@ -374,11 +375,62 @@ check('a tag older than the live release needs --allow-older', () => {
   assert.strictEqual(allowed.status, 0, allowed.output);
   assert.strictEqual(revision(box), commits['v1.0.0']);
 
-  // REVISION is writable by the service account. Text that is not a commit id is not handed to
-  // git, and the deploy goes ahead on the other checks.
-  const odd = sandbox();
-  fs.writeFileSync(path.join(odd.app, 'REVISION'), '--upload-pack=touch /tmp/x\n');
-  assert.strictEqual(deploy(odd, ['v1.0.1']).status, 0);
+  // APP_DIR/REVISION is the service account's to rewrite. The check reads root's record, so
+  // garbage there does not switch it off.
+  const tampered = sandbox();
+  assert.strictEqual(deploy(tampered, ['v1.0.1']).status, 0);
+  nextSecond();
+  fs.writeFileSync(path.join(tampered.app, 'REVISION'), 'not a commit\n');
+  const stillOlder = deploy(tampered, ['v1.0.0']);
+  assert.strictEqual(stillOlder.status, 1, stillOlder.output);
+  assert.match(stillOlder.output, /is older than the live release/);
+
+  // A record the repository cannot place fails closed, in either shape.
+  for (const record of ['f'.repeat(40), '--upload-pack=touch /tmp/x']) {
+    const lost = sandbox();
+    fs.mkdirSync(path.dirname(lost.envVars.OD_LIVE_RECORD), { recursive: true });
+    fs.writeFileSync(lost.envVars.OD_LIVE_RECORD, `${record}\n`);
+    const refusedBlind = deploy(lost, ['v1.0.1']);
+    assert.strictEqual(refusedBlind.status, 1, refusedBlind.output);
+    assert.match(refusedBlind.output, /cannot be shown to be newer/);
+    assert.deepStrictEqual(calls(lost), []);
+    assert.strictEqual(deploy(lost, ['--allow-older', 'v1.0.1']).status, 0);
+  }
+});
+
+check('a replace ref cannot hide that a tag is older', () => {
+  // Whoever may push can push refs/replace/*. This one swaps the live commit for an unrelated
+  // root commit, so that with replace refs honoured v1.0.0 would no longer be its ancestor.
+  const repo = path.join(TMP, 'with-replace.git');
+  must('git', ['clone', '--quiet', '--bare', BARE, repo]);
+  const inRepo = (...args) => must('git', ['--git-dir', repo, ...args]);
+  const orphan = must('git', [
+    '-c',
+    'user.name=fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    '--git-dir',
+    repo,
+    'commit-tree',
+    '-m',
+    'unrelated',
+    inRepo('rev-parse', `${commits['v1.0.1']}^{tree}`),
+  ]);
+  inRepo('replace', commits['v1.0.1'], orphan);
+  assert.notStrictEqual(
+    sh('git', ['--git-dir', repo, 'merge-base', '--is-ancestor', commits['v1.0.0'], commits['v1.0.1']]).status,
+    0,
+    'the fixture does not fool plain git, so it proves nothing',
+  );
+
+  const box = sandbox();
+  const withReplace = { OD_DEPLOY_REPO: repo };
+  assert.strictEqual(deploy(box, ['v1.0.1'], withReplace).status, 0);
+  assert.strictEqual(revision(box), commits['v1.0.1'], 'the tagged commit was built, not its replacement');
+  nextSecond();
+  const older = deploy(box, ['v1.0.0'], withReplace);
+  assert.strictEqual(older.status, 1, older.output);
+  assert.match(older.output, /is older than the live release/);
 });
 
 check('the deploy log is readable by its owner only', () => {
@@ -408,6 +460,8 @@ check('one rollback point is kept, and --rollback returns to it', () => {
   const state = read(path.join(box.data, 'state.db'));
   assert.ok(!state.includes(commits['v1.0.1']), `state still carries the withdrawn release:\n${state}`);
   assert.deepStrictEqual(backups(box), [], 'the rollback point was used up');
+  // Root's record went back with the tree: v1.0.1 is newer than what is live again.
+  assert.strictEqual(read(box.envVars.OD_LIVE_RECORD).trim(), commits['v1.0.0']);
   assert.deepStrictEqual(beside(box, 'prev-'), []);
 
   const twice = deploy(box, ['--rollback']);
