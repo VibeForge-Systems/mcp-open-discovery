@@ -325,12 +325,19 @@ fi
 #
 # It fails CLOSED: with a record that this repository cannot place (not a
 # commit id, or a commit it does not have), nothing can be said about older
-# or newer, and the deploy is refused. Only a host with no record at all,
-# which is one od-deploy has never deployed to, skips the check.
-if [[ "$ALLOW_OLDER" == false && "$recorded" == true ]]; then
-	[[ "$live_commit" =~ ^[0-9a-f]{40,64}$ ]] && repo_git cat-file -e "${live_commit}^{commit}" 2>/dev/null \
-		|| die "the live release (${live_commit:0:12}) is not a commit in ${REPO}, so ${TAG} cannot be shown to be newer; as root, run: od-deploy --allow-older ${TAG}"
-	if repo_git merge-base --is-ancestor "$commit" "$live_commit" 2>/dev/null; then
+# or newer, and the deploy is refused.
+#
+# A host with no record is one od-deploy has not deployed to yet. There the
+# check still runs against APP_DIR/REVISION when that names a commit the
+# repository has, so a tree someone deployed by hand is not a way around it.
+# Only a host with neither has nothing to compare against.
+if [[ "$ALLOW_OLDER" == false ]]; then
+	placed=false
+	[[ "$live_commit" =~ ^[0-9a-f]{40,64}$ ]] && repo_git cat-file -e "${live_commit}^{commit}" 2>/dev/null && placed=true
+	if [[ "$recorded" == true && "$placed" == false ]]; then
+		die "the live release (${live_commit:0:12}) is not a commit in ${REPO}, so ${TAG} cannot be shown to be newer; as root, run: od-deploy --allow-older ${TAG}"
+	fi
+	if [[ "$placed" == true ]] && repo_git merge-base --is-ancestor "$commit" "$live_commit" 2>/dev/null; then
 		die "${TAG} (${short}) is older than the live release (${live_commit:0:12}); as root, run: od-deploy --allow-older ${TAG}"
 	fi
 fi

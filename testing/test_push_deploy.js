@@ -385,6 +385,20 @@ check('a tag older than the live release needs --allow-older', () => {
   assert.strictEqual(stillOlder.status, 1, stillOlder.output);
   assert.match(stillOlder.output, /is older than the live release/);
 
+  // No record yet, on a host whose tree someone deployed by hand and labelled: the check runs
+  // against that label. After a rollback to such a tree it does too.
+  const byHand = sandbox();
+  fs.writeFileSync(path.join(byHand.app, 'REVISION'), `${commits['v1.0.1']}\n`);
+  const olderThanLabel = deploy(byHand, ['v1.0.0']);
+  assert.strictEqual(olderThanLabel.status, 1, olderThanLabel.output);
+  assert.match(olderThanLabel.output, /is older than the live release/);
+  assert.deepStrictEqual(calls(byHand), []);
+  assert.strictEqual(deploy(byHand, ['v1.0.3']).status, 1, 'a newer tag gets as far as its build');
+  assert.strictEqual(deploy(byHand, ['v1.0.2']).status, 2, 'and one that builds gets switched in');
+  assert.ok(!fs.existsSync(byHand.envVars.OD_LIVE_RECORD), 'the rollback left no record behind');
+  nextSecond();
+  assert.match(deploy(byHand, ['v1.0.0']).output, /is older than the live release/);
+
   // A record the repository cannot place fails closed, in either shape.
   for (const record of ['f'.repeat(40), '--upload-pack=touch /tmp/x']) {
     const lost = sandbox();
