@@ -157,6 +157,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `privileged: true` the scan runs with `--privileged` and finds hosts on the local segment by ARP.
   It needs raw sockets (root or `CAP_NET_RAW`); without them nmap refuses and the call fails. Both
   options are optional, and leaving them out runs the same command as before.
+- **Push to deploy, for a host the Ubuntu installer set up.** `scripts/deploy/setup-push-deploy.sh`
+  gives the host a bare repository that takes a push over SSH. Pushing a release tag that is on
+  `main` builds it beside the live release, switches to it, and puts the previous release and its
+  state back when `/health` does not report the new version. `od-deploy --rollback` does the same
+  by hand, and an allowed-signers file makes it refuse unsigned tags.
+  [Push to deploy](docs/OPERATIONS.md#push-to-deploy) describes it.
 - **`SUPPORT.md`** says where to ask for help, which versions are supported and the versioning
   policy. `CODE_OF_CONDUCT.md` names conduct@vibeforgesystems.com for reports, and `SECURITY.md`
   adds security@vibeforgesystems.com beside the private GitHub advisory.

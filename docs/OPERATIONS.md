@@ -542,6 +542,98 @@ With `--clone`, the installer fetches `--ref` from `--repo` instead of copying t
 After an `apt` upgrade of `nodejs`, run the installer again so that `npm ci` rebuilds the native
 SQLite addon.
 
+### Push to deploy
+
+A host the Ubuntu installer set up can take each release as a `git push` instead of an installer
+run: you push a release tag to a repository on the host, and a hook there builds that tag, switches
+to it and checks it. Nothing between your machine and the host is involved: the host fetches from
+no forge and holds no forge credential, and the path is `git` over SSH.
+
+It deploys the application tree only. It does not change `server.env`, the unit file, RabbitMQ or
+Keycloak; a release that changes one of those still needs the installer run
+[above](#ubuntu-with-systemd), which [Upgrading](UPGRADING.md) says when it applies.
+
+**Setting it up, once.** On the host, as root, from a checkout or an unpacked copy of this
+repository, with the public half of the SSH key you will push with:
+
+```bash
+sudo ./scripts/deploy/setup-push-deploy.sh --authorized-key release.pub
+```
+
+It creates:
+
+- an account, `oddeploy`, whose login shell is `git-shell` and whose one key is the one you gave. It
+  can receive a push and do nothing else;
+- a bare repository it owns, `/srv/od-deploy/mcp-open-discovery.git`, with a root-owned `hooks`
+  directory, so a push cannot replace the hook;
+- `/usr/local/sbin/od-deploy`, and one `sudoers` rule that lets `oddeploy` run it with a release tag
+  as its only argument.
+
+Run it again to change the key, or after a release changes `scripts/deploy/`: `od-deploy` and the
+hook are copies that root installed, and a push does not update them. Whoever can push decides what
+the `mcpod` account runs, and that must not extend to what root runs.
+
+**Releasing.** On the machine you release from, add the host as a remote, once, then push `main` and
+a tag that names a commit on it:
+
+```bash
+git remote add deploy oddeploy@<host>:/srv/od-deploy/mcp-open-discovery.git
+git tag -a v1.0.0-beta.2 -m 'v1.0.0-beta.2'
+git push deploy main v1.0.0-beta.2
+```
+
+A release tag is `v` and a digit, then letters, digits, `.`, `+` and `-`. A push of branches alone
+deploys nothing, and neither does a deleted tag. Two release tags in one push deploy neither, because
+which one should be live is not the hook's decision. The output of the deploy is the output of the
+push, and its last line says how it ended. `git push` itself reports success either way: git writes
+the refs before the hook runs and ignores the hook's exit status.
+
+**What a deploy does**, in order:
+
+1. It refuses a tag that is not on `main`.
+2. It builds the tag in `/opt/mcp-open-discovery.new-<commit>`, from `git archive`, with `npm ci`,
+   `npm run build` and `npm prune --omit=dev` as `mcpod`. The live release keeps serving, and a
+   build that fails leaves the host as it was.
+3. It stops the service, copies `/var/lib/mcp-open-discovery` and `server.env` to
+   `/var/backups/mcp-open-discovery/<time>-<commit>/`, renames the live tree to
+   `/opt/mcp-open-discovery.prev-<time>` and the new one into place, and starts the service. The
+   server is down for these seconds.
+4. It waits, 90 seconds at most, for `/health` to report `healthy` and the new tree's version. If it
+   does not, it stops the service, puts the previous tree and the copied state back, starts that,
+   and leaves the tree that failed in `/opt/mcp-open-discovery.withdrawn-<time>`. The state is put
+   back because a server changes its plugin database in place when it starts
+   ([Before you upgrade](#before-you-upgrade)).
+
+The deployed commit is in `/opt/mcp-open-discovery/REVISION`. Each run's output is also kept in
+`/var/log/mcp-open-discovery-deploy/`, and a deploy carries on when the connection that started it
+drops. One previous tree and one state copy are kept, and each deploy removes the older ones. The
+build needs the npm registry ([Network access](INSTALL.md#network-access)).
+
+| Last line of the push                     | Status | What happened                                                       |
+| ----------------------------------------- | ------ | ------------------------------------------------------------------- |
+| `OK, <tag> is live`                       | 0      | the tag is live, or already was                                     |
+| `REFUSED or failed before the switch`     | 1      | a refused tag or a failed build; the service was not touched        |
+| `FAILED and ROLLED BACK`                  | 2      | the release was not healthy; the previous one is live again         |
+| `FAILED, and the rollback is NOT healthy` | 3      | neither came back; the state copy is kept, and the journal says why |
+
+**Going back.** `od-deploy --rollback`, as root on the host, restores the tree and the state the last
+deploy replaced, which loses what the server stored since. It works once per deploy. To run a
+deploy again, for a tag the host already has, run `od-deploy <tag>` there: pushing a tag the
+repository already has starts nothing.
+
+**Requiring signed tags.** Give the setup an allowed-signers file, in the format `ssh-keygen` and
+git use, and `od-deploy` refuses a tag that carries no SSH signature from a key in it:
+
+```bash
+echo "release@example.com namespaces=\"git\" $(cat signing-key.pub)" > signers
+sudo ./scripts/deploy/setup-push-deploy.sh --allowed-signers signers
+```
+
+The file is installed as `/etc/mcp-open-discovery/deploy-allowed-signers`, which root owns, so the
+account that receives pushes cannot add a key to it. Sign with
+`git -c gpg.format=ssh -c user.signingkey=signing-key.pub tag -s <tag>`. Without the file, any
+release tag on `main` deploys, and the push key is the only control.
+
 ### What happens to the plugin database and the plugins
 
 - **The plugin database** is opened at each start. Tables that do not exist are created, and

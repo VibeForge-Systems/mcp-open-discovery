@@ -1,0 +1,336 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+#
+# od-deploy — deploy one release tag to a host that scripts/install_ubuntu.sh
+# set up, from a bare repository on that same host. docs/OPERATIONS.md,
+# "Push to deploy", is the operator's guide.
+#
+#   od-deploy <tag>        build the tag beside the live release, then switch
+#   od-deploy --rollback   put back the release and the state the last deploy replaced
+#
+# It runs as root, normally started by the repository's post-receive hook
+# through one sudoers rule. It is INSTALLED as /usr/local/sbin/od-deploy by
+# setup-push-deploy.sh and never run from a pushed tree: whoever may push
+# decides what the service account runs, and must not also decide what root
+# runs.
+#
+# The order is what makes it safe to run unattended:
+#   1. refuse anything that is not a release tag on `main` (and, when an
+#      allowed-signers file is installed, not signed by a listed key);
+#   2. build the new tree BESIDE the live one. The old release keeps serving,
+#      and a build that fails leaves the host exactly as it was;
+#   3. stop, copy DATA_DIR and the env file, rename the trees, start;
+#   4. wait for /health to report the new version. If it does not, put the old
+#      tree and the copied state back and start that instead.
+#
+# State is restored on a rollback because the server changes its plugin
+# database in place at startup and has no way back to an earlier schema
+# (docs/OPERATIONS.md, "Before you upgrade").
+#
+# Exit status: 0 deployed (or already deployed), 1 refused or failed before
+# the switch (nothing changed), 2 switched, failed and rolled back, 3 the
+# rollback itself did not come back healthy.
+
+set -euo pipefail
+
+# Every path and name is a variable so testing/test_push_deploy.js can drive
+# this file against a temporary directory with stubbed system commands. On a
+# host they are not a way in: sudo resets the environment, so the deploy
+# account reaches this script with the defaults below.
+REPO="${OD_DEPLOY_REPO:-/srv/od-deploy/mcp-open-discovery.git}"
+REPO_USER="${OD_DEPLOY_USER:-oddeploy}"
+APP_DIR="${OD_APP_DIR:-/opt/mcp-open-discovery}"
+APP_USER="${OD_APP_USER:-mcpod}"
+DATA_DIR="${OD_DATA_DIR:-/var/lib/mcp-open-discovery}"
+ENV_FILE="${OD_ENV_FILE:-/etc/mcp-open-discovery/server.env}"
+BACKUP_ROOT="${OD_BACKUP_ROOT:-/var/backups/mcp-open-discovery}"
+LOG_DIR="${OD_LOG_DIR:-/var/log/mcp-open-discovery-deploy}"
+LOCK_FILE="${OD_LOCK_FILE:-/run/lock/od-deploy.lock}"
+SERVICE="${OD_SERVICE:-mcp-open-discovery}"
+HEALTH_URL="${OD_HEALTH_URL:-http://127.0.0.1:6270/health}"
+ALLOWED_SIGNERS="${OD_ALLOWED_SIGNERS:-/etc/mcp-open-discovery/deploy-allowed-signers}"
+MAIN_REF="${OD_MAIN_REF:-refs/heads/main}"
+# Previous releases, and their state copies, kept for --rollback.
+KEEP="${OD_KEEP:-1}"
+# A tree is ~75 MB built, and the state copy is the size of DATA_DIR.
+MIN_FREE_MB="${OD_MIN_FREE_MB:-1024}"
+HEALTH_TRIES="${OD_HEALTH_TRIES:-45}"
+HEALTH_INTERVAL="${OD_HEALTH_INTERVAL:-2}"
+
+say() { printf '==> %s\n' "$*"; }
+info() { printf '    %s\n' "$*"; }
+die() {
+	printf 'od-deploy: %s\n' "$*" >&2
+	exit 1
+}
+
+usage() {
+	cat >&2 <<'EOF'
+usage: od-deploy <tag>        deploy a release tag (v1.2.3, v1.0.0-beta.2)
+       od-deploy --rollback   restore the release and state the last deploy replaced
+EOF
+	exit 1
+}
+
+# EXACTLY one argument, in one of two shapes. The sudoers rule that lets the
+# deploy account start this is a wildcard (`od-deploy v*`), and a sudoers
+# wildcard also matches spaces, so `v1 --rollback` or `v1 anything` arrives
+# here as two arguments. Refusing every count but one keeps that rule from
+# granting more than "deploy a tag".
+[[ $# -eq 1 ]] || usage
+MODE=deploy
+TAG=""
+case "$1" in
+	--rollback) MODE=rollback ;;
+	*)
+		[[ "$1" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]] || usage
+		TAG="$1"
+		;;
+esac
+
+[[ "${EUID}" -eq 0 || "${OD_DEPLOY_ALLOW_NONROOT:-}" == 1 ]] || die "must run as root"
+[[ "$KEEP" =~ ^[0-9]+$ ]] || die "OD_KEEP must be a whole number"
+
+# ---------------------------------------------------------------- logging --
+#
+# Everything below is also written to a log file, and survives the pusher
+# going away. A deploy is started over an SSH connection that can drop between
+# "stopped the old release" and "started the new one"; this must not be the
+# step that leaves the service down. HUP is ignored, and `tee -p` keeps
+# writing the file when the pipe back to the pusher has closed.
+trap '' HUP
+mkdir -p "$LOG_DIR"
+LOG_FILE="${LOG_DIR}/$(date -u +%Y%m%dT%H%M%SZ)-${TAG:-rollback}.log"
+exec > >(
+	trap '' HUP INT TERM
+	exec tee -p -a "$LOG_FILE"
+) 2>&1
+TEE_PID=$!
+# A tree being built that must not outlive a failure; empty once it is live.
+HALF_BUILT=""
+finish() {
+	local status=$?
+	[[ -z "$HALF_BUILT" ]] || rm -rf -- "$HALF_BUILT"
+	# Close our ends so tee sees end-of-file, then wait for it: without the
+	# wait the last lines can still be in the pipe when the caller reads the
+	# exit status.
+	exec >&- 2>&-
+	wait "$TEE_PID" 2>/dev/null || true
+	exit "$status"
+}
+trap finish EXIT
+
+# One deploy at a time. A second push while one runs is refused, not queued:
+# the pusher finds out now instead of deploying over a half-switched tree.
+exec 9>"$LOCK_FILE"
+flock -n 9 || die "another deploy is running (${LOCK_FILE})"
+
+# ---------------------------------------------------------------- helpers --
+
+as_app() { runuser -u "$APP_USER" -- env HOME="$DATA_DIR" "$@"; }
+
+# git runs as the account that owns the repository, never as root: a
+# repository is input from whoever may push, and git reads configuration from
+# it. (git also refuses a repository owned by someone else outright.)
+repo_git() { runuser -u "$REPO_USER" -- git --git-dir="$REPO" "$@"; }
+
+health_body() { curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null; }
+
+# Waits for /health to say healthy and, when given a version, to say that
+# version: a port answered by the wrong build is not a successful deploy.
+wait_healthy() {
+	local want_version="${1:-}" body
+	for ((i = 0; i < HEALTH_TRIES; i++)); do
+		if body="$(health_body)" && [[ "$body" == *'"status":"healthy"'* ]]; then
+			if [[ -z "$want_version" || "$body" == *"\"version\":\"${want_version}\""* ]]; then
+				return 0
+			fi
+		fi
+		sleep "$HEALTH_INTERVAL"
+	done
+	return 1
+}
+
+tree_version() {
+	sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/package.json" | head -n 1
+}
+
+# Newest first. Names end in a UTC timestamp, so name order is age order.
+newest_first() { ls -1d "$@" 2>/dev/null | sort -r || true; }
+
+# Keep the newest $KEEP of each kind and remove the rest, so a host does not
+# collect a tree per deploy. A tree a rollback withdrew is kept, for
+# inspection, until the next one replaces it.
+prune_old() {
+	local n=0 d
+	while read -r d; do
+		[[ -n "$d" ]] || continue
+		n=$((n + 1))
+		if ((n > KEEP)); then
+			info "removing old release ${d}"
+			rm -rf -- "$d"
+		fi
+	done < <(newest_first "${APP_DIR}".prev-*)
+	n=0
+	while read -r d; do
+		[[ -n "$d" ]] || continue
+		n=$((n + 1))
+		if ((n > KEEP)); then
+			info "removing old state copy ${d}"
+			rm -rf -- "$d"
+		fi
+	done < <(newest_first "${BACKUP_ROOT}"/*/)
+	n=0
+	while read -r d; do
+		[[ -n "$d" ]] || continue
+		n=$((n + 1))
+		((n > 1)) && rm -rf -- "$d"
+	done < <(newest_first "${APP_DIR}".withdrawn-*)
+	return 0
+}
+
+# Puts back the tree and the state a deploy replaced, and starts it.
+#   $1  state copy directory   $2  where to move the tree being replaced
+restore_previous() {
+	local backup="$1" set_aside="$2" prev
+	prev="$(cat "${backup}/prev-dir")"
+	[[ -d "$prev" && -d "${backup}/data" ]] || {
+		printf 'od-deploy: state copy %s is incomplete; nothing restored\n' "$backup" >&2
+		return 1
+	}
+	systemctl stop "$SERVICE" || true
+	# Called from an `if`, where `set -e` is off: each step that must not be
+	# skipped past says so itself.
+	mv -- "$APP_DIR" "$set_aside" || return 1
+	mv -- "$prev" "$APP_DIR" || return 1
+	rsync -a --delete --exclude .npm "${backup}/data/" "${DATA_DIR}/" || return 1
+	if [[ -f "${backup}/server.env" ]] && ! cmp -s "${backup}/server.env" "$ENV_FILE"; then
+		cp -p -- "${backup}/server.env" "$ENV_FILE"
+	fi
+	systemctl start "$SERVICE"
+	wait_healthy "$(tree_version "$APP_DIR")"
+}
+
+# --------------------------------------------------------------- rollback --
+
+if [[ "$MODE" == rollback ]]; then
+	say "Rolling back"
+	backup="$(newest_first "${BACKUP_ROOT}"/*/ | head -n 1)"
+	backup="${backup%/}"
+	[[ -n "$backup" && -f "${backup}/prev-dir" ]] || die "no state copy under ${BACKUP_ROOT}; nothing to roll back to"
+	stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+	info "restoring $(cat "${backup}/prev-dir") and ${backup}/data"
+	if restore_previous "$backup" "${APP_DIR}.withdrawn-${stamp}"; then
+		# This state copy described the release that is live again; it is used up.
+		rm -rf -- "$backup"
+		say "Rolled back to $(cat "${APP_DIR}/REVISION" 2>/dev/null || echo 'the previous release')"
+		exit 0
+	fi
+	printf 'od-deploy: the restored release is not healthy; see journalctl -u %s\n' "$SERVICE" >&2
+	exit 3
+fi
+
+# ------------------------------------------------------------- what to deploy --
+
+say "Checking ${TAG}"
+[[ -d "$REPO" ]] || die "no repository at ${REPO}"
+commit="$(repo_git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}")" || die "no tag ${TAG} in ${REPO}"
+short="${commit:0:12}"
+
+# A release is a commit that went through review and the merge bar, which is
+# what being on main means here. A tag on a side branch is not one.
+repo_git merge-base --is-ancestor "$commit" "$MAIN_REF" 2>/dev/null \
+	|| die "${TAG} (${short}) is not on ${MAIN_REF#refs/heads/}; push main first, and tag a commit on it"
+
+# With an allowed-signers file installed, only a tag signed by a key in it
+# deploys. The file is root's, so the account that pushes cannot extend it.
+if [[ -f "$ALLOWED_SIGNERS" ]]; then
+	repo_git cat-file tag "refs/tags/${TAG}" 2>/dev/null | grep -q -- '-----BEGIN SSH SIGNATURE-----' \
+		|| die "${TAG} carries no SSH signature, and ${ALLOWED_SIGNERS} requires one (git tag -s)"
+	repo_git -c "gpg.ssh.allowedSignersFile=${ALLOWED_SIGNERS}" verify-tag "refs/tags/${TAG}" \
+		|| die "the signature on ${TAG} is not from a key in ${ALLOWED_SIGNERS}"
+	info "signature verified against ${ALLOWED_SIGNERS}"
+else
+	info "no ${ALLOWED_SIGNERS}: tag signatures are not required"
+fi
+info "${TAG} is ${commit}, on ${MAIN_REF#refs/heads/}"
+
+if [[ -f "${APP_DIR}/REVISION" && "$(cat "${APP_DIR}/REVISION")" == "$commit" ]]; then
+	say "${TAG} is already the live release; nothing to do"
+	exit 0
+fi
+
+free_mb="$(df -Pm "$(dirname "$APP_DIR")" | awk 'NR==2 {print $4}')"
+((free_mb >= MIN_FREE_MB)) || die "only ${free_mb} MB free beside ${APP_DIR}; ${MIN_FREE_MB} MB needed"
+
+# ------------------------------------------------------------------ build --
+
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+new_dir="${APP_DIR}.new-${short}"
+prev_dir="${APP_DIR}.prev-${stamp}"
+backup="${BACKUP_ROOT}/${stamp}-${short}"
+
+# Names carry a timestamp to the second. A second deploy inside the same
+# second would move the live tree INTO the first one's directory.
+[[ ! -e "$prev_dir" && ! -e "$backup" ]] || die "${prev_dir} or ${backup} already exists; try again in a second"
+
+say "Building ${TAG} beside the live release"
+rm -rf -- "$new_dir"
+mkdir -p -- "$new_dir"
+# From here until the switch, any failure removes the half-built tree and
+# leaves the live release untouched.
+HALF_BUILT="$new_dir"
+# `git archive` writes the tagged commit's files and nothing else: no .git,
+# no untracked file, nothing from a working tree.
+repo_git archive --format=tar "$commit" | tar -x -C "$new_dir"
+printf '%s\n' "$commit" >"${new_dir}/REVISION"
+chown -R "${APP_USER}:" "$new_dir"
+(
+	cd "$new_dir"
+	info "npm ci (compiles the native SQLite addon; may take a few minutes)"
+	as_app npm ci --no-fund --no-audit
+	as_app npm run build
+	as_app npm prune --omit=dev
+)
+[[ -f "${new_dir}/dist-ts/src/main.js" ]] || die "the build produced no dist-ts/src/main.js"
+new_version="$(tree_version "$new_dir")"
+[[ -n "$new_version" ]] || die "could not read a version from ${new_dir}/package.json"
+info "built ${new_version} (${short})"
+
+# ----------------------------------------------------------------- switch --
+
+say "Switching"
+mkdir -p -- "$BACKUP_ROOT"
+chmod 700 "$BACKUP_ROOT"
+mkdir -- "$backup"
+printf '%s\n' "$prev_dir" >"${backup}/prev-dir"
+started_at="$(date +%s)"
+systemctl stop "$SERVICE"
+# Copied with the server stopped, so the SQLite files and the credential
+# store are one consistent set (docs/OPERATIONS.md, "Taking a consistent copy").
+rsync -a --exclude .npm "${DATA_DIR}/" "${backup}/data/"
+[[ -f "$ENV_FILE" ]] && cp -p -- "$ENV_FILE" "${backup}/server.env"
+mv -- "$APP_DIR" "$prev_dir"
+mv -- "$new_dir" "$APP_DIR"
+HALF_BUILT=""
+systemctl start "$SERVICE"
+
+if wait_healthy "$new_version"; then
+	info "healthy after $(($(date +%s) - started_at))s: $(health_body | head -c 160)"
+	prune_old
+	say "Deployed ${TAG} (${short})"
+	info "roll back with: od-deploy --rollback"
+	exit 0
+fi
+
+# ---------------------------------------------------------- failed: put back --
+
+say "DEPLOY FAILED: ${TAG} did not report healthy as ${new_version}; rolling back"
+journalctl -u "$SERVICE" -n 25 --no-pager 2>/dev/null || true
+if restore_previous "$backup" "${APP_DIR}.withdrawn-${stamp}"; then
+	rm -rf -- "$backup"
+	say "Rolled back. The previous release is live again; the tree that failed is ${APP_DIR}.withdrawn-${stamp}"
+	exit 2
+fi
+printf 'od-deploy: ROLLBACK DID NOT COME BACK HEALTHY. State copy: %s. See journalctl -u %s\n' "$backup" "$SERVICE" >&2
+exit 3
