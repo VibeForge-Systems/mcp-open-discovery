@@ -148,7 +148,19 @@ flock -n 9 || die "another deploy is running (${LOCK_FILE})"
 
 # ---------------------------------------------------------------- helpers --
 
-as_app() { runuser -u "$APP_USER" -- env HOME="$DATA_DIR" "$@"; }
+# Runs a command as a less-privileged account, cut off from this process:
+# its own session, so it has no controlling terminal, nothing on stdin, and
+# without the lock descriptor. Root may be running this from a terminal (a
+# retry, --allow-older), and what runs here is pushed code: npm lifecycle
+# scripts as the service account. Sharing root's terminal with it would let
+# it type into root's shell.
+detached_as() {
+	local user="$1"
+	shift
+	setsid -w runuser -u "$user" -- "$@" </dev/null 9>&-
+}
+
+as_app() { detached_as "$APP_USER" env HOME="$DATA_DIR" "$@"; }
 
 # git runs as the account that owns the repository, never as root: a
 # repository is input from whoever may push, and git reads configuration from
@@ -157,7 +169,7 @@ as_app() { runuser -u "$APP_USER" -- env HOME="$DATA_DIR" "$@"; }
 # --no-replace-objects: a replace ref makes git read one object in place of
 # another, and whoever may push can push one. With them honoured, the commit
 # the checks below look at need not be the commit that gets built.
-repo_git() { runuser -u "$REPO_USER" -- git --no-replace-objects --git-dir="$REPO" "$@"; }
+repo_git() { detached_as "$REPO_USER" git --no-replace-objects --git-dir="$REPO" "$@"; }
 
 live_record() { [[ -f "$LIVE_RECORD" ]] && head -n 1 "$LIVE_RECORD" || true; }
 set_live_record() {

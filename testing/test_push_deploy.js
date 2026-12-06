@@ -86,6 +86,8 @@ stub(
   'npm',
   [
     'echo "npm $*" >>"$STUB_CALLS.npm"',
+    // What the build can reach of the process that started it: a terminal, the lock descriptor.
+    '{ [[ -t 0 ]] && echo tty; [[ -e /proc/$$/fd/9 ]] && echo fd9; ps -o sid=,pgid= -p $$; } >>"$STUB_CALLS.npm-context" 2>&1',
     'if [[ "$1 $2" == "run build" ]]; then',
     '  grep -q \'"nobuild"\' package.json && { echo "build failed" >&2; exit 1; }',
     '  mkdir -p dist-ts/src && echo "// built" >dist-ts/src/main.js',
@@ -241,6 +243,15 @@ check('a release tag on main is built beside the live tree, then switched in', (
     'npm run build',
     'npm prune --omit=dev',
   ]);
+
+  // The build is pushed code run as the service account. It gets its own session (so no
+  // controlling terminal), nothing on stdin, and not the lock descriptor.
+  const context = read(`${box.calls}.npm-context`);
+  assert.ok(!/tty|fd9/.test(context), `the build inherited from od-deploy:\n${context}`);
+  for (const line of context.trim().split('\n')) {
+    const [sid, pgid] = line.trim().split(/\s+/);
+    assert.strictEqual(sid, pgid, 'each build step leads its own session');
+  }
 
   const [previous] = beside(box, 'prev-');
   assert.strictEqual(read(path.join(previous, 'REVISION')).trim(), 'initial');
