@@ -565,14 +565,16 @@ check('a tag older than the live release needs --allow-older', () => {
   assert.strictEqual(revision(box), commits['v1.0.0']);
 
   // APP_DIR/REVISION is the service account's to rewrite. The check reads root's record, so
-  // garbage there does not switch it off.
+  // garbage there does not switch it off: a tree that no longer matches the record stops the
+  // deploy before the older-tag check is reached.
   const tampered = sandbox();
   assert.strictEqual(deploy(tampered, ['v1.0.1']).status, 0);
   nextSecond();
   fs.writeFileSync(path.join(tampered.app, 'REVISION'), 'not a commit\n');
   const stillOlder = deploy(tampered, ['v1.0.0']);
   assert.strictEqual(stillOlder.status, 1, stillOlder.output);
-  assert.match(stillOlder.output, /is older than the live release/);
+  assert.match(stillOlder.output, /is not the release od-deploy last deployed/);
+  assert.strictEqual(calls(tampered).length, 2, 'the service was not touched');
 
   // No record yet, on a host whose tree someone deployed by hand and labelled: the check runs
   // against that label. After a rollback to such a tree it does too.
@@ -588,17 +590,92 @@ check('a tag older than the live release needs --allow-older', () => {
   nextSecond();
   assert.match(deploy(byHand, ['v1.0.0']).output, /is older than the live release/);
 
-  // A record the repository cannot place fails closed, in either shape.
-  for (const record of ['f'.repeat(40), '--upload-pack=touch /tmp/x']) {
+  // A record the repository cannot place fails closed, in either shape: a commit id it does not
+  // have, with a tree that says the same, is refused by the older-tag check; anything else does not
+  // match any tree and is refused before it.
+  for (const [record, refusal] of [
+    ['f'.repeat(40), /cannot be shown to be newer/],
+    ['--upload-pack=touch /tmp/x', /is not the release od-deploy last deployed/],
+  ]) {
     const lost = sandbox();
     fs.mkdirSync(path.dirname(lost.envVars.OD_LIVE_RECORD), { recursive: true });
     fs.writeFileSync(lost.envVars.OD_LIVE_RECORD, `${record}\n`);
+    fs.writeFileSync(path.join(lost.app, 'REVISION'), `${record}\n`);
     const refusedBlind = deploy(lost, ['v1.0.1']);
     assert.strictEqual(refusedBlind.status, 1, refusedBlind.output);
-    assert.match(refusedBlind.output, /cannot be shown to be newer/);
+    assert.match(refusedBlind.output, refusal);
     assert.deepStrictEqual(calls(lost), []);
     assert.strictEqual(deploy(lost, ['--allow-older', 'v1.0.1']).status, 0);
   }
+});
+
+// An installer run replaces APP_DIR (rsync --delete drops REVISION) and leaves root's record
+// alone. The record then names a release that is not live, and every check that reads it reasons
+// about the wrong tree: a tag newer than the record could replace a newer tree the installer put
+// there, and a push of the recorded tag reports "already live" for a tree that is not it.
+check('a record the live tree does not match stops the deploy until root says so', () => {
+  const box = sandbox();
+  assert.strictEqual(deploy(box, ['v1.0.0']).status, 0);
+  nextSecond();
+  fs.rmSync(path.join(box.app, 'REVISION'));
+
+  for (const tag of ['v1.0.1', 'v1.0.0']) {
+    const refused = deploy(box, [tag]);
+    assert.strictEqual(refused.status, 1, `${tag}:\n${refused.output}`);
+    assert.match(refused.output, /REVISION: missing or not a commit\) is not the release od-deploy last deployed/);
+    assert.match(refused.output, new RegExp(`as root, run: od-deploy --allow-older ${tag.replace(/\./g, '\\.')}`));
+  }
+  assert.ok(!fs.existsSync(path.join(box.app, 'REVISION')), 'the tree was not touched');
+  assert.strictEqual(calls(box).length, 2, 'the service was not touched');
+
+  // A tree labelled with another commit than the record is refused the same way.
+  fs.writeFileSync(path.join(box.app, 'REVISION'), `${commits['v1.0.1']}\n`);
+  assert.match(deploy(box, ['v1.0.1']).output, /is not the release od-deploy last deployed/);
+
+  // Root, having looked, deploys anyway; record and tree agree again, and deploys carry on as usual.
+  const confirmed = deploy(box, ['--allow-older', 'v1.0.1']);
+  assert.strictEqual(confirmed.status, 0, confirmed.output);
+  assert.strictEqual(revision(box), commits['v1.0.1']);
+  assert.strictEqual(read(box.envVars.OD_LIVE_RECORD).trim(), commits['v1.0.1']);
+  assert.match(deploy(box, ['v1.0.1']).output, /already the live release/);
+});
+
+check('the archive is unpacked by the repository account, not by root', () => {
+  const box = sandbox();
+  assert.strictEqual(deploy(box, ['v1.0.1']).status, 0);
+  assert.match(
+    read(`${box.calls}.runuser`),
+    new RegExp(`^-u ${os.userInfo().username} -- tar -x --no-same-owner -C \\S+\\.new-[0-9a-f]+$`, 'm'),
+  );
+});
+
+check('the deploy repository refuses a rewound or deleted main, and checks objects', () => {
+  // The settings setup-push-deploy.sh gives the repository, applied to a bare repository here, so
+  // what they do is shown rather than assumed.
+  const setup = read(SETUP);
+  const loop = setup.match(
+    /^for setting in ([^;]+); do\n\trunuser -u "\$DEPLOY_USER" -- git --git-dir="\$REPO" config "\$setting" true\ndone$/m,
+  );
+  assert.ok(loop, 'setup-push-deploy.sh no longer sets the receive options this test knows');
+  const settings = loop[1].trim().split(/\s+/);
+  assert.deepStrictEqual(settings, ['receive.denyNonFastForwards', 'receive.denyDeletes', 'receive.fsckObjects']);
+
+  const bare = path.join(TMP, 'hardened.git');
+  must('git', ['init', '--quiet', '--bare', '--initial-branch=main', bare]);
+  for (const setting of settings) must('git', ['--git-dir', bare, 'config', setting, 'true']);
+  must('git', ['-C', WORK, 'push', '--quiet', bare, `${commits['v1.0.1']}:refs/heads/main`, 'refs/tags/v1.0.1']);
+
+  const rewind = sh('git', ['-C', WORK, 'push', '--force', bare, `${commits['v1.0.0']}:refs/heads/main`]);
+  assert.notStrictEqual(rewind.status, 0, 'a force-push that rewinds main is refused');
+  assert.match(rewind.stderr, /non-fast-forward/);
+  // git applies both options to branches only: a tag can still be deleted (which deploys nothing)
+  // or moved (which od-deploy checks like any other tag).
+  const remove = sh('git', ['-C', WORK, 'push', bare, ':refs/heads/main']);
+  assert.notStrictEqual(remove.status, 0, 'deleting main is refused');
+  assert.match(remove.stderr, /deletion prohibited/);
+  assert.strictEqual(must('git', ['--git-dir', bare, 'rev-parse', 'refs/heads/main']), commits['v1.0.1']);
+  // CONTROL: history that moves main forward is still accepted.
+  must('git', ['-C', WORK, 'push', '--quiet', bare, `${commits['v1.0.2']}:refs/heads/main`]);
 });
 
 check('a replace ref cannot hide that a tag is older', () => {

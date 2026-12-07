@@ -431,7 +431,30 @@ if [[ -z "$live_commit" ]]; then
 	recorded=false
 	live_commit="$(cat "${APP_DIR}/REVISION" 2>/dev/null || true)"
 fi
-if [[ "$live_commit" == "$commit" ]]; then
+
+# The record says what od-deploy last put live; APP_DIR/REVISION says what
+# the tree is. They part when something else replaced the tree: an installer
+# run syncs a tree over APP_DIR, drops REVISION and leaves the record alone.
+# Every check below would then reason about a release that is no longer
+# live, and a tag newer than the record could quietly replace a newer tree.
+# So a record the tree does not match stops the deploy, until root has
+# looked and says so with --allow-older. REVISION is read as the service
+# account, which owns the tree, and is only repeated when it is a commit id.
+tree_matches=true
+if [[ "$recorded" == true ]]; then
+	tree_commit="$(detached_as "$APP_USER" head -n 1 -- "${APP_DIR}/REVISION" 2>/dev/null || true)"
+	[[ "$tree_commit" =~ ^[0-9a-f]{40,64}$ ]] || tree_commit=""
+	if [[ "$tree_commit" != "$live_commit" ]]; then
+		tree_matches=false
+		shown="${tree_commit:0:12}"
+		[[ -n "$shown" ]] || shown="missing or not a commit"
+		[[ "$ALLOW_OLDER" == true ]] \
+			|| die "the live tree (${APP_DIR}/REVISION: ${shown}) is not the release od-deploy last deployed (${live_commit:0:12}); something else, such as an installer run, replaced it. Check what is live, then, as root, run: od-deploy --allow-older ${TAG}"
+		info "the live tree is not the recorded release; deploying anyway, as --allow-older asks"
+	fi
+fi
+
+if [[ "$tree_matches" == true && "$live_commit" == "$commit" ]]; then
 	say "${TAG} is already the live release; nothing to do"
 	exit 0
 fi
@@ -489,8 +512,15 @@ mkdir -p -- "$new_dir"
 # leaves the live release untouched.
 HALF_BUILT="$new_dir"
 # `git archive` writes the tagged commit's files and nothing else: no .git,
-# no untracked file, nothing from a working tree.
-repo_git archive --format=tar "$commit" | tar -x -C "$new_dir"
+# no untracked file, nothing from a working tree. The archive is pushed
+# content, so it is unpacked by the account that owns the repository, not by
+# root: tar then cannot write outside what that account may write, or set an
+# owner or a mode root would give. The tree is handed to the service account
+# after, as before.
+# detached_as with the archive on stdin (detached_as itself reads /dev/null).
+chown "${REPO_USER}:" "$new_dir"
+repo_git archive --format=tar "$commit" \
+	| setsid -w runuser -u "$REPO_USER" -- tar -x --no-same-owner -C "$new_dir" 9>&-
 printf '%s\n' "$commit" >"${new_dir}/REVISION"
 chown -R "${APP_USER}:" "$new_dir"
 (
