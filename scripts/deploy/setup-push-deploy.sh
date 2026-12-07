@@ -101,6 +101,17 @@ if [[ ! -d "$REPO" ]]; then
 	runuser -u "$DEPLOY_USER" -- git init --quiet --bare --initial-branch=main "$REPO"
 	ok "created ${REPO}"
 fi
+# A push may move main forward and add tags, and no more: a branch may not be
+# rewound or deleted, because main is what "on main" means for every tag
+# od-deploy checks; and every object received is checked as git itself
+# would, before any of it is stored. (git applies the first two to branches
+# only. A deleted tag deploys nothing, and a moved one is checked like any
+# other.) Set as the deploy account, which owns the configuration; a push
+# cannot change it.
+for setting in receive.denyNonFastForwards receive.denyDeletes receive.fsckObjects; do
+	runuser -u "$DEPLOY_USER" -- git --git-dir="$REPO" config "$setting" true
+done
+ok "the repository refuses a rewound or deleted branch, and checks every object"
 # The hooks directory is root's. The repository's objects and refs belong to
 # the deploy account, which is what a push writes; the hook is what runs
 # afterwards, and a push must not be able to replace it.

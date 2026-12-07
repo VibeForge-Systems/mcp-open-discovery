@@ -565,7 +565,9 @@ It creates:
 - an account, `oddeploy`, whose login shell is `git-shell` and whose one key is the one you gave. It
   can receive a push and do nothing else;
 - a bare repository it owns, `/srv/od-deploy/mcp-open-discovery.git`, with a root-owned `hooks`
-  directory, so a push cannot replace the hook;
+  directory, so a push cannot replace the hook. It refuses a push that rewinds or deletes a branch,
+  and checks every object it receives (`receive.denyNonFastForwards`, `receive.denyDeletes`,
+  `receive.fsckObjects`; git applies the first two to branches only);
 - `/usr/local/sbin/od-deploy`, and one `sudoers` rule that lets `oddeploy` run
   `/usr/local/sbin/od-deploy-push`, which accepts one release tag and passes it to `od-deploy`.
   `--allow-older` and `--rollback` stay root's.
@@ -596,8 +598,8 @@ the refs before the hook runs and ignores the hook's exit status.
    `od-deploy --allow-older <tag>`. It also refuses when the filesystem that holds
    `/var/backups/mcp-open-discovery` has no room for a copy of `/var/lib/mcp-open-discovery`, which
    step 3 takes with the service stopped.
-2. It builds the tag in `/opt/mcp-open-discovery.new-<commit>`, from `git archive`, with `npm ci`,
-   `npm run build` and `npm prune --omit=dev` as `mcpod`. The live release keeps serving, and a
+2. It builds the tag in `/opt/mcp-open-discovery.new-<commit>`, from `git archive`, unpacked as
+   `oddeploy` rather than root, with `npm ci`, `npm run build` and `npm prune --omit=dev` as `mcpod`. The live release keeps serving, and a
    build that fails leaves the host as it was.
 3. It stops the service and ends whatever the `mcpod` account still runs: a process the build left
    behind runs outside the service, and stopping the service does not reach it. Then it copies
@@ -619,7 +621,10 @@ the refs before the hook runs and ignores the hook's exit status.
    plugin database in place when it starts ([Before you upgrade](#before-you-upgrade)).
 
 The deployed commit is in `/opt/mcp-open-discovery/REVISION`, and in root's own record,
-`/var/lib/od-deploy/live-commit`, which is the one the older-tag check reads. Each run's output is also kept in
+`/var/lib/od-deploy/live-commit`, which is the one the older-tag check reads. When the two disagree,
+because something else replaced the tree (an installer run replaces it, drops `REVISION` and leaves
+the record), `od-deploy` refuses every tag, the recorded one included, until root has checked what
+is live and runs `od-deploy --allow-older <tag>`. Each run's output is also kept in
 `/var/log/mcp-open-discovery-deploy/`, and a deploy carries on when the connection that started it
 drops. One previous tree and one state copy are kept, and each deploy removes the older ones. The
 build needs the npm registry ([Network access](INSTALL.md#network-access)).

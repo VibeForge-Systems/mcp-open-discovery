@@ -134,6 +134,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   port every deploy was withdrawn as unhealthy. A `server.env` no URL can be made from is refused
   before anything changes. The `od-deploy` on a host changes only when root runs
   `setup-push-deploy.sh` again.
+- **Push to deploy refuses a record the live tree does not match, and unpacks pushed content as
+  the deploy account.** An installer run replaces the tree, drops `REVISION` and leaves root's
+  record of the live commit, so the older-tag check compared tags against a release that was no
+  longer live: a tag newer than the record could replace a newer tree, and a push of the recorded
+  tag reported it already live. `od-deploy` now refuses every tag while `REVISION` and the record
+  disagree, until root runs `od-deploy --allow-older <tag>`. The `git archive` of a tag is unpacked
+  by `oddeploy`, not root, and `setup-push-deploy.sh` makes the deploy repository refuse a rewound
+  or deleted branch and check every object it receives. A host gets these when root runs
+  `setup-push-deploy.sh` again.
 - **A tool asked for `response_format: 'json'` no longer fails when its result is a list.** MCP
   requires `structuredContent` to be an object, and the SDK's client rejected anything else with
   `MCP error -32602: Invalid tools/call result`. The builders passed a tool's data through as is, so
