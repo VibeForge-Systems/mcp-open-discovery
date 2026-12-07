@@ -9,9 +9,10 @@
 # push of branches alone deploys nothing: that is how `main` reaches the host
 # ahead of the tag that names a commit on it.
 #
-# This hook only chooses the tag. Every check that matters (the tag is on
-# main, its signature, the build, the health check) is od-deploy's, which
-# runs as root and trusts nothing this hook or the pusher says.
+# This hook only chooses the tag, and starts od-deploy-push, the one command
+# its account may run as root. Every check that matters (the tag is on main,
+# its signature, the build, the health check) is od-deploy's, which runs as
+# root and trusts nothing this hook or the pusher says.
 #
 # git ignores a post-receive hook's exit status: the refs are already
 # written. So a failure is said in words, on the last line, where the pusher
@@ -19,7 +20,7 @@
 
 set -uo pipefail
 
-DEPLOY_BIN="${OD_DEPLOY_BIN:-/usr/local/sbin/od-deploy}"
+DEPLOY_BIN="${OD_DEPLOY_PUSH_BIN:-/usr/local/sbin/od-deploy-push}"
 
 tags=()
 while read -r _old new ref; do

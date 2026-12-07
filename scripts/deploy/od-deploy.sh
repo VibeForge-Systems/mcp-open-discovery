@@ -10,7 +10,8 @@
 #   od-deploy --rollback           put back the release and the state the last deploy replaced
 #
 # It runs as root, normally started by the repository's post-receive hook
-# through one sudoers rule. It is INSTALLED as /usr/local/sbin/od-deploy by
+# through od-deploy-push, the one command the deploy account may run as root,
+# which passes a tag and nothing else. It is INSTALLED as /usr/local/sbin/od-deploy by
 # setup-push-deploy.sh and never run from a pushed tree: whoever may push
 # decides what the service account runs, and must not also decide what root
 # runs.
@@ -78,12 +79,11 @@ EOF
 	exit 1
 }
 
-# THREE argument lists, and nothing else. The sudoers rule that lets the
-# deploy account start this is a wildcard (`od-deploy v*`), and a sudoers
-# wildcard also matches spaces, so `v1 --rollback` or `v1 anything` arrives
-# here as two arguments whose FIRST starts with `v`. Only root can put an
-# option first, which is what keeps --allow-older and --rollback root's: the
-# rule grants "deploy a tag that moves the host forward" and no more.
+# THREE argument lists, and nothing else. The two options are root's: the
+# deploy account reaches this file only through od-deploy-push, which passes
+# one tag. This file still refuses every other shape itself, `v1 --rollback`
+# and `v1 anything` included, so that what a push can do does not rest on
+# the wrapper alone.
 MODE=deploy
 TAG=""
 ALLOW_OLDER=false

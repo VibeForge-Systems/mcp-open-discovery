@@ -12,8 +12,8 @@
 //   - a build that fails leaves the live release and the service untouched;
 //   - a release that starts but does not report healthy is withdrawn, and the previous tree AND
 //     the state it ran on are put back;
-//   - the sudoers rule that lets the deploy account start it grants "deploy a tag" and nothing
-//     else, which rests on od-deploy refusing every argument list but one tag.
+//   - the one command the deploy account may run as root, od-deploy-push, grants "deploy a tag"
+//     and nothing else, and the sudoers rule is one every sudo accepts.
 //
 // HOW. The script is bash, so it is run as bash, against a temporary directory: every path it
 // touches is a variable, and the commands that need root or systemd (systemctl, runuser, curl,
@@ -31,6 +31,8 @@ const { spawn, spawnSync } = require('child_process');
 const REPO = path.join(__dirname, '..');
 const OD_DEPLOY = path.join(REPO, 'scripts', 'deploy', 'od-deploy.sh');
 const HOOK = path.join(REPO, 'scripts', 'deploy', 'post-receive.sh');
+const PUSH = path.join(REPO, 'scripts', 'deploy', 'od-deploy-push.sh');
+const SETUP = path.join(REPO, 'scripts', 'deploy', 'setup-push-deploy.sh');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'od-push-deploy-'));
 process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
@@ -319,8 +321,8 @@ check('a tag that is not on main is refused', () => {
 });
 
 check('only a release tag, --allow-older with one, or --rollback', () => {
-  // The sudoers rule is `od-deploy v*`, and a sudoers wildcard matches spaces: each of the
-  // multi-argument lists below is something that rule lets the deploy account type.
+  // od-deploy-push is what stands between the deploy account and these, and od-deploy refuses
+  // each of them itself as well.
   const refused = [
     [],
     ['main'],
@@ -374,8 +376,8 @@ check('a tag older than the live release needs --allow-older', () => {
   assert.strictEqual(deploy(box, ['v1.0.1']).status, 0);
   nextSecond();
 
-  // What the deploy account can type: the sudoers rule requires the first argument to start
-  // with `v`, so --allow-older is root's.
+  // What the deploy account can ask for: od-deploy-push passes one tag, so --allow-older is
+  // root's.
   const older = deploy(box, ['v1.0.0']);
   assert.strictEqual(older.status, 1, older.output);
   assert.match(older.output, /is older than the live release/);
@@ -513,6 +515,47 @@ check('a second deploy is refused while one holds the lock', () => {
   }
 });
 
+check('od-deploy-push passes one release tag to od-deploy, and nothing else', () => {
+  const record = path.join(TMP, 'push-calls');
+  const fake = path.join(STUBS, 'fake-od-deploy-for-push');
+  fs.writeFileSync(fake, `#!/usr/bin/env bash\necho "$#:$*" >>"${record}"\nexit 7\n`, { mode: 0o755 });
+  const run = (args) => {
+    fs.rmSync(record, { force: true });
+    const result = sh('bash', [PUSH, ...args], { env: { ...BASE_ENV, OD_DEPLOY_BIN: fake } });
+    return { status: result.status, passed: fs.existsSync(record) ? read(record).trim() : null };
+  };
+  // The tag goes through as the only argument, and od-deploy's status comes back.
+  assert.deepStrictEqual(run(['v1.0.1']), { status: 7, passed: '1:v1.0.1' });
+  assert.deepStrictEqual(run(['v1.0.0-beta.2+build.5']), { status: 7, passed: '1:v1.0.0-beta.2+build.5' });
+  // With no argument pattern in sudoers, every one of these reaches the wrapper.
+  for (const args of [
+    [],
+    ['--rollback'],
+    ['--allow-older', 'v1.0.0'],
+    ['v1.0.1', '--rollback'],
+    ['v1.0.1 --rollback'],
+    ['v1.0.1\n--rollback'],
+    ['main'],
+    ['v1;id'],
+    ['-v1'],
+  ]) {
+    assert.deepStrictEqual(run(args), { status: 1, passed: null }, JSON.stringify(args));
+  }
+});
+
+check('the sudoers rule has no argument pattern', () => {
+  // sudo-rs (Ubuntu 25.10 and later) rejects a wildcard in command arguments, which stopped the
+  // first setup on a real host. The rule is the account, the runas user and one path.
+  const setup = read(SETUP);
+  const rule = setup.match(/printf '(%s ALL=\(root\) NOPASSWD: [^']*)'/);
+  assert.ok(rule, 'setup-push-deploy.sh no longer writes the rule this test knows');
+  assert.strictEqual(rule[1], '%s ALL=(root) NOPASSWD: %s\\n');
+  assert.match(setup, /printf '%s ALL=\(root\) NOPASSWD: %s\\n' "\$DEPLOY_USER" "\$PUSH_BIN"/);
+  assert.match(setup, /od-deploy-push\.sh" "\$PUSH_BIN"/, 'the wrapper is installed');
+  // And the hook runs that same path.
+  assert.match(read(HOOK), /\/usr\/local\/sbin\/od-deploy-push\b/);
+});
+
 check('the hook starts a deploy for one pushed release tag, and for nothing else', () => {
   const record = path.join(TMP, 'hook-calls');
   const fake = path.join(STUBS, 'fake-od-deploy');
@@ -528,7 +571,7 @@ check('the hook starts a deploy for one pushed release tag, and for nothing else
       env: {
         ...BASE_ENV,
         PATH: `${STUBS}${path.delimiter}${BASE_ENV.PATH}`,
-        OD_DEPLOY_BIN: fake,
+        OD_DEPLOY_PUSH_BIN: fake,
         FAKE_STATUS: status,
       },
     });
