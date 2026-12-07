@@ -161,6 +161,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `OAUTH_AUTHORIZATION_SERVER` unset the issuer is not checked, and the line now says
   `NOT CHECKED — set OAUTH_AUTHORIZATION_SERVER to enable`, followed by a warning, as it does for an
   unset `OAUTH_AUDIENCE`.
+- **A message the AMQP transport refuses is logged.** A body that is not JSON, not JSON-RPC, or
+  over `maxMessageSize` is nacked by the transport, which reports it to the server's error handler,
+  and nothing logged it, so a client whose requests were all refused left no trace on the server.
+  Each one is now a `warn` line from `AMQP_TRANSPORT`, with the error's class and its text up to
+  anything that could quote the body, and never the body. At most 5 lines a minute are written;
+  the next line after that counts the ones held back.
 
 ### Added
 
