@@ -150,7 +150,8 @@ detail lives in BINDING.md, and where the two differ, BINDING.md governs the wir
 Ratifying this ADR moves no code. The modern era arrives when three things happen together:
 
 1. this server moves to SDK v2, which it needs for HTTP anyway;
-2. it bumps the `amqp-mcp-transport` pin to a 2.x release tarball;
+2. it moves its `@vibeforge-systems/amqp-mcp-transport` dependency, taken from npm since 1.4.0, to a
+   2.x release;
 3. it switches `createAmqpRuntime()` (`src/transports/amqp/amqp-transport.ts`) to the 2.x serving
    entry.
 

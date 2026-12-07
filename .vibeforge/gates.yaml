@@ -629,8 +629,9 @@ checks:
       What did NOT move, deliberately: typescript (~5.5.4 against a 7.0.2
       latest), zod (^3.25 against 4.x — the claims seam depends on zod 3
       stripping unknown keys), and the majors with no advisory behind them
-      (amqplib, better-sqlite3 13, eslint-config-prettier 10). None carries an
-      advisory, so none is this check's business.
+      (better-sqlite3 13, eslint-config-prettier 10). None carries an
+      advisory, so none is this check's business. amqplib has moved since: it
+      is on 2.x, in step with the AMQP transport 1.4 (#37).
 
       What this does NOT cover: vendored or non-npm code, and anything nobody
       has reported yet. npm audit only knows the advisory database.
