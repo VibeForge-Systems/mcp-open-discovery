@@ -12,12 +12,17 @@
 //   - a build that fails leaves the live release and the service untouched;
 //   - a release that starts but does not report healthy is withdrawn, and the previous tree AND
 //     the state it ran on are put back;
+//   - a switch that fails part way, with the service stopped, puts the previous release back and
+//     starts it, instead of leaving the host down and saying nothing changed;
+//   - whatever a build left running as the service account is ended before root copies or moves
+//     what that account owns;
 //   - the one command the deploy account may run as root, od-deploy-push, grants "deploy a tag"
 //     and nothing else, and the sudoers rule is one every sudo accepts.
 //
 // HOW. The script is bash, so it is run as bash, against a temporary directory: every path it
 // touches is a variable, and the commands that need root or systemd (systemctl, runuser, curl,
-// npm, sudo) are stubs on PATH. git, rsync, flock, tar and ssh-keygen are the real
+// npm, sudo, pkill, pgrep) are stubs on PATH. pkill and pgrep MUST be: the test runs od-deploy
+// with its own account as the service account, and the real pkill would end this process. git, rsync, flock, tar and ssh-keygen are the real
 // ones. The stubs model the two things the rollback promise is about: `systemctl start` appends a
 // line to a file in DATA_DIR, as a server migrating its database in place would, and the health
 // endpoint answers for whatever tree is live, unhealthy when that tree is the broken fixture.
@@ -63,7 +68,7 @@ function stub(name, body) {
   fs.writeFileSync(path.join(STUBS, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
 }
 // runuser -u <user> -- <command...>
-stub('runuser', 'shift 3\nexec "$@"');
+stub('runuser', '[[ -n "${STUB_CALLS:-}" ]] && echo "$*" >>"$STUB_CALLS.runuser"\nshift 3\nexec "$@"');
 // sudo -n <command...>
 stub('sudo', 'shift 1\nexec "$@"');
 stub(
@@ -72,9 +77,23 @@ stub(
     'echo "$*" >>"$STUB_CALLS"',
     'if [[ "$1" == start ]]; then',
     '  echo "started $(cat "$OD_APP_DIR/REVISION")" >>"$OD_DATA_DIR/state.db"',
+    // A release that writes to its state and then fails to start, as systemd reports it.
+    '  [[ "$(cat "$OD_APP_DIR/REVISION")" == "${FAIL_START_REVISION:-none}" ]] && exit 1',
     'fi',
+    'exit 0',
   ].join('\n'),
 );
+// Records when it ran: after which systemctl call, and whether the state had been copied yet.
+stub(
+  'pkill',
+  [
+    'echo "pkill $* after $(tail -n 1 "$STUB_CALLS")" >>"$STUB_CALLS.pkill"',
+    'newest="$(ls -1d "$OD_BACKUP_ROOT"/*/ 2>/dev/null | sort | tail -n 1)"',
+    '[[ -n "$newest" && -d "${newest}data" ]] && echo "  with the state already copied" >>"$STUB_CALLS.pkill"',
+    'exit 1',
+  ].join('\n'),
+);
+stub('pgrep', 'exit 1');
 stub(
   'curl',
   [
@@ -196,7 +215,7 @@ function sandbox() {
     OD_ENV_FILE: dirs.env,
     OD_BACKUP_ROOT: dirs.backups,
     OD_LOG_DIR: dirs.logs,
-    OD_LOCK_FILE: path.join(root, 'lock'),
+    OD_LOCK_FILE: path.join(root, 'run', 'lock'),
     OD_LIVE_RECORD: path.join(root, 'state', 'live-commit'),
     OD_ALLOWED_SIGNERS: path.join(root, 'no-signers-file'),
     OD_MIN_FREE_MB: '1',
@@ -223,6 +242,15 @@ const backups = (box) =>
   fs.existsSync(box.backups) ? fs.readdirSync(box.backups).map((n) => path.join(box.backups, n)) : [];
 // Directory names carry a timestamp to the second, and their order is what retention sorts on.
 const nextSecond = () => must('sleep', ['1.1']);
+
+// A directory holding one failing stand-in for a real command, to put first on PATH for one deploy.
+const REAL_RSYNC = must('sh', ['-c', 'command -v rsync']);
+const REAL_MV = must('sh', ['-c', 'command -v mv']);
+function failing(name, body) {
+  const dir = fs.mkdtempSync(path.join(TMP, `failing-${name}-`));
+  fs.writeFileSync(path.join(dir, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  return (box) => ({ PATH: `${dir}${path.delimiter}${box.envVars.PATH}` });
+}
 
 let checks = 0;
 function check(name, fn) {
@@ -254,6 +282,17 @@ check('a release tag on main is built beside the live tree, then switched in', (
     const [sid, pgid] = line.trim().split(/\s+/);
     assert.strictEqual(sid, pgid, 'each build step leads its own session');
   }
+
+  // What a build left running as the service account is ended once the service is stopped, and
+  // before the state is copied or a tree moved.
+  assert.deepStrictEqual(read(`${box.calls}.pkill`).trim().split('\n'), [
+    `pkill -KILL -u ${os.userInfo().username} after stop mcp-open-discovery`,
+  ]);
+  // The built package.json is read as the account that owns the tree, not as root.
+  assert.match(
+    read(`${box.calls}.runuser`),
+    new RegExp(`^-u ${os.userInfo().username} -- cat -- \\S+\\.new-[0-9a-f]+/package\\.json$`, 'm'),
+  );
 
   const [previous] = beside(box, 'prev-');
   assert.strictEqual(read(path.join(previous, 'REVISION')).trim(), 'initial');
@@ -305,6 +344,94 @@ check('a build that fails changes nothing on the host', () => {
   assert.deepStrictEqual(calls(box), [], 'the service was never stopped');
   assert.deepStrictEqual(beside(box, 'new-'), [], 'the half-built tree was removed');
   assert.deepStrictEqual(backups(box), []);
+});
+
+check('a switch that fails before the new release starts puts the previous release back', () => {
+  // The state copy fills the disk: the service is already stopped, and nothing has moved yet.
+  const fullDisk = failing(
+    'rsync',
+    [
+      'for arg; do',
+      '  case "$arg" in */backups/*/data/) echo "rsync: write failed: No space left on device (28)" >&2; exit 11 ;; esac',
+      'done',
+      `exec ${REAL_RSYNC} "$@"`,
+    ].join('\n'),
+  );
+  const box = sandbox();
+  assert.strictEqual(deploy(box, ['v1.0.0']).status, 0);
+  const stateBefore = read(path.join(box.data, 'state.db'));
+  nextSecond();
+
+  const result = deploy(box, ['v1.0.1'], fullDisk(box));
+  assert.strictEqual(result.status, 2, result.output);
+  assert.match(result.output, /DEPLOY FAILED while copying \S+ to \S+, before v1\.0\.1 started/);
+  assert.match(result.output, /previous release is live again; v1\.0\.1 is not/);
+  assert.strictEqual(revision(box), commits['v1.0.0']);
+  assert.strictEqual(read(box.envVars.OD_LIVE_RECORD).trim(), commits['v1.0.0']);
+  // Stopped, then started again on the previous release, which is the only thing that ran.
+  assert.deepStrictEqual(calls(box).slice(2), ['stop mcp-open-discovery', 'start mcp-open-discovery']);
+  assert.strictEqual(read(path.join(box.data, 'state.db')), `${stateBefore}started ${commits['v1.0.0']}\n`);
+  assert.deepStrictEqual(beside(box, 'new-'), [], 'the tree that never went live was removed');
+  // The partial state copy is gone, so the first deploy's complete one is still what
+  // --rollback finds.
+  assert.strictEqual(backups(box).length, 1);
+  assert.strictEqual(beside(box, 'prev-').length, 1);
+  nextSecond();
+  const back = deploy(box, ['--rollback']);
+  assert.strictEqual(back.status, 0, back.output);
+  assert.strictEqual(revision(box), 'initial');
+});
+
+check('a switch that fails after the live tree moved out puts that tree back', () => {
+  const stuck = failing(
+    'mv',
+    [
+      'src="$1"; [[ "$src" == -- ]] && src="$2"',
+      'case "$src" in *.new-*) echo "mv: cannot move: Input/output error" >&2; exit 1 ;; esac',
+      `exec ${REAL_MV} "$@"`,
+    ].join('\n'),
+  );
+  const box = sandbox();
+  assert.strictEqual(deploy(box, ['v1.0.0']).status, 0);
+  nextSecond();
+
+  const result = deploy(box, ['v1.0.1'], stuck(box));
+  assert.strictEqual(result.status, 2, result.output);
+  assert.match(result.output, /DEPLOY FAILED while moving \S+\.new-[0-9a-f]+ to /);
+  assert.strictEqual(revision(box), commits['v1.0.0'], 'the live tree is back where it was');
+  assert.strictEqual(read(box.envVars.OD_LIVE_RECORD).trim(), commits['v1.0.0']);
+  assert.strictEqual(calls(box).at(-1), 'start mcp-open-discovery');
+  assert.deepStrictEqual(beside(box, 'new-'), []);
+  assert.strictEqual(beside(box, 'prev-').length, 1, "only the first deploy's previous tree");
+  assert.strictEqual(backups(box).length, 1);
+});
+
+check('a release systemd fails to start is withdrawn, with the state it changed', () => {
+  const box = sandbox();
+  assert.strictEqual(deploy(box, ['v1.0.0']).status, 0);
+  const stateBefore = read(path.join(box.data, 'state.db'));
+  nextSecond();
+
+  const result = deploy(box, ['v1.0.1'], { FAIL_START_REVISION: commits['v1.0.1'] });
+  assert.strictEqual(result.status, 2, result.output);
+  assert.match(result.output, /did not start on v1\.0\.1; rolling back/);
+  assert.strictEqual(revision(box), commits['v1.0.0']);
+  // The failed start wrote to the state; the state copy taken before it is what is live now.
+  assert.strictEqual(read(path.join(box.data, 'state.db')), `${stateBefore}started ${commits['v1.0.0']}\n`);
+  const [withdrawn] = beside(box, 'withdrawn-');
+  assert.strictEqual(read(path.join(withdrawn, 'REVISION')).trim(), commits['v1.0.1']);
+  assert.strictEqual(read(box.envVars.OD_LIVE_RECORD).trim(), commits['v1.0.0']);
+});
+
+check('a deploy is refused before the build when the state copy would not fit', () => {
+  const huge = failing('du', 'printf "%s\\t%s\\n" 99999999 "$OD_DATA_DIR"');
+  const box = sandbox();
+  const result = deploy(box, ['v1.0.1'], huge(box));
+  assert.strictEqual(result.status, 1, result.output);
+  assert.match(result.output, /free for the state copy/);
+  assert.deepStrictEqual(calls(box), [], 'the service was never stopped');
+  assert.deepStrictEqual(beside(box, 'new-'), []);
+  assert.strictEqual(revision(box), 'initial');
 });
 
 check('a tag that is not on main is refused', () => {
@@ -499,20 +626,47 @@ check('one rollback point is kept, and --rollback returns to it', () => {
 
 check('a second deploy is refused while one holds the lock', () => {
   const box = sandbox();
-  const holder = spawn('flock', ['-n', box.envVars.OD_LOCK_FILE, 'sleep', '30'], { stdio: 'ignore' });
+  const lock = box.envVars.OD_LOCK_FILE;
+  fs.mkdirSync(path.dirname(lock), { recursive: true, mode: 0o700 });
+  // The holder waits for the lock, then says it has it. It used to try once (`flock -n`) while
+  // this test probed the same lock to see whether it was held: when the probe held it at that
+  // moment, the holder gave up, nothing held the lock, and the deploy below went through.
+  const held = path.join(box.root, 'lock-held');
+  const holder = spawn('flock', [lock, 'sh', '-c', `touch '${held}' && exec sleep 30`], {
+    stdio: 'ignore',
+    detached: true,
+  });
   try {
-    // flock has to win the lock before od-deploy tries for it.
-    for (let i = 0; i < 50; i += 1) {
-      if (sh('flock', ['-n', box.envVars.OD_LOCK_FILE, 'true']).status !== 0) break;
-      must('sleep', ['0.1']);
-    }
+    for (let i = 0; i < 100 && !fs.existsSync(held); i += 1) must('sleep', ['0.1']);
+    assert.ok(fs.existsSync(held), 'the holder never took the lock');
     const result = deploy(box, ['v1.0.1']);
     assert.strictEqual(result.status, 1, result.output);
     assert.match(result.output, /another deploy is running/);
     assert.deepStrictEqual(calls(box), []);
   } finally {
-    holder.kill('SIGKILL');
+    process.kill(-holder.pid, 'SIGKILL');
   }
+});
+
+check('the lock is in a directory of the account that deploys, and opening it truncates nothing', () => {
+  const box = sandbox();
+  const lock = box.envVars.OD_LOCK_FILE;
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
+  fs.writeFileSync(lock, 'kept\n');
+  assert.strictEqual(deploy(box, ['v1.0.1']).status, 0);
+  assert.strictEqual(read(lock), 'kept\n');
+  assert.strictEqual(fs.statSync(path.dirname(lock)).mode & 0o777, 0o700);
+
+  // A link where the lock's directory goes is refused before anything else happens.
+  const linked = sandbox();
+  const elsewhere = path.join(linked.root, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  fs.symlinkSync(elsewhere, path.dirname(linked.envVars.OD_LOCK_FILE));
+  const result = deploy(linked, ['v1.0.1']);
+  assert.strictEqual(result.status, 1, result.output);
+  assert.match(result.output, /must be a directory owned by uid \d+, not a link/);
+  assert.deepStrictEqual(calls(linked), []);
+  assert.ok(!fs.existsSync(path.join(elsewhere, 'lock')), 'nothing was created through the link');
 });
 
 check('od-deploy-push passes one release tag to od-deploy, and nothing else', () => {
