@@ -1,0 +1,564 @@
+'use strict';
+
+// Push-to-deploy (docs/OPERATIONS.md, "Push to deploy"): scripts/deploy/od-deploy.sh and the
+// post-receive hook that starts it.
+//
+// WHY THIS EXISTS. od-deploy runs as root on a production host, started by a `git push`, with
+// nobody watching the host. Its promises are all about what happens when something is wrong, and
+// those are the paths a real deploy almost never takes:
+//
+//   - a tag that is not on main, is not signed by a listed key, or is not a tag at all is refused
+//     before anything on the host changes;
+//   - a build that fails leaves the live release and the service untouched;
+//   - a release that starts but does not report healthy is withdrawn, and the previous tree AND
+//     the state it ran on are put back;
+//   - the sudoers rule that lets the deploy account start it grants "deploy a tag" and nothing
+//     else, which rests on od-deploy refusing every argument list but one tag.
+//
+// HOW. The script is bash, so it is run as bash, against a temporary directory: every path it
+// touches is a variable, and the commands that need root or systemd (systemctl, runuser, curl,
+// npm, sudo) are stubs on PATH. git, rsync, flock, tar and ssh-keygen are the real
+// ones. The stubs model the two things the rollback promise is about: `systemctl start` appends a
+// line to a file in DATA_DIR, as a server migrating its database in place would, and the health
+// endpoint answers for whatever tree is live, unhealthy when that tree is the broken fixture.
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawn, spawnSync } = require('child_process');
+
+const REPO = path.join(__dirname, '..');
+const OD_DEPLOY = path.join(REPO, 'scripts', 'deploy', 'od-deploy.sh');
+const HOOK = path.join(REPO, 'scripts', 'deploy', 'post-receive.sh');
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'od-push-deploy-'));
+process.on('exit', () => fs.rmSync(TMP, { recursive: true, force: true }));
+
+// The merge bar runs this from a git hook, which exports GIT_DIR and friends. Left in place they
+// would point every git call below at the real repository.
+const BASE_ENV = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+BASE_ENV.GIT_CONFIG_GLOBAL = '/dev/null';
+BASE_ENV.GIT_CONFIG_SYSTEM = '/dev/null';
+
+function sh(cmd, args, options = {}) {
+  const result = spawnSync(cmd, args, { encoding: 'utf8', env: BASE_ENV, ...options });
+  if (result.error) throw result.error;
+  return result;
+}
+
+function must(cmd, args, options) {
+  const result = sh(cmd, args, options);
+  assert.strictEqual(result.status, 0, `${cmd} ${args.join(' ')} failed:\n${result.stdout}${result.stderr}`);
+  return result.stdout.trim();
+}
+
+// ------------------------------------------------------------------ stubs --
+
+const STUBS = path.join(TMP, 'stubs');
+fs.mkdirSync(STUBS);
+function stub(name, body) {
+  fs.writeFileSync(path.join(STUBS, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+}
+// runuser -u <user> -- <command...>
+stub('runuser', 'shift 3\nexec "$@"');
+// sudo -n <command...>
+stub('sudo', 'shift 1\nexec "$@"');
+stub(
+  'systemctl',
+  [
+    'echo "$*" >>"$STUB_CALLS"',
+    'if [[ "$1" == start ]]; then',
+    '  echo "started $(cat "$OD_APP_DIR/REVISION")" >>"$OD_DATA_DIR/state.db"',
+    'fi',
+  ].join('\n'),
+);
+stub(
+  'curl',
+  [
+    'pkg="$OD_APP_DIR/package.json"',
+    'grep -q \'"broken"\' "$pkg" && exit 22',
+    'version="$(sed -n \'s/.*"version": *"\\([^"]*\\)".*/\\1/p\' "$pkg")"',
+    'printf \'{"status":"healthy","version":"%s","registry":{}}\' "$version"',
+  ].join('\n'),
+);
+stub(
+  'npm',
+  [
+    'echo "npm $*" >>"$STUB_CALLS.npm"',
+    // What the build can reach of the process that started it: a terminal, the lock descriptor.
+    '{ [[ -t 0 ]] && echo tty; [[ -e /proc/$$/fd/9 ]] && echo fd9; ps -o sid=,pgid= -p $$; } >>"$STUB_CALLS.npm-context" 2>&1',
+    'if [[ "$1 $2" == "run build" ]]; then',
+    '  grep -q \'"nobuild"\' package.json && { echo "build failed" >&2; exit 1; }',
+    '  mkdir -p dist-ts/src && echo "// built" >dist-ts/src/main.js',
+    'fi',
+    'exit 0',
+  ].join('\n'),
+);
+
+// ------------------------------------------------------------ the fixture --
+//
+// main:  c1 (v1.0.0) -- c2 (v1.0.1) -- c3 (v1.0.2, never healthy) -- c4 (v1.0.3, does not build)
+// side:  c1 -- s1 (v9.9.9), a tag that is not on main
+
+const WORK = path.join(TMP, 'work');
+const BARE = path.join(TMP, 'deploy.git');
+const git = (...args) =>
+  must('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', ...args], {
+    cwd: WORK,
+  });
+
+fs.mkdirSync(WORK);
+must('git', ['init', '--quiet', '--initial-branch=main', WORK]);
+const commits = {};
+function commit(tag, pkg) {
+  fs.writeFileSync(path.join(WORK, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`);
+  git('add', '-A');
+  git('commit', '--quiet', '-m', `release ${tag}`);
+  git('tag', tag);
+  commits[tag] = git('rev-parse', 'HEAD');
+}
+commit('v1.0.0', { name: 'fixture', version: '1.0.0' });
+commit('v1.0.1', { name: 'fixture', version: '1.0.1' });
+commit('v1.0.2', { name: 'fixture', version: '1.0.2', broken: true });
+commit('v1.0.3', { name: 'fixture', version: '1.0.3', nobuild: true });
+git('checkout', '--quiet', '-b', 'side', commits['v1.0.0']);
+commit('v9.9.9', { name: 'fixture', version: '9.9.9' });
+git('checkout', '--quiet', 'main');
+// An annotated tag that names a commit on main, for the signature cases.
+git('tag', '-a', '-m', 'annotated, unsigned', 'v1.0.1-annotated', commits['v1.0.1']);
+
+// Two signing keys: one the host will list, one it will not.
+const KEYS = path.join(TMP, 'keys');
+fs.mkdirSync(KEYS);
+for (const name of ['listed', 'unlisted']) {
+  must('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', name, '-f', path.join(KEYS, name)]);
+}
+function signedTag(tag, key) {
+  git(
+    '-c',
+    'gpg.format=ssh',
+    '-c',
+    `user.signingkey=${path.join(KEYS, `${key}.pub`)}`,
+    'tag',
+    '-s',
+    '-m',
+    `signed by ${key}`,
+    tag,
+    commits['v1.0.1'],
+  );
+}
+signedTag('v1.0.1-signed', 'listed');
+signedTag('v1.0.1-forged', 'unlisted');
+// The genuinely signed tag object again, under a name it was not signed as.
+git('update-ref', 'refs/tags/v1.0.5', git('rev-parse', 'refs/tags/v1.0.1-signed'));
+const SIGNERS = path.join(TMP, 'allowed-signers');
+fs.writeFileSync(
+  SIGNERS,
+  `release@example.invalid namespaces="git" ${fs.readFileSync(path.join(KEYS, 'listed.pub'), 'utf8')}`,
+);
+
+must('git', ['clone', '--quiet', '--bare', WORK, BARE]);
+
+// ---------------------------------------------------------------- sandbox --
+
+let sandboxes = 0;
+function sandbox() {
+  const root = path.join(TMP, `host-${++sandboxes}`);
+  const dirs = {
+    root,
+    app: path.join(root, 'opt', 'mcp-open-discovery'),
+    data: path.join(root, 'var', 'lib'),
+    backups: path.join(root, 'backups'),
+    logs: path.join(root, 'logs'),
+    env: path.join(root, 'etc', 'server.env'),
+    calls: path.join(root, 'calls'),
+  };
+  fs.mkdirSync(dirs.app, { recursive: true });
+  fs.mkdirSync(dirs.data, { recursive: true });
+  fs.mkdirSync(path.dirname(dirs.env), { recursive: true });
+  fs.writeFileSync(path.join(dirs.app, 'package.json'), '{\n  "name": "fixture",\n  "version": "0.9.0"\n}\n');
+  fs.writeFileSync(path.join(dirs.app, 'REVISION'), 'initial\n');
+  fs.writeFileSync(path.join(dirs.data, 'state.db'), 'initial state\n');
+  fs.writeFileSync(dirs.env, 'KEY=value\n');
+  dirs.envVars = {
+    ...BASE_ENV,
+    PATH: `${STUBS}${path.delimiter}${BASE_ENV.PATH}`,
+    STUB_CALLS: dirs.calls,
+    OD_DEPLOY_ALLOW_NONROOT: '1',
+    OD_DEPLOY_REPO: BARE,
+    OD_DEPLOY_USER: os.userInfo().username,
+    OD_APP_USER: os.userInfo().username,
+    OD_APP_DIR: dirs.app,
+    OD_DATA_DIR: dirs.data,
+    OD_ENV_FILE: dirs.env,
+    OD_BACKUP_ROOT: dirs.backups,
+    OD_LOG_DIR: dirs.logs,
+    OD_LOCK_FILE: path.join(root, 'lock'),
+    OD_LIVE_RECORD: path.join(root, 'state', 'live-commit'),
+    OD_ALLOWED_SIGNERS: path.join(root, 'no-signers-file'),
+    OD_MIN_FREE_MB: '1',
+    OD_HEALTH_TRIES: '2',
+    OD_HEALTH_INTERVAL: '0',
+  };
+  return dirs;
+}
+
+function deploy(box, args, extraEnv = {}) {
+  const result = sh('bash', [OD_DEPLOY, ...args], { env: { ...box.envVars, ...extraEnv } });
+  return { status: result.status, output: `${result.stdout}${result.stderr}` };
+}
+
+const read = (file) => fs.readFileSync(file, 'utf8');
+const revision = (box) => read(path.join(box.app, 'REVISION')).trim();
+const calls = (box) => (fs.existsSync(box.calls) ? read(box.calls).trim().split('\n') : []);
+const beside = (box, infix) =>
+  fs
+    .readdirSync(path.dirname(box.app))
+    .filter((name) => name.startsWith(`${path.basename(box.app)}.${infix}`))
+    .map((name) => path.join(path.dirname(box.app), name));
+const backups = (box) =>
+  fs.existsSync(box.backups) ? fs.readdirSync(box.backups).map((n) => path.join(box.backups, n)) : [];
+// Directory names carry a timestamp to the second, and their order is what retention sorts on.
+const nextSecond = () => must('sleep', ['1.1']);
+
+let checks = 0;
+function check(name, fn) {
+  fn();
+  checks += 1;
+  console.log(`  ok  ${name}`);
+}
+
+// ------------------------------------------------------------- the checks --
+
+check('a release tag on main is built beside the live tree, then switched in', () => {
+  const box = sandbox();
+  const result = deploy(box, ['v1.0.1']);
+  assert.strictEqual(result.status, 0, result.output);
+  assert.strictEqual(revision(box), commits['v1.0.1']);
+  assert.ok(fs.existsSync(path.join(box.app, 'dist-ts', 'src', 'main.js')), 'the tree was built');
+  assert.deepStrictEqual(calls(box), ['stop mcp-open-discovery', 'start mcp-open-discovery']);
+  assert.deepStrictEqual(read(`${box.calls}.npm`).trim().split('\n'), [
+    'npm ci --no-fund --no-audit',
+    'npm run build',
+    'npm prune --omit=dev',
+  ]);
+
+  // The build is pushed code run as the service account. It gets its own session (so no
+  // controlling terminal), nothing on stdin, and not the lock descriptor.
+  const context = read(`${box.calls}.npm-context`);
+  assert.ok(!/tty|fd9/.test(context), `the build inherited from od-deploy:\n${context}`);
+  for (const line of context.trim().split('\n')) {
+    const [sid, pgid] = line.trim().split(/\s+/);
+    assert.strictEqual(sid, pgid, 'each build step leads its own session');
+  }
+
+  const [previous] = beside(box, 'prev-');
+  assert.strictEqual(read(path.join(previous, 'REVISION')).trim(), 'initial');
+  const [backup] = backups(box);
+  // The copy was taken with the server stopped and BEFORE the new release started on it.
+  assert.strictEqual(read(path.join(backup, 'data', 'state.db')), 'initial state\n');
+  assert.strictEqual(read(path.join(backup, 'server.env')), 'KEY=value\n');
+  assert.strictEqual(read(path.join(backup, 'prev-dir')).trim(), previous);
+  assert.deepStrictEqual(beside(box, 'new-'), [], 'no half-built tree is left');
+
+  const [log] = fs.readdirSync(box.logs);
+  assert.match(log, /-v1\.0\.1\.log$/);
+  assert.match(read(path.join(box.logs, log)), /Deployed v1\.0\.1/);
+
+  const again = deploy(box, ['v1.0.1']);
+  assert.strictEqual(again.status, 0, again.output);
+  assert.match(again.output, /already the live release/);
+  assert.strictEqual(calls(box).length, 2, 'a repeat deploy does not restart the service');
+});
+
+check('a release that does not report healthy is withdrawn, with the state it changed', () => {
+  const box = sandbox();
+  assert.strictEqual(deploy(box, ['v1.0.1']).status, 0);
+  const stateBefore = read(path.join(box.data, 'state.db'));
+  nextSecond();
+
+  const result = deploy(box, ['v1.0.2']);
+  assert.strictEqual(result.status, 2, result.output);
+  assert.match(result.output, /DEPLOY FAILED/);
+  assert.strictEqual(revision(box), commits['v1.0.1'], 'the previous tree is live again');
+  // The broken release started once and wrote to the state. That write is gone; the only line
+  // added is the restored release starting again.
+  const state = read(path.join(box.data, 'state.db'));
+  assert.ok(!state.includes(commits['v1.0.2']), `state still carries the failed release:\n${state}`);
+  assert.strictEqual(state, `${stateBefore}started ${commits['v1.0.1']}\n`);
+  const [withdrawn] = beside(box, 'withdrawn-');
+  assert.strictEqual(read(path.join(withdrawn, 'REVISION')).trim(), commits['v1.0.2']);
+  assert.strictEqual(calls(box).at(-1), 'start mcp-open-discovery');
+  // The first deploy's rollback point is still there; the failed deploy's was consumed.
+  assert.strictEqual(beside(box, 'prev-').length, 1);
+  assert.strictEqual(backups(box).length, 1);
+});
+
+check('a build that fails changes nothing on the host', () => {
+  const box = sandbox();
+  const result = deploy(box, ['v1.0.3']);
+  assert.strictEqual(result.status, 1, result.output);
+  assert.strictEqual(revision(box), 'initial');
+  assert.deepStrictEqual(calls(box), [], 'the service was never stopped');
+  assert.deepStrictEqual(beside(box, 'new-'), [], 'the half-built tree was removed');
+  assert.deepStrictEqual(backups(box), []);
+});
+
+check('a tag that is not on main is refused', () => {
+  const box = sandbox();
+  const result = deploy(box, ['v9.9.9']);
+  assert.strictEqual(result.status, 1, result.output);
+  assert.match(result.output, /is not on main/);
+  assert.deepStrictEqual(calls(box), []);
+  assert.strictEqual(revision(box), 'initial');
+
+  const missing = deploy(box, ['v7.7.7']);
+  assert.strictEqual(missing.status, 1);
+  assert.match(missing.output, /no tag v7\.7\.7/);
+});
+
+check('only a release tag, --allow-older with one, or --rollback', () => {
+  // The sudoers rule is `od-deploy v*`, and a sudoers wildcard matches spaces: each of the
+  // multi-argument lists below is something that rule lets the deploy account type.
+  const refused = [
+    [],
+    ['main'],
+    ['v1.0.1', '--rollback'],
+    ['v1.0.1', 'v1.0.0'],
+    ['v1.0.1 --rollback'],
+    ['v1.0.1;id'],
+    ['v$(id)'],
+    ['v../../etc'],
+    ['--force'],
+    ['v1.0.1', '--allow-older'],
+    ['--allow-older'],
+    ['--allow-older', '--rollback'],
+    ['--allow-older', 'main'],
+    ['--allow-older', 'v1.0.1', 'v1.0.0'],
+    ['refs/tags/v1.0.1'],
+  ];
+  for (const args of refused) {
+    const box = sandbox();
+    const result = deploy(box, args);
+    assert.strictEqual(result.status, 1, `${JSON.stringify(args)} was not refused`);
+    assert.match(result.output, /usage: od-deploy/, JSON.stringify(args));
+    assert.deepStrictEqual(calls(box), [], JSON.stringify(args));
+    assert.strictEqual(revision(box), 'initial', JSON.stringify(args));
+  }
+});
+
+check('with an allowed-signers file, only a tag signed by a listed key deploys', () => {
+  const signed = { OD_ALLOWED_SIGNERS: SIGNERS };
+  for (const [tag, why] of [
+    ['v1.0.1', /carries no SSH signature/],
+    ['v1.0.1-annotated', /carries no SSH signature/],
+    ['v1.0.1-forged', /is not from a key in/],
+    ['v1.0.5', /was signed under the name 'v1\.0\.1-signed'/],
+  ]) {
+    const box = sandbox();
+    const result = deploy(box, [tag], signed);
+    assert.strictEqual(result.status, 1, `${tag}: ${result.output}`);
+    assert.match(result.output, why, tag);
+    assert.deepStrictEqual(calls(box), [], tag);
+  }
+  const box = sandbox();
+  const result = deploy(box, ['v1.0.1-signed'], signed);
+  assert.strictEqual(result.status, 0, result.output);
+  assert.match(result.output, /signature verified/);
+  assert.strictEqual(revision(box), commits['v1.0.1']);
+});
+
+check('a tag older than the live release needs --allow-older', () => {
+  const box = sandbox();
+  assert.strictEqual(deploy(box, ['v1.0.1']).status, 0);
+  nextSecond();
+
+  // What the deploy account can type: the sudoers rule requires the first argument to start
+  // with `v`, so --allow-older is root's.
+  const older = deploy(box, ['v1.0.0']);
+  assert.strictEqual(older.status, 1, older.output);
+  assert.match(older.output, /is older than the live release/);
+  assert.strictEqual(revision(box), commits['v1.0.1']);
+  assert.strictEqual(calls(box).length, 2, 'the service was not touched');
+
+  const allowed = deploy(box, ['--allow-older', 'v1.0.0']);
+  assert.strictEqual(allowed.status, 0, allowed.output);
+  assert.strictEqual(revision(box), commits['v1.0.0']);
+
+  // APP_DIR/REVISION is the service account's to rewrite. The check reads root's record, so
+  // garbage there does not switch it off.
+  const tampered = sandbox();
+  assert.strictEqual(deploy(tampered, ['v1.0.1']).status, 0);
+  nextSecond();
+  fs.writeFileSync(path.join(tampered.app, 'REVISION'), 'not a commit\n');
+  const stillOlder = deploy(tampered, ['v1.0.0']);
+  assert.strictEqual(stillOlder.status, 1, stillOlder.output);
+  assert.match(stillOlder.output, /is older than the live release/);
+
+  // No record yet, on a host whose tree someone deployed by hand and labelled: the check runs
+  // against that label. After a rollback to such a tree it does too.
+  const byHand = sandbox();
+  fs.writeFileSync(path.join(byHand.app, 'REVISION'), `${commits['v1.0.1']}\n`);
+  const olderThanLabel = deploy(byHand, ['v1.0.0']);
+  assert.strictEqual(olderThanLabel.status, 1, olderThanLabel.output);
+  assert.match(olderThanLabel.output, /is older than the live release/);
+  assert.deepStrictEqual(calls(byHand), []);
+  assert.strictEqual(deploy(byHand, ['v1.0.3']).status, 1, 'a newer tag gets as far as its build');
+  assert.strictEqual(deploy(byHand, ['v1.0.2']).status, 2, 'and one that builds gets switched in');
+  assert.ok(!fs.existsSync(byHand.envVars.OD_LIVE_RECORD), 'the rollback left no record behind');
+  nextSecond();
+  assert.match(deploy(byHand, ['v1.0.0']).output, /is older than the live release/);
+
+  // A record the repository cannot place fails closed, in either shape.
+  for (const record of ['f'.repeat(40), '--upload-pack=touch /tmp/x']) {
+    const lost = sandbox();
+    fs.mkdirSync(path.dirname(lost.envVars.OD_LIVE_RECORD), { recursive: true });
+    fs.writeFileSync(lost.envVars.OD_LIVE_RECORD, `${record}\n`);
+    const refusedBlind = deploy(lost, ['v1.0.1']);
+    assert.strictEqual(refusedBlind.status, 1, refusedBlind.output);
+    assert.match(refusedBlind.output, /cannot be shown to be newer/);
+    assert.deepStrictEqual(calls(lost), []);
+    assert.strictEqual(deploy(lost, ['--allow-older', 'v1.0.1']).status, 0);
+  }
+});
+
+check('a replace ref cannot hide that a tag is older', () => {
+  // Whoever may push can push refs/replace/*. This one swaps the live commit for an unrelated
+  // root commit, so that with replace refs honoured v1.0.0 would no longer be its ancestor.
+  const repo = path.join(TMP, 'with-replace.git');
+  must('git', ['clone', '--quiet', '--bare', BARE, repo]);
+  const inRepo = (...args) => must('git', ['--git-dir', repo, ...args]);
+  const orphan = must('git', [
+    '-c',
+    'user.name=fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    '--git-dir',
+    repo,
+    'commit-tree',
+    '-m',
+    'unrelated',
+    inRepo('rev-parse', `${commits['v1.0.1']}^{tree}`),
+  ]);
+  inRepo('replace', commits['v1.0.1'], orphan);
+  assert.notStrictEqual(
+    sh('git', ['--git-dir', repo, 'merge-base', '--is-ancestor', commits['v1.0.0'], commits['v1.0.1']]).status,
+    0,
+    'the fixture does not fool plain git, so it proves nothing',
+  );
+
+  const box = sandbox();
+  const withReplace = { OD_DEPLOY_REPO: repo };
+  assert.strictEqual(deploy(box, ['v1.0.1'], withReplace).status, 0);
+  assert.strictEqual(revision(box), commits['v1.0.1'], 'the tagged commit was built, not its replacement');
+  nextSecond();
+  const older = deploy(box, ['v1.0.0'], withReplace);
+  assert.strictEqual(older.status, 1, older.output);
+  assert.match(older.output, /is older than the live release/);
+});
+
+check('the deploy log is readable by its owner only', () => {
+  const box = sandbox();
+  assert.strictEqual(deploy(box, ['v1.0.1']).status, 0);
+  assert.strictEqual(fs.statSync(box.logs).mode & 0o777, 0o700);
+  const [log] = fs.readdirSync(box.logs);
+  assert.strictEqual(fs.statSync(path.join(box.logs, log)).mode & 0o077, 0);
+});
+
+check('one rollback point is kept, and --rollback returns to it', () => {
+  const box = sandbox();
+  assert.strictEqual(deploy(box, ['v1.0.0']).status, 0);
+  nextSecond();
+  assert.strictEqual(deploy(box, ['v1.0.1']).status, 0);
+
+  // Two deploys, one previous tree and one state copy: the older pair was removed.
+  const previous = beside(box, 'prev-');
+  assert.strictEqual(previous.length, 1);
+  assert.strictEqual(read(path.join(previous[0], 'REVISION')).trim(), commits['v1.0.0']);
+  assert.strictEqual(backups(box).length, 1);
+  nextSecond();
+
+  const back = deploy(box, ['--rollback']);
+  assert.strictEqual(back.status, 0, back.output);
+  assert.strictEqual(revision(box), commits['v1.0.0']);
+  const state = read(path.join(box.data, 'state.db'));
+  assert.ok(!state.includes(commits['v1.0.1']), `state still carries the withdrawn release:\n${state}`);
+  assert.deepStrictEqual(backups(box), [], 'the rollback point was used up');
+  // Root's record went back with the tree: v1.0.1 is newer than what is live again.
+  assert.strictEqual(read(box.envVars.OD_LIVE_RECORD).trim(), commits['v1.0.0']);
+  assert.deepStrictEqual(beside(box, 'prev-'), []);
+
+  const twice = deploy(box, ['--rollback']);
+  assert.strictEqual(twice.status, 1);
+  assert.match(twice.output, /nothing to roll back to/);
+  assert.strictEqual(revision(box), commits['v1.0.0']);
+});
+
+check('a second deploy is refused while one holds the lock', () => {
+  const box = sandbox();
+  const holder = spawn('flock', ['-n', box.envVars.OD_LOCK_FILE, 'sleep', '30'], { stdio: 'ignore' });
+  try {
+    // flock has to win the lock before od-deploy tries for it.
+    for (let i = 0; i < 50; i += 1) {
+      if (sh('flock', ['-n', box.envVars.OD_LOCK_FILE, 'true']).status !== 0) break;
+      must('sleep', ['0.1']);
+    }
+    const result = deploy(box, ['v1.0.1']);
+    assert.strictEqual(result.status, 1, result.output);
+    assert.match(result.output, /another deploy is running/);
+    assert.deepStrictEqual(calls(box), []);
+  } finally {
+    holder.kill('SIGKILL');
+  }
+});
+
+check('the hook starts a deploy for one pushed release tag, and for nothing else', () => {
+  const record = path.join(TMP, 'hook-calls');
+  const fake = path.join(STUBS, 'fake-od-deploy');
+  fs.writeFileSync(fake, `#!/usr/bin/env bash\necho "$*" >>"${record}"\nexit "\${FAKE_STATUS:-0}"\n`, {
+    mode: 0o755,
+  });
+  const zero = '0'.repeat(40);
+  const id = commits['v1.0.1'];
+  function push(lines, status = '0') {
+    fs.rmSync(record, { force: true });
+    const result = sh('bash', [HOOK], {
+      input: lines.map((line) => `${line}\n`).join(''),
+      env: {
+        ...BASE_ENV,
+        PATH: `${STUBS}${path.delimiter}${BASE_ENV.PATH}`,
+        OD_DEPLOY_BIN: fake,
+        FAKE_STATUS: status,
+      },
+    });
+    return {
+      status: result.status,
+      output: `${result.stdout}${result.stderr}`,
+      started: fs.existsSync(record) ? read(record).trim().split('\n') : [],
+    };
+  }
+
+  const branch = push([`${zero} ${id} refs/heads/main`]);
+  assert.deepStrictEqual(branch.started, []);
+  assert.match(branch.output, /nothing deployed/);
+
+  const tag = push([`${zero} ${id} refs/heads/main`, `${zero} ${id} refs/tags/v1.0.1`]);
+  assert.deepStrictEqual(tag.started, ['v1.0.1']);
+  assert.match(tag.output, /OK, v1\.0\.1 is live/);
+
+  // Not release tags, a deleted release tag, and two release tags at once.
+  assert.deepStrictEqual(push([`${zero} ${id} refs/tags/nightly`]).started, []);
+  assert.deepStrictEqual(push([`${zero} ${id} refs/heads/v1.0.1`]).started, []);
+  assert.deepStrictEqual(push([`${id} ${zero} refs/tags/v1.0.1`]).started, []);
+  const two = push([`${zero} ${id} refs/tags/v1.0.0`, `${zero} ${id} refs/tags/v1.0.1`]);
+  assert.deepStrictEqual(two.started, []);
+  assert.match(two.output, /NOTHING DEPLOYED/);
+
+  // git ignores this hook's exit status, so the outcome has to be in the words.
+  assert.match(push([`${zero} ${id} refs/tags/v1.0.1`], '2').output, /FAILED and ROLLED BACK/);
+  assert.match(push([`${zero} ${id} refs/tags/v1.0.1`], '3').output, /rollback is NOT healthy/);
+  assert.match(push([`${zero} ${id} refs/tags/v1.0.1`], '1').output, /live release is unchanged/);
+});
+
+console.log(`\npush-to-deploy: ${checks} checks passed`);
