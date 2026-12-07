@@ -22,7 +22,12 @@
 #      tag not signed under its own name by a listed key;
 #   2. build the new tree BESIDE the live one. The old release keeps serving,
 #      and a build that fails leaves the host exactly as it was;
-#   3. stop, copy DATA_DIR and the env file, rename the trees, start;
+#   3. stop, end whatever the service account still runs, copy DATA_DIR and
+#      the env file, rename the trees, start. The service is down for these
+#      steps, and any of them can fail: a full disk, a failed rename, a start
+#      systemd refuses. A failure before the new release starts puts the
+#      trees and root's record back and starts the previous release; a failure
+#      of the start itself is handled as in step 4;
 #   4. wait for /health to report the new version. If it does not, put the old
 #      tree and the copied state back and start that instead.
 #
@@ -31,8 +36,9 @@
 # (docs/OPERATIONS.md, "Before you upgrade").
 #
 # Exit status: 0 deployed (or already deployed), 1 refused or failed before
-# the switch (nothing changed), 2 switched, failed and rolled back, 3 the
-# rollback itself did not come back healthy.
+# the service was stopped (nothing changed), 2 the new release is not live and
+# the previous one is live again (it was not healthy, did not start, or the
+# switch failed part way), 3 the previous release did not come back healthy.
 
 set -euo pipefail
 
@@ -51,7 +57,10 @@ BACKUP_ROOT="${OD_BACKUP_ROOT:-/var/backups/mcp-open-discovery}"
 # for people, but the service account can rewrite that file.
 LIVE_RECORD="${OD_LIVE_RECORD:-/var/lib/od-deploy/live-commit}"
 LOG_DIR="${OD_LOG_DIR:-/var/log/mcp-open-discovery-deploy}"
-LOCK_FILE="${OD_LOCK_FILE:-/run/lock/od-deploy.lock}"
+# In a directory of root's own, not /run/lock: that one is writable by every
+# account, so any of them could create the file first (and, with
+# fs.protected_regular on, make root's open of it fail) or put a symlink there.
+LOCK_FILE="${OD_LOCK_FILE:-/run/od-deploy/lock}"
 SERVICE="${OD_SERVICE:-mcp-open-discovery}"
 HEALTH_URL="${OD_HEALTH_URL:-http://127.0.0.1:6270/health}"
 ALLOWED_SIGNERS="${OD_ALLOWED_SIGNERS:-/etc/mcp-open-discovery/deploy-allowed-signers}"
@@ -143,7 +152,15 @@ trap finish EXIT
 
 # One deploy at a time. A second push while one runs is refused, not queued:
 # the pusher finds out now instead of deploying over a half-switched tree.
-exec 9>"$LOCK_FILE"
+#
+# The lock's directory must be this account's own, and a real directory, so
+# no other account can have put a file or a link where the lock goes. It is
+# opened to append: opening it never truncates anything, whatever it is.
+lock_dir="$(dirname "$LOCK_FILE")"
+install -d -m 700 "$lock_dir"
+[[ ! -L "$lock_dir" && "$(stat -c %u "$lock_dir")" == "$EUID" ]] \
+	|| die "${lock_dir} must be a directory owned by uid ${EUID}, not a link"
+exec 9>>"$LOCK_FILE"
 flock -n 9 || die "another deploy is running (${LOCK_FILE})"
 
 # ---------------------------------------------------------------- helpers --
@@ -198,8 +215,39 @@ wait_healthy() {
 	return 1
 }
 
+# Read as the service account, which owns the tree: a build can leave
+# package.json a link to any file. Read as root, the first "version" line of a
+# file only root may read would be echoed to whoever pushed.
 tree_version() {
-	sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/package.json" | head -n 1
+	local json
+	json="$(detached_as "$APP_USER" cat -- "$1/package.json" 2>/dev/null)" || return 0
+	sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$json" | head -n 1
+}
+
+# Ends every process the service account still runs, once the service is
+# stopped and before root copies or moves what that account owns.
+# `systemctl stop` ends what runs in the service's own cgroup, and nothing
+# else: a process the build left behind was started through runuser, outside
+# the unit, and outlives it. Left running, it could rewrite the tree being
+# switched in or the one kept for a rollback, or race root's rsync over the
+# state. The account is the service's, so nothing of its should be running
+# while the service is stopped.
+end_app_processes() {
+	pkill -KILL -u "$APP_USER" 2>/dev/null || true
+	for ((i = 0; i < 50; i++)); do
+		pgrep -u "$APP_USER" >/dev/null 2>&1 || return 0
+		sleep 0.1
+	done
+	info "warning: ${APP_USER} still has processes after SIGKILL; carrying on"
+	return 0
+}
+
+# The nearest directory that exists, for measuring free space where a path
+# will be created.
+existing_dir() {
+	local d="$1"
+	while [[ ! -d "$d" ]]; do d="$(dirname "$d")"; done
+	printf '%s\n' "$d"
 }
 
 # Newest first. Names end in a UTC timestamp, so name order is age order.
@@ -238,14 +286,16 @@ prune_old() {
 
 # Puts back the tree and the state a deploy replaced, and starts it.
 #   $1  state copy directory   $2  where to move the tree being replaced
+# Returns 2, having changed nothing, when the state copy is incomplete.
 restore_previous() {
 	local backup="$1" set_aside="$2" prev
 	prev="$(cat "${backup}/prev-dir")"
 	[[ -d "$prev" && -d "${backup}/data" ]] || {
 		printf 'od-deploy: state copy %s is incomplete; nothing restored\n' "$backup" >&2
-		return 1
+		return 2
 	}
 	systemctl stop "$SERVICE" || true
+	end_app_processes
 	# Called from an `if`, where `set -e` is off: each step that must not be
 	# skipped past says so itself.
 	mv -- "$APP_DIR" "$set_aside" || return 1
@@ -270,12 +320,15 @@ if [[ "$MODE" == rollback ]]; then
 	[[ -n "$backup" && -f "${backup}/prev-dir" ]] || die "no state copy under ${BACKUP_ROOT}; nothing to roll back to"
 	stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 	info "restoring $(cat "${backup}/prev-dir") and ${backup}/data"
-	if restore_previous "$backup" "${APP_DIR}.withdrawn-${stamp}"; then
+	restored=0
+	restore_previous "$backup" "${APP_DIR}.withdrawn-${stamp}" || restored=$?
+	if ((restored == 0)); then
 		# This state copy described the release that is live again; it is used up.
 		rm -rf -- "$backup"
 		say "Rolled back to $(cat "${APP_DIR}/REVISION" 2>/dev/null || echo 'the previous release')"
 		exit 0
 	fi
+	((restored == 2)) && die "nothing changed: ${backup} is not a complete state copy"
 	printf 'od-deploy: the restored release is not healthy; see journalctl -u %s\n' "$SERVICE" >&2
 	exit 3
 fi
@@ -356,6 +409,14 @@ fi
 
 free_mb="$(df -Pm "$(dirname "$APP_DIR")" | awk 'NR==2 {print $4}')"
 ((free_mb >= MIN_FREE_MB)) || die "only ${free_mb} MB free beside ${APP_DIR}; ${MIN_FREE_MB} MB needed"
+# The state copy is taken with the service stopped, so running out of room for
+# it is an outage, however briefly. Check for it now, while that costs nothing:
+# DATA_DIR's size, a tenth more, on whatever filesystem BACKUP_ROOT is on.
+data_mb="$(du -sm --exclude=.npm "$DATA_DIR" | awk '{print $1}')"
+backup_free_mb="$(df -Pm "$(existing_dir "$BACKUP_ROOT")" | awk 'NR==2 {print $4}')"
+need_mb=$((data_mb + data_mb / 10 + 16))
+((backup_free_mb >= need_mb)) \
+	|| die "only ${backup_free_mb} MB free for the state copy under ${BACKUP_ROOT}; ${DATA_DIR} needs ${need_mb} MB"
 
 # ------------------------------------------------------------------ build --
 
@@ -396,32 +457,95 @@ info "built ${new_version} (${short})"
 say "Switching"
 mkdir -p -- "$BACKUP_ROOT"
 chmod 700 "$BACKUP_ROOT"
-mkdir -- "$backup"
-printf '%s\n' "$prev_dir" >"${backup}/prev-dir"
-live_record >"${backup}/prev-commit"
+# A state copy without these two files would be the newest one, and the one
+# --rollback picks; so it is complete, or it is not there.
+{ mkdir -- "$backup" && printf '%s\n' "$prev_dir" >"${backup}/prev-dir" && live_record >"${backup}/prev-commit"; } || {
+	rm -rf -- "$backup"
+	die "could not start the state copy in ${backup}"
+}
 started_at="$(date +%s)"
-systemctl stop "$SERVICE"
-# Copied with the server stopped, so the SQLite files and the credential
-# store are one consistent set (docs/OPERATIONS.md, "Taking a consistent copy").
-rsync -a --exclude .npm "${DATA_DIR}/" "${backup}/data/"
-[[ -f "$ENV_FILE" ]] && cp -p -- "$ENV_FILE" "${backup}/server.env"
-mv -- "$APP_DIR" "$prev_dir"
-mv -- "$new_dir" "$APP_DIR"
-HALF_BUILT=""
-set_live_record "$commit"
-systemctl start "$SERVICE"
 
-if wait_healthy "$new_version"; then
-	info "healthy after $(($(date +%s) - started_at))s: $(health_body | head -c 160)"
-	prune_old
-	say "Deployed ${TAG} (${short})"
-	info "roll back with: od-deploy --rollback"
-	exit 0
+# From the stop to the start the service is down, so no step here may end the
+# script, as `set -e` would: each one says it failed, and the caller puts back
+# what was done. SWITCHED says how far it got, and STEP what it was doing.
+SWITCHED=none
+STEP=""
+switch_in() {
+	STEP="stopping ${SERVICE}"
+	systemctl stop "$SERVICE" || return 1
+	end_app_processes
+	# Copied with the server stopped, so the SQLite files and the credential
+	# store are one consistent set (docs/OPERATIONS.md, "Taking a consistent copy").
+	STEP="copying ${DATA_DIR} to ${backup}/data"
+	rsync -a --exclude .npm "${DATA_DIR}/" "${backup}/data/" || return 1
+	if [[ -f "$ENV_FILE" ]]; then
+		STEP="copying ${ENV_FILE} to ${backup}"
+		cp -p -- "$ENV_FILE" "${backup}/server.env" || return 1
+	fi
+	STEP="moving ${APP_DIR} to ${prev_dir}"
+	mv -- "$APP_DIR" "$prev_dir" || return 1
+	SWITCHED=old-out
+	STEP="moving ${new_dir} to ${APP_DIR}"
+	mv -- "$new_dir" "$APP_DIR" || return 1
+	SWITCHED=new-in
+	HALF_BUILT=""
+	STEP="recording ${commit} in ${LIVE_RECORD}"
+	set_live_record "$commit" || return 1
+	# From here the new release may have run, and written to DATA_DIR, even
+	# when systemd reports that the start failed.
+	SWITCHED=started
+	STEP="starting ${SERVICE}"
+	systemctl start "$SERVICE" || return 1
+}
+
+# Undoes a switch that failed before the new release started, and starts the
+# previous release again. DATA_DIR needs nothing put back: the service was
+# stopped and the new release never ran, and the state copy only read from it.
+put_back_switch() {
+	case "$SWITCHED" in
+		new-in)
+			mv -- "$APP_DIR" "${APP_DIR}.withdrawn-${stamp}" || return 1
+			mv -- "$prev_dir" "$APP_DIR" || return 1
+			;;
+		old-out)
+			mv -- "$prev_dir" "$APP_DIR" || return 1
+			;;
+	esac
+	# The record matters less than the service: a record that cannot be put
+	# back (a full disk) is reported, and the previous release starts anyway.
+	set_live_record "$(cat "${backup}/prev-commit" 2>/dev/null || true)" \
+		|| info "warning: could not put back ${LIVE_RECORD}; check that it names the live commit"
+	# The state copy is of a deploy that did not happen, and may be partial.
+	# Left in place it would be the newest, the one --rollback picks.
+	rm -rf -- "$backup"
+	systemctl start "$SERVICE" || return 1
+	wait_healthy "$(tree_version "$APP_DIR")"
+}
+
+if switch_in; then
+	if wait_healthy "$new_version"; then
+		info "healthy after $(($(date +%s) - started_at))s: $(health_body | head -c 160)"
+		prune_old
+		say "Deployed ${TAG} (${short})"
+		info "roll back with: od-deploy --rollback"
+		exit 0
+	fi
+	say "DEPLOY FAILED: ${TAG} did not report healthy as ${new_version}; rolling back"
+elif [[ "$SWITCHED" == started ]]; then
+	say "DEPLOY FAILED: ${SERVICE} did not start on ${TAG}; rolling back"
+else
+	say "DEPLOY FAILED while ${STEP}, before ${TAG} started; putting the previous release back"
+	if put_back_switch; then
+		say "Put back. The previous release is live again; ${TAG} is not"
+		exit 2
+	fi
+	printf 'od-deploy: THE PREVIOUS RELEASE DID NOT COME BACK HEALTHY after a failed switch. ' >&2
+	printf 'Live tree: %s; previous tree: %s. See journalctl -u %s\n' "$APP_DIR" "$prev_dir" "$SERVICE" >&2
+	exit 3
 fi
 
 # ---------------------------------------------------------- failed: put back --
 
-say "DEPLOY FAILED: ${TAG} did not report healthy as ${new_version}; rolling back"
 # The service's own log is not copied here: this output goes to whoever
 # pushed, and the journal is root's to read.
 info "why: journalctl -u ${SERVICE} --since '@${started_at}', on the host"

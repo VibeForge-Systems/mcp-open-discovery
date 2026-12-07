@@ -172,8 +172,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Push to deploy, for a host the Ubuntu installer set up.** `scripts/deploy/setup-push-deploy.sh`
   gives the host a bare repository that takes a push over SSH. Pushing a release tag that is on
   `main` builds it beside the live release, switches to it, and puts the previous release and its
-  state back when `/health` does not report the new version. `od-deploy --rollback` does the same
-  by hand, and an allowed-signers file makes it refuse unsigned tags.
+  state back when `/health` does not report the new version, or when the switch itself fails part
+  way, with the service stopped. Before it copies the state it ends whatever the service account
+  still runs, such as a process the build left behind. `od-deploy --rollback` does the same by hand,
+  and an allowed-signers file makes it refuse unsigned tags.
   [Push to deploy](docs/OPERATIONS.md#push-to-deploy) describes it.
 - **`SUPPORT.md`** says where to ask for help, which versions are supported and the versioning
   policy. `CODE_OF_CONDUCT.md` names conduct@vibeforgesystems.com for reports, and `SECURITY.md`

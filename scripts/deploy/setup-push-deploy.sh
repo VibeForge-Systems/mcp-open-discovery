@@ -62,7 +62,7 @@ done
 
 [[ "${EUID}" -eq 0 ]] || die "must run as root"
 [[ -d /etc/mcp-open-discovery ]] || die "no /etc/mcp-open-discovery: run scripts/install_ubuntu.sh first"
-for tool in git git-shell rsync curl flock visudo runuser; do
+for tool in git git-shell rsync curl flock visudo runuser setsid tar pkill pgrep; do
 	command -v "$tool" >/dev/null 2>&1 || die "${tool} is not installed"
 done
 git_shell="$(command -v git-shell)"

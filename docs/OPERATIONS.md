@@ -593,14 +593,21 @@ the refs before the hook runs and ignores the hook's exit status.
 
 1. It refuses a tag that is not on `main`, and a tag older than the live release: one whose commit
    the live commit already contains. Only root on the host can deploy an older tag, with
-   `od-deploy --allow-older <tag>`.
+   `od-deploy --allow-older <tag>`. It also refuses when the filesystem that holds
+   `/var/backups/mcp-open-discovery` has no room for a copy of `/var/lib/mcp-open-discovery`, which
+   step 3 takes with the service stopped.
 2. It builds the tag in `/opt/mcp-open-discovery.new-<commit>`, from `git archive`, with `npm ci`,
    `npm run build` and `npm prune --omit=dev` as `mcpod`. The live release keeps serving, and a
    build that fails leaves the host as it was.
-3. It stops the service, copies `/var/lib/mcp-open-discovery` and `server.env` to
+3. It stops the service and ends whatever the `mcpod` account still runs: a process the build left
+   behind runs outside the service, and stopping the service does not reach it. Then it copies
+   `/var/lib/mcp-open-discovery` and `server.env` to
    `/var/backups/mcp-open-discovery/<time>-<commit>/`, renames the live tree to
    `/opt/mcp-open-discovery.prev-<time>` and the new one into place, and starts the service. The
-   server is down for these seconds.
+   server is down for these seconds. If one of these steps fails before the new release starts (a
+   full disk, a rename that fails), it puts the previous tree and its record back, removes the
+   partial state copy, and starts the previous release. A start that systemd reports as failed is
+   handled as in step 4, because the new release may already have changed the state.
 4. It waits, 90 seconds at most, for `/health` to report `healthy` and the new tree's version. If it
    does not, it stops the service, puts the previous tree and the copied state back, starts that,
    and leaves the tree that failed in `/opt/mcp-open-discovery.withdrawn-<time>`. The state is put
@@ -613,12 +620,12 @@ The deployed commit is in `/opt/mcp-open-discovery/REVISION`, and in root's own 
 drops. One previous tree and one state copy are kept, and each deploy removes the older ones. The
 build needs the npm registry ([Network access](INSTALL.md#network-access)).
 
-| Last line of the push                     | Status | What happened                                                       |
-| ----------------------------------------- | ------ | ------------------------------------------------------------------- |
-| `OK, <tag> is live`                       | 0      | the tag is live, or already was                                     |
-| `REFUSED or failed before the switch`     | 1      | a refused tag or a failed build; the service was not touched        |
-| `FAILED and ROLLED BACK`                  | 2      | the release was not healthy; the previous one is live again         |
-| `FAILED, and the rollback is NOT healthy` | 3      | neither came back; the state copy is kept, and the journal says why |
+| Last line of the push                     | Status | What happened                                                                         |
+| ----------------------------------------- | ------ | ------------------------------------------------------------------------------------- |
+| `OK, <tag> is live`                       | 0      | the tag is live, or already was                                                       |
+| `REFUSED or failed before the switch`     | 1      | refused, the build failed, or no room for the state copy; nothing touched             |
+| `FAILED and ROLLED BACK`                  | 2      | it did not start, was not healthy, or the switch failed; the previous release is live |
+| `FAILED, and the rollback is NOT healthy` | 3      | the previous release did not come back; the journal says why                          |
 
 **Going back.** `od-deploy --rollback`, as root on the host, restores the tree and the state the last
 deploy replaced, which loses what the server stored since. It works once per deploy. To run a
