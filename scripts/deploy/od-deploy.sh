@@ -62,7 +62,8 @@ LOG_DIR="${OD_LOG_DIR:-/var/log/mcp-open-discovery-deploy}"
 # fs.protected_regular on, make root's open of it fail) or put a symlink there.
 LOCK_FILE="${OD_LOCK_FILE:-/run/od-deploy/lock}"
 SERVICE="${OD_SERVICE:-mcp-open-discovery}"
-HEALTH_URL="${OD_HEALTH_URL:-http://127.0.0.1:6270/health}"
+# Where /health answers is read from ENV_FILE (health_url below), the way the
+# unit reads it. OD_HEALTH_URL replaces that, for the tests and for root.
 ALLOWED_SIGNERS="${OD_ALLOWED_SIGNERS:-/etc/mcp-open-discovery/deploy-allowed-signers}"
 MAIN_REF="${OD_MAIN_REF:-refs/heads/main}"
 # Previous releases, and their state copies, kept for --rollback.
@@ -198,7 +199,54 @@ set_live_record() {
 	fi
 }
 
-health_body() { curl -fsS -m 5 "$HEALTH_URL" 2>/dev/null; }
+# One setting from ENV_FILE, as the unit's EnvironmentFile= reads it: the last
+# KEY=value line, trimmed, with one pair of surrounding quotes removed. Empty
+# when the file or the key is missing.
+env_file_value() {
+	[[ -f "$ENV_FILE" ]] || return 0
+	local value
+	value="$(sed -n "s/^[[:space:]]*${1}[[:space:]]*=//p" "$ENV_FILE" | tail -n 1)"
+	value="${value#"${value%%[![:space:]]*}"}"
+	value="${value%"${value##*[![:space:]]}"}"
+	if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then
+		value="${BASH_REMATCH[1]}"
+	fi
+	printf '%s' "$value"
+}
+
+# Where the service answers /health: the port and address the installer wrote
+# to ENV_FILE (--port, --bind), with the server's own defaults, so a host
+# installed on another port or address is checked where it listens. Read at
+# every check, because a rollback can put an earlier ENV_FILE back. Fails,
+# printing nothing, when the values cannot make a URL.
+health_url() {
+	if [[ -n "${OD_HEALTH_URL:-}" ]]; then
+		printf '%s\n' "$OD_HEALTH_URL"
+		return 0
+	fi
+	local port host
+	# The server reads HTTP_PORT, then PORT (src/server.ts).
+	port="$(env_file_value HTTP_PORT)"
+	[[ -n "$port" ]] || port="$(env_file_value PORT)"
+	[[ -n "$port" ]] || port=6270
+	[[ "$port" =~ ^[0-9]{1,5}$ ]] && ((10#$port >= 1 && 10#$port <= 65535)) || return 1
+	host="$(env_file_value HTTP_HOST)"
+	host="${host#[}"
+	host="${host%]}"
+	case "$host" in
+		"" | 0.0.0.0) host=127.0.0.1 ;; # unset: the server binds 127.0.0.1; 0.0.0.0 includes it
+		::) host=::1 ;;                  # every IPv6 address, loopback included
+	esac
+	[[ "$host" =~ ^[A-Za-z0-9.:-]+$ ]] || return 1
+	[[ "$host" == *:* ]] && host="[${host}]"
+	printf 'http://%s:%s/health\n' "$host" "$((10#$port))"
+}
+
+health_body() {
+	local url
+	url="$(health_url)" || return 1
+	curl -fsS -m 5 "$url" 2>/dev/null
+}
 
 # Waits for /health to say healthy and, when given a version, to say that
 # version: a port answered by the wrong build is not a successful deploy.
@@ -336,6 +384,11 @@ fi
 # ------------------------------------------------------------- what to deploy --
 
 say "Checking ${TAG}"
+# Before anything changes: a health check that cannot be made would withdraw
+# a good release.
+health_at="$(health_url)" \
+	|| die "cannot make a health URL from HTTP_HOST and HTTP_PORT in ${ENV_FILE}; fix them, or as root set OD_HEALTH_URL"
+info "health check: ${health_at}"
 [[ -d "$REPO" ]] || die "no repository at ${REPO}"
 # The ref is read ONCE. Everything after this line names objects by id, so a
 # push that moves the tag while this runs changes nothing that is checked,
