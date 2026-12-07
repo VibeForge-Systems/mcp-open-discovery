@@ -39,7 +39,10 @@ if ((${#tags[@]} == 0)); then
 fi
 if ((${#tags[@]} > 1)); then
 	echo "od-deploy: ${#tags[@]} release tags in one push (${tags[*]}); NOTHING DEPLOYED."
-	echo "od-deploy: which one should be live is your decision. Run: ssh <host> od-deploy <tag>"
+	# Not "ssh <host> od-deploy <tag>": the pushing account's shell is
+	# git-shell, and od-deploy needs root. Pushing one of them again starts
+	# nothing either, because the repository already has it.
+	echo "od-deploy: which one should be live is your decision. As root on the host, run: od-deploy <tag>"
 	exit 1
 fi
 

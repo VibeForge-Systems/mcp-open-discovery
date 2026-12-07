@@ -751,6 +751,9 @@ check('the hook starts a deploy for one pushed release tag, and for nothing else
   const two = push([`${zero} ${id} refs/tags/v1.0.0`, `${zero} ${id} refs/tags/v1.0.1`]);
   assert.deepStrictEqual(two.started, []);
   assert.match(two.output, /NOTHING DEPLOYED/);
+  // The pusher's account has git-shell and no root, so the way forward it is told must be root's.
+  assert.doesNotMatch(two.output, /ssh <host>/);
+  assert.match(two.output, /As root on the host, run: od-deploy <tag>/);
 
   // git ignores this hook's exit status, so the outcome has to be in the words.
   assert.match(push([`${zero} ${id} refs/tags/v1.0.1`], '2').output, /FAILED and ROLLED BACK/);
