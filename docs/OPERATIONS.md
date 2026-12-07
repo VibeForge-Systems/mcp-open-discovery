@@ -608,11 +608,15 @@ the refs before the hook runs and ignores the hook's exit status.
    full disk, a rename that fails), it puts the previous tree and its record back, removes the
    partial state copy, and starts the previous release. A start that systemd reports as failed is
    handled as in step 4, because the new release may already have changed the state.
-4. It waits, 90 seconds at most, for `/health` to report `healthy` and the new tree's version. If it
-   does not, it stops the service, puts the previous tree and the copied state back, starts that,
-   and leaves the tree that failed in `/opt/mcp-open-discovery.withdrawn-<time>`. The state is put
-   back because a server changes its plugin database in place when it starts
-   ([Before you upgrade](#before-you-upgrade)).
+4. It waits for `/health` to report `healthy` and the new tree's version. It asks where the service
+   listens: the address and port in `server.env` (`HTTP_HOST`, and `HTTP_PORT` or `PORT`, which the
+   installer's `--bind` and `--port` set), on loopback when the address is unset or `0.0.0.0`, and
+   it refuses at step 1 a `server.env` it cannot make a URL from. It tries 45 times, 2 seconds apart,
+   and gives each try 5 seconds, so it waits at least 90 seconds and at most about 5 minutes before
+   it gives up. If it does not see the new version, it stops the service, puts the previous tree
+   and the copied state back, starts that, and leaves the tree that failed in
+   `/opt/mcp-open-discovery.withdrawn-<time>`. The state is put back because a server changes its
+   plugin database in place when it starts ([Before you upgrade](#before-you-upgrade)).
 
 The deployed commit is in `/opt/mcp-open-discovery/REVISION`, and in root's own record,
 `/var/lib/od-deploy/live-commit`, which is the one the older-tag check reads. Each run's output is also kept in

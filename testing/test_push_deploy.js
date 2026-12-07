@@ -94,9 +94,15 @@ stub(
   ].join('\n'),
 );
 stub('pgrep', 'exit 1');
+// The service listens where STUB_LISTEN says (6270 on loopback unless a check moves it), and curl
+// records every URL it is asked for: a health check aimed anywhere else is refused, as a closed
+// port would refuse it.
 stub(
   'curl',
   [
+    'url="${*: -1}"',
+    '[[ -n "${STUB_CALLS:-}" ]] && echo "$url" >>"$STUB_CALLS.curl"',
+    '[[ "$url" == "${STUB_LISTEN:-http://127.0.0.1:6270/health}" ]] || exit 7',
     'pkg="$OD_APP_DIR/package.json"',
     'grep -q \'"broken"\' "$pkg" && exit 22',
     'version="$(sed -n \'s/.*"version": *"\\([^"]*\\)".*/\\1/p\' "$pkg")"',
@@ -421,6 +427,49 @@ check('a release systemd fails to start is withdrawn, with the state it changed'
   const [withdrawn] = beside(box, 'withdrawn-');
   assert.strictEqual(read(path.join(withdrawn, 'REVISION')).trim(), commits['v1.0.1']);
   assert.strictEqual(read(box.envVars.OD_LIVE_RECORD).trim(), commits['v1.0.0']);
+});
+
+// sudo resets the environment, so on a host the health URL comes from server.env, which the
+// installer writes with its --port and --bind. A fixed http://127.0.0.1:6270/health checked a
+// host installed on another port where nothing listens, and withdrew every good release there.
+check('the health check goes where server.env says the service listens', () => {
+  const box = sandbox();
+  fs.writeFileSync(box.env, 'KEY=value\nHTTP_PORT=7443\nHTTP_HOST=0.0.0.0\n');
+  const result = deploy(box, ['v1.0.1'], { STUB_LISTEN: 'http://127.0.0.1:7443/health' });
+  assert.strictEqual(result.status, 0, result.output);
+  assert.strictEqual(revision(box), commits['v1.0.1']);
+  assert.match(result.output, /health check: http:\/\/127\.0\.0\.1:7443\/health/);
+  const asked = new Set(read(`${box.calls}.curl`).trim().split('\n'));
+  assert.deepStrictEqual([...asked], ['http://127.0.0.1:7443/health']);
+
+  // The address and port forms the installer and the server accept, each where it listens.
+  const forms = [
+    ['HTTP_HOST="10.20.30.40"\nHTTP_PORT=8080\n', 'http://10.20.30.40:8080/health'],
+    ['HTTP_HOST=fd00::5\n', 'http://[fd00::5]:6270/health'],
+    ['HTTP_HOST=::\n', 'http://[::1]:6270/health'],
+    ['PORT=9000\n', 'http://127.0.0.1:9000/health'],
+    ['HTTP_PORT=1\nHTTP_PORT=6280\n', 'http://127.0.0.1:6280/health'],
+  ];
+  for (const [env, url] of forms) {
+    const each = sandbox();
+    fs.writeFileSync(each.env, env);
+    const run = deploy(each, ['v1.0.1'], { STUB_LISTEN: url });
+    assert.strictEqual(run.status, 0, `${JSON.stringify(env)}:\n${run.output}`);
+    assert.deepStrictEqual([...new Set(read(`${each.calls}.curl`).trim().split('\n'))], [url], JSON.stringify(env));
+  }
+});
+
+check('a server.env the health URL cannot be made from is refused before anything changes', () => {
+  for (const env of ['HTTP_PORT=http\n', 'HTTP_PORT=70000\n', 'HTTP_HOST=a b\n']) {
+    const box = sandbox();
+    fs.writeFileSync(box.env, env);
+    const result = deploy(box, ['v1.0.1']);
+    assert.strictEqual(result.status, 1, `${JSON.stringify(env)}:\n${result.output}`);
+    assert.match(result.output, /cannot make a health URL/);
+    assert.strictEqual(revision(box), 'initial');
+    assert.deepStrictEqual(calls(box), [], 'the service was not touched');
+    assert.deepStrictEqual(beside(box, 'new-'), [], 'nothing was built');
+  }
 });
 
 check('a deploy is refused before the build when the state copy would not fit', () => {
