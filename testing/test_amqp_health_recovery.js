@@ -7,7 +7,7 @@ const {
   startConfiguredTransports,
   stopConfiguredTransports,
 } = require('../dist-ts/src/transports/core/transport-manager.js');
-const { NativeAmqpRuntimeAdapter } = require('amqp-mcp-transport');
+const { NativeAmqpRuntimeAdapter } = require('@vibeforge-systems/amqp-mcp-transport');
 const { boundPort } = require('./helpers/ephemeral');
 
 function buildConfig() {

@@ -62,6 +62,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The AMQP transport is `@vibeforge-systems/amqp-mcp-transport` 1.4.0 from npm, on amqplib 2.4.3.**
+  It replaces the `amqp-mcp-transport` 1.2.0 release tarball, and the server's own `amqplib` moves
+  from `^0.10.8` to `^2.4.3`, the range the transport declares, so one copy is installed. amqplib 2
+  carries the fix for GHSA-37f9-7m79-6866, which the 0.10 line never received: a broker-sent
+  `frameMax` below the protocol minimum could make a publish loop until memory ran out. The
+  advisory is not public yet; amqplib's CHANGELOG for v2.3.0 describes the fix. The wire
+  format, the exchange and the queue names are unchanged, and so is the `NativeAmqpRuntimeAdapter`
+  this server uses. Two amqplib 2 changes reach a deployment only through `AMQP_URL`: a URL that
+  carries `heartbeat=0` now turns heartbeats off, where 0.10 took the broker's value, and a frame
+  larger than `maxFrameSize` (64 MiB, or the negotiated `frameMax` if larger) closes the
+  connection. `@types/amqplib` is gone, because amqplib 2 ships its own types, and `npm ci` no
+  longer downloads from GitHub for the transport.
 - **`dist.hash` is `mcpod-dist-v2`, and a bundle holds only what its signature covers.** Each
   `dist/` tree has one canonical encoding, every site computes it the same way, and nothing but
   `mcp-plugin.json` may sit beside `dist/`. The retired `sha256:` format is refused everywhere.

@@ -24,7 +24,7 @@ flowchart TB
         Stdio["stdio<br/>SDK StdioServerTransport"]
         Http["streamable HTTP on Express<br/>core/streamable-http-transport.ts<br/>GET /, GET /health, /mcp, OAuth metadata"]
         OAuth["OAuth middleware on /mcp<br/>src/runtime/oauth.ts<br/>mounted only when OAuth is enabled"]
-        Amqp["AMQP<br/>amqp/amqp-transport.ts, an adapter<br/>to the amqp-mcp-transport package"]
+        Amqp["AMQP<br/>amqp/amqp-transport.ts, an adapter<br/>to @vibeforge-systems/amqp-mcp-transport"]
     end
 
     AuthServer(["authorization server"])
@@ -131,7 +131,7 @@ captured registrations onto it.
 an `McpServer` per connection: one for stdio, one per HTTP session and per one-shot request, and one
 per AMQP transport attach. HTTP runs on Express
 (`src/transports/core/streamable-http-transport.ts`), with the OAuth middleware from
-`src/runtime/oauth.ts` on `/mcp` when OAuth is on. AMQP is the `amqp-mcp-transport` package behind
+`src/runtime/oauth.ts` on `/mcp` when OAuth is on. AMQP is the `@vibeforge-systems/amqp-mcp-transport` package behind
 the adapter in `src/transports/amqp/amqp-transport.ts`.
 [Transport architecture](TRANSPORT_ARCHITECTURE.md) covers each transport, what an HTTP client can
 rely on, and when startup fails.

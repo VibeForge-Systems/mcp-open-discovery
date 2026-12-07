@@ -318,8 +318,8 @@ and [Known limitations](../SECURITY.md#known-limitations) say what that leaves t
 ## AMQP transport
 
 The AMQP transport runs only when `TRANSPORT_MODE` selects `amqp` and `AMQP_ENABLED` is on. Every
-variable here is read by `createAppConfig` in `src/server.ts` and handed to the `amqp-mcp-transport`
-package, which implements the transport. A URL that is not `amqp://` or `amqps://`, or a value below
+variable here is read by `createAppConfig` in `src/server.ts` and handed to the
+`@vibeforge-systems/amqp-mcp-transport` package, which implements the transport. A URL that is not `amqp://` or `amqps://`, or a value below
 a minimum stated here, makes the transport's configuration invalid: the transport does not start,
 and recovery retries the same configuration, indefinitely by default.
 [The AMQP transport contract](AMQP_SESSION_MODEL.md) describes the protocol and, in its

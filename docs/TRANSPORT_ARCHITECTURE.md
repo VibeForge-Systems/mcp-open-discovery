@@ -12,7 +12,7 @@ The source of truth is:
 - `src/transports/core/streamable-http-transport.ts`
 - `src/transports/core/http-request-validation.ts`
 - `src/transports/amqp/amqp-transport.ts`
-- the `amqp-mcp-transport` package, whose source is in its own repository; see [AMQP](#amqp)
+- the `@vibeforge-systems/amqp-mcp-transport` package, whose source is in its own repository; see [AMQP](#amqp)
 
 Each claim below names the file and symbol it rests on.
 
@@ -93,7 +93,7 @@ handle sets.
      released within that request), both in `createSessionTransport()`
      (`src/transports/core/streamable-http-transport.ts`);
    - AMQP: one server per transport attach (`AmqpServerRuntime.attachTransport()` in the
-     `amqp-mcp-transport` package, exported as `NativeAmqpRuntimeAdapter`).
+     `@vibeforge-systems/amqp-mcp-transport` package, exported as `NativeAmqpRuntimeAdapter`).
 7. `startConfiguredTransports()` logs `Transport startup complete` with the transports it enabled,
    the ones that started and, under `failed`, each one that did not and why.
 
@@ -228,13 +228,15 @@ Uses the typed AMQP runtime adapter (`startAmqpTransport()` and `createAmqpRunti
 transports. It is configured from the same app config object built in `src/server.ts`, and runs only
 when `TRANSPORT_MODE` selects `amqp` and `AMQP_ENABLED` is not off.
 
-The transport and its recovery adapter are not in this tree. They are the `amqp-mcp-transport`
-package
+The transport and its recovery adapter are not in this tree. They are the
+`@vibeforge-systems/amqp-mcp-transport` package
 ([VibeForge-Systems/amqp-mcp-transport](https://github.com/VibeForge-Systems/amqp-mcp-transport)),
-pinned in `package.json` to the tarball attached to that repository's GitHub Release and installed
-by `npm ci`, so the installer, the Docker build and a developer checkout all get it with no extra
-step. The lockfile records the tarball's sha512 and `npm ci` refuses a mismatch (`EINTEGRITY`);
-nothing is built at install time. Upgrading is a one-line `package.json` change plus `npm install`.
+pinned in `package.json` to an exact version on npm and installed by `npm ci`, so the installer, the
+Docker build and a developer checkout all get it with no extra step. The lockfile records the
+package's sha512 and `npm ci` refuses a mismatch (`EINTEGRITY`); nothing is built at install time.
+The package depends on `amqplib`, and so does this server, directly, on the same range, so one copy
+is installed. Upgrading is a `package.json` change plus `npm install`; keep the two `amqplib`
+ranges in step.
 The installed copy holds only the compiled `dist/`. `src/transports/amqp/amqp-transport.ts` supplies
 this server's logger and short-circuits a disabled transport; the mapping from app config to the
 package's options is `createAmqpConfig()` in `src/transports/core/transport-manager.ts`. The

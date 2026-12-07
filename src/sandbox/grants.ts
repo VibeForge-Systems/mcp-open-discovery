@@ -60,8 +60,8 @@
  * PLUS every first-party file under the granted `dist-ts/src` and all five bundle `dist/` trees —
  * 305 files — was resolved against the installed tree. Four packages beyond the nine are named
  * anywhere in that set, and all four are named by `dist-ts/src` files the child never loads:
- * `amqp-mcp-transport` (the AMQP transport package), `axios` (marketplace-client, plugin-manager), `better-sqlite3`
- * (plugin-db) and `express` (the HTTP transport). That is the standing risk of this narrowing and it
+ * `@vibeforge-systems/amqp-mcp-transport` (the AMQP transport), `axios` (marketplace-client,
+ * plugin-manager), `better-sqlite3` (plugin-db) and `express` (the HTTP transport). That is the standing risk of this narrowing and it
  * is stated rather than hidden: if child-host ever grows a require path into one of those four, it
  * dies — loudly at boot if the require is at module load, quietly at first call if it is not.
  * testing/test_sandbox_runtime_packages.js regenerates the list from the child's own require.cache

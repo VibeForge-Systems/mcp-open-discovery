@@ -5,12 +5,12 @@
   transport promises. §6 is the normative contract, and named assertions in
   `testing/test_amqp_extension_contract.js` enforce it (§7).
 - **Date:** 2026-08-16 (analysis); ratified 2026-08-19
-- **Implementation:** the `amqp-mcp-transport` package, version 1.2.0, which `package.json` pins
-  and `npm ci` installs. `src/transports/amqp/amqp-transport.ts` adapts it to this server's
+- **Implementation:** the `@vibeforge-systems/amqp-mcp-transport` package, version 1.4.0, which
+  `package.json` pins and `npm ci` installs from npm. `src/transports/amqp/amqp-transport.ts` adapts it to this server's
   configuration and logger, and the §6 pins run against the installed package.
 - **Superseded in part:** the ratified [AMQP contract ADR](adr/ADR-amqp-2026-07-28-contract.md)
   supersedes §6.1, §6.4 and §6.6 **for MCP 2026-07-28 clients only**, once this server adopts
-  `amqp-mcp-transport` 2.x. Until then, §6 is the whole contract the code is held to. §6 stays the
+  `@vibeforge-systems/amqp-mcp-transport` 2.x. Until then, §6 is the whole contract the code is held to. §6 stays the
   contract for 2025-era clients after that, unedited.
 - **Deciders:** maintainer
 - **Related:** [AMQP](TRANSPORT_ARCHITECTURE.md#amqp) in the transport architecture,
@@ -148,7 +148,8 @@ Normative statements of what the AMQP transport promises, all true of the curren
 
 ## 8. Operating notes
 
-These notes describe `amqp-mcp-transport` 1.2.0, the version `package.json` pins.
+These notes describe `@vibeforge-systems/amqp-mcp-transport` 1.4.0, the version `package.json`
+pins. Its wire format is that of 1.2.0, the version these notes were first written against.
 
 - **Connecting a client.** The server serves AMQP only when `TRANSPORT_MODE` selects `amqp` and
   `AMQP_ENABLED` is not off. A client needs the broker, the server's exchange and queue prefix, and

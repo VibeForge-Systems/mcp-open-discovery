@@ -5,7 +5,7 @@
     [AMQP transport contract](../AMQP_SESSION_MODEL.md) governs every AMQP client.
   - **Changes now:** nothing. Ratifying this ADR changed no code and no test.
   - **Changes later:** the superseding clauses take effect for this server when it moves to
-    `amqp-mcp-transport` 2.x on SDK v2 (the move to 2.x, §4.1).
+    `@vibeforge-systems/amqp-mcp-transport` 2.x on SDK v2 (the move to 2.x, §4.1).
   - **Until then:** [AMQP_SESSION_MODEL.md](../AMQP_SESSION_MODEL.md) §6 stays the contract the code
     is held to, and its pins stay green.
 - **Date:** 2026-10-25 (proposed); ratified 2026-10-28

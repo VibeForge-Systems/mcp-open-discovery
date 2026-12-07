@@ -243,8 +243,9 @@ name, validates `net-utils`. The merge bar does not run either.
 `@modelcontextprotocol/sdk` is pinned to an exact version in `package.json`, with no range. Its
 minor releases have changed behavior this server depends on, such as how the HTTP transport
 converts Node requests and what `registerTool` accepts as an input schema, so moving it is a
-reviewed change rather than a lockfile refresh. `amqp-mcp-transport` is pinned to a release
-tarball; see [AMQP](docs/TRANSPORT_ARCHITECTURE.md#amqp).
+reviewed change rather than a lockfile refresh. `@vibeforge-systems/amqp-mcp-transport` is pinned
+to an exact npm version too, and this server's direct `amqplib` range matches the one that package
+declares; see [AMQP](docs/TRANSPORT_ARCHITECTURE.md#amqp).
 
 To validate an SDK bump, run `npm run typecheck`, `npm run typecheck:strict` and `npm run test:ci`,
 or the push-stage bar, `.vibeforge/gate.sh`, which runs all three. The suites that exercise the SDK
@@ -270,7 +271,7 @@ or above fails it, and a moderate one leaves it green by design.
 `testing/test_amqp_broker_smoke.js` sends `initialize` and `tools/list` through a real RabbitMQ
 broker to a server attached to it. It cannot run on a bare checkout, and no merge-bar check starts a
 broker, so `testing/test_suite_coverage.js` lists it under `NOT_GATED`. Run it by hand when you
-change the AMQP adapter or move the `amqp-mcp-transport` pin:
+change the AMQP adapter or move the `@vibeforge-systems/amqp-mcp-transport` pin:
 
 ```bash
 TRANSPORT_MODE=http,amqp npm run docker:up:amqp
