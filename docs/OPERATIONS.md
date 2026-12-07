@@ -566,8 +566,9 @@ It creates:
   can receive a push and do nothing else;
 - a bare repository it owns, `/srv/od-deploy/mcp-open-discovery.git`, with a root-owned `hooks`
   directory, so a push cannot replace the hook;
-- `/usr/local/sbin/od-deploy`, and one `sudoers` rule that lets `oddeploy` run it with a release tag
-  as its only argument.
+- `/usr/local/sbin/od-deploy`, and one `sudoers` rule that lets `oddeploy` run
+  `/usr/local/sbin/od-deploy-push`, which accepts one release tag and passes it to `od-deploy`.
+  `--allow-older` and `--rollback` stay root's.
 
 Run it again to change the key, or after a release changes `scripts/deploy/`: `od-deploy` and the
 hook are copies that root installed, and a push does not update them. Whoever can push decides what

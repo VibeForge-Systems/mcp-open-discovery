@@ -15,8 +15,9 @@
 #     and nothing else, and only from the key given here;
 #   - a bare repository it owns, with a root-owned hooks directory, so a push
 #     cannot replace the hook;
-#   - /usr/local/sbin/od-deploy, root-owned, and ONE sudoers rule letting
-#     `oddeploy` run it with a release tag as its only argument;
+#   - /usr/local/sbin/od-deploy and od-deploy-push, root-owned, and ONE
+#     sudoers rule letting `oddeploy` run od-deploy-push, which accepts a
+#     release tag and nothing else;
 #   - optionally /etc/mcp-open-discovery/deploy-allowed-signers, which makes
 #     od-deploy refuse a tag not signed by a key listed in it.
 
@@ -28,6 +29,7 @@ DEPLOY_USER="oddeploy"
 DEPLOY_HOME="/srv/od-deploy"
 REPO="${DEPLOY_HOME}/mcp-open-discovery.git"
 DEPLOY_BIN="/usr/local/sbin/od-deploy"
+PUSH_BIN="/usr/local/sbin/od-deploy-push"
 SUDOERS_FILE="/etc/sudoers.d/od-deploy"
 SIGNERS_FILE="/etc/mcp-open-discovery/deploy-allowed-signers"
 
@@ -110,12 +112,16 @@ ok "installed ${REPO}/hooks/post-receive"
 # ------------------------------------------------------- od-deploy and sudo --
 
 install -m 755 -o root -g root "${SCRIPT_DIR}/od-deploy.sh" "$DEPLOY_BIN"
-ok "installed ${DEPLOY_BIN}"
+install -m 755 -o root -g root "${SCRIPT_DIR}/od-deploy-push.sh" "$PUSH_BIN"
+ok "installed ${DEPLOY_BIN} and ${PUSH_BIN}"
 
-# One command, one argument shape. od-deploy itself refuses any argument count
-# but one, because a sudoers wildcard also matches spaces.
+# One command, with NO argument pattern: od-deploy-push limits its own
+# arguments to one release tag. A pattern here would not do it. sudo-rs
+# rejects wildcards in command arguments (this rule, written `od-deploy v*`,
+# failed to validate on Ubuntu 26.04), and the original sudo's wildcard also
+# matches spaces.
 sudoers_tmp="$(mktemp)"
-printf '%s ALL=(root) NOPASSWD: %s v*\n' "$DEPLOY_USER" "$DEPLOY_BIN" >"$sudoers_tmp"
+printf '%s ALL=(root) NOPASSWD: %s\n' "$DEPLOY_USER" "$PUSH_BIN" >"$sudoers_tmp"
 visudo -c -q -f "$sudoers_tmp" || {
 	rm -f "$sudoers_tmp"
 	die "the generated sudoers rule did not validate; nothing installed"
