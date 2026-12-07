@@ -48,17 +48,19 @@ const path = require('node:path');
 const REPO = path.resolve(__dirname, '..');
 const DIST_AMQP = path.join(REPO, 'dist-ts', 'src', 'transports', 'amqp');
 const SRC_AMQP = path.join(REPO, 'src', 'transports', 'amqp');
-// The transport itself is the amqp-mcp-transport package (github.com/VibeForge-Systems/amqp-mcp-transport),
-// installed by `npm ci`. Its compiled declarations are what the §6.5 pin reads.
-const PACKAGE_DIST = path.dirname(require.resolve('amqp-mcp-transport'));
+// The transport itself is the @vibeforge-systems/amqp-mcp-transport package
+// (github.com/VibeForge-Systems/amqp-mcp-transport), installed by `npm ci`. Its compiled declarations
+// are what the §6.5 pin reads.
+const PACKAGE_DIST = path.dirname(require.resolve('@vibeforge-systems/amqp-mcp-transport'));
 const RUNTIME_DTS = path.join(PACKAGE_DIST, 'transports', 'amqp-server-runtime.d.ts');
 const CONTRACT_DOC = path.join(REPO, 'docs', 'AMQP_SESSION_MODEL.md');
 const LEAK_GUARD_SUITE = path.join(REPO, 'testing', 'test_amqp_transport.js');
 
 if (!fs.existsSync(RUNTIME_DTS)) {
   console.error(
-    `FAIL test_amqp_extension_contract: ${RUNTIME_DTS} is missing. The amqp-mcp-transport package is not ` +
-      `installed, or no longer ships its runtime declarations there. Run \`npm ci\`.`,
+    `FAIL test_amqp_extension_contract: ${RUNTIME_DTS} is missing. The ` +
+      `@vibeforge-systems/amqp-mcp-transport package is not installed, or no longer ships its runtime ` +
+      `declarations there. Run \`npm ci\`.`,
   );
   process.exit(1);
 }
@@ -71,7 +73,8 @@ if (!fs.existsSync(path.join(DIST_AMQP, 'amqp-transport.d.ts'))) {
 // tsconfig.json sets no `incremental`, and neither package.json nor .vibeforge/gates.yaml has a
 // clean step — so a module removed from src/transports/amqp leaves its OLD dist-ts output behind
 // forever. A dist-ts/ built from an older tree can therefore hold a compiled copy of a module,
-// such as the transport the amqp-mcp-transport package provides, that nothing in src/ emits.
+// such as the transport the @vibeforge-systems/amqp-mcp-transport package provides, that nothing in
+// src/ emits.
 // Refuse to run beside dead code: every compiled AMQP module must still have its source.
 const orphans = fs
   .readdirSync(DIST_AMQP)
@@ -86,7 +89,7 @@ if (orphans.length > 0) {
   process.exit(1);
 }
 
-const { AmqpServerTransport } = require('amqp-mcp-transport');
+const { AmqpServerTransport } = require('@vibeforge-systems/amqp-mcp-transport');
 
 let failures = 0;
 async function check(label, fn) {

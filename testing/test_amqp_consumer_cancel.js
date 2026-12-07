@@ -26,8 +26,8 @@
 
 const assert = require('node:assert/strict');
 
-// The transport is the amqp-mcp-transport package, installed by `npm ci`.
-const { AmqpServerTransport } = require('amqp-mcp-transport');
+// The transport is the @vibeforge-systems/amqp-mcp-transport package, installed by `npm ci`.
+const { AmqpServerTransport } = require('@vibeforge-systems/amqp-mcp-transport');
 
 let failures = 0;
 async function check(label, fn) {

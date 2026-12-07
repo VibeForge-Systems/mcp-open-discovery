@@ -85,9 +85,8 @@ Each step downloads from the hosts listed for it.
 - **`git clone`**: `github.com`.
 - **`npm ci`**:
   - the npm registry, `registry.npmjs.org`;
-  - two GitHub release downloads, which `github.com` redirects to
-    `release-assets.githubusercontent.com`: the `amqp-mcp-transport` tarball that `package.json`
-    names, and the better-sqlite3 prebuilt binary;
+  - one GitHub release download, which `github.com` redirects to
+    `release-assets.githubusercontent.com`: the better-sqlite3 prebuilt binary;
   - when better-sqlite3 is compiled instead ([A native addon](#a-native-addon)), the Node.js headers,
     which `node-gyp` downloads unless it has them cached, from the URL that
     `node -p process.release.headersUrl` prints: `nodejs.org` for the official Node.js builds.
