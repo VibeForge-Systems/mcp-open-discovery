@@ -126,6 +126,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Push to deploy checks `/health` where the service listens.** `od-deploy` reads `HTTP_HOST` and
+  `HTTP_PORT` (or `PORT`) from `server.env`, as the installer's `--bind` and `--port` wrote them,
+  and checks `http://<that address>:<that port>/health`; an unset or wildcard address is checked on
+  loopback. It used to check `http://127.0.0.1:6270/health` whatever the host was installed with,
+  and `sudo` resets the environment that could have changed it, so on a host installed on another
+  port every deploy was withdrawn as unhealthy. A `server.env` no URL can be made from is refused
+  before anything changes. The `od-deploy` on a host changes only when root runs
+  `setup-push-deploy.sh` again.
 - **A tool asked for `response_format: 'json'` no longer fails when its result is a list.** MCP
   requires `structuredContent` to be an object, and the SDK's client rejected anything else with
   `MCP error -32602: Invalid tools/call result`. The builders passed a tool's data through as is, so
