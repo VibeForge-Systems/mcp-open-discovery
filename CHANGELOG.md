@@ -62,6 +62,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Push to deploy builds each release in a sandboxed transient systemd unit.** `od-deploy` runs
+  `npm ci`, `npm run build` and `npm prune --omit=dev` with `systemd-run` as `mcpod`, instead of
+  through `runuser`, which gave the build, and every dependency's install scripts, the account's
+  whole view of the host: the live tree and the one kept for `--rollback`, which it owns, and the
+  server's state and `server.env`, which it reads. The unit is read-only but for the new tree and
+  the build's own home, `/var/cache/od-deploy/build-home`; it cannot see
+  `/var/lib/mcp-open-discovery` or `server.env`, has no capabilities and cannot gain one, and keeps
+  the network for the registry, with the service unit's other restrictions. systemd ends what a step
+  leaves running. npm's and `node-gyp`'s caches, and `~/.npmrc`, move out of
+  `/var/lib/mcp-open-discovery`, which the running server can write, so a server cannot choose what
+  the next release is built from; the first deploy fills the new cache from the registry. A step
+  that fails, or a unit that does not start, is a failed build: the deploy ends with status 1 and
+  the live release is unchanged. `setup-push-deploy.sh` now requires `systemd-run`.
+  [Push to deploy](docs/OPERATIONS.md#push-to-deploy) describes the sandbox. The `od-deploy` on a
+  host changes only when root runs `setup-push-deploy.sh` again.
 - **The AMQP transport is `@vibeforge-systems/amqp-mcp-transport` 1.4.0 from npm, on amqplib 2.4.3.**
   It replaces the `amqp-mcp-transport` 1.2.0 release tarball, and the server's own `amqplib` moves
   from `^0.10.8` to `^2.4.3`, the range the transport declares, so one copy is installed. amqplib 2
