@@ -141,6 +141,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The AMQP transport moves to `@vibeforge-systems/amqp-mcp-transport` 1.5.0 (from 1.4.0).** Two
+  of its fixes are on the server side:
+  - **`/health` reports the reconnect loop truthfully.** `amqp.recovery.state` reads `waiting` while
+    a retry is pending, where it read `idle` between failed attempts. The backoff now grows from the
+    first retry: with the defaults, 30 s, 45 s, 67.5 s, where it was 30 s, 30 s, 45 s.
+  - **A cancellation from a 1.5.0 client stops the call it names.** Such a client sets header
+    `mcp-request-message-id` on `notifications/cancelled` to the cancelled request's
+    `correlationId`, and the server aborts that request. A cancellation without the header,
+    from an older client, is acked and dropped, and the call runs to completion, as before.
+
+  A request that carries no correlation properties can no longer be cancelled at all, because a
+  cancellation naming the client's own id is now dropped. Such a request already received no
+  response. [Operating notes](docs/AMQP_SESSION_MODEL.md#8-operating-notes) has the details.
+
+  The client-side changes in 1.5.0 do not touch this server, which uses no `AMQPClientTransport`:
+  `client.connect()` performs the `initialize` handshake, and `AMQPClientTransport.sessionId` is gone.
+  The §6 contract pins pass unchanged.
+
 - **Push to deploy checks `/health` where the service listens.** `od-deploy` reads `HTTP_HOST` and
   `HTTP_PORT` (or `PORT`) from `server.env`, as the installer's `--bind` and `--port` wrote them,
   and checks `http://<that address>:<that port>/health`; an unset or wildcard address is checked on
