@@ -20,8 +20,8 @@
 //     and nothing else, and the sudoers rule is one every sudo accepts.
 //
 // HOW. The script is bash, so it is run as bash, against a temporary directory: every path it
-// touches is a variable, and the commands that need root or systemd (systemctl, runuser, curl,
-// npm, sudo, pkill, pgrep) are stubs on PATH. pkill and pgrep MUST be: the test runs od-deploy
+// touches is a variable, and the commands that need root or systemd (systemctl, systemd-run,
+// runuser, curl, npm, sudo, pkill, pgrep) are stubs on PATH. pkill and pgrep MUST be: the test runs od-deploy
 // with its own account as the service account, and the real pkill would end this process. git, rsync, flock, tar and ssh-keygen are the real
 // ones. The stubs model the two things the rollback promise is about: `systemctl start` appends a
 // line to a file in DATA_DIR, as a server migrating its database in place would, and the health
@@ -116,10 +116,36 @@ stub(
     // What the build can reach of the process that started it: a terminal, the lock descriptor.
     '{ [[ -t 0 ]] && echo tty; [[ -e /proc/$$/fd/9 ]] && echo fd9; ps -o sid=,pgid= -p $$; } >>"$STUB_CALLS.npm-context" 2>&1',
     'if [[ "$1 $2" == "run build" ]]; then',
-    '  grep -q \'"nobuild"\' package.json && { echo "build failed" >&2; exit 1; }',
+    '  grep -q \'"nobuild"\' package.json && { echo "build failed" >&2; exit 3; }',
     '  mkdir -p dist-ts/src && echo "// built" >dist-ts/src/main.js',
     'fi',
     'exit 0',
+  ].join('\n'),
+);
+
+// systemd-run --quiet --wait --pipe --collect --uid=<user> ... -- <command...>
+// Records each call, one argument per line and a blank line after it. Then it runs the command as
+// systemd starts a transient service: from PID 1, so in a session of its own, with the caller's
+// three standard streams (--pipe) and none of its other descriptors, in WorkingDirectory=, with
+// the --setenv variables. Unlike systemd it keeps the test's environment, so that the npm stub is
+// found and records where the others do. It returns the command's exit status, as --wait does.
+stub(
+  'systemd-run',
+  [
+    '[[ -n "${STUB_CALLS:-}" ]] && { printf "%s\\n" "$@"; echo; } >>"$STUB_CALLS.systemd-run"',
+    'dir=/',
+    'setenv=()',
+    'while [[ $# -gt 0 && "$1" != -- ]]; do',
+    '  case "$1" in',
+    '    -p) [[ "$2" == WorkingDirectory=* ]] && dir="${2#WorkingDirectory=}"; shift 2 ;;',
+    '    --setenv=*) setenv+=("${1#--setenv=}"); shift ;;',
+    '    *) shift ;;',
+    '  esac',
+    'done',
+    'shift',
+    'cd "$dir" || exit 200',
+    'exec 9>&-',
+    'exec setsid -w env "${setenv[@]}" "$@"',
   ].join('\n'),
 );
 
@@ -221,6 +247,7 @@ function sandbox() {
     OD_ENV_FILE: dirs.env,
     OD_BACKUP_ROOT: dirs.backups,
     OD_LOG_DIR: dirs.logs,
+    OD_BUILD_HOME: path.join(root, 'cache', 'build-home'),
     OD_LOCK_FILE: path.join(root, 'run', 'lock'),
     OD_LIVE_RECORD: path.join(root, 'state', 'live-commit'),
     OD_ALLOWED_SIGNERS: path.join(root, 'no-signers-file'),
@@ -319,6 +346,134 @@ check('a release tag on main is built beside the live tree, then switched in', (
   assert.strictEqual(calls(box).length, 2, 'a repeat deploy does not restart the service');
 });
 
+// The build runs pushed code: every dependency's lifecycle scripts, and the release's own build.
+// Through runuser it ran with the service account's view of the host, and that account owns the
+// live tree and the one kept for --rollback. Each step runs in a transient unit instead, confined
+// like the service, and this pins what systemd-run is given for it.
+check('each build step runs as the service account in a sandboxed transient unit', () => {
+  const box = sandbox();
+  const result = deploy(box, ['v1.0.1']);
+  assert.strictEqual(result.status, 0, result.output);
+  const user = os.userInfo().username;
+  const tree = `${box.app}.new-${commits['v1.0.1'].slice(0, 12)}`;
+  const home = box.envVars.OD_BUILD_HOME;
+  const unit = [
+    '--quiet',
+    '--wait',
+    '--pipe',
+    '--collect',
+    `--uid=${user}`,
+    `--gid=${user}`,
+    '-p',
+    `WorkingDirectory=${tree}`,
+    `--setenv=HOME=${home}`,
+    // Read-only, but for the tree being built and the build's own home, which holds npm's cache.
+    '-p',
+    'ProtectSystem=strict',
+    '-p',
+    `ReadWritePaths=${tree}`,
+    '-p',
+    `ReadWritePaths=${home}`,
+    // The server's state and secrets are not there at all.
+    '-p',
+    `InaccessiblePaths=${box.data}`,
+    '-p',
+    `InaccessiblePaths=-${box.env}`,
+    '-p',
+    'ProtectHome=yes',
+    '-p',
+    'PrivateTmp=yes',
+    '-p',
+    'PrivateDevices=yes',
+    // No capabilities, and no way to gain one.
+    '-p',
+    'NoNewPrivileges=yes',
+    '-p',
+    'CapabilityBoundingSet=',
+    // The network stays, for the registry; AF_PACKET, which only nmap's capture uses, does not.
+    '-p',
+    'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
+    '-p',
+    'RestrictNamespaces=yes',
+    '-p',
+    'RestrictSUIDSGID=yes',
+    '-p',
+    'RestrictRealtime=yes',
+    '-p',
+    'LockPersonality=yes',
+    '-p',
+    'SystemCallArchitectures=native',
+    '-p',
+    'ProtectKernelTunables=yes',
+    '-p',
+    'ProtectKernelModules=yes',
+    '-p',
+    'ProtectKernelLogs=yes',
+    '-p',
+    'ProtectControlGroups=yes',
+    '-p',
+    'ProtectClock=yes',
+    '-p',
+    'ProtectHostname=yes',
+    '--',
+  ];
+  const runs = read(`${box.calls}.systemd-run`)
+    .trim()
+    .split('\n\n')
+    .map((run) => run.split('\n'));
+  assert.deepStrictEqual(runs, [
+    [...unit, 'npm', 'ci', '--no-fund', '--no-audit'],
+    [...unit, 'npm', 'run', 'build'],
+    [...unit, 'npm', 'prune', '--omit=dev'],
+  ]);
+  // None of the build goes through runuser any more.
+  assert.doesNotMatch(read(`${box.calls}.runuser`), / -- (env \S+ )*npm /);
+  // systemd refuses to start a unit whose ReadWritePaths= is missing, so the build's home is made
+  // first: the service account's, mode 0700, in a directory of the deploying account's, so that the
+  // service account cannot put a link where it goes. The running server can write DATA_DIR; it
+  // cannot write this.
+  assert.strictEqual(fs.statSync(home).mode & 0o777, 0o700);
+  assert.strictEqual(fs.statSync(home).uid, os.userInfo().uid);
+  assert.strictEqual(fs.statSync(path.dirname(home)).mode & 0o777, 0o755);
+  // And setup-push-deploy.sh refuses a host without systemd-run.
+  assert.match(read(SETUP), /^for tool in [^;]*\bsystemd-run\b[^;]*; do$/m);
+
+  // A link where the build's home goes is refused before anything is built.
+  const linked = sandbox();
+  const elsewhere = path.join(linked.root, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  fs.symlinkSync(elsewhere, path.dirname(linked.envVars.OD_BUILD_HOME));
+  const refused = deploy(linked, ['v1.0.1']);
+  assert.strictEqual(refused.status, 1, refused.output);
+  assert.match(refused.output, /must be a directory owned by uid \d+, not a link/);
+  assert.ok(!fs.existsSync(`${linked.calls}.systemd-run`), 'nothing was built');
+  assert.deepStrictEqual(beside(linked, 'new-'), [], 'the unpacked tree was removed');
+  assert.deepStrictEqual(fs.readdirSync(elsewhere), [], 'nothing was created through the link');
+  assert.deepStrictEqual(calls(linked), []);
+  assert.strictEqual(revision(linked), 'initial');
+});
+
+// systemd-run's own status is what od-deploy acts on: a unit that never got as far as running its
+// command is a failed build like any other.
+check('a build unit systemd does not run changes nothing', () => {
+  // Here its mount namespace could not be set up (226/NAMESPACE).
+  const noUnit = failing(
+    'systemd-run',
+    'echo "run-u42.service: Failed to set up mount namespacing: No such file or directory" >&2; exit 226',
+  );
+  const box = sandbox();
+  const result = deploy(box, ['v1.0.1'], noUnit(box));
+  assert.strictEqual(result.status, 1, result.output);
+  assert.match(result.output, /npm ci failed in its build unit \(status 226\); the live release is unchanged/);
+  assert.ok(!fs.existsSync(`${box.calls}.npm`), 'npm never ran');
+  assert.strictEqual(revision(box), 'initial');
+  assert.deepStrictEqual(calls(box), [], 'the service was never stopped');
+  assert.deepStrictEqual(beside(box, 'new-'), [], 'the half-built tree was removed');
+  assert.deepStrictEqual(beside(box, 'prev-'), []);
+  assert.deepStrictEqual(backups(box), []);
+  assert.ok(!fs.existsSync(box.envVars.OD_LIVE_RECORD), 'no record was written');
+});
+
 check('a release that does not report healthy is withdrawn, with the state it changed', () => {
   const box = sandbox();
   assert.strictEqual(deploy(box, ['v1.0.1']).status, 0);
@@ -345,7 +500,15 @@ check('a release that does not report healthy is withdrawn, with the state it ch
 check('a build that fails changes nothing on the host', () => {
   const box = sandbox();
   const result = deploy(box, ['v1.0.3']);
+  // v1.0.3's build exits 3 in its unit, and systemd-run --wait returns that. od-deploy stops
+  // there, with the status every refusal and failed build has.
   assert.strictEqual(result.status, 1, result.output);
+  assert.match(result.output, /npm run build failed in its build unit \(status 3\); the live release is unchanged/);
+  assert.deepStrictEqual(
+    read(`${box.calls}.npm`).trim().split('\n'),
+    ['npm ci --no-fund --no-audit', 'npm run build'],
+    'nothing ran after the step that failed',
+  );
   assert.strictEqual(revision(box), 'initial');
   assert.deepStrictEqual(calls(box), [], 'the service was never stopped');
   assert.deepStrictEqual(beside(box, 'new-'), [], 'the half-built tree was removed');

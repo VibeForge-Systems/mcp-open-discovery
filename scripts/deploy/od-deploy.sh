@@ -20,8 +20,9 @@
 #   1. refuse anything that is not a release tag on `main`, a tag older than
 #      the live release, and, when an allowed-signers file is installed, a
 #      tag not signed under its own name by a listed key;
-#   2. build the new tree BESIDE the live one. The old release keeps serving,
-#      and a build that fails leaves the host exactly as it was;
+#   2. build the new tree BESIDE the live one, each build step in a sandboxed
+#      transient unit (build_step below). The old release keeps serving, and
+#      a build that fails leaves the host exactly as it was;
 #   3. stop, end whatever the service account still runs, copy DATA_DIR and
 #      the env file, rename the trees, start. The service is down for these
 #      steps, and any of them can fail: a full disk, a failed rename, a start
@@ -57,6 +58,9 @@ BACKUP_ROOT="${OD_BACKUP_ROOT:-/var/backups/mcp-open-discovery}"
 # for people, but the service account can rewrite that file.
 LIVE_RECORD="${OD_LIVE_RECORD:-/var/lib/od-deploy/live-commit}"
 LOG_DIR="${OD_LOG_DIR:-/var/log/mcp-open-discovery-deploy}"
+# The build's HOME, and with it npm's cache and node-gyp's: the service
+# account's, in a directory of root's (build_step below).
+BUILD_HOME="${OD_BUILD_HOME:-/var/cache/od-deploy/build-home}"
 # In a directory of root's own, not /run/lock: that one is writable by every
 # account, so any of them could create the file first (and, with
 # fs.protected_regular on, make root's open of it fail) or put a symlink there.
@@ -169,16 +173,82 @@ flock -n 9 || die "another deploy is running (${LOCK_FILE})"
 # Runs a command as a less-privileged account, cut off from this process:
 # its own session, so it has no controlling terminal, nothing on stdin, and
 # without the lock descriptor. Root may be running this from a terminal (a
-# retry, --allow-older), and what runs here is pushed code: npm lifecycle
-# scripts as the service account. Sharing root's terminal with it would let
-# it type into root's shell.
+# retry, --allow-older), and what runs here reads pushed content. Sharing
+# root's terminal with it would let it type into root's shell.
 detached_as() {
 	local user="$1"
 	shift
 	setsid -w runuser -u "$user" -- "$@" </dev/null 9>&-
 }
 
-as_app() { detached_as "$APP_USER" env HOME="$DATA_DIR" "$@"; }
+# Runs one build step in the tree being built ($1), as the service account,
+# in a transient unit of its own. The build is pushed code: npm ci runs every
+# dependency's lifecycle scripts, dev dependencies' included, and npm run
+# build runs the release's own. Run through runuser it saw the host as the
+# service account does: that account owns the live tree and the one kept for
+# --rollback, and can read the server's state and server.env. The unit is
+# confined like the service (install_ubuntu.sh writes its unit), and tighter
+# where a build needs less:
+#   - the filesystem is read-only (ProtectSystem=strict) except for the tree
+#     being built and BUILD_HOME; no home directories, a /tmp and a /dev of
+#     its own;
+#   - DATA_DIR and ENV_FILE are not there at all: the server's state and
+#     secrets are not the build's to read;
+#   - no capabilities, and no way to gain one (an empty bounding set,
+#     NoNewPrivileges). The service keeps CAP_NET_RAW and CAP_NET_ADMIN for
+#     nmap; a build needs neither;
+#   - the service's socket families except AF_PACKET, which only nmap's
+#     capture uses. npm ci needs the registry, so the network stays;
+#   - the service's kernel, namespace, personality and realtime limits.
+# systemd ends whatever a step leaves running when the step ends: all of it
+# is in the unit's cgroup.
+#
+# HOME is BUILD_HOME, not DATA_DIR as for the installer's build: npm reads
+# ~/.npmrc, and reuses what its cache and node-gyp's hold (a cached prebuilt
+# SQLite addon is not checked against anything), and the running server can
+# write DATA_DIR. A server that could plant those would choose what the next
+# release is built from. BUILD_HOME is the service account's, in a directory
+# of root's, so that account cannot put a link in its place either, and the
+# service's own unit cannot write it.
+#
+# The unit gets nothing from this process but its three standard streams
+# (--pipe): stdin is /dev/null, so a root terminal never reaches it, and
+# stdout and stderr are the deploy log. Its environment is systemd's, plus
+# HOME. --wait returns the step's exit status. systemd-run itself keeps the
+# lock descriptor, so the lock is held for as long as a step runs. Keep the
+# command to fixed words: systemd 254 and later expand `$NAME` in it, as they
+# do in ExecStart=.
+build_step() {
+	local tree="$1"
+	shift
+	systemd-run --quiet --wait --pipe --collect \
+		--uid="$APP_USER" --gid="$APP_USER" \
+		-p WorkingDirectory="$tree" \
+		--setenv=HOME="$BUILD_HOME" \
+		-p ProtectSystem=strict \
+		-p ReadWritePaths="$tree" \
+		-p ReadWritePaths="$BUILD_HOME" \
+		-p InaccessiblePaths="$DATA_DIR" \
+		-p InaccessiblePaths="-${ENV_FILE}" \
+		-p ProtectHome=yes \
+		-p PrivateTmp=yes \
+		-p PrivateDevices=yes \
+		-p NoNewPrivileges=yes \
+		-p CapabilityBoundingSet= \
+		-p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK" \
+		-p RestrictNamespaces=yes \
+		-p RestrictSUIDSGID=yes \
+		-p RestrictRealtime=yes \
+		-p LockPersonality=yes \
+		-p SystemCallArchitectures=native \
+		-p ProtectKernelTunables=yes \
+		-p ProtectKernelModules=yes \
+		-p ProtectKernelLogs=yes \
+		-p ProtectControlGroups=yes \
+		-p ProtectClock=yes \
+		-p ProtectHostname=yes \
+		-- "$@" </dev/null
+}
 
 # git runs as the account that owns the repository, never as root: a
 # repository is input from whoever may push, and git reads configuration from
@@ -275,11 +345,12 @@ tree_version() {
 # Ends every process the service account still runs, once the service is
 # stopped and before root copies or moves what that account owns.
 # `systemctl stop` ends what runs in the service's own cgroup, and nothing
-# else: a process the build left behind was started through runuser, outside
-# the unit, and outlives it. Left running, it could rewrite the tree being
-# switched in or the one kept for a rollback, or race root's rsync over the
-# state. The account is the service's, so nothing of its should be running
-# while the service is stopped.
+# else. The build's units end what each step leaves behind, but the account
+# can run other things: what runuser starts here as it, and whatever else
+# runs as it on the host, outlives the service. Left running, it could
+# rewrite the tree being switched in or the one kept for a rollback, or race
+# root's rsync over the state. The account is the service's, so nothing of
+# its should be running while the service is stopped.
 end_app_processes() {
 	pkill -KILL -u "$APP_USER" 2>/dev/null || true
 	for ((i = 0; i < 50; i++)); do
@@ -523,13 +594,25 @@ repo_git archive --format=tar "$commit" \
 	| setsid -w runuser -u "$REPO_USER" -- tar -x --no-same-owner -C "$new_dir" 9>&-
 printf '%s\n' "$commit" >"${new_dir}/REVISION"
 chown -R "${APP_USER}:" "$new_dir"
-(
-	cd "$new_dir"
-	info "npm ci (compiles the native SQLite addon; may take a few minutes)"
-	as_app npm ci --no-fund --no-audit
-	as_app npm run build
-	as_app npm prune --omit=dev
-)
+# A unit whose ReadWritePaths= does not exist fails to start. BUILD_HOME's
+# directory is root's and a real directory, as the lock's is, so no other
+# account has put BUILD_HOME, or a link in its place, there.
+build_home_dir="$(dirname "$BUILD_HOME")"
+install -d -m 755 "$build_home_dir"
+[[ ! -L "$build_home_dir" && "$(stat -c %u "$build_home_dir")" == "$EUID" ]] \
+	|| die "${build_home_dir} must be a directory owned by uid ${EUID}, not a link"
+install -d -m 700 "$BUILD_HOME"
+chown "${APP_USER}:" "$BUILD_HOME"
+info "npm ci (compiles the native SQLite addon; may take a few minutes)"
+# Each step's status is systemd-run's, which --wait makes the step's own. A
+# failed step is a failed build: the half-built tree goes, nothing else
+# changed, and the exit status is 1, whatever the step's was.
+build_step "$new_dir" npm ci --no-fund --no-audit \
+	|| die "npm ci failed in its build unit (status $?); the live release is unchanged"
+build_step "$new_dir" npm run build \
+	|| die "npm run build failed in its build unit (status $?); the live release is unchanged"
+build_step "$new_dir" npm prune --omit=dev \
+	|| die "npm prune failed in its build unit (status $?); the live release is unchanged"
 [[ -f "${new_dir}/dist-ts/src/main.js" ]] || die "the build produced no dist-ts/src/main.js"
 new_version="$(tree_version "$new_dir")"
 [[ -n "$new_version" ]] || die "could not read a version from ${new_dir}/package.json"

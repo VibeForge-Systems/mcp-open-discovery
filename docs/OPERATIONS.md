@@ -599,10 +599,12 @@ the refs before the hook runs and ignores the hook's exit status.
    `/var/backups/mcp-open-discovery` has no room for a copy of `/var/lib/mcp-open-discovery`, which
    step 3 takes with the service stopped.
 2. It builds the tag in `/opt/mcp-open-discovery.new-<commit>`, from `git archive`, unpacked as
-   `oddeploy` rather than root, with `npm ci`, `npm run build` and `npm prune --omit=dev` as `mcpod`. The live release keeps serving, and a
-   build that fails leaves the host as it was.
-3. It stops the service and ends whatever the `mcpod` account still runs: a process the build left
-   behind runs outside the service, and stopping the service does not reach it. Then it copies
+   `oddeploy` rather than root, with `npm ci`, `npm run build` and `npm prune --omit=dev` as `mcpod`,
+   each in a sandboxed transient systemd unit of its own, as **How the build is confined** below
+   says. The live release keeps serving, and a build that fails, or a unit systemd does not start,
+   leaves the host as it was.
+3. It stops the service and ends whatever the `mcpod` account still runs outside it, which stopping
+   the service does not reach. Then it copies
    `/var/lib/mcp-open-discovery` and `server.env` to
    `/var/backups/mcp-open-discovery/<time>-<commit>/`, renames the live tree to
    `/opt/mcp-open-discovery.prev-<time>` and the new one into place, and starts the service. The
@@ -635,6 +637,36 @@ build needs the npm registry ([Network access](INSTALL.md#network-access)).
 | `REFUSED or failed before the switch`     | 1      | refused, the build failed, or no room for the state copy; nothing touched             |
 | `FAILED and ROLLED BACK`                  | 2      | it did not start, was not healthy, or the switch failed; the previous release is live |
 | `FAILED, and the rollback is NOT healthy` | 3      | the previous release did not come back; the journal says why                          |
+
+**How the build is confined.** The build runs pushed code: `npm ci` runs the install scripts of
+every dependency, development ones included, and `npm run build` runs the release's own. `od-deploy`
+runs each of the three steps with `systemd-run --wait --pipe --collect` as `mcpod`, in the new tree,
+and gives the unit the service unit's sandbox, tightened where a build needs less:
+
+- the filesystem is read-only (`ProtectSystem=strict`) except for the new tree and the build's home,
+  `/var/cache/od-deploy/build-home` (`ReadWritePaths=`). The build cannot change the live tree, the
+  tree kept for `--rollback` or anything else on the host, although `mcpod` owns some of them;
+- `/var/lib/mcp-open-discovery` and `server.env` are not there at all (`InaccessiblePaths=`): the
+  server's state and secrets are not the build's to read;
+- home directories are hidden, and `/tmp` and `/dev` are its own (`ProtectHome=yes`,
+  `PrivateTmp=yes`, `PrivateDevices=yes`);
+- it has no capabilities and cannot gain one (`NoNewPrivileges=yes`, an empty
+  `CapabilityBoundingSet=`). The service keeps `CAP_NET_RAW` and `CAP_NET_ADMIN` for `nmap`;
+- it keeps the network, because `npm ci` needs the registry, with the service's socket families
+  except `AF_PACKET`;
+- it has the service's kernel, namespace, personality and realtime restrictions.
+
+The build's home holds npm's cache and `node-gyp`'s, and npm reads `~/.npmrc` there. It is not
+`/var/lib/mcp-open-discovery`, the home the installer builds with, because the running server can
+write that, and what npm and `node-gyp` find in their caches is used as it is: a cached prebuilt
+SQLite addon, for one, is not checked against anything. `/var/cache/od-deploy` is root's, so
+`mcpod` cannot put a link in its place, and the service's own unit cannot write it. The first
+deploy fills the cache from the registry.
+
+The unit's environment is systemd's, with `HOME` set to the build's home, and its output is the
+deploy's output. systemd ends whatever a step leaves running when the step ends. A step that fails,
+or a unit systemd does not start, ends the deploy with status 1, and the log names the step and its
+status. `setup-push-deploy.sh` refuses a host without `systemd-run`.
 
 **Going back.** `od-deploy --rollback`, as root on the host, restores the tree and the state the last
 deploy replaced, which loses what the server stored since. It works once per deploy. To run a
