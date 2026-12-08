@@ -1,7 +1,8 @@
 # ADR: The AMQP contract under MCP 2026-07-28 — superseding AMQP_SESSION_MODEL §6.1, §6.4 and §6.6
 
 - **Status:** Ratified 2026-10-28 by the maintainer; proposed 2026-10-25.
-  - **At 1.0.0-beta.1:** not in effect. The server runs `amqp-mcp-transport` 1.2.0, and §6 of the
+  - **At 1.0.0-beta.1:** not in effect. The server runs `@vibeforge-systems/amqp-mcp-transport`
+    1.5.0, a 1.x release, and §6 of the
     [AMQP transport contract](../AMQP_SESSION_MODEL.md) governs every AMQP client.
   - **Changes now:** nothing. Ratifying this ADR changed no code and no test.
   - **Changes later:** the superseding clauses take effect for this server when it moves to
@@ -16,7 +17,7 @@
   - `amqp-mcp-transport`:
     [`docs/BINDING.md`](https://github.com/VibeForge-Systems/amqp-mcp-transport/blob/main/docs/BINDING.md),
     the draft binding specification that holds the normative wire text this ADR adopts;
-    [`docs/REARCHITECTURE_PLAN_2026-07-28.md`](https://github.com/VibeForge-Systems/amqp-mcp-transport/blob/main/docs/REARCHITECTURE_PLAN_2026-07-28.md),
+    [`docs/history/REARCHITECTURE_PLAN_2026-07-28.md`](https://github.com/VibeForge-Systems/amqp-mcp-transport/blob/main/docs/history/REARCHITECTURE_PLAN_2026-07-28.md),
     whose §7 is the clause-by-clause analysis and §10 the decision list.
   - [TRANSPORT_ARCHITECTURE.md](../TRANSPORT_ARCHITECTURE.md).
   - `8e42353` (audit actor identity).

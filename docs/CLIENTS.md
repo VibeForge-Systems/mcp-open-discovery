@@ -243,17 +243,22 @@ A client needs:
 - **The queue prefix.** The client transport requires a `serverQueuePrefix`; give it the server's
   `AMQP_QUEUE_PREFIX`. Requests are routed by the exchange, not by this prefix.
 - **A transport.** The server's own transport is the `@vibeforge-systems/amqp-mcp-transport`
-  package from npm, version 1.4.0, which `package.json` pins exactly. Its `AMQPClientTransport`
+  package from npm, version 1.5.0, which `package.json` pins exactly. Its `AMQPClientTransport`
   works with the MCP TypeScript SDK's `Client`. The package is an ES module, needs Node.js 22 or
   later, and takes `@modelcontextprotocol/sdk` as a peer dependency (`>=1.17.1 <2`):
 
   ```bash
-  npm install @vibeforge-systems/amqp-mcp-transport@1.4.0 @modelcontextprotocol/sdk
+  npm install @vibeforge-systems/amqp-mcp-transport@1.5.0 @modelcontextprotocol/sdk
   ```
 
   From 1.3.0 the client publishes each request `mandatory: true`, so a request that reaches no
   server, such as one sent to the wrong exchange, fails at once with JSON-RPC error `-32000` and
-  `data.reason: "no-route"`, instead of waiting for the SDK's request timeout.
+  `data.reason: "no-route"`, instead of waiting for the SDK's request timeout. From 1.5.0,
+  `client.connect()` performs the `initialize` handshake, so `getServerVersion()` and
+  `getServerCapabilities()` answer. It also fails the same way when no server is bound: start the
+  server first, or retry the connect. Also from 1.5.0, a cancellation (an SDK request timeout or
+  abort) reaches the server and stops the call; an older client's cancellation is ignored
+  ([operating notes](AMQP_SESSION_MODEL.md#8-operating-notes)).
 
 A minimal client, saved as `check.mjs`:
 

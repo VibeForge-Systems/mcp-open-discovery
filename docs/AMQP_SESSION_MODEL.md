@@ -5,7 +5,7 @@
   transport promises. §6 is the normative contract, and named assertions in
   `testing/test_amqp_extension_contract.js` enforce it (§7).
 - **Date:** 2026-08-16 (analysis); ratified 2026-08-19
-- **Implementation:** the `@vibeforge-systems/amqp-mcp-transport` package, version 1.4.0, which
+- **Implementation:** the `@vibeforge-systems/amqp-mcp-transport` package, version 1.5.0, which
   `package.json` pins and `npm ci` installs from npm. `src/transports/amqp/amqp-transport.ts` adapts it to this server's
   configuration and logger, and the §6 pins run against the installed package.
 - **Superseded in part:** the ratified [AMQP contract ADR](adr/ADR-amqp-2026-07-28-contract.md)
@@ -148,8 +148,9 @@ Normative statements of what the AMQP transport promises, all true of the curren
 
 ## 8. Operating notes
 
-These notes describe `@vibeforge-systems/amqp-mcp-transport` 1.4.0, the version `package.json`
-pins. Its wire format is that of 1.2.0, the version these notes were first written against.
+These notes describe `@vibeforge-systems/amqp-mcp-transport` 1.5.0, the version `package.json`
+pins. Its wire format is that of 1.2.0, the version these notes were first written against, with
+one addition in 1.5.0: a header on cancellations (below).
 
 - **Connecting a client.** The server serves AMQP only when `TRANSPORT_MODE` selects `amqp` and
   `AMQP_ENABLED` is not off. A client needs the broker, the server's exchange and queue prefix, and
@@ -176,14 +177,24 @@ pins. Its wire format is that of 1.2.0, the version these notes were first writt
   lacks `replyTo` or `correlationId`, with every effect of the call. Only its response is lost,
   because the transport has nowhere to publish it, and the server does not log the failed send.
   "Receive no response" in §6.2 means exactly that, not that the request is refused.
-- **`notifications/cancelled` has no effect on a correlated request.** The transport hands the
-  server each request that carries both properties under an internal id, and a client's
-  cancellation names the client's own JSON-RPC id, which matches nothing in the server. The request
-  runs to completion and its response is still sent. The MCP TypeScript SDK client sends this
-  notification when a request times out or its caller aborts it, so a client that gives up on a
-  `tools/call` still gets the call's effects; retry only a call that is safe to repeat. A request
-  that lacks a correlation property keeps the client's id, so a cancellation naming that id does
-  stop it.
+- **`notifications/cancelled` stops a correlated request only when the client runs 1.5.0 or
+  later.**
+  - **How a 1.5.0 client cancels.** It sets header `mcp-request-message-id` on the cancellation to
+    the cancelled request's `correlationId`. The server matches that header, as an exact string,
+    against the requests it has in flight, and aborts the one it names. When both messages carry
+    `user_id`, they must be equal. The key is the one the transport's
+    [BINDING §11 rule 5](https://github.com/VibeForge-Systems/amqp-mcp-transport/blob/main/docs/BINDING.md)
+    defines, so a 2.x server matches it too.
+  - **What is dropped.** A cancellation without the header (from a client older than 1.5.0, or from
+    another implementation), or one naming no request in flight, is acked and dropped. The request
+    then runs to completion and its response is still sent.
+  - **Why this matters with older clients.** The MCP TypeScript SDK client sends this notification
+    when a request times out or its caller aborts it. A client older than 1.5.0 that gives up on a
+    `tools/call` therefore still gets the call's effects, so retry only a call that is safe to
+    repeat.
+  - **Requests that cannot be cancelled.** A request that lacks a correlation property cannot be
+    cancelled at all: it has no `correlationId` to match, and a cancellation naming the client's own
+    id is dropped.
 - **Health.** `/health` reports the transport under `amqp`, with `connected` and the recovery
   loop's state under `amqp.recovery`. [Health checks](OPERATIONS.md#health-checks) covers the
   endpoint, and [AMQP](TROUBLESHOOTING.md#amqp) in the troubleshooting guide the errors met first.
