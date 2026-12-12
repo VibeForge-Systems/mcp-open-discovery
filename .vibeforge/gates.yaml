@@ -38,6 +38,14 @@
 #     exercised by running it on a real host.
 #   - Runtime behaviour of a deployed server. A green gate says the code
 #     builds and its tests pass, not that the VM install is healthy.
+#   - Outgoing checks in CI. identity-check and secret-scan-outgoing read
+#     $VF_OUTGOING, the commits a push would publish. In ci.yml's checkout HEAD
+#     is a remote-tracking ref, so that set is empty there and both pass
+#     without looking at anything: they gate the local pre-push, not CI.
+#   - Tags. This repository's pre-push hook does not hand the runner the refs
+#     being pushed, so the runner falls back to HEAD minus every remote-tracking
+#     ref. The hook refuses a push whose commit is not HEAD, which makes that
+#     exact for branches; a tagger identity on a pushed tag is not checked.
 # =============================================================================
 
 meta:
@@ -299,6 +307,7 @@ checks:
   - id: ci-suite
     desc: build, transport and OAuth smoke tests, typed policy suite
     stage: push
+    needs: git, rsync, flock, tar, ssh-keygen, curl, mkfifo
     mirrors: .github/workflows/ci.yml — merge-bar job invokes this manifest (runs only where Actions is enabled; see NOT COVERED at top)
     why: |
       This is the only definition of this command. ci.yml reaches it through
@@ -436,6 +445,60 @@ checks:
       see NOT COVERED at the top.
     run: node testing/test_suite_coverage.js
 
+  - id: license-notice
+    desc: MPL-2.0 where the package declares a licence, every REUSE licence has its text, NOTICE ships
+    stage: commit
+    why: |
+      The project is MPL-2.0, with per-file licensing declared in REUSE.toml
+      (MPL-2.0, MIT, OFL-1.1) and the texts kept in LICENSES/, and a NOTICE
+      that records the third-party code redistributed in the plugin bundles.
+      Nothing checked any of it. This fails when package.json's licence leaves
+      MPL-2.0, LICENSE stops being the MPL 2.0 text, REUSE.toml names a
+      licence with no text in LICENSES/, NOTICE goes missing or stops naming
+      the copyright holder and the licence, or `npm pack` would leave LICENSE
+      or NOTICE out of the package. It reads files and the pack list only
+      (--ignore-scripts, nothing is built), so it is fast enough for commit.
+      NOT CHECKED: the container image, which docker/Dockerfile builds without
+      copying LICENSE or NOTICE in.
+    run: |
+      list="$(mktemp)"
+      trap 'rm -f "$list"' EXIT
+      npm pack --dry-run --json --ignore-scripts > "$list" 2>/dev/null
+      PACK_LIST="$list" node - <<'EOF'
+      const fs = require("fs");
+      const p = require("./package.json");
+      const bad = [];
+      const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : null);
+      const flat = (t) => t.replace(/\s+/g, " ");
+      if (p.license !== "MPL-2.0") bad.push(`package.json license is ${JSON.stringify(p.license)}, not "MPL-2.0"`);
+      const mpl = (text, name) => {
+        if (text === null) return bad.push(`${name} is missing`);
+        for (const mark of ["Mozilla Public License Version 2.0", "1. Definitions", "Exhibit A - Source Code Form License Notice"]) {
+          if (!flat(text).includes(mark)) bad.push(`${name} does not read as the MPL 2.0 text (no "${mark}")`);
+        }
+      };
+      mpl(read("LICENSE"), "LICENSE");
+      const reuse = read("REUSE.toml");
+      if (reuse !== null) {
+        const ids = new Set();
+        for (const m of reuse.matchAll(/SPDX-License-Identifier\s*=\s*"([^"]+)"/g)) {
+          for (const id of m[1].split(/\s+(?:AND|OR|WITH)\s+|[()]/)) if (id.trim()) ids.add(id.trim());
+        }
+        for (const id of ids) if (!fs.existsSync(`LICENSES/${id}.txt`)) bad.push(`REUSE.toml names ${id}, but LICENSES/${id}.txt is missing`);
+        if (ids.has("MPL-2.0")) mpl(read("LICENSES/MPL-2.0.txt"), "LICENSES/MPL-2.0.txt");
+      }
+      const notice = read("NOTICE");
+      if (notice === null) bad.push("NOTICE is missing");
+      else {
+        if (!/Copyright .*VibeForge Systems, Inc\./.test(notice)) bad.push("NOTICE does not name the copyright holder (Copyright ... VibeForge Systems, Inc.)");
+        if (!/Mozilla Public License 2\.0|MPL-2\.0/.test(notice)) bad.push("NOTICE does not state the Mozilla Public License 2.0");
+      }
+      const files = JSON.parse(fs.readFileSync(process.env.PACK_LIST, "utf8"))[0].files.map((f) => f.path);
+      for (const f of ["LICENSE", "NOTICE"]) if (!files.includes(f)) bad.push(`npm pack would leave ${f} out of the package`);
+      if (bad.length) { bad.forEach((b) => console.log("  " + b)); process.exit(1); }
+      console.log("MPL-2.0 in package.json, LICENSE and every REUSE licence text present, NOTICE correct, both in the package");
+      EOF
+
   - id: no-large-files
     desc: no oversized files added to git
     stage: push
@@ -490,6 +553,97 @@ checks:
     run: |
       "$VF_TOOL" detect --source "$VF_ROOT" --no-git \
         --config "$VF_ROOT/.gitleaks.toml" --redact --no-banner
+
+  - id: secret-scan-outgoing
+    desc: no credential values in any commit this push would publish
+    stage: push
+    tool: gitleaks
+    tool_version: '8.30.1'
+    version_cmd: gitleaks version
+    install: 'go install github.com/gitleaks/gitleaks/v8@v8.30.1'
+    fetch_sha256: '88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509'
+    why: |
+      secret-scan reads the working tree only, and a push publishes commits:
+      a value committed in one commit and deleted in the next leaves a clean
+      tree and a published value. $VF_OUTGOING is every commit the push would
+      publish that no remote-tracking ref has yet (see NOT COVERED for how this
+      repository's hook makes that exact). Three passes over those commits,
+      each with this repository's .gitleaks.toml, the same rules as secret-scan:
+      their diffs; each merge replayed with --remerge-diff (git 2.36+, --cc
+      before), because no history scanner reads merge resolutions; and their
+      messages, which are not diffs. A finding here means the value is about to
+      be published: rotate it first, then rewrite the commit.
+    fetch: |
+      d="$(mktemp -d)"
+      curl -fsSL --max-time 90 \
+        "https://github.com/gitleaks/gitleaks/releases/download/v${VF_TOOL_VERSION}/gitleaks_${VF_TOOL_VERSION}_linux_x64.tar.gz" \
+        -o "$d/gl.tgz"
+      tar xzf "$d/gl.tgz" -C "$d" gitleaks
+      mv "$d/gitleaks" "$VF_TOOL_DEST"
+      rm -rf "$d"
+    run: |
+      n="$(wc -l < "$VF_OUTGOING" | tr -d ' ')"
+      [ "$n" -gt 0 ] || { echo "no outgoing commits"; exit 0; }
+      cfg="$VF_ROOT/.gitleaks.toml"
+      w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+      bad=0
+      # 1. diffs. gitleaks splits --log-opts on single spaces into git log
+      #    arguments, so the SHAs go in as one space-joined string, chunked.
+      split -l 1000 "$VF_OUTGOING" "$w/chunk."
+      for c in "$w"/chunk.*; do
+        "$VF_TOOL" git --config "$cfg" --redact --no-banner \
+          --log-opts "--no-walk $(paste -sd' ' "$c")" "$VF_ROOT" || bad=1
+      done
+      # 2. merge resolutions
+      md=--remerge-diff
+      git show --remerge-diff -s --format= HEAD >/dev/null 2>&1 || md=--cc
+      while read -r c; do
+        [ "$(git rev-list --parents -n 1 "$c" | wc -w)" -gt 2 ] || continue
+        printf '=== merge %s\n' "$c"; git show "$md" -p --no-color --format= "$c"
+      done < "$VF_OUTGOING" > "$w/merges"
+      if [ -s "$w/merges" ]; then
+        "$VF_TOOL" stdin --config "$cfg" --redact --no-banner < "$w/merges" || { echo "in a merge resolution (see the === merge lines)"; bad=1; }
+      fi
+      # 3. commit messages
+      git log --no-walk=unsorted --stdin --format='=== commit %H%n%B' < "$VF_OUTGOING" > "$w/messages"
+      "$VF_TOOL" stdin --config "$cfg" --redact --no-banner < "$w/messages" || { echo "in a commit message"; bad=1; }
+      if [ "$bad" -ne 0 ]; then
+        echo "a credential is in a commit this push would publish: rotate it, then rewrite the commit"
+        exit 1
+      fi
+      echo "no credentials in $n outgoing commit(s), their merge resolutions, or their messages"
+
+  - id: identity-check
+    desc: every identity in the outgoing commits may be published
+    stage: push
+    probe: test -r .vibeforge/allowed-identities
+    install: 'create .vibeforge/allowed-identities: one extended regex per line, e.g. @users\.noreply\.github\.com$'
+    why: |
+      An author, committer, tagger or Co-authored-by email is published with the
+      commit and can never be taken back without rewriting history. The usual
+      accident is a commit made with a personal, employer or client address on
+      a machine configured for something else. This checks every outgoing
+      commit against .vibeforge/allowed-identities: patterns for identities
+      that are ALREADY public, so the file itself publishes nothing. A refused
+      commit: fix its identity (git commit --amend --reset-author after setting
+      user.email for this repository), or add a pattern if the address is meant
+      to be public.
+    run: |
+      allowed() { grep -qiE -f <(grep -vE '^[[:space:]]*(#|$)' .vibeforge/allowed-identities) <<<"$1"; }
+      bad=0
+      while read -r e; do
+        [ -n "$e" ] || continue
+        allowed "$e" || { echo "   not in .vibeforge/allowed-identities: $e"; bad=1; }
+      done < <(
+        while read -r c; do
+          git show -s --format='%ae%n%ce%n%(trailers:only,unfold)' "$c"
+        done < "$VF_OUTGOING" | grep -oE '[^<> :]+@[^<> ]+\.[A-Za-z]{2,}' | sort -u
+        while read -r t; do
+          [ "$(git cat-file -t "$t" 2>/dev/null)" = tag ] && git cat-file -p "$t" | sed -n 's/^tagger .*<\(.*\)>.*/\1/p'
+        done < "$VF_OUTGOING_TIPS"
+      )
+      [ "$bad" -eq 0 ] || { echo "fix the commit identity (git commit --amend --reset-author), or add a pattern if it is meant to be public"; exit 1; }
+      echo "every outgoing identity is allowed"
 
   - id: vuln-scan
     desc: no known-vulnerable npm dependencies at high or above
@@ -635,7 +789,13 @@ checks:
 
       What this does NOT cover: vendored or non-npm code, and anything nobody
       has reported yet. npm audit only knows the advisory database.
-    run: npm audit --audit-level=high --no-offline
+
+      THE AUDIT RUNS ON PINNED npm 10.9.9 (npx), not on whatever npm is on
+      PATH. An audit's verdict comes from the npm that runs it as well as from
+      the advisory data, and this bar runs on node 22 locally (npm 10) while
+      ci.yml runs it on node 24 (npm 11): unpinned, the two could disagree
+      about the same commit. Raise the pin deliberately.
+    run: npx --yes npm@10.9.9 audit --audit-level=high --no-offline
 
   - id: format
     desc: prettier formatting — zero drift
