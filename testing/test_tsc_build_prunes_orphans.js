@@ -6,9 +6,9 @@
 // THE DEFECT. tsc never cleans its outDir. After amqp-server-transport.ts and amqp-utils.ts moved
 // into a package, their compiled copies stayed in a developer's dist-ts/ until
 // test_amqp_extension_contract.js tripped over them. On a deployed host nothing trips: the
-// installer rsyncs with dist-ts/ and plugins/src/*/dist excluded and builds in place, so .222
-// carried both orphans after the 2026-10-23 deploy, and a builtin's hashed dist/ could carry one
-// too.
+// installer rsyncs with dist-ts/ and plugins/src/*/dist excluded and builds in place, so a
+// deployed host carried both orphans after a redeploy, and a builtin's hashed dist/ could carry
+// one too.
 //
 // Each case runs the real wrapper over a real throwaway TypeScript project, compiled by the
 // repository's own tsc. The deletions are the dangerous half, so most cases are about what must
