@@ -458,8 +458,10 @@ checks:
       the copyright holder and the licence, or `npm pack` would leave LICENSE
       or NOTICE out of the package. It reads files and the pack list only
       (--ignore-scripts, nothing is built), so it is fast enough for commit.
-      NOT CHECKED: the container image, which docker/Dockerfile builds without
-      copying LICENSE or NOTICE in.
+      It also reads docker/Dockerfile: the runtime stage (after the last FROM)
+      must COPY LICENSE, NOTICE and LICENSES/ and carry an
+      org.opencontainers.image.licenses label. That is a static read, so it
+      needs no docker daemon; building the image is the manual docker-image check.
     run: |
       list="$(mktemp)"
       trap 'rm -f "$list"' EXIT
@@ -495,8 +497,18 @@ checks:
       }
       const files = JSON.parse(fs.readFileSync(process.env.PACK_LIST, "utf8"))[0].files.map((f) => f.path);
       for (const f of ["LICENSE", "NOTICE"]) if (!files.includes(f)) bad.push(`npm pack would leave ${f} out of the package`);
+      const df = read("docker/Dockerfile");
+      if (df === null) bad.push("docker/Dockerfile is missing");
+      else {
+        const lines = df.replace(/\\\n/g, " ").split("\n");
+        const last = lines.map((l) => /^FROM\s/i.test(l)).lastIndexOf(true);
+        const runtime = lines.slice(last + 1);
+        const copies = runtime.filter((l) => /^COPY\s/i.test(l) && !/--from=/i.test(l)).map((l) => l.trim().split(/\s+/).slice(1, -1)).flat();
+        for (const f of ["LICENSE", "NOTICE", "LICENSES/"]) if (!copies.includes(f) && !copies.includes(f.replace(/\/$/, ""))) bad.push(`docker/Dockerfile's runtime stage does not COPY ${f} into the image`);
+        if (!/org\.opencontainers\.image\.licenses="[^"]+"/.test(df)) bad.push("docker/Dockerfile has no org.opencontainers.image.licenses label");
+      }
       if (bad.length) { bad.forEach((b) => console.log("  " + b)); process.exit(1); }
-      console.log("MPL-2.0 in package.json, LICENSE and every REUSE licence text present, NOTICE correct, both in the package");
+      console.log("MPL-2.0 in package.json, LICENSE and every REUSE licence text present, NOTICE correct, both in the package and the image");
       EOF
 
   - id: no-large-files
