@@ -104,6 +104,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The container image ships `LICENSE`, `NOTICE` and `LICENSES/`** in its app directory, and
+  carries the `org.opencontainers.image.licenses` label (`MPL-2.0 AND MIT`).
 - **A plugin manifest may carry up to 16 `signatures` (was 5).** Signing-key rotation fills the
   slots: a publisher may sign a release under both the outgoing and the incoming key during a
   rotation's overlap, entries under keys retired earlier stay on it, and an author's own entries are

@@ -36,7 +36,8 @@ LABEL org.opencontainers.image.title="MCP Open Discovery Server" \
     org.opencontainers.image.vendor="VibeForge Systems" \
     org.opencontainers.image.url="https://vibeforgesystems.com/" \
     org.opencontainers.image.source="https://github.com/VibeForge-Systems/mcp-open-discovery" \
-    org.opencontainers.image.version="1.0.0-beta.1"
+    org.opencontainers.image.version="1.0.0-beta.1" \
+    org.opencontainers.image.licenses="MPL-2.0 AND MIT"
 
 RUN sed -i -E 's#https?://[^/]+/alpine#https://dl-4.alpinelinux.org/alpine#g' /etc/apk/repositories \
     && apk update
@@ -85,6 +86,11 @@ COPY --from=builder /workspace/src ./src
 COPY --from=builder /workspace/plugins ./plugins
 COPY --from=builder /workspace/docs ./docs
 COPY --from=builder /workspace/tools/plugins ./tools/plugins
+# The image redistributes this project's source and the built-in plugin bundles,
+# so the licence texts and NOTICE travel with it (REUSE.toml: MPL-2.0, and MIT
+# for the dependencies bundled in plugins/builtin/*.zip).
+COPY LICENSE NOTICE ./
+COPY LICENSES/ ./LICENSES/
 
 RUN npm prune --omit=dev \
     && mkdir -p /home/mcpuser/app/data /home/mcpuser/app/logs /home/mcpuser/plugins \
