@@ -27,3 +27,18 @@ pasted anywhere in .env.example is still caught.
 regexes = [
   '''prod-signing-key-\d+''',
 ]
+
+[[allowlists]]
+description = """
+testing/test_trusted_key_seed.js, as first committed: generic-api-key read a
+signing-key ID literal, passed to signature() beside an identifier ending in
+privateKey, as a secret. The literal is a public key ID, not key material; the
+test generates its key pairs at run time. Scoped to that call shape in that one
+file. This replaces two .gitleaksignore fingerprints, which name a commit SHA
+and so would stop matching if history were ever rewritten.
+"""
+paths = ['''^testing/test_trusted_key_seed\.js$''']
+regexTarget = "line"
+regexes = [
+  '''signature\((outgoing|incoming)\.privateKey, ''',
+]

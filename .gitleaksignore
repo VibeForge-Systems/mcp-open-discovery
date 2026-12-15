@@ -6,14 +6,8 @@
 # .gitleaks.toml, and only for a named placeholder. Describe a finding in
 # words: quoting the matched code here would make this file match too.
 
-# testing/test_trusted_key_seed.js, as first committed: generic-api-key read a
-# signing-key ID literal, passed to signature() next to an identifier ending
-# in privateKey, as a secret. The literal is a public key ID, not key
-# material; the test generates its key pairs at run time. The next commit
-# hoisted the literal into RETIRED_ID, so the tree no longer matches; only
-# this historical commit does.
-1fc41643e8d14f82b10ad3417d0960c96c94f4b3:testing/test_trusted_key_seed.js:generic-api-key:203
-1fc41643e8d14f82b10ad3417d0960c96c94f4b3:testing/test_trusted_key_seed.js:generic-api-key:206
+# testing/test_trusted_key_seed.js: covered by a scoped allowlist in
+# .gitleaks.toml, which does not depend on a commit SHA.
 
 # .env.example, as committed in 5cfcfe9 (2026-03-18): generic-api-key read the
 # value of a commented-out example for the trusted signing-key IDs setting as
