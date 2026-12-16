@@ -134,13 +134,9 @@ the server process and across a cell boundary.
 A grant is a new plaintext field on the credential record, written by the operator:
 
 ```json
-"grants": [{ "plugin": "kubernetes-readonly", "distHash": "mcpod-dist-v2:edd63d7f…", "grantedAt": "2026-12-16T…" }]
+"grants": [{ "plugin": "kubernetes-readonly", "mode": "exact", "distHash": "mcpod-dist-v2:edd63d7f…", "grantedAt": "2026-12-16T…" }]
 ```
 
-- **It binds to the verified code, not to a name.** `name` is unsigned, so a grant to a name alone
-  would go to any trusted-signed bundle renamed to match. The grant names the `dist.hash` the
-  install verified. An update changes the hash, so `update()` gains an operator step that carries
-  grants forward to the new version and logs it ([open question 1](#open-questions)).
 - **Granting is an operator action.** A model that could grant a credential to a plugin could be
   talked into granting `proxmox`'s root token to anything installed. A host script,
   `scripts/credential-grant.js`, grants and revokes. The tools
@@ -148,6 +144,72 @@ A grant is a new plaintext field on the credential record, written by the operat
   unless `MCP_ALLOW_RUNTIME_CREDENTIAL_GRANTS` is on, mirroring `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`.
 - **First-party plugins** loaded from their built-in directory may use any credential without a
   grant, as `proxmox` reads any credential today. That keeps the change additive for built-ins.
+
+### How a grant binds to a plugin
+
+A grant has to name the plugin in a way the plugin cannot copy. The two candidates are the exact
+code (`dist.hash`) and the plugin's name together with the key that signed it. The record settles
+on the exact code now and on signed names later, once a signature covers the name.
+
+**Exact, the default and the only mode for now.** The grant names the `dist.hash` the install
+verified, and matches only that code. The name plus signer alternative is rejected for now, for two
+reasons that together leave it binding almost nothing:
+
+- **The name is not signed.** A signature covers the `dist.hash` string and nothing else, so `name`
+  can be rewritten on a signed bundle without invalidating it
+  ([What a signature covers](../SECURITY_MODEL.md#what-a-signature-covers),
+  `testing/test_signature_covers_dist_hash_only.js`).
+- **The signer does not narrow it.** The marketplace signs every release it approves with the one
+  key its deployment is configured with, so "signed by the marketplace's key" holds for every
+  package in the catalogue.
+
+Name plus signer therefore means any approved bundle that calls itself the granted plugin. The
+install and update tools are reachable by any caller that can call tools
+([When an install needs a signature](../SECURITY_MODEL.md#when-an-install-needs-a-signature)),
+a model talked into it by a prompt injection included. Such a caller could install a harmless
+approved bundle renamed to `kubernetes-readonly`, and that bundle would inherit every grant made to
+the name. Under exact binding it inherits nothing.
+
+In the host tier a malicious bundle does not need a grant, because it can read the store
+([Who is asking](#who-is-asking)). The binding matters where the broker is a boundary, in a plugin
+cell. In the host tier it still keeps an honest plugin's new version from quietly inheriting access
+nobody approved for it.
+
+**The cost is a grant per version**, which is mostly the cost wanted: a new version is new code, and
+the question of whether it should use a credential deserves asking again. The broker keeps a
+credential on its own origin, but a new version can still leak what the credential lets it read.
+Three provisions keep that cost bounded:
+
+- **Carrying grants forward.** `update()` does not move grants. After an update,
+  `scripts/credential-grant.js --carry-forward <plugin>` re-binds each of the plugin's exact grants
+  from the hash it held to the hash of the version now installed and verified. It writes one
+  `grant-carry-forward` audit line per credential, with both hash prefixes. The runtime tool form is
+  gated by `MCP_ALLOW_RUNTIME_CREDENTIAL_GRANTS`, like granting.
+- **A diagnosable gap.** Until grants are carried forward, the new version's broker calls get
+  `CRED_UNAVAILABLE`, the same answer as any missing grant. The audit line records the reason,
+  `not-granted: hash changed`, so an operator can tell a stale grant from a missing one.
+- **Hash migrations.** The `distHash` value keeps its format prefix (`mcpod-dist-v2:`). A change of
+  format re-hashes every bundle without changing a byte, as the marketplace's v1-to-v2 cutover did
+  for every stored release, and would orphan every grant. A format migration therefore ships a
+  re-bind step that maps each grant's old hash to the new hash of the same verified bytes, and
+  audits each mapping.
+
+**Follow updates, later and opt-in per credential.** Binding to a name becomes sound once the
+signature covers it. That needs a signature format over `name`, `version` and `dist.hash`, so a
+change in two places: the marketplace's signing run and `verifySignature`
+(`src/plugins/integrity/signature-verifier.ts`). The marketplace already lets a package name belong
+to exactly one package family, whose authors alone publish releases under it. With the name signed,
+`plugin` plus `signerKeyId` then means an approved release of the package those authors own, which
+is the identity a grant that follows updates should have.
+
+- A grant in `"mode": "follow"` names the plugin and the signer's key id, and matches only a bundle
+  whose signature covers its name. A bundle signed in the current format never matches one.
+- The operator chooses per credential: follow for low-value tokens, exact for anything whose misuse
+  is expensive, such as a hypervisor root token.
+- Follow mode trusts the signer's moderation and its key. A missed review or a compromised key
+  reaches every follow-mode credential granted to that name at once, which exact mode does not.
+  A signer that does not enforce name ownership, such as an operator's own key used ad hoc, should
+  not be named in a follow grant, and because the grant names the key, that choice is the operator's.
 
 ### Who is asking
 
@@ -251,24 +313,25 @@ next change to `credentials` should bump its version.
 
 ## Status by stage
 
-| Stage                                                                                  | Status    | Depends on                  |
-| -------------------------------------------------------------------------------------- | --------- | --------------------------- |
-| 1. The broker in the host tier, grants, `scripts/credential-grant.js`, audit           | Not built | nothing                     |
-| 2. `ca_certificate`, `auth_header` and `auth_scheme` on records, and in `add`/`update` | Not built | nothing                     |
-| 3. First consumers: `openapi-bridge`, `zabbix`, `proxmox`                              | Not built | 1, 2                        |
-| 4. `permissions.credentials` in the schema, and the marketplace's row and Builder stub | Not built | 1                           |
-| 5. `scripts/credential-add.js` and `MCP_CREDS_ALLOW_INLINE_SECRETS`                    | Not built | nothing                     |
-| 6. Crossing into cells: `od/credentials/*` on the supervisor                           | Not built | containment ADR stage 3     |
-| 7. URL-mode elicitation for `add`                                                      | Not built | client support for URL mode |
-| 8. Reveal: flag, default off, removed in `credentials` 2.0.0                           | Not built | 3, and 5 or 7               |
+| Stage                                                                                                 | Status    | Depends on                           |
+| ----------------------------------------------------------------------------------------------------- | --------- | ------------------------------------ |
+| 1. The broker in the host tier, exact grants with carry-forward, `scripts/credential-grant.js`, audit | Not built | nothing                              |
+| 2. `ca_certificate`, `auth_header` and `auth_scheme` on records, and in `add`/`update`                | Not built | nothing                              |
+| 3. First consumers: `openapi-bridge`, `zabbix`, `proxmox`                                             | Not built | 1, 2                                 |
+| 4. `permissions.credentials` in the schema, and the marketplace's row and Builder stub                | Not built | 1                                    |
+| 5. `scripts/credential-add.js` and `MCP_CREDS_ALLOW_INLINE_SECRETS`                                   | Not built | nothing                              |
+| 6. Crossing into cells: `od/credentials/*` on the supervisor                                          | Not built | containment ADR stage 3              |
+| 7. URL-mode elicitation for `add`                                                                     | Not built | client support for URL mode          |
+| 8. Reveal: flag, default off, removed in `credentials` 2.0.0                                          | Not built | 3, and 5 or 7                        |
+| 9. A signature over `name`, `version` and `dist.hash`, and follow-mode grants                         | Not built | 1, and the marketplace's signing run |
 
 ## Open questions
 
-1. **Grant binding across updates.** Binding to the exact `dist.hash` means re-granting on every
-   update. Binding to name plus signing key survives updates, but the name is unsigned and one
-   marketplace key signs every approved release, so that binding is weak. The proposal is the exact
-   hash, with `update()` carrying grants forward only on an explicit operator flag. Is that the
-   intended operator burden?
+1. **The signed-identity format.** [How a grant binds](#how-a-grant-binds-to-a-plugin) settles the
+   binding: exact by default, follow only once a signature covers the name. What remains is whether
+   stage 9 is wanted. It changes the signature format in both repositories together, and a server
+   that verifies only the current format must keep accepting the current signatures while it is
+   rolled out.
 2. **Where the store lives.** If the broker sits in `src/` and the store stays in the `credentials`
    plugin, two components hold the key. Moving `store.ts` into the host and making `credentials` a
    thin tool layer over it leaves one. Is that refactor in scope for stage 1?
