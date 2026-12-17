@@ -325,6 +325,30 @@ next change to `credentials` should bump its version.
 | 8. Reveal: flag, default off, removed in `credentials` 2.0.0                                          | Not built | 3, and 5 or 7                        |
 | 9. A signature over `name`, `version` and `dist.hash`, and follow-mode grants                         | Not built | 1, and the marketplace's signing run |
 
+### Note: the containment flip must not outrun the broker
+
+Added 2026-12-17. Installed plugins that take their credentials from the host environment today:
+
+- marketplace `prometheus` (`PROMETHEUS_*`);
+- marketplace `servicenow-csm-customer-info` (`SERVICENOW_INSTANCE`, `SERVICENOW_USER`,
+  `SERVICENOW_PASS`);
+- marketplace `kubernetes-readonly`, in design (`K8S_*`).
+
+A cell receives no plugin-specific variable
+([containment ADR, Environment](ADR-installed-plugin-containment.md#environment)). So the containment
+ADR's stage 6, the flip to `contain`, breaks every one of these plugins on the server's next start.
+One of two things has to happen first:
+
+1. **Stages 1 and 6 here land before the flip,** and these plugins move to `creds_id`, each keeping
+   its environment form for servers without the broker, as the [Consumers](#consumers) table says.
+2. **The flip ships with an interim allowlist of environment names per installed plugin,** granted by
+   the operator. This is option F kept as a stopgap only: off by default, audited, and removed once
+   stage 6 is built.
+
+Either way, before the flip, an operator should be able to see which installed plugins read a
+credential from the environment: in `mcp_od_store_security_report`, in the upgrade notes, or both.
+Then the break is found before an upgrade, not from failed tool calls after it.
+
 ## Open questions
 
 1. **The signed-identity format.** [How a grant binds](#how-a-grant-binds-to-a-plugin) settles the
