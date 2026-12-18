@@ -62,6 +62,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Zabbix no longer sends the server's credentials to a host the caller names.** Every zabbix
+  tool takes a `baseUrl` argument and filled a missing `username` or `password` from
+  `ZABBIX_USERNAME` and `ZABBIX_PASSWORD`, so a call that passed only `baseUrl` sent the operator's
+  Zabbix login to any server. A call that uses either environment credential now reaches only
+  `ZABBIX_BASE_URL` itself: a `baseUrl` must equal it once case, the default port, trailing slashes
+  and dot segments are normalised, and any other origin, path or query is refused before a request
+  is sent. A call that passes both `username` and `password` may still name any server. A `baseUrl`
+  or `ZABBIX_BASE_URL` containing a user name or password, or whose host ends in a dot, is refused.
+  The client no longer follows any redirect: every 3xx answer fails the call, because a 307 or 308
+  would re-send the login or session ID to the redirect's origin. A deployment whose Zabbix API
+  answers through a redirect sets `ZABBIX_BASE_URL` to the final address. This is a refresh of the
+  zabbix built-in, not a new version: it stays 1.0.0, and an upgraded server refreshes its stored
+  record at boot, as for every built-in.
 - **Push to deploy builds each release in a sandboxed transient systemd unit.** `od-deploy` runs
   `npm ci`, `npm run build` and `npm prune --omit=dev` with `systemd-run` as `mcpod`, instead of
   through `runuser`, which gave the build, and every dependency's install scripts, the account's

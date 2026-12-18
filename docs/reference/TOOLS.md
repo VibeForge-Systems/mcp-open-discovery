@@ -4642,7 +4642,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `baseUrl`: string. Zabbix server base URL
+- `baseUrl`: string. Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX\_BASE\_URL; omit it to use that
 - `username`: string. Zabbix username for authentication
 - `password`: string. Zabbix password for authentication
 - `hostFilter`: string. Filter alerts by hostname
@@ -4660,7 +4660,7 @@ Parameters:
   "type": "object",
   "properties": {
     "baseUrl": {
-      "description": "Zabbix server base URL",
+      "description": "Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX_BASE_URL; omit it to use that",
       "type": "string"
     },
     "username": {
@@ -4732,7 +4732,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `baseUrl`: string. Zabbix server base URL
+- `baseUrl`: string. Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX\_BASE\_URL; omit it to use that
 - `username`: string. Zabbix username for authentication
 - `password`: string. Zabbix password for authentication
 - `hostFilter`: string. Filter events by hostname
@@ -4752,7 +4752,7 @@ Parameters:
   "type": "object",
   "properties": {
     "baseUrl": {
-      "description": "Zabbix server base URL",
+      "description": "Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX_BASE_URL; omit it to use that",
       "type": "string"
     },
     "username": {
@@ -4825,7 +4825,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `baseUrl`: string. Zabbix server base URL
+- `baseUrl`: string. Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX\_BASE\_URL; omit it to use that
 - `username`: string. Zabbix username for authentication
 - `password`: string. Zabbix password for authentication
 - `hostFilter`: string. Filter hosts by name pattern
@@ -4842,7 +4842,7 @@ Parameters:
   "type": "object",
   "properties": {
     "baseUrl": {
-      "description": "Zabbix server base URL",
+      "description": "Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX_BASE_URL; omit it to use that",
       "type": "string"
     },
     "username": {
@@ -4903,7 +4903,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `baseUrl`: string. Zabbix server base URL
+- `baseUrl`: string. Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX\_BASE\_URL; omit it to use that
 - `username`: string. Zabbix username for authentication
 - `password`: string. Zabbix password for authentication
 - `hostName`: string, **required**. Hostname to retrieve metrics for
@@ -4922,7 +4922,7 @@ Parameters:
   "type": "object",
   "properties": {
     "baseUrl": {
-      "description": "Zabbix server base URL",
+      "description": "Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX_BASE_URL; omit it to use that",
       "type": "string"
     },
     "username": {
@@ -4991,7 +4991,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `baseUrl`: string. Zabbix server base URL
+- `baseUrl`: string. Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX\_BASE\_URL; omit it to use that
 - `username`: string. Zabbix username for authentication
 - `password`: string. Zabbix password for authentication
 - `hostFilter`: string. Filter problems by hostname
@@ -5010,7 +5010,7 @@ Parameters:
   "type": "object",
   "properties": {
     "baseUrl": {
-      "description": "Zabbix server base URL",
+      "description": "Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX_BASE_URL; omit it to use that",
       "type": "string"
     },
     "username": {
@@ -5079,7 +5079,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `baseUrl`: string. Zabbix server base URL
+- `baseUrl`: string. Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX\_BASE\_URL; omit it to use that
 - `username`: string. Zabbix username for authentication
 - `password`: string. Zabbix password for authentication
 - `hostFilter`: string. Filter triggers by hostname
@@ -5099,7 +5099,7 @@ Parameters:
   "type": "object",
   "properties": {
     "baseUrl": {
-      "description": "Zabbix server base URL",
+      "description": "Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX_BASE_URL; omit it to use that",
       "type": "string"
     },
     "username": {
@@ -5173,7 +5173,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `baseUrl`: string. Zabbix server base URL
+- `baseUrl`: string. Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX\_BASE\_URL; omit it to use that
 - `username`: string. Zabbix username for authentication
 - `password`: string. Zabbix password for authentication
 - `groupFilter`: string. Filter hosts by group name
@@ -5190,7 +5190,7 @@ Parameters:
   "type": "object",
   "properties": {
     "baseUrl": {
-      "description": "Zabbix server base URL",
+      "description": "Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX_BASE_URL; omit it to use that",
       "type": "string"
     },
     "username": {
