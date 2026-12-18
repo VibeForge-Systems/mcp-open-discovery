@@ -8,7 +8,7 @@ import { URL } from 'node:url';
 // 2-byte buffer and passed it as an IV — Node answered with Invalid initialization vector and
 // EVERY proxmox tool was dead for EVERY credential. One canonical implementation, vendored:
 // plugins/scripts/creds-crypto-canonical.ts.
-import { AUDIT_LOG_PATH, CREDS_STORE_PATH, decrypt, ensureDataDir } from './creds-crypto';
+import { AUDIT_LOG_PATH, decrypt, ensureDataDir, readCredsStoreFile, withCredsLock } from './creds-crypto';
 import { assertApiPath } from './paths';
 import type {
   CredentialStore,
@@ -18,16 +18,11 @@ import type {
   RetrievedCredential,
 } from './types';
 
+// The canonical loader, shared with the credentials plugin. It refuses an unreadable store instead
+// of reading it as empty, so a damaged store surfaces as that error here too, not as every
+// credential reported missing.
 function loadCredsStore(): CredentialStore {
-  if (!fs.existsSync(CREDS_STORE_PATH)) {
-    return {};
-  }
-
-  try {
-    return JSON.parse(fs.readFileSync(CREDS_STORE_PATH, 'utf8')) as CredentialStore;
-  } catch {
-    return {};
-  }
+  return readCredsStoreFile<CredentialStore>();
 }
 
 /**
@@ -61,7 +56,13 @@ function auditLog(action: string, id: string, type: string): boolean {
   }
 }
 
+// Under the store lock, so the store and the key it is decrypted with are read as one consistent
+// pair even while the credentials plugin is rotating the key in another process.
 function getCredential(id: string): RetrievedCredential {
+  return withCredsLock(() => getCredentialLocked(id));
+}
+
+function getCredentialLocked(id: string): RetrievedCredential {
   const store = loadCredsStore();
   const entry = store[id];
   if (!entry) {
@@ -94,7 +95,7 @@ function getCredential(id: string): RetrievedCredential {
 }
 
 function listCredentials(): RetrievedCredential[] {
-  const store = loadCredsStore();
+  const store = withCredsLock(loadCredsStore);
   return Object.entries(store).map(([id, entry]) => ({
     ...entry,
     id,
