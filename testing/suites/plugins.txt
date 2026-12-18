@@ -16,6 +16,7 @@ test_proxmox_rendering.js
 test_zabbix_filter_resolution.js
 test_zabbix_filter_integrity.js
 test_zabbix_alert_host_filter.js
+test_zabbix_env_credentials_origin_pin.js
 test_snmp_status_absence.js
 test_snmp_absent_not_empty.js
 test_snmp_container_detection.js

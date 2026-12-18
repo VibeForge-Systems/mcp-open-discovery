@@ -62,6 +62,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Zabbix no longer sends the server's credentials to a host the caller names.** Every zabbix
+  tool takes a `baseUrl` argument and filled a missing `username` or `password` from
+  `ZABBIX_USERNAME` and `ZABBIX_PASSWORD`, so a call that passed only `baseUrl` sent the operator's
+  Zabbix login to any server. A call that uses either environment credential now reaches only
+  `ZABBIX_BASE_URL` itself: a `baseUrl` must equal it once case, the default port, trailing slashes
+  and dot segments are normalised, and any other origin, path or query is refused before a request
+  is sent. A call that passes both `username` and `password` may still name any server. A `baseUrl`
+  or `ZABBIX_BASE_URL` containing a user name or password, or whose host ends in a dot, is refused.
+  The client no longer follows any redirect: every 3xx answer fails the call, because a 307 or 308
+  would re-send the login or session ID to the redirect's origin. A deployment whose Zabbix API
+  answers through a redirect sets `ZABBIX_BASE_URL` to the final address. This is a refresh of the
+  zabbix built-in, not a new version: it stays 1.0.0, and an upgraded server refreshes its stored
+  record at boot, as for every built-in.
 - **The credential store survives a crash and concurrent writers.** It was written in place with
   no lock, so a crash mid-save could truncate it and two processes saving at once could silently
   drop one update. Key rotation wrote the new key before the re-encrypted store, so a crash between
