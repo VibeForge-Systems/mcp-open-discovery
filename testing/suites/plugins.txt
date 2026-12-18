@@ -10,6 +10,7 @@
 test_credentials_failure_modes.js
 test_credentials_list_rendering.js
 test_creds_crypto_cross_plugin.js
+test_credentials_store_durability.js
 test_memory_cmdb_claims.js
 test_proxmox_rendering.js
 test_zabbix_filter_resolution.js

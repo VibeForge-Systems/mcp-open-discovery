@@ -62,6 +62,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The credential store survives a crash and concurrent writers.** It was written in place with
+  no lock, so a crash mid-save could truncate it and two processes saving at once could silently
+  drop one update. Key rotation wrote the new key before the re-encrypted store, so a crash between
+  the two left every credential under a key no longer on disk. The store and key file are now
+  replaced atomically (temporary file, fsync, rename, directory fsync) under one lock file,
+  `mcp_creds_store.lock`, that the credentials and proxmox plugins both take, with a stale lock
+  broken once its process is gone. Rotation journals the new key in `mcp_creds_key.next` first,
+  and a rotation a crash interrupted is finished or undone on the next credential operation,
+  whichever matches the store on disk. Two processes creating the key file at once no longer each
+  encrypt under their own key, a key file of the wrong length is refused by name, and the proxmox
+  plugin now refuses an unreadable store instead of reading it as empty.
 - **Push to deploy builds each release in a sandboxed transient systemd unit.** `od-deploy` runs
   `npm ci`, `npm run build` and `npm prune --omit=dev` with `systemd-run` as `mcpod`, instead of
   through `runuser`, which gave the build, and every dependency's install scripts, the account's

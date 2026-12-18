@@ -126,17 +126,21 @@ function testAddVerifiesTheRoundTrip() {
 
     // Now make the write unreadable at the moment it lands, by corrupting on save. The store
     // must refuse to report success, and must not leave the bad record behind.
+    //
+    // The store is saved atomically: written to a temporary beside it, then renamed over it. The
+    // corruption is therefore injected at the rename that lands the store, which is the moment the
+    // new content becomes the store on disk.
     const file = path.join(dir, 'mcp_creds_store.json');
-    const realWrite = fs.writeFileSync;
+    const realRename = fs.renameSync;
     let armed = true;
-    fs.writeFileSync = function patched(target, data, ...rest) {
-      if (armed && String(target) === file) {
+    fs.renameSync = function patched(from, to, ...rest) {
+      if (armed && String(to) === file) {
         armed = false;
-        const corrupted = JSON.parse(data);
+        const corrupted = JSON.parse(fs.readFileSync(from, 'utf8'));
         if (corrupted.bad) corrupted.bad.password = 'wrecked:wrecked';
-        return realWrite.call(fs, target, JSON.stringify(corrupted), ...rest);
+        fs.writeFileSync(from, JSON.stringify(corrupted));
       }
-      return realWrite.call(fs, target, data, ...rest);
+      return realRename.call(fs, from, to, ...rest);
     };
     try {
       assert.throws(
@@ -145,8 +149,9 @@ function testAddVerifiesTheRoundTrip() {
         'a write that cannot be read back must not report success',
       );
     } finally {
-      fs.writeFileSync = realWrite;
+      fs.renameSync = realRename;
     }
+    assert.equal(armed, false, 'fixture: the injected corruption must actually have fired');
 
     assert.equal(
       store.listCredentials().credentials.find((c) => c.id === 'bad'),

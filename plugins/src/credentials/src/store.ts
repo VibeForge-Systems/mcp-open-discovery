@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 
 // The crypto and the store paths live in a canonical module vendored into every plugin that
@@ -7,14 +6,16 @@ import fs from 'node:fs';
 // authenticated GCM, and every proxmox tool died on Invalid initialization vector.
 import {
   AUDIT_LOG_PATH,
-  CREDS_STORE_PATH,
+  CREDS_SECRET_FIELDS,
   decrypt,
   decryptWith,
   encrypt,
   encryptWith,
   ensureDataDir,
-  getCredsKey,
-  writeCredsKey,
+  readCredsStoreFile,
+  rotateCredsStoreKey,
+  withCredsLock,
+  writeCredsStoreFile,
 } from './creds-crypto';
 import type {
   AddCredentialInput,
@@ -30,83 +31,18 @@ import type {
   UpdateCredentialResult,
 } from './types';
 
-/**
- * ABSENT and UNREADABLE are not the same answer, and conflating them destroyed data.
- *
- * This used to `catch { return {}; }`, so any failure to read or parse the store — a truncated
- * write, a permissions change, a half-synced file — became indistinguishable from "no credentials
- * stored". That is not merely a false report. It was a DATA-LOSS path:
- *
- *   1. addCredential calls this and gets {} from a store that is actually full.
- *   2. The duplicate-id guard sees no conflict, because it sees nothing at all.
- *   3. saveCredsStore then writeFileSync's that {} plus one entry OVER the real file.
- *
- * Every stored credential gone, no error, and `success: true` returned. The read-back verification
- * immediately below addCredential could not catch it either: it re-reads through THIS function, so
- * it was checking the corrupted state against another copy of the same assumption and finding it
- * consistent.
- *
- * A missing file still legitimately means empty — that is a first run. A file that EXISTS and
- * cannot be understood is an error, and the only safe thing to do with it is refuse to proceed, so
- * a human looks at it before anything overwrites it.
- */
+// The loader is the canonical one (readCredsStoreFile), which refuses an unreadable store rather
+// than reading it as empty; see its comment for the data-loss path that rule closes.
 function loadCredsStore(): CredentialStore {
-  if (!fs.existsSync(CREDS_STORE_PATH)) {
-    return {};
-  }
-
-  let raw: string;
-  try {
-    raw = fs.readFileSync(CREDS_STORE_PATH, 'utf8');
-  } catch (error) {
-    // `cause` carries the ERRNO, and the errno is the whole diagnosis: EACCES is a permissions
-    // change, EISDIR is a bind mount that created a directory where the file should be, EIO is
-    // failing storage. Three problems, three different fixes, one message. Interpolating
-    // error.message alone flattens them into prose no caller can branch on — the same defect
-    // describePermissionDenial (plugins/scripts/shared-canonical.ts) exists to prevent, and it
-    // matches on `code` ALONE, so a caller that wants to classify a refused read of this store
-    // needs the original object reachable, not a rendering of it.
-    throw new Error(
-      `The credential store at ${CREDS_STORE_PATH} exists but could not be read: ` +
-        `${error instanceof Error ? error.message : String(error)}. ` +
-        `Refusing to continue — treating an unreadable store as empty would let the next write ` +
-        `overwrite every credential in it.`,
-      { cause: error },
-    );
-  }
-
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    // A JSON scalar or array parses fine and would then be indexed like a record, silently
-    // behaving as an empty store — the same hole by another route.
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error(`expected a JSON object, got ${Array.isArray(parsed) ? 'an array' : typeof parsed}`);
-    }
-    return parsed as CredentialStore;
-  } catch (error) {
-    // The SyntaxError carries the byte offset of the first bad character, which is what
-    // distinguishes a truncated write (offset at the very end) from corruption in the middle.
-    // The message keeps its wording, so the cause is the only place that survives — and this
-    // catch also covers the wrong-shape throw above, whose cause explains WHICH shape arrived.
-    throw new Error(
-      `The credential store at ${CREDS_STORE_PATH} exists but is not valid JSON: ` +
-        `${error instanceof Error ? error.message : String(error)}. ` +
-        `Refusing to continue so the file is not overwritten. Move it aside to start fresh, ` +
-        `or restore it from a backup.`,
-      { cause: error },
-    );
-  }
+  return readCredsStoreFile<CredentialStore>();
 }
 
+// Atomic (temporary file, fsync, rename, directory fsync), so a crash mid-save leaves the old store
+// or the new one, never a truncated file. It used to be an in-place writeFileSync. Every caller
+// holds the store lock, which is what stops two writers' read-modify-writes from interleaving and
+// silently dropping one of the updates.
 function saveCredsStore(store: CredentialStore): void {
-  ensureDataDir();
-  fs.writeFileSync(CREDS_STORE_PATH, JSON.stringify(store, null, 2), { mode: 0o600 });
-  // mode only applies on create; enforce 0600 on an existing file too (no-op on Windows).
-  try {
-    fs.chmodSync(CREDS_STORE_PATH, 0o600);
-  } catch {
-    // best-effort; chmod is unsupported/irrelevant on some platforms
-  }
+  writeCredsStoreFile(store);
 }
 
 /**
@@ -147,7 +83,7 @@ function auditLog(action: string, id: string, type: CredentialType | 'system'): 
 
 // The encrypted-at-rest fields, in one place so the write path, the read path and the key
 // rotation cannot disagree about which fields hold secrets.
-export const SECRET_FIELDS = ['password', 'apiKey', 'sshKey', 'oauthToken', 'certificate'] as const;
+export const SECRET_FIELDS = CREDS_SECRET_FIELDS;
 
 function toRetrievedCredential(entry: StoredCredentialEntry): RetrievedCredential {
   return {
@@ -169,6 +105,10 @@ function toRetrievedCredential(entry: StoredCredentialEntry): RetrievedCredentia
 }
 
 export function addCredential(input: AddCredentialInput): AddCredentialResult {
+  return withCredsLock(() => addCredentialLocked(input));
+}
+
+function addCredentialLocked(input: AddCredentialInput): AddCredentialResult {
   if (!input.id || !input.type) {
     throw new Error('id and type are required');
   }
@@ -248,6 +188,10 @@ function maskSecret(value: string): string {
 }
 
 export function getCredential(id: string, reveal = false): RetrievedCredential {
+  return withCredsLock(() => getCredentialLocked(id, reveal));
+}
+
+function getCredentialLocked(id: string, reveal = false): RetrievedCredential {
   const store = loadCredsStore();
   const credential = store[id];
   if (!credential) {
@@ -284,6 +228,10 @@ export function getCredential(id: string, reveal = false): RetrievedCredential {
 }
 
 export function listCredentials(type?: CredentialType): ListCredentialsResult {
+  return withCredsLock(() => listCredentialsLocked(type));
+}
+
+function listCredentialsLocked(type?: CredentialType): ListCredentialsResult {
   const store = loadCredsStore();
   return {
     credentials: Object.values(store)
@@ -305,6 +253,10 @@ export function listCredentials(type?: CredentialType): ListCredentialsResult {
 // operator to re-enter every secret just to fix a URL or a TLS setting. An OMITTED field is left
 // alone rather than cleared, so a caller fixing verify_ssl cannot accidentally blank the notes.
 export function updateCredential(input: UpdateCredentialInput): UpdateCredentialResult {
+  return withCredsLock(() => updateCredentialLocked(input));
+}
+
+function updateCredentialLocked(input: UpdateCredentialInput): UpdateCredentialResult {
   const store = loadCredsStore();
   const credential = store[input.id];
   if (!credential) {
@@ -360,6 +312,10 @@ export function updateCredential(input: UpdateCredentialInput): UpdateCredential
 }
 
 export function removeCredential(id: string): RemoveCredentialResult {
+  return withCredsLock(() => removeCredentialLocked(id));
+}
+
+function removeCredentialLocked(id: string): RemoveCredentialResult {
   const store = loadCredsStore();
   const credential = store[id];
   if (!credential) {
@@ -394,26 +350,30 @@ export function rotateKey(): RotateKeyResult {
     );
   }
 
-  const store = loadCredsStore();
-  const oldKey = getCredsKey();
-  const newKey = crypto.randomBytes(32);
+  // Under the lock, and through the journaled protocol in rotateCredsStoreKey: the new key goes to
+  // a journal file first, then the re-encrypted store replaces the old one, then the journal
+  // replaces the key. This used to write the key and then the store, so a crash between the two
+  // left every credential under a key that was no longer on disk. Any crash now resolves, on the
+  // next load, to the one key the store on disk is actually under.
+  withCredsLock(() =>
+    rotateCredsStoreKey((oldKey, newKey) => {
+      const store = loadCredsStore();
+      for (const credential of Object.values(store)) {
+        for (const field of SECRET_FIELDS) {
+          const value = credential[field];
+          if (!value) {
+            continue;
+          }
 
-  for (const credential of Object.values(store)) {
-    for (const field of SECRET_FIELDS) {
-      const value = credential[field];
-      if (!value) {
-        continue;
+          // Decrypt with the OLD key (auto-detects legacy CBC vs GCM) and re-encrypt with the NEW
+          // key as GCM — this also migrates any remaining legacy CBC values to the authenticated format.
+          const plain = decryptWith(value, oldKey);
+          credential[field] = encryptWith(plain, newKey);
+        }
       }
-
-      // Decrypt with the OLD key (auto-detects legacy CBC vs GCM) and re-encrypt with the NEW
-      // key as GCM — this also migrates any remaining legacy CBC values to the authenticated format.
-      const plain = decryptWith(value, oldKey);
-      credential[field] = encryptWith(plain, newKey);
-    }
-  }
-
-  writeCredsKey(newKey);
-  saveCredsStore(store);
+      return store;
+    }),
+  );
   auditLog('rotate', 'ALL', 'system');
   return {
     success: true,
