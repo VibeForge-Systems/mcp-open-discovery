@@ -4632,7 +4632,7 @@ Parameters:
 
 Zabbix monitoring platform integration — host discovery, metrics, alerts, problems, events and triggers.
 
-Version `1.0.0`. Runs in the host process by default; `MCPOD_SANDBOX_TIER` can route it to the sandbox child. [Plugin entry](PLUGINS.md#zabbix). 7 tools.
+Version `1.0.1`. Runs in the host process by default; `MCPOD_SANDBOX_TIER` can route it to the sandbox child. [Plugin entry](PLUGINS.md#zabbix). 7 tools.
 
 ### `mcp_od_zabbix_get_alerts`
 

@@ -71,7 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that passes both `username` and `password` may still name any server. A `baseUrl` or
   `ZABBIX_BASE_URL` containing a user name or password is refused, and the client no longer follows
   redirects, which would re-send the login or session ID to the redirect's origin. A deployment
-  whose Zabbix API answers through a redirect sets `ZABBIX_BASE_URL` to the final address.
+  whose Zabbix API answers through a redirect sets `ZABBIX_BASE_URL` to the final address. The
+  zabbix built-in is now version 1.0.1, so its bundle is `plugins/builtin/zabbix@1.0.1.zip`.
 - **Push to deploy builds each release in a sandboxed transient systemd unit.** `od-deploy` runs
   `npm ci`, `npm run build` and `npm prune --omit=dev` with `systemd-run` as `mcpod`, instead of
   through `runuser`, which gave the build, and every dependency's install scripts, the account's
