@@ -72,7 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a rotation a crash interrupted is finished or undone on the next credential operation,
   whichever matches the store on disk. Two processes creating the key file at once no longer each
   encrypt under their own key, a key file of the wrong length is refused by name, and the proxmox
-  plugin now refuses an unreadable store instead of reading it as empty.
+  plugin now refuses an unreadable store instead of reading it as empty. The credentials and
+  proxmox built-ins are now version 1.0.1.
 - **Push to deploy builds each release in a sandboxed transient systemd unit.** `od-deploy` runs
   `npm ci`, `npm run build` and `npm prune --omit=dev` with `systemd-run` as `mcpod`, instead of
   through `runuser`, which gave the build, and every dependency's install scripts, the account's

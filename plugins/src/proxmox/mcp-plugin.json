@@ -2,7 +2,7 @@
   "manifestVersion": "2",
   "name": "proxmox",
   "id": "com.vibeforge.mcp-od.proxmox",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Proxmox VE hypervisor integration — nodes, VMs, containers, storage, networks and cluster resources.",
   "entry": "dist/index.js",
   "dist": {

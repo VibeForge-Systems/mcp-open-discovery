@@ -119,7 +119,7 @@ Parameters:
 
 Secure credential storage and retrieval tools
 
-Version `1.0.0`. Runs in the host process; it cannot be routed to the sandbox child. [Plugin entry](PLUGINS.md#credentials). 6 tools.
+Version `1.0.1`. Runs in the host process; it cannot be routed to the sandbox child. [Plugin entry](PLUGINS.md#credentials). 6 tools.
 
 ### `mcp_od_credentials_add`
 
@@ -2566,7 +2566,7 @@ Parameters:
 
 Proxmox VE hypervisor integration — nodes, VMs, containers, storage, networks and cluster resources.
 
-Version `1.0.0`. Runs in the host process; it cannot be routed to the sandbox child. [Plugin entry](PLUGINS.md#proxmox). 10 tools.
+Version `1.0.1`. Runs in the host process; it cannot be routed to the sandbox child. [Plugin entry](PLUGINS.md#proxmox). 10 tools.
 
 ### `mcp_od_proxmox_cluster_resources`
 
