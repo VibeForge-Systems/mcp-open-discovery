@@ -137,7 +137,7 @@ function assertNoSecretIn(text) {
 }
 
 async function main() {
-  const { DEFAULT_ZABBIX_BASE_URL, normalisedOrigin, resolveZabbixConfig } = require(CLIENT_MODULE);
+  const { DEFAULT_ZABBIX_BASE_URL, normalisedBaseUrl, normalisedOrigin, resolveZabbixConfig } = require(CLIENT_MODULE);
   const plugin = await captureTypedPlugin('zabbix');
   const handler = plugin.findTool(TOOL)?.handler;
   assert.ok(handler, `${TOOL} must be registered`);
@@ -205,7 +205,8 @@ async function main() {
         assert.equal(foreign.hits.length, 0);
         assert.ok(textOf(response).includes(normalisedOrigin(DEFAULT_ZABBIX_BASE_URL, 'x')));
         // The default is never bound here: it is only compared, so its port is the documented one.
-        assert.doesNotThrow(() => resolveZabbixConfig({ baseUrl: `${DEFAULT_ZABBIX_BASE_URL.toUpperCase()}/zabbix` }));
+        assert.doesNotThrow(() => resolveZabbixConfig({ baseUrl: `${DEFAULT_ZABBIX_BASE_URL.toUpperCase()}/` }));
+        assert.throws(() => resolveZabbixConfig({ baseUrl: `${DEFAULT_ZABBIX_BASE_URL}/zabbix` }), /different path/);
       }),
     );
 
@@ -234,12 +235,35 @@ async function main() {
       }),
     );
 
-    await check('env credentials with a different path on the configured origin work', () =>
-      withEnv(envForPinned, async () => {
+    await check('env credentials with a spelling of ZABBIX_BASE_URL that normalises equal work', () =>
+      withEnv({ ...envForPinned, ZABBIX_BASE_URL: `${pinned.url}/zabbix` }, async () => {
         resetAll();
-        const response = await handler({ baseUrl: `${pinned.url}/zabbix/` });
+        const response = await handler({ baseUrl: `HTTP://127.0.0.1:${pinned.port}/ui/../zabbix/` });
         assert.notEqual(response.isError, true, textOf(response));
         assert.ok(pinned.hits.some((hit) => hit.url === '/zabbix/api_jsonrpc.php'));
+      }),
+    );
+
+    console.log('env credentials go to ZABBIX_BASE_URL itself, not merely its origin');
+
+    await check('env credentials + a different path on the configured origin: nothing is sent', () =>
+      withEnv({ ...envForPinned, ZABBIX_BASE_URL: `${pinned.url}/zabbix` }, async () => {
+        resetAll();
+        // A path-routed reverse proxy serves other applications under the same origin.
+        const response = await handler({ baseUrl: `${pinned.url}/other-app` });
+        assert.equal(response.isError, true, 'the call must fail');
+        assert.equal(pinned.hits.length, 0, 'the other application must receive nothing');
+        assert.match(textOf(response), /different path or query/);
+        assertNoSecretIn(textOf(response));
+      }),
+    );
+
+    await check('env credentials + the configured path with a query added: nothing is sent', () =>
+      withEnv({ ...envForPinned, ZABBIX_BASE_URL: `${pinned.url}/zabbix` }, async () => {
+        resetAll();
+        const response = await handler({ baseUrl: `${pinned.url}/zabbix?route=elsewhere` });
+        assert.equal(response.isError, true);
+        assert.equal(pinned.hits.length, 0);
       }),
     );
 
@@ -261,11 +285,11 @@ async function main() {
     console.log('redirects are not followed');
 
     await check('a 307 from the configured server does not carry the login to another origin', () =>
-      withEnv(envForPinned, async () => {
+      // A path no earlier case used, so the cache hands out a client with no session yet.
+      withEnv({ ...envForPinned, ZABBIX_BASE_URL: `${pinned.url}/redirecting` }, async () => {
         resetAll();
         pinned.redirect(`${foreign.url}/api_jsonrpc.php`);
-        // A path no earlier case used, so the cache hands out a client with no session yet.
-        const response = await handler({ baseUrl: `${pinned.url}/redirecting` });
+        const response = await handler({});
         assert.equal(response.isError, true);
         assert.match(textOf(response), /redirect/);
         assert.equal(pinned.hits.length, 1, 'the configured server saw the one login');
@@ -288,31 +312,49 @@ async function main() {
       assert.equal(normalisedOrigin('https://z.example', 'x'), 'https://z.example:443');
       assert.equal(normalisedOrigin('http://z.example:80', 'x'), normalisedOrigin('http://z.example', 'x'));
       assert.notEqual(normalisedOrigin('https://z.example:8443', 'x'), normalisedOrigin('https://z.example', 'x'));
-      withEnv({ ...envForPinned, ZABBIX_BASE_URL: 'https://z.example' }, () => {
-        assert.doesNotThrow(() => resolveZabbixConfig({ baseUrl: 'https://z.example:443/zabbix' }));
-        assert.throws(() => resolveZabbixConfig({ baseUrl: 'https://z.example:8443' }), /does not match/);
+      withEnv({ ...envForPinned, ZABBIX_BASE_URL: 'https://z.example/zabbix' }, () => {
+        assert.doesNotThrow(() => resolveZabbixConfig({ baseUrl: 'https://z.example:443/zabbix/' }));
+        assert.throws(() => resolveZabbixConfig({ baseUrl: 'https://z.example:8443/zabbix' }), /does not match/);
       });
     });
 
-    await check('a trailing dot on the host is the same host', () => {
-      assert.equal(normalisedOrigin('https://z.example./', 'x'), normalisedOrigin('https://z.example', 'x'));
+    await check('a trailing dot on the host is refused, not treated as the same host', () => {
+      // Same DNS answer, but a different name to TLS, virtual hosting and Host-keyed proxies.
+      assert.throws(() => normalisedOrigin('https://z.example./', 'x'), /must not end its host name with a dot/);
       withEnv({ ...envForPinned, ZABBIX_BASE_URL: 'https://z.example' }, () => {
-        assert.doesNotThrow(() => resolveZabbixConfig({ baseUrl: 'https://z.example.' }));
+        assert.throws(() => resolveZabbixConfig({ baseUrl: 'https://z.example.' }), /with a dot/);
+        assert.throws(
+          () => resolveZabbixConfig({ baseUrl: 'https://z.example.', username: ARG_USER, password: ARG_PASSWORD }),
+          /with a dot/,
+          'refused for argument credentials too',
+        );
+      });
+      withEnv({ ...envForPinned, ZABBIX_BASE_URL: 'https://z.example.' }, () => {
+        assert.throws(() => resolveZabbixConfig({}), /ZABBIX_BASE_URL.*with a dot/);
       });
     });
 
     await check('upper case in scheme and host is the same origin', () => {
       assert.equal(normalisedOrigin('HTTPS://Z.Example/Zabbix', 'x'), 'https://z.example:443');
-      withEnv({ ...envForPinned, ZABBIX_BASE_URL: 'https://z.example' }, () => {
+      withEnv({ ...envForPinned, ZABBIX_BASE_URL: 'https://z.example/zabbix' }, () => {
         assert.doesNotThrow(() => resolveZabbixConfig({ baseUrl: 'HTTPS://Z.EXAMPLE/zabbix' }));
       });
     });
 
-    await check('a different path on the same origin is allowed', () => {
+    await check('path: trailing slashes and dot segments normalise; any other path difference is refused', () => {
+      assert.equal(normalisedBaseUrl('https://z.example/zabbix///', 'x'), 'https://z.example:443/zabbix');
+      assert.equal(normalisedBaseUrl('https://z.example/a/../zabbix', 'x'), 'https://z.example:443/zabbix');
       withEnv({ ...envForPinned, ZABBIX_BASE_URL: 'https://z.example/zabbix' }, () => {
-        const config = resolveZabbixConfig({ baseUrl: 'https://z.example/other/path' });
-        assert.equal(config.baseUrl, 'https://z.example/other/path');
-        assert.equal(config.password, ENV_PASSWORD);
+        assert.equal(resolveZabbixConfig({ baseUrl: 'https://z.example/zabbix/' }).password, ENV_PASSWORD);
+        for (const baseUrl of ['https://z.example/other/path', 'https://z.example', 'https://z.example/zabbix/sub']) {
+          assert.throws(() => resolveZabbixConfig({ baseUrl }), /different path or query/, baseUrl);
+        }
+        // With both credentials supplied by the caller, the path is the caller's business.
+        assert.equal(
+          resolveZabbixConfig({ baseUrl: 'https://z.example/other/path', username: ARG_USER, password: ARG_PASSWORD })
+            .baseUrl,
+          'https://z.example/other/path',
+        );
       });
     });
 

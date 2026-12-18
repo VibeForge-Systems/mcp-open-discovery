@@ -1,7 +1,7 @@
 {
   "name": "@mcp-open-discovery/zabbix-plugin",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.0",
   "description": "Typed source package for the zabbix MCP plugin",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

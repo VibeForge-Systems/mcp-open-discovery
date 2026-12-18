@@ -106,24 +106,25 @@ export const DEFAULT_ZABBIX_BASE_URL = 'http://localhost:8080';
 const DEFAULT_PORTS: Record<string, string> = { 'http:': '80', 'https:': '443' };
 
 /**
- * The origin a request to `url` goes to, normalised so that two spellings of one server compare
- * equal: lower-case scheme and host (the WHATWG parser does both), one trailing dot dropped from the
- * host, and the port written out even when it is the scheme's default. `http://Zabbix.Example.:80/x`
- * and `http://zabbix.example/y` therefore share the origin `http://zabbix.example:80`.
+ * Parse a Zabbix base URL, refusing what can never be a safe destination for credentials: anything
+ * that is not an absolute http(s) URL, userinfo, and a host ending in a dot.
  *
- * Throws for anything that is not an absolute http(s) URL, and for a URL carrying userinfo. `label`
- * names the input in the message; the input itself is never echoed, because a URL with userinfo
- * carries a secret and a malformed one may be a secret pasted into the wrong field.
+ * The trailing dot is REFUSED rather than normalised away. `zabbix.example.` and `zabbix.example`
+ * resolve alike in DNS, but they are different names to TLS certificate matching, to virtual-host
+ * routing and to any proxy keyed on the Host header, so treating them as one server would let a
+ * caller reach a different backend than the operator named.
+ *
+ * `label` names the input in the message; the input itself is never echoed, because a URL with
+ * userinfo carries a secret and a malformed one may be a secret pasted into the wrong field.
  */
-export function normalisedOrigin(url: string, label: string): string {
+function parseZabbixUrl(url: string, label: string): URL {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
     throw new Error(`Zabbix ${label} is not a valid absolute URL`);
   }
-  const defaultPort = DEFAULT_PORTS[parsed.protocol];
-  if (!defaultPort) {
+  if (!DEFAULT_PORTS[parsed.protocol]) {
     throw new Error(`Zabbix ${label} must use http or https`);
   }
   if (parsed.username || parsed.password) {
@@ -131,11 +132,34 @@ export function normalisedOrigin(url: string, label: string): string {
       `Zabbix ${label} must not contain a user name or password; pass credentials as the username and password arguments`,
     );
   }
-  const host = parsed.hostname.endsWith('.') ? parsed.hostname.slice(0, -1) : parsed.hostname;
-  if (!host) {
+  if (!parsed.hostname) {
     throw new Error(`Zabbix ${label} has no host`);
   }
-  return `${parsed.protocol}//${host}:${parsed.port || defaultPort}`;
+  if (parsed.hostname.endsWith('.')) {
+    throw new Error(`Zabbix ${label} must not end its host name with a dot; name the host exactly as configured`);
+  }
+  return parsed;
+}
+
+/**
+ * The origin a request to `url` goes to: scheme and host lower-cased (the WHATWG parser does both)
+ * and the port written out even when it is the scheme's default, so `HTTPS://Z.Example:443/x` and
+ * `https://z.example/y` share the origin `https://z.example:443`. Throws as parseZabbixUrl does.
+ */
+export function normalisedOrigin(url: string, label: string): string {
+  const parsed = parseZabbixUrl(url, label);
+  return `${parsed.protocol}//${parsed.hostname}:${parsed.port || DEFAULT_PORTS[parsed.protocol]}`;
+}
+
+/**
+ * The whole base URL, normalised: the origin as above, then the path with dot segments resolved (the
+ * parser does that) and trailing slashes dropped, then any query and fragment unchanged. Two base
+ * URLs that are equal here send the request to the same endpoint.
+ */
+export function normalisedBaseUrl(url: string, label: string): string {
+  const parsed = parseZabbixUrl(url, label);
+  const path = parsed.pathname.replace(/\/+$/, '');
+  return `${normalisedOrigin(url, label)}${path}${parsed.search}${parsed.hash}`;
 }
 
 /** The JSON-RPC endpoint the client posts to, built exactly as ZabbixApiClient builds it. */
@@ -149,13 +173,16 @@ function endpointFor(baseUrl: string): string {
  *
  * THE RULE. `baseUrl` is written by the caller (the model); `ZABBIX_USERNAME` and `ZABBIX_PASSWORD`
  * are the operator's. When EITHER credential comes from the environment, the request may only go to
- * the origin of ZABBIX_BASE_URL (or of its documented default when that is unset). A caller-supplied
- * `baseUrl` with a different origin is refused. A different path on the same origin is allowed. A
- * caller who supplies BOTH username and password may name any http(s) server, since then nothing of
- * the operator's is sent.
+ * ZABBIX_BASE_URL itself (or its documented default when that is unset): a caller-supplied `baseUrl`
+ * must equal it after normalisation (case, default port, trailing slash, dot segments). The same
+ * ORIGIN is not enough. A path-routed reverse proxy serves unrelated applications under one origin,
+ * and the localhost default is a port other local services can share, so a different path could
+ * hand the login body to a different application. A caller who supplies BOTH username and password
+ * may name any http(s) server, since then nothing of the operator's is sent.
  *
  * Both the base URL and the derived endpoint are checked, so string concatenation cannot move the
- * request to another origin after the base URL passed. Userinfo is refused everywhere.
+ * request to another origin after the base URL passed. Userinfo and trailing-dot hosts are refused
+ * everywhere.
  */
 export function resolveZabbixConfig(args: UnknownRecord): ZabbixClientConfig {
   const argUsername = typeof args.username === 'string' && args.username ? args.username : undefined;
@@ -170,8 +197,9 @@ export function resolveZabbixConfig(args: UnknownRecord): ZabbixClientConfig {
 
   const credentialsFromEnvironment = argUsername === undefined || argPassword === undefined;
   const envBaseUrl = process.env.ZABBIX_BASE_URL || DEFAULT_ZABBIX_BASE_URL;
+  const envLabel = 'base URL (ZABBIX_BASE_URL)';
   const baseUrl = argBaseUrl ?? envBaseUrl;
-  const label = argBaseUrl === undefined ? 'base URL (ZABBIX_BASE_URL)' : 'baseUrl';
+  const label = argBaseUrl === undefined ? envLabel : 'baseUrl';
 
   const origin = normalisedOrigin(baseUrl, label);
   if (normalisedOrigin(endpointFor(baseUrl), label) !== origin) {
@@ -179,12 +207,19 @@ export function resolveZabbixConfig(args: UnknownRecord): ZabbixClientConfig {
   }
 
   if (credentialsFromEnvironment && argBaseUrl !== undefined) {
-    const pinned = normalisedOrigin(envBaseUrl, 'base URL (ZABBIX_BASE_URL)');
-    if (origin !== pinned) {
+    const pinnedOrigin = normalisedOrigin(envBaseUrl, envLabel);
+    if (normalisedBaseUrl(argBaseUrl, label) !== normalisedBaseUrl(envBaseUrl, envLabel)) {
+      // Only origins are named: a path or query can carry something the operator did not mean to
+      // print, and the origins are enough to see which server was asked for.
+      const where =
+        origin === pinnedOrigin
+          ? `has the configured origin ${pinnedOrigin} but a different path or query`
+          : `origin ${origin} does not match the configured ZABBIX_BASE_URL origin ${pinnedOrigin}`;
       throw new Error(
-        `Zabbix baseUrl origin ${origin} does not match the configured ZABBIX_BASE_URL origin ${pinned}. ` +
-          'Credentials from the server environment (ZABBIX_USERNAME, ZABBIX_PASSWORD) are only sent to ZABBIX_BASE_URL; ' +
-          'to query a different Zabbix server, pass both username and password as arguments. No request was sent.',
+        `Zabbix baseUrl ${where}. ` +
+          'Credentials from the server environment (ZABBIX_USERNAME, ZABBIX_PASSWORD) are only sent to ZABBIX_BASE_URL itself; ' +
+          'omit baseUrl to use it, or pass both username and password as arguments to query a different Zabbix server. ' +
+          'No request was sent.',
       );
     }
   }

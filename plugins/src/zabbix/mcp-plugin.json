@@ -2,13 +2,13 @@
   "manifestVersion": "2",
   "name": "zabbix",
   "id": "com.vibeforge.mcp-od.zabbix",
-  "version": "1.0.1",
+  "version": "1.0.0",
   "description": "Zabbix monitoring platform integration — host discovery, metrics, alerts, problems, events and triggers.",
   "entry": "dist/index.js",
   "dist": {
-    "hash": "mcpod-dist-v2:97f9ec99265898b425e404e137de4334cca99647c2760c38458c1a882de69537",
+    "hash": "mcpod-dist-v2:68fd3d2a3ac0940a20aa2636b7417aad152ab253bd96eaf6d9f4e7c8be3d67eb",
     "fileCount": 18,
-    "totalBytes": 163504
+    "totalBytes": 166280
   },
   "dependenciesPolicy": "bundled-only",
   "permissions": {

@@ -18,7 +18,7 @@ There are 11 built-in plugins. [The tool reference](TOOLS.md) describes every to
 | [`proxmox`](#proxmox)               | `1.0.0` | host process           | 10    | 0       | none                                                                          |
 | [`registry-tools`](#registry-tools) | `1.0.0` | host process           | 12    | 0       | none                                                                          |
 | [`snmp`](#snmp)                     | `1.0.0` | host process           | 12    | 0       | `docker`, `snmpget`, `snmpgetnext`, `snmptable`, `snmpwalk`, `where`, `which` |
-| [`zabbix`](#zabbix)                 | `1.0.1` | host process, routable | 7     | 0       | none                                                                          |
+| [`zabbix`](#zabbix)                 | `1.0.0` | host process, routable | 7     | 0       | none                                                                          |
 
 What the columns and fields mean:
 
@@ -161,7 +161,7 @@ SNMP v1/v2c/v3 agent discovery and polling — sessions, GET/WALK/TABLE, device 
 
 Zabbix monitoring platform integration — host discovery, metrics, alerts, problems, events and triggers.
 
-- **Version:** `1.0.1`
+- **Version:** `1.0.0`
 - **Runs in:** the host process by default; `MCPOD_SANDBOX_TIER` can route it to the sandbox child
 - **Declared permissions:** `network`
 - **External binaries:** none

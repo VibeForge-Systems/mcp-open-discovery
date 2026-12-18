@@ -32,7 +32,7 @@ export const CredentialsShape = {
     .string()
     .optional()
     .describe(
-      'Zabbix server base URL. Unless both username and password are passed, it must have the same origin as the server-configured ZABBIX_BASE_URL',
+      'Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX_BASE_URL; omit it to use that',
     ),
   username: z.string().optional().describe('Zabbix username for authentication'),
   password: z.string().optional().describe('Zabbix password for authentication'),
