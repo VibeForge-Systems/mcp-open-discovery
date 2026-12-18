@@ -47,11 +47,15 @@ function isWriteOpen(flags) {
   return typeof flags === 'string' ? /[wa+]/.test(flags) : typeof flags === 'number' && flags !== fs.constants.O_RDONLY;
 }
 
-function armCrash({ crashAt, tornAt }) {
+function armCrash({ crashAt, tornAt, crashAfterRenameTo }) {
   let count = 0;
   for (const name of MUTATORS) {
     const real = fs[name];
     fs[name] = function hooked(...args) {
+      if (name === 'renameSync' && crashAfterRenameTo && path.basename(String(args[1])) === crashAfterRenameTo) {
+        real.apply(fs, args);
+        process.kill(process.pid, 'SIGKILL');
+      }
       if (name === 'openSync' && !isWriteOpen(args[1])) {
         return real.apply(fs, args);
       }
@@ -159,6 +163,29 @@ function main() {
       view[id] = store.getCredential(id, true);
     }
     process.stdout.write(JSON.stringify({ proxmoxView, view }));
+    return;
+  }
+
+  if (mode === 'view-fields') {
+    // Field by field, recording a failure instead of stopping at it: for a store that holds a value
+    // no key on disk can read, which must cost that value and nothing else.
+    const proxmox = require(PROXMOX_CRYPTO);
+    const fields = {};
+    for (const [id, entry] of Object.entries(proxmox.readCredsStoreFile())) {
+      for (const field of proxmox.CREDS_SECRET_FIELDS) {
+        if (!entry[field]) {
+          continue;
+        }
+        try {
+          fields[`${id}.${field}`] = proxmox.decrypt(entry[field]);
+        } catch {
+          fields[`${id}.${field}`] = null;
+        }
+      }
+    }
+    // Then a locked operation through the credentials plugin, which finalises the rotation.
+    require(CREDENTIALS_STORE).listCredentials();
+    process.stdout.write(JSON.stringify({ fields }));
     return;
   }
 

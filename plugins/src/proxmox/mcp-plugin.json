@@ -2,13 +2,13 @@
   "manifestVersion": "2",
   "name": "proxmox",
   "id": "com.vibeforge.mcp-od.proxmox",
-  "version": "1.0.1",
+  "version": "1.0.0",
   "description": "Proxmox VE hypervisor integration — nodes, VMs, containers, storage, networks and cluster resources.",
   "entry": "dist/index.js",
   "dist": {
-    "hash": "mcpod-dist-v2:bdf3804c4262de2f50fbba28bf1b3d97c6ef0887208f939ec29c7cdf608aa8a7",
+    "hash": "mcpod-dist-v2:b610151e90037d6f034b65e98ce8ba8142ca4bdeeb1fbf430346004bdea4294a",
     "fileCount": 21,
-    "totalBytes": 160114
+    "totalBytes": 163762
   },
   "dependenciesPolicy": "bundled-only",
   "permissions": {

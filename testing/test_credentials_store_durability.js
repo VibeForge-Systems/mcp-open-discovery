@@ -21,6 +21,7 @@
 // behind, so every scenario also proves stale-lock recovery. All values are obvious fakes.
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -289,6 +290,76 @@ async function main() {
       const raw = JSON.parse(fs.readFileSync(path.join(dir, 'mcp_creds_store.json'), 'utf8'));
       assert.match(raw[LEGACY.id][LEGACY.field], /^gcm:/, 'the legacy CBC value is re-encrypted as GCM');
       assertRecovers(dir, expected, 'completed rotation');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  check(
+    'a crash after the new store lands, with one value still under the old key, keeps every other credential',
+    () => {
+      // The re-encrypted store has replaced the old one, the journal holds the new key, and one value
+      // is under the OLD key: written by a process outside the lock (an older build during a rolling
+      // upgrade), or damaged. Recovery must still promote the new key, which every other value needs,
+      // and must not destroy the old one, which that value needs.
+      const dir = freshDir();
+      try {
+        seed(dir);
+        const keyFile = path.join(dir, 'mcp_creds_key');
+        const oldKey = fs.readFileSync(keyFile);
+        const result = runWorker(dir, 'op', { op: 'rotate', crashAfterRenameTo: 'mcp_creds_store.json' });
+        assert.equal(
+          result.signal,
+          'SIGKILL',
+          `fixture: the rotation must die after the store lands: ${result.stderr}`,
+        );
+        const newKey = fs.readFileSync(path.join(dir, 'mcp_creds_key.next'));
+        assert.deepEqual(fs.readFileSync(keyFile), oldKey, 'fixture: the key file is still the old key');
+
+        const storeFile = path.join(dir, 'mcp_creds_store.json');
+        const raw = JSON.parse(fs.readFileSync(storeFile, 'utf8'));
+        const iv = crypto.randomBytes(12);
+        const cipher = crypto.createCipheriv('aes-256-gcm', oldKey, iv);
+        const body = cipher.update('synthetic-foreign-value', 'utf8', 'base64') + cipher.final('base64');
+        raw.gamma.password = `gcm:${iv.toString('base64')}:${cipher.getAuthTag().toString('base64')}:${body}`;
+        fs.writeFileSync(storeFile, JSON.stringify(raw, null, 2));
+
+        const expectedFields = {};
+        for (const [id, fields] of Object.entries(expected)) {
+          for (const [field, value] of Object.entries(fields)) {
+            expectedFields[`${id}.${field}`] = value;
+          }
+        }
+        expectedFields['gamma.password'] = null;
+
+        for (const pass of ['first load', 'second load']) {
+          const { fields } = mustSucceed(runWorker(dir, 'view-fields'), `view after recovery (${pass})`);
+          assert.deepEqual(fields, expectedFields, `${pass}: every value but the foreign one must decrypt`);
+        }
+        assert.deepEqual(fs.readFileSync(keyFile), newKey, 'the new key is promoted');
+        const preserved = fs.readdirSync(dir).filter((entry) => entry.startsWith('mcp_creds_key.superseded-'));
+        assert.equal(preserved.length, 1, `the old key is preserved aside, found ${preserved}`);
+        assert.deepEqual(fs.readFileSync(path.join(dir, preserved[0])), oldKey, 'the preserved file is the old key');
+        assertNoDebris(dir, 'foreign value recovery');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  check('a journal whose store never landed is set aside, not deleted', () => {
+    const dir = freshDir();
+    try {
+      seed(dir);
+      const oldKey = fs.readFileSync(path.join(dir, 'mcp_creds_key'));
+      const result = runWorker(dir, 'op', { op: 'rotate', crashAfterRenameTo: 'mcp_creds_key.next' });
+      assert.equal(result.signal, 'SIGKILL', `fixture: the rotation must die after the journal: ${result.stderr}`);
+      const journal = fs.readFileSync(path.join(dir, 'mcp_creds_key.next'));
+      assertRecovers(dir, expected, 'journal without store');
+      assert.deepEqual(fs.readFileSync(path.join(dir, 'mcp_creds_key')), oldKey, 'the old key stays');
+      const discarded = fs.readdirSync(dir).filter((entry) => entry.startsWith('mcp_creds_key.next.discarded-'));
+      assert.equal(discarded.length, 1, `the unused journal is set aside, found ${discarded}`);
+      assert.deepEqual(fs.readFileSync(path.join(dir, discarded[0])), journal);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

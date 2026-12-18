@@ -80,12 +80,16 @@ export function getCredsKey(): Buffer {
  * The key file a reader must use, given what is on disk.
  *
  * Normally that is CREDS_KEY_PATH. While CREDS_KEY_NEXT_PATH exists a rotation is in flight or was
- * interrupted, and the store on disk is under ONE of the two keys: the old one if the crash came
- * before the re-encrypted store replaced the old store, the new one after. The store itself says
- * which: every GCM value carries an authentication tag, so a key either verifies all of them or it
- * is the wrong key (a false verify is a 2^-128 event per value). This needs no write, so a reader
- * that cannot take the lock still decrypts correctly; a writer then finalises the rotation under
- * the lock (finaliseInterruptedRotation).
+ * interrupted. The store on disk was written under the old key if the crash came before the
+ * re-encrypted store replaced the old store, and under the new one after. The store itself says
+ * which: every GCM value carries an authentication tag, and a tag that verifies under the new key
+ * cannot have been written under any other (a false verify is a 2^-128 event). So ONE value that
+ * verifies under the new key proves the re-encrypted store landed. Requiring EVERY value to verify
+ * would be wrong: a value that is damaged, or was written under the old key by a process outside
+ * the lock (an older build during a rolling upgrade), would then make recovery throw away the only
+ * key every other credential is under. This needs no write, so a reader that cannot take the lock
+ * still decrypts correctly; a writer then finalises the rotation under the lock
+ * (finaliseInterruptedRotation).
  */
 function resolveCredsKeyFiles(): Buffer {
   const current = readKeyFile(CREDS_KEY_PATH);
@@ -93,7 +97,7 @@ function resolveCredsKeyFiles(): Buffer {
     return current;
   }
   const next = readKeyFile(CREDS_KEY_NEXT_PATH);
-  return storeIsUnderKey(readCredsStoreFile(), next) ? next : current;
+  return rotatedStoreLanded(readCredsStoreFile(), next) ? next : current;
 }
 
 function readKeyFile(file: string): Buffer {
@@ -327,25 +331,36 @@ function encryptedValues(store: object): string[] {
 }
 
 /**
- * Is every encrypted value in `store` readable under `key`, and is there at least one?
- *
- * A rotation writes only GCM values, so a store holding any legacy CBC value was not written by a
- * rotation and is under the old key. A store with no encrypted values at all reads the same under
- * either key, and the answer false keeps the old one.
+ * Did a rotation to `key` replace the store? True when at least one GCM value verifies under it.
+ * Only a rotation to `key` writes values under `key`, so one authenticated value is proof; see
+ * resolveCredsKeyFiles for why no stricter rule is safe. A store with no GCM value reads the same
+ * under either key, and the answer false keeps the old one.
  */
-function storeIsUnderKey(store: object, key: Buffer): boolean {
-  const values = encryptedValues(store);
-  if (values.length === 0 || values.some((value) => !value.startsWith('gcm:'))) {
-    return false;
-  }
-  try {
-    for (const value of values) {
-      decryptWith(value, key);
+function rotatedStoreLanded(store: object, key: Buffer): boolean {
+  return encryptedValues(store).some((value) => {
+    if (!value.startsWith('gcm:')) {
+      return false;
     }
-    return true;
-  } catch {
-    return false;
+    try {
+      decryptWith(value, key);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** How many encrypted values in `store` do not decrypt under `key`. */
+function countUnreadable(store: object, key: Buffer): number {
+  let unreadable = 0;
+  for (const value of encryptedValues(store)) {
+    try {
+      decryptWith(value, key);
+    } catch {
+      unreadable += 1;
+    }
   }
+  return unreadable;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -593,9 +608,14 @@ function removeCrashedTemporaries(): void {
  * Complete or undo a rotation a crash interrupted. Runs under the lock, so no writer is mid-flight
  * and every temporary present is debris (one may hold a key, so it must not linger).
  *
- * The journal exists, so the store is under the old key or the new one (resolveCredsKeyFiles):
- * under the new one, the store was already replaced and the key is promoted; under the old one,
- * the store was never replaced and the new key is discarded.
+ * The journal exists. If the re-encrypted store landed (rotatedStoreLanded), the new key is
+ * promoted; otherwise the store was never replaced and the new key is set aside. NO KEY FILE IS
+ * DELETED on this path, because recovery runs after something already went wrong and a value
+ * under the other key may still exist: a discarded journal is renamed to
+ * mcp_creds_key.next.discarded-<time>, and before a promotion the old key is hard-linked to
+ * mcp_creds_key.superseded-<time> (a link, so mcp_creds_key itself never goes missing, even for an
+ * instant). Values the promoted key cannot read are counted on stderr, so the operator knows to
+ * look at the preserved file. Both names hold a key and are as sensitive as the key file.
  */
 export function finaliseInterruptedRotation(): void {
   removeCrashedTemporaries();
@@ -603,10 +623,30 @@ export function finaliseInterruptedRotation(): void {
     return;
   }
   const next = readKeyFile(CREDS_KEY_NEXT_PATH);
-  if (storeIsUnderKey(readCredsStoreFile(), next)) {
+  const store = readCredsStoreFile();
+  const stamp = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  if (rotatedStoreLanded(store, next)) {
+    const superseded = `${CREDS_KEY_PATH}.superseded-${stamp}`;
+    if (fs.existsSync(CREDS_KEY_PATH)) {
+      try {
+        fs.linkSync(CREDS_KEY_PATH, superseded);
+      } catch (error) {
+        if (!LINK_UNSUPPORTED.has((error as NodeJS.ErrnoException).code ?? '')) {
+          throw error;
+        }
+        writeFileAtomicSync(superseded, fs.readFileSync(CREDS_KEY_PATH));
+      }
+    }
     fs.renameSync(CREDS_KEY_NEXT_PATH, CREDS_KEY_PATH);
+    const unreadable = countUnreadable(store, next);
+    if (unreadable > 0) {
+      console.error(
+        `[credentials] An interrupted key rotation was completed, but ${unreadable} stored value(s) ` +
+          `do not decrypt under the new key. The previous key is preserved at ${superseded}.`,
+      );
+    }
   } else {
-    fs.unlinkSync(CREDS_KEY_NEXT_PATH);
+    fs.renameSync(CREDS_KEY_NEXT_PATH, `${CREDS_KEY_NEXT_PATH}.discarded-${stamp}`);
   }
   fsyncDirectory(DATA_DIR);
 }
