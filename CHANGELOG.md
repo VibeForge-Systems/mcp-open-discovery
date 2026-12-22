@@ -251,6 +251,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An agent can search the marketplace and install a package by name.** `mcp_od_registry_search`
+  finds packages by name or purpose and shows each one's signer, declared permissions and download
+  URL. `mcp_od_registry_install_package` installs one by name and version, under the same signature
+  check as a URL install, and refuses a bundle that is not the package named or a version other than
+  the one reviewed. `mcp_od_registry_list_available` also reports `declaredPermissions` in JSON.
 - **`mcp_od_nmap_ping_scan` takes `privileged` and `timing_template`.** Without privileges, `nmap -sn`
   probes TCP ports 80 and 443 only, so a host that firewalls both is reported down. With
   `privileged: true` the scan runs with `--privileged` and finds hosts on the local segment by ARP.

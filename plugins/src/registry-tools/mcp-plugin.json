@@ -14,6 +14,8 @@
     "tools": [
       "mcp_od_registry_list_plugins",
       "mcp_od_registry_list_available",
+      "mcp_od_registry_search",
+      "mcp_od_registry_install_package",
       "mcp_od_registry_install",
       "mcp_od_registry_activate",
       "mcp_od_registry_deactivate",
@@ -31,8 +33,8 @@
   "dependencies": [],
   "dependenciesPolicy": "bundled-only",
   "dist": {
-    "hash": "mcpod-dist-v2:0b2d84ce39ab15b620b8baeaa920520ccd7a09f05e3d3719aeb9de38953ec16c",
+    "hash": "mcpod-dist-v2:a9df5d119a71c6d456717aac9c9cf7f002efd02ce38fdf98f460bc233c39ea64",
     "fileCount": 18,
-    "totalBytes": 91921
+    "totalBytes": 102700
   }
 }

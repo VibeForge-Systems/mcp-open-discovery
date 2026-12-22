@@ -1,9 +1,11 @@
 import axios, { type AxiosInstance } from 'axios';
 
 import type {
+  DeclaredPermissions,
   MarketplaceListing,
   MarketplaceListingsResponse,
   MarketplacePlugin,
+  MarketplaceSearchResult,
   PluginUpdateAvailability,
 } from '../../types';
 import { createLogger } from '../../utils';
@@ -60,6 +62,44 @@ function compareSemver(left: string, right: string): number {
 /** OD's TrustedKeyType. Anything else a catalogue sends is reported as null, not passed through. */
 function normalizeSignedBy(value: unknown): MarketplacePlugin['signedBy'] {
   return value === 'vibeforge' || value === 'enterprise' ? value : null;
+}
+
+const PERMISSION_KEYS = ['network', 'fsRead', 'exec'] as const;
+
+/** Only the three known keys, and only the boolean ones the catalogue sent; null when there are none. */
+function normalizePermissions(value: unknown): DeclaredPermissions | null {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const declared: DeclaredPermissions = {};
+  for (const key of PERMISSION_KEYS) {
+    const flag = (value as Record<string, unknown>)[key];
+    if (typeof flag === 'boolean') {
+      declared[key] = flag;
+    }
+  }
+  return Object.keys(declared).length > 0 ? declared : null;
+}
+
+/**
+ * How well one package answers a query, 0 for not at all.
+ *
+ * Any term may match, and more matching terms rank higher: an agent searches with a phrase such as
+ * "monitor network devices", and requiring every word would answer nothing. A name outranks a tag,
+ * a tag outranks the category, author or description.
+ */
+function scorePlugin(plugin: MarketplacePlugin, terms: string[]): number {
+  const name = plugin.name.toLowerCase();
+  const tags = plugin.tags.map((tag) => String(tag).toLowerCase());
+  const prose = [plugin.description, plugin.category, plugin.author ?? ''].join(' ').toLowerCase();
+  let score = 0;
+  for (const term of terms) {
+    if (name === term) score += 100;
+    else if (name.includes(term)) score += 20;
+    else if (tags.some((tag) => tag.includes(term))) score += 8;
+    else if (prose.includes(term)) score += 3;
+  }
+  return score;
 }
 
 function count(value: unknown): number {
@@ -120,6 +160,57 @@ export class MarketplaceClient {
   }
 
   /**
+   * The packages that match `query`, best match first.
+   *
+   * Matched here over the whole catalogue rather than with the route's own `search` parameter. That
+   * one matches whole words, so "prom" would not find prometheus, and a marketplace that ignored it
+   * would answer every package as a match. The cost is the full read listAvailable already makes.
+   */
+  async search(query: string, limit: number): Promise<MarketplaceSearchResult> {
+    const terms = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))];
+    const catalogue = await this.listAvailable();
+    const matches = catalogue
+      .map((plugin) => ({ plugin, score: scorePlugin(plugin, terms) }))
+      .filter((entry) => entry.score > 0)
+      .sort((left, right) => right.score - left.score || left.plugin.name.localeCompare(right.plugin.name));
+    return {
+      query,
+      total: matches.length,
+      catalogueSize: catalogue.length,
+      plugins: matches.slice(0, limit).map((entry) => entry.plugin),
+    };
+  }
+
+  /**
+   * The one release `name` and `version` name, or a refusal that says what to do instead.
+   *
+   * The version is required and must be the one on offer. The caller read a signer and permissions
+   * for ONE release; if the catalogue moved on since, installing whatever is newest would install
+   * something nobody looked at.
+   */
+  async resolveRelease(name: string, version: string): Promise<MarketplacePlugin & { downloadUrl: string }> {
+    const named = (await this.listAvailable()).filter((plugin) => plugin.name === name);
+    if (named.length > 1) {
+      throw new Error(`The marketplace lists ${named.length} packages named "${name}". Install by URL instead.`);
+    }
+    const [plugin] = named;
+    if (!plugin) {
+      throw new Error(
+        `The marketplace lists no package named "${name}". Names match exactly; mcp_od_registry_search finds them.`,
+      );
+    }
+    if (plugin.version !== version) {
+      throw new Error(
+        `The marketplace offers ${name}@${plugin.version}, not ${version}. Review that release before installing it.`,
+      );
+    }
+    if (!plugin.downloadUrl) {
+      throw new Error(`The marketplace lists ${name}@${version} without a download this server can use.`);
+    }
+    return { ...plugin, downloadUrl: plugin.downloadUrl };
+  }
+
+  /**
    * One catalogue entry as an installable plugin, or null when it has no published release to install.
    *
    * Not the same as "nothing about it is installable": an entry whose downloadUrl is absent or refused
@@ -171,6 +262,7 @@ export class MarketplaceClient {
       },
       downloadUrl: this.absolutize(listing.downloadUrl),
       signedBy: normalizeSignedBy(listing.signedBy),
+      declaredPermissions: normalizePermissions(release.declaredPermissions),
       publishedAt: release.publishedAt ?? null,
       updatedAt: listing.updatedAt ?? '',
     };

@@ -4,6 +4,17 @@ export interface MarketplacePluginCapabilities {
   prompts: number;
 }
 
+/**
+ * What a package's author says it needs. Only the keys the manifest states are present, so absent
+ * and false stay different claims. The marketplace signature covers dist/ and not the manifest, so
+ * this is the author's word and is never verified: show it as declared.
+ */
+export interface DeclaredPermissions {
+  network?: boolean;
+  fsRead?: boolean;
+  exec?: boolean;
+}
+
 export interface MarketplacePlugin {
   id: string;
   name: string;
@@ -19,6 +30,8 @@ export interface MarketplacePlugin {
   capabilities: MarketplacePluginCapabilities;
   downloadUrl: string | null;
   signedBy: 'vibeforge' | 'enterprise' | null;
+  /** Null when the author declared none, or the catalogue does not report them. */
+  declaredPermissions: DeclaredPermissions | null;
   publishedAt: string | null;
   updatedAt: string;
 }
@@ -48,6 +61,7 @@ export interface MarketplaceListing {
     status?: string;
     publishedAt?: string | null;
     capabilities?: { tools?: number; prompts?: number; resources?: number } | null;
+    declaredPermissions?: unknown;
   } | null;
   updatedAt?: string;
 }
@@ -55,6 +69,15 @@ export interface MarketplaceListing {
 export interface MarketplaceListingsResponse {
   listings: MarketplaceListing[];
   pagination: { current: number; pages: number; total: number; limit: number };
+}
+
+export interface MarketplaceSearchResult {
+  query: string;
+  /** Packages that match, before `limit` is applied. */
+  total: number;
+  /** Packages in the catalogue, so no match in a full catalogue is not read as an empty one. */
+  catalogueSize: number;
+  plugins: MarketplacePlugin[];
 }
 
 export interface MarketplaceTokenRecord {

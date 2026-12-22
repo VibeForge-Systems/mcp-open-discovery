@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import type { AuditEntry, CapabilityStateRecord, MarketplacePlugin, PluginSummaryRecord } from './types';
+import type {
+  AuditEntry,
+  CapabilityStateRecord,
+  MarketplacePlugin,
+  MarketplaceSearchResult,
+  PluginSummaryRecord,
+} from './types';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -20,6 +26,12 @@ export interface CapabilityGateResult {
 type TypedPluginManager = {
   list(filter?: { state?: string }): PluginSummaryRecord[];
   listAvailableFromMarketplace(): Promise<MarketplacePlugin[]>;
+  searchMarketplace(query: string, limit: number): Promise<MarketplaceSearchResult>;
+  installFromMarketplace(
+    name: string,
+    version: string,
+    options?: { actor?: string; autoActivate?: boolean },
+  ): Promise<UnknownRecord>;
   install(source: string, options?: { actor?: string; autoActivate?: boolean }): Promise<UnknownRecord>;
   activate(pluginId: string, options?: { actor?: string }): Promise<UnknownRecord>;
   deactivate(pluginId: string, options?: { actor?: string }): Promise<UnknownRecord>;
@@ -122,6 +134,16 @@ export function getPluginManager(): TypedPluginManager {
     },
     listAvailableFromMarketplace(): Promise<MarketplacePlugin[]> {
       return module.listAvailableFromMarketplace();
+    },
+    searchMarketplace(query: string, limit: number): Promise<MarketplaceSearchResult> {
+      return module.searchMarketplace(query, limit);
+    },
+    installFromMarketplace(
+      name: string,
+      version: string,
+      options?: { actor?: string; autoActivate?: boolean },
+    ): Promise<UnknownRecord> {
+      return module.installFromMarketplace(name, version, options);
     },
     install(source: string, options?: { actor?: string; autoActivate?: boolean }): Promise<UnknownRecord> {
       return module.install(source, options);

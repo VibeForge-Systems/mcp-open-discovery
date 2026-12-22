@@ -80,6 +80,27 @@ export const InstallInputShape = {
   auto_activate: z.boolean().default(false).describe('Automatically activate after install'),
 } satisfies z.ZodRawShape;
 
+export const SearchMarketplaceInputShape = {
+  query: z
+    .string()
+    .trim()
+    .min(2)
+    .max(200)
+    .describe('What to look for: a package name, or words for the job, such as "monitoring alerts"'),
+  limit: z.number().int().min(1).max(50).default(10).describe('Most packages to return, best match first'),
+  response_format: ResponseFormatSchema,
+} satisfies z.ZodRawShape;
+
+export const InstallPackageInputShape = {
+  name: z.string().min(1).max(200).describe('Package name exactly as mcp_od_registry_search prints it'),
+  version: z
+    .string()
+    .min(1)
+    .max(100)
+    .describe('The version that was reviewed. Refused when the marketplace now offers another one'),
+  auto_activate: z.boolean().default(false).describe('Automatically activate after install'),
+} satisfies z.ZodRawShape;
+
 export const PluginIdInputShape = {
   plugin_id: z.string().describe('Plugin ID in format name@version'),
 } satisfies z.ZodRawShape;
@@ -205,4 +226,16 @@ export interface MarketplacePlugin {
   name: string;
   version: string;
   description?: string;
+  author?: string | null;
+  downloadUrl?: string | null;
+  signedBy?: string | null;
+  declaredPermissions?: { network?: boolean; fsRead?: boolean; exec?: boolean } | null;
+  capabilities?: { tools: number; resources: number; prompts: number };
+}
+
+export interface MarketplaceSearchResult {
+  query: string;
+  total: number;
+  catalogueSize: number;
+  plugins: MarketplacePlugin[];
 }

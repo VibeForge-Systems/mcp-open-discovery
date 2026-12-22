@@ -7,7 +7,7 @@ import { actorFrom, type CallerExtra } from './caller';
 import { parseEnvFlag } from './env-flag';
 import { getPluginDb, getPluginManager, type CapabilityKind, setHostServices } from './host-adapter';
 import type { HostServices } from './host-adapter';
-import type { CapabilityStateRecord, TrustedKeyListing } from './types';
+import type { CapabilityStateRecord, MarketplacePlugin, TrustedKeyListing } from './types';
 import {
   buildErrorResponse,
   buildJsonResponse,
@@ -20,6 +20,7 @@ import {
   AuditLogInputShape,
   CapabilityGateInputShape,
   InstallInputShape,
+  InstallPackageInputShape,
   ListPluginsInputShape,
   ListSigningKeysInputShape,
   OpenReadAnnotations,
@@ -28,6 +29,7 @@ import {
   ReadOnlyResponseInputShape,
   RemoveAnnotations,
   RevokeSigningKeyInputShape,
+  SearchMarketplaceInputShape,
   SigningKeyInputShape,
   TrustStoreWriteAnnotations,
   UpdateInputShape,
@@ -254,6 +256,37 @@ function renderKeyListing(key: TrustedKeyListing): string {
   return lines.join('\n');
 }
 
+/** Catalogue text is author-supplied: one line, no control characters, and bounded. */
+function catalogueText(value: unknown, max = 300): string {
+  const text = String(value ?? '')
+    .replace(/[\p{Cc}\s]+/gu, ' ')
+    .trim();
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+function renderPermissions(declared: MarketplacePlugin['declaredPermissions']): string {
+  if (!declared) {
+    return 'none declared';
+  }
+  const labels = { network: 'network', fsRead: 'file read', exec: 'run programs' } as const;
+  return (Object.keys(labels) as Array<keyof typeof labels>)
+    .filter((key) => declared[key] !== undefined)
+    .map((key) => `${labels[key]} ${declared[key] ? 'yes' : 'no'}`)
+    .join(', ');
+}
+
+/** What a person needs to say yes or no to one release, and what the agent needs to install it. */
+function renderSearchHit(plugin: MarketplacePlugin & { installed: string | null }): string {
+  const counts = plugin.capabilities;
+  return [
+    `- **${catalogueText(plugin.name)}** v${catalogueText(plugin.version)}: ${catalogueText(plugin.description)}`,
+    `  - signed by: ${plugin.signedBy ?? 'no signer reported'} (the catalogue's word; checked at install) · author: ${catalogueText(plugin.author) || 'unknown'}`,
+    `  - declared permissions, not verified: ${renderPermissions(plugin.declaredPermissions)}`,
+    ...(counts ? [`  - ${counts.tools} tools, ${counts.resources} resources, ${counts.prompts} prompts`] : []),
+    `  - ${plugin.installed ? `already installed as ${plugin.installed}` : plugin.downloadUrl ? `download: ${plugin.downloadUrl}` : 'no download available'}`,
+  ].join('\n');
+}
+
 const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_registry_list_plugins',
@@ -301,6 +334,51 @@ const toolDefinitions: ToolRegistration[] = [
         );
       } catch (error) {
         return buildErrorResponse(`Marketplace error: ${getErrorMessage(error)}`);
+      }
+    },
+  },
+  {
+    name: 'mcp_od_registry_search',
+    description:
+      'Search the marketplace for packages to add to this server, by name or by what they do. Each match ' +
+      'shows its version, signer, author, the permissions its author declares, its download URL and ' +
+      'whether it is already installed. Installs nothing.',
+    inputSchema: SearchMarketplaceInputShape,
+    annotations: OpenReadAnnotations,
+    handler: async ({ limit, query, response_format }) => {
+      try {
+        const manager = getPluginManager();
+        const result = await manager.searchMarketplace(query, limit);
+        const installed = new Map(manager.list().map((plugin) => [plugin.name, plugin.id]));
+        const plugins = result.plugins.map((plugin) => ({ ...plugin, installed: installed.get(plugin.name) ?? null }));
+        const heading = `## Marketplace matches for "${catalogueText(query)}" (${plugins.length} of ${result.total})`;
+        const body = plugins.length
+          ? plugins.map(renderSearchHit).join('\n')
+          : `No match among ${result.catalogueSize} packages. mcp_od_registry_list_available lists them all.`;
+        return buildTextResponse({ ...result, count: plugins.length, plugins }, `${heading}\n${body}`, response_format);
+      } catch (error) {
+        return buildErrorResponse(`Marketplace error: ${getErrorMessage(error)}`);
+      }
+    },
+  },
+  {
+    name: 'mcp_od_registry_install_package',
+    description:
+      'Install a marketplace package by name and version, as mcp_od_registry_search reports them. ' +
+      'An installed plugin runs inside this server with its access, so first show the user the signer ' +
+      'and declared permissions and get their yes. The signature is checked against the trust store of ' +
+      'this server, and the bundle must be the named package. Not activated unless auto_activate is true.',
+    inputSchema: InstallPackageInputShape,
+    annotations: WriteAnnotations,
+    handler: async ({ auto_activate, name, version }, extra?: CallerExtra) => {
+      try {
+        const result = await getPluginManager().installFromMarketplace(name, version, {
+          actor: actorFrom(extra),
+          autoActivate: auto_activate,
+        });
+        return buildJsonResponse({ message: `Installed ${name}@${version}`, ...result });
+      } catch (error) {
+        return buildErrorResponse(error);
       }
     },
   },

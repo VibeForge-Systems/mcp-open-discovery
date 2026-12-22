@@ -181,8 +181,9 @@ listings:
 2. **Trust its signing key.** Get the marketplace's signing key, and the key id its signatures name,
    from the marketplace's operator. Trust that key under exactly that id, as
    [Installing A Plugin](docs/PLUGIN_OPERATIONS.md#installing-a-plugin) describes.
-3. **Install.** `mcp_od_registry_list_available` lists the catalogue as your server sees it, and
-   `mcp_od_registry_install` takes a release's download URL as its `source`.
+3. **Find and install.** `mcp_od_registry_search` finds packages by name or purpose and shows each
+   one's signer and declared permissions. `mcp_od_registry_install_package` installs one by name and
+   version.
 
 ### Publish your own
 

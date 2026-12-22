@@ -16,7 +16,7 @@ There are 11 built-in plugins. [The tool reference](TOOLS.md) describes every to
 | [`openapi-bridge`](#openapi-bridge) | `0.1.0` | sandbox child          | 2     | 0       | none                                                                          |
 | [`prompts`](#prompts)               | `1.0.0` | sandbox child          | 0     | 6       | none                                                                          |
 | [`proxmox`](#proxmox)               | `1.0.0` | host process           | 10    | 0       | none                                                                          |
-| [`registry-tools`](#registry-tools) | `1.0.0` | host process           | 12    | 0       | none                                                                          |
+| [`registry-tools`](#registry-tools) | `1.0.0` | host process           | 14    | 0       | none                                                                          |
 | [`snmp`](#snmp)                     | `1.0.0` | host process           | 12    | 0       | `docker`, `snmpget`, `snmpgetnext`, `snmptable`, `snmpwalk`, `where`, `which` |
 | [`zabbix`](#zabbix)                 | `1.0.0` | host process, routable | 7     | 0       | none                                                                          |
 
@@ -143,7 +143,7 @@ Plugin lifecycle management tools — install, activate, deactivate, update, aud
 - **External binaries:** none
 - **Credential store:** not used
 - **Environment variables read:** `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`
-- **Tools (12):** [`mcp_od_registry_activate`](TOOLS.md#mcp_od_registry_activate), [`mcp_od_registry_add_signing_key`](TOOLS.md#mcp_od_registry_add_signing_key), [`mcp_od_registry_audit_log`](TOOLS.md#mcp_od_registry_audit_log), [`mcp_od_registry_deactivate`](TOOLS.md#mcp_od_registry_deactivate), [`mcp_od_registry_disable_capability`](TOOLS.md#mcp_od_registry_disable_capability), [`mcp_od_registry_enable_capability`](TOOLS.md#mcp_od_registry_enable_capability), [`mcp_od_registry_install`](TOOLS.md#mcp_od_registry_install), [`mcp_od_registry_list_available`](TOOLS.md#mcp_od_registry_list_available), [`mcp_od_registry_list_plugins`](TOOLS.md#mcp_od_registry_list_plugins), [`mcp_od_registry_list_signing_keys`](TOOLS.md#mcp_od_registry_list_signing_keys), [`mcp_od_registry_revoke_signing_key`](TOOLS.md#mcp_od_registry_revoke_signing_key), [`mcp_od_registry_update`](TOOLS.md#mcp_od_registry_update)
+- **Tools (14):** [`mcp_od_registry_activate`](TOOLS.md#mcp_od_registry_activate), [`mcp_od_registry_add_signing_key`](TOOLS.md#mcp_od_registry_add_signing_key), [`mcp_od_registry_audit_log`](TOOLS.md#mcp_od_registry_audit_log), [`mcp_od_registry_deactivate`](TOOLS.md#mcp_od_registry_deactivate), [`mcp_od_registry_disable_capability`](TOOLS.md#mcp_od_registry_disable_capability), [`mcp_od_registry_enable_capability`](TOOLS.md#mcp_od_registry_enable_capability), [`mcp_od_registry_install`](TOOLS.md#mcp_od_registry_install), [`mcp_od_registry_install_package`](TOOLS.md#mcp_od_registry_install_package), [`mcp_od_registry_list_available`](TOOLS.md#mcp_od_registry_list_available), [`mcp_od_registry_list_plugins`](TOOLS.md#mcp_od_registry_list_plugins), [`mcp_od_registry_list_signing_keys`](TOOLS.md#mcp_od_registry_list_signing_keys), [`mcp_od_registry_revoke_signing_key`](TOOLS.md#mcp_od_registry_revoke_signing_key), [`mcp_od_registry_search`](TOOLS.md#mcp_od_registry_search), [`mcp_od_registry_update`](TOOLS.md#mcp_od_registry_update)
 
 ## `snmp`
 

@@ -34,6 +34,15 @@ the publisher's key comes first.
    plugin when `autoLoad` is `true`. Its optional `checksum` and `signature` (with `publicKey`) check
    the downloaded or local archive itself, and are refused for a directory.
 
+   From the marketplace `MARKETPLACE_URL` names, install by package name instead:
+
+   1. `mcp_od_registry_search` takes a `query` and shows each match's version, signer, declared
+      permissions and download URL. The permissions are the author's statement: the signature does not
+      cover them, and the server does not enforce them.
+   2. `mcp_od_registry_install_package` takes the `name` and `version` you reviewed. It refuses when
+      the marketplace now offers another version, when the bundle is not the package named, and when
+      a plugin of that name is already installed. The signature check is the same one.
+
 3. **Check the result** ([Reading An Install Result](#reading-an-install-result)). A plugin installed
    without automatic activation is not served until `mcp_od_registry_activate` is called with its
    `plugin_id`, `<name>@<version>`.

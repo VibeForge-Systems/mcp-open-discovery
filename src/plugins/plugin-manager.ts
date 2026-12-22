@@ -8,6 +8,7 @@ import path from 'path';
 
 import type {
   MarketplacePlugin,
+  MarketplaceSearchResult,
   PluginActivateOptions,
   PluginActivateResult,
   PluginCapabilityGateFailure,
@@ -2493,7 +2494,8 @@ export function list(filter?: { state?: string }): PluginSummary[] {
   return getAllPlugins(filter?.state ? { state: filter.state as PluginSummary['lifecycle_state'] } : undefined);
 }
 
-export async function listAvailableFromMarketplace(): Promise<MarketplacePlugin[]> {
+/** The configured marketplace, or a refusal naming the setting that is missing. */
+function marketplaceClient(): MarketplaceClient {
   const baseUrl = process.env.MARKETPLACE_URL;
   if (!baseUrl) {
     // Returning [] here rendered as "Available from Marketplace (0)" — indistinguishable from a
@@ -2505,11 +2507,44 @@ export async function listAvailableFromMarketplace(): Promise<MarketplacePlugin[
     );
   }
 
-  const client = new MarketplaceClient({
+  return new MarketplaceClient({
     baseUrl,
     token: process.env.MARKETPLACE_TOKEN ?? null,
   });
-  return client.listAvailable();
+}
+
+export async function listAvailableFromMarketplace(): Promise<MarketplacePlugin[]> {
+  return marketplaceClient().listAvailable();
+}
+
+export async function searchMarketplace(query: string, limit: number): Promise<MarketplaceSearchResult> {
+  return marketplaceClient().search(query, limit);
+}
+
+/**
+ * Install the release a marketplace package name and version name.
+ *
+ * This chooses a URL and then calls install(), so the signature, dist-hash and activation rules are
+ * install()'s own and there is no second copy of them here. What it adds is `pluginId`: the
+ * catalogue is not signed, so a listing could point one name at another package's validly signed
+ * zip, and install() refuses a bundle whose own manifest is not the package that was asked for.
+ */
+export async function installFromMarketplace(
+  name: string,
+  version: string,
+  options: Pick<PluginInstallOptions, 'actor' | 'autoActivate'> = {},
+): Promise<PluginInstallResult> {
+  const installed = getAllPlugins().find((plugin) => plugin.name === name);
+  if (installed) {
+    throw new Error(
+      `${name} is already installed as ${installed.id}. ` +
+        (installed.is_builtin
+          ? 'It is built in, so it is updated with the server.'
+          : 'Move to another version with mcp_od_registry_update.'),
+    );
+  }
+  const release = await marketplaceClient().resolveRelease(name, version);
+  return install(release.downloadUrl, { ...options, pluginId: `${name}@${version}` });
 }
 
 export function getMcpServer(): McpServer | null {
