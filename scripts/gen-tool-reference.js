@@ -200,6 +200,9 @@ function code(value, { cell = false } = {}) {
   const longest = Math.max(0, ...(s.match(/`+/g) ?? []).map((run) => run.length));
   const fence = '`'.repeat(longest + 1);
   const pad = s.startsWith('`') || s.endsWith('`') || (s.startsWith(' ') && s.endsWith(' ')) ? ' ' : '';
+  // Only the pipe is escaped, never the backslash. Inside a table, GFM treats \| as the one escape
+  // and leaves a code span's other backslashes literal, so escaping them too would print every
+  // backslash twice. Checked against cmark-gfm and markdown-it for values such as a\|b and C:\dir.
   if (cell) s = s.replace(/\|/g, '\\|');
   return `${fence}${pad}${s}${pad}${fence}`;
 }

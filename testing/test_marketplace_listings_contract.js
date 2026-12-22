@@ -307,6 +307,19 @@ const server = http.createServer((req, res) => {
     assert.equal(pinned.absolutize('/api/x.zip'), 'https://marketplace.test/api/x.zip');
   });
 
+  await check('trailing slashes are dropped from the base, in linear time', () => {
+    const slashed = new MarketplaceClient({ baseUrl: 'https://marketplace.test///', token: null });
+    assert.equal(slashed.absolutize('/api/x.zip'), 'https://marketplace.test/api/x.zip', 'trailing slashes survived');
+    // The base used to be trimmed with /\/+$/, which backtracks quadratically on a long run of
+    // slashes that does not end the string: 100,000 of them took about 4 s. The scan takes
+    // microseconds, so the bound below is generous for a slow runner and still fails the regex.
+    const hostile = `https://marketplace.test${'/'.repeat(100_000)}x`;
+    const started = process.hrtime.bigint();
+    new MarketplaceClient({ baseUrl: hostile, token: null });
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.ok(ms < 500, `normalizing a 100,000-slash base took ${ms.toFixed(0)} ms`);
+  });
+
   await check('an unset MARKETPLACE_URL is reported, not rendered as an empty catalogue', async () => {
     const pluginManager = require('../dist-ts/src/plugins/plugin-manager');
     const saved = process.env.MARKETPLACE_URL;

@@ -248,6 +248,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Each one is now a `warn` line from `AMQP_TRANSPORT`, with the error's class and its text up to
   anything that could quote the body, and never the body. At most 5 lines a minute are written;
   the next line after that counts the ones held back.
+- **Proxmox tables keep a value's backslashes.** A cell escaped its pipes but not its backslashes,
+  so a value holding `\|` rendered as `|`, and a JSON value lost the backslash of each escaped
+  quote. Backslashes are now escaped first.
+- **`MarketplaceClient` trims its base URL in linear time.** Trailing slashes were removed with a
+  regular expression that backtracks quadratically on a long run of slashes not at the end of the
+  string; 100,000 of them took about 4 s. The server's own `MARKETPLACE_URL` is operator
+  configuration, but the class is exported, so a caller could pass it untrusted input.
 
 ### Added
 
