@@ -130,6 +130,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docker/compose.yml` passes that default through. Such a request is now answered with a JSON-RPC
   error: `400` and `-32700` for a body that does not parse, `413` or `415` with `-32600`, and `500`
   with `-32603` for anything else, which is also logged.
+- **axios is 1.21.1 or later.** 1.7.6 to 1.20.0 are affected by
+  [GHSA-6746-99mh-37fc](https://github.com/advisories/GHSA-6746-99mh-37fc) (high): a
+  prototype-polluted `unsubscribe` throws an uncaught exception during fetch signal cleanup. The
+  dependency range is raised to `^1.21.1`, so an install of this package cannot resolve an affected
+  version. hono, which the MCP SDK brings in, moves to 4.13.28 for
+  [GHSA-fchq-xxfc-3c5m](https://github.com/advisories/GHSA-fchq-xxfc-3c5m) (low); this server does
+  not use its AWS Lambda adapters.
 
 ### Changed
 
