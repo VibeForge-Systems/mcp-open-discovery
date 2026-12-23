@@ -322,6 +322,15 @@ function testDegradesOnUnexpectedShapes() {
     const out = r.renderNodes([{ node: 'a|b', status: 'online' }]);
     assert.match(out, /a\\\|b/, 'pipes in values must be escaped');
   });
+
+  check('a backslash in a value survives the escaping, next to a pipe or not', () => {
+    // Escaping only the pipe kept the cell intact but lost the value's own backslash: a\|b reached
+    // the markdown as a\\|b, which renders as a|b. Escaped first, it reaches it as a\\\|b.
+    const piped = r.renderNodes([{ node: 'a\\|b', status: 'online' }]);
+    assert.ok(piped.includes('a\\\\\\|b'), `a backslash before a pipe was not escaped:\n${piped}`);
+    const windowsPath = r.renderNodes([{ node: 'C:\\dir', status: 'online' }]);
+    assert.ok(windowsPath.includes('C:\\\\dir'), `a lone backslash was not escaped:\n${windowsPath}`);
+  });
 }
 
 // --- 3. realm / verify_ssl precedence ---------------------------------------------------------

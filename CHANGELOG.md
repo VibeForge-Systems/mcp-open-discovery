@@ -130,6 +130,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docker/compose.yml` passes that default through. Such a request is now answered with a JSON-RPC
   error: `400` and `-32700` for a body that does not parse, `413` or `415` with `-32600`, and `500`
   with `-32603` for anything else, which is also logged.
+- **axios is 1.21.1 or later.** 1.7.6 to 1.20.0 are affected by
+  [GHSA-6746-99mh-37fc](https://github.com/advisories/GHSA-6746-99mh-37fc) (high): a
+  prototype-polluted `unsubscribe` throws an uncaught exception during fetch signal cleanup. The
+  dependency range is raised to `^1.21.1`, so an install of this package cannot resolve an affected
+  version. hono, which the MCP SDK brings in, moves to 4.13.28 for
+  [GHSA-fchq-xxfc-3c5m](https://github.com/advisories/GHSA-fchq-xxfc-3c5m) (low); this server does
+  not use its AWS Lambda adapters.
 
 ### Changed
 
@@ -248,6 +255,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Each one is now a `warn` line from `AMQP_TRANSPORT`, with the error's class and its text up to
   anything that could quote the body, and never the body. At most 5 lines a minute are written;
   the next line after that counts the ones held back.
+- **Proxmox tables keep a value's backslashes.** A cell escaped its pipes but not its backslashes,
+  so a value holding `\|` rendered as `|`, and a JSON value lost the backslash of each escaped
+  quote. Backslashes are now escaped first.
+- **`MarketplaceClient` trims its base URL in linear time.** Trailing slashes were removed with a
+  regular expression that backtracks quadratically on a long run of slashes not at the end of the
+  string; 100,000 of them took about 4 s. The server's own `MARKETPLACE_URL` is operator
+  configuration, but the class is exported, so a caller could pass it untrusted input.
 
 ### Added
 

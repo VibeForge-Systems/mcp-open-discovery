@@ -40,8 +40,17 @@ export interface MarketplaceClientConfig {
   token: string | null;
 }
 
+/**
+ * Drops trailing slashes. A backward scan, not /\/+$/: that pattern backtracks quadratically on a
+ * long run of slashes that does not end the string, and this class is exported, so the value may
+ * come from a caller's untrusted input rather than this server's own MARKETPLACE_URL.
+ */
 function normalizeBaseUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, '');
+  let end = baseUrl.length;
+  while (end > 0 && baseUrl.charCodeAt(end - 1) === 0x2f /* / */) {
+    end -= 1;
+  }
+  return baseUrl.slice(0, end);
 }
 
 function compareSemver(left: string, right: string): number {

@@ -23,6 +23,13 @@ function asRows(value: unknown): Row[] {
   return Array.isArray(value) ? (value as Row[]) : [];
 }
 
+// Escapes a value for a GFM table cell. Backslashes go first: a pipe alone keeps the cell intact,
+// but a backslash already in the value would then pair with the escape and be dropped from the
+// rendered cell, so a value of a\|b displayed as a|b. Checked against cmark-gfm and markdown-it.
+function cell(text: string): string {
+  return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+}
+
 function str(value: unknown): string {
   if (value === undefined || value === null || value === '') {
     return DASH;
@@ -41,10 +48,10 @@ function str(value: unknown): string {
       return DASH;
     }
     const compact = json.length > 120 ? `${json.slice(0, 117)}…` : json;
-    return compact.replace(/\|/g, '\\|');
+    return cell(compact);
   }
   // Escape pipes so a value containing one cannot break the table it sits in.
-  return String(value).replace(/\|/g, '\\|');
+  return cell(String(value));
 }
 
 /** Proxmox reports sizes in bytes; render them at human scale without a dependency. */
