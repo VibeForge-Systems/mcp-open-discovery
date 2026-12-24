@@ -7,10 +7,10 @@
 // closes those, and HTTP_MAX_SESSIONS bounds how many are open at once.
 //
 // Asserted over real HTTP sessions against the real transport stack:
-//   1. an unused session is closed, its server is released, and its id answers 404 on GET and DELETE
-//      while a POST that still carries it is served as a one-shot;
+//   1. an unused session is closed, its server is released, and its id answers 404 on every method,
+//      which is how the client learns to open another; the MCP SDK's client can then do so;
 //   2. an open GET stream, a tool call longer than the timeout, and regular use each keep a session;
-//   3. at the cap the session unused for longest gives way; with every session in use the answer is
+//   3. at the cap the session unused for longest gives way, and its id answers 404; with every session in use the answer is
 //      503; a burst of initializes cannot pass the cap; a refused initialize does not use a place;
 //   4. 0 turns each limit off, and /health reports how many sessions are open;
 //   5. a session id that names an Object.prototype member is an unknown session;
@@ -28,6 +28,8 @@ const http = require('node:http');
 const net = require('node:net');
 
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 const {
   startConfiguredTransports,
   stopConfiguredTransports,
@@ -92,6 +94,7 @@ function makeConfig(sessionLimits) {
 /** Run `fn` against a server with these limits. `live` holds the servers created and not released. */
 async function withServer(sessionLimits, fn) {
   const live = new Set();
+  const stats = { created: 0 };
   const factory = {
     create: async () => {
       // Long enough that a burst of initializes overlaps, as it does when real plugins are replayed.
@@ -102,13 +105,14 @@ async function withServer(sessionLimits, fn) {
         return { content: [{ type: 'text', text: 'finished' }] };
       });
       live.add(server);
+      stats.created += 1;
       return server;
     },
     release: (server) => live.delete(server),
   };
   const { managed } = await startConfiguredTransports(factory, makeConfig(sessionLimits));
   try {
-    await fn({ port: boundPort(managed), runtime: managed.http, live });
+    await fn({ port: boundPort(managed), runtime: managed.http, live, stats });
   } finally {
     await stopConfiguredTransports(managed);
   }
@@ -158,8 +162,32 @@ async function open(port) {
   return answer.headers['mcp-session-id'];
 }
 
+/** Every method, and an initialize too, must say that the session has gone. */
+async function assertGone(port, sessionId) {
+  for (const body of [LIST, INITIALIZE, { ...LIST, id: 'a-string' }]) {
+    const post = await send(port, 'POST', { sessionId, body });
+    assert.equal(post.status, 404, `POST ${body.method} with id ${sessionId}`);
+    assert.equal(post.headers['mcp-session-id'], undefined, 'no session may be opened');
+    assert.deepEqual(JSON.parse(post.text), {
+      jsonrpc: '2.0',
+      error: { code: -32001, message: 'Session not found' },
+      id: body.id,
+    });
+  }
+  const notification = { jsonrpc: '2.0', method: 'notifications/initialized' };
+  const note = await send(port, 'POST', { sessionId, body: notification });
+  assert.equal(note.status, 404, `a notification with id ${sessionId}`);
+  assert.equal(JSON.parse(note.text).id, null);
+  for (const method of ['GET', 'DELETE']) {
+    const answer = await send(port, method, { sessionId });
+    assert.equal(answer.status, 404, `${method} with id ${sessionId}`);
+    assert.equal(JSON.parse(answer.text).error.code, -32001);
+  }
+}
+
 async function overTheWire() {
-  await withServer({ idleTimeoutMs: 200, maxSessions: 0 }, async ({ port, runtime, live }) => {
+  let fromEarlierServer;
+  await withServer({ idleTimeoutMs: 200, maxSessions: 0 }, async ({ port, runtime, live, stats }) => {
     await check('an unused session is closed and its server released', async () => {
       const id = await open(port);
       assert.ok(runtime.sessions[id], 'the session must exist before it can expire');
@@ -167,13 +195,39 @@ async function overTheWire() {
       assert.equal(live.size, 0, 'the session server must be released');
       assert.equal(runtime.sessionLimiter.size, 0);
 
-      const get = await send(port, 'GET', { sessionId: id });
-      assert.equal(get.status, 404, 'GET with the id of a closed session');
-      assert.equal((await send(port, 'DELETE', { sessionId: id })).status, 404, 'DELETE with that id');
-      const post = await send(port, 'POST', { sessionId: id, body: LIST });
-      assert.equal(post.status, 200, 'a POST that still carries the id is served as a one-shot');
+      const created = stats.created;
+      await assertGone(port, id);
+      assert.equal(stats.created, created, 'a request for a closed session must not build a server');
+
+      const post = await send(port, 'POST', { body: LIST });
+      assert.equal(post.status, 200, 'a POST with no session id is still served as a one-shot');
       assert.match(post.text, /"name":"slow"/);
       assert.equal(live.size, 0, 'the one-shot must leave nothing behind');
+    });
+
+    await check('an SDK client whose session expired is told so, and can open another', async () => {
+      const connect = async () => {
+        // No GET stream, so that the session goes idle: such a client is the one that expires.
+        const noStream = (url, init) =>
+          init?.method === 'GET' ? Promise.resolve(new Response(null, { status: 405 })) : fetch(url, init);
+        const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+          fetch: noStream,
+        });
+        const client = new Client({ name: 'expired-client', version: '1.0.0' });
+        await client.connect(transport);
+        return { client, id: transport.sessionId };
+      };
+      const first = await connect();
+      assert.equal((await first.client.listTools()).tools.length, 1);
+      await until('the session is closed', () => !runtime.sessions[first.id]);
+      await assert.rejects(first.client.listTools(), (error) => error.code === 404);
+      await first.client.close();
+
+      const second = await connect();
+      assert.notEqual(second.id, first.id);
+      const answer = await second.client.callTool({ name: 'slow', arguments: {} });
+      assert.equal(answer.content[0].text, 'finished');
+      await second.client.close();
     });
 
     await check('an open GET stream keeps its session, and closing the stream lets it go', async () => {
@@ -204,6 +258,8 @@ async function overTheWire() {
       }
       assert.equal((await send(port, 'DELETE', { sessionId: id })).status, 200);
       assert.equal(runtime.sessionLimiter.size, 0, 'a deleted session must not be tracked');
+      await assertGone(port, id);
+      fromEarlierServer = id;
     });
 
     await check('TCP keepalive is on for every connection', async () => {
@@ -228,13 +284,14 @@ async function overTheWire() {
       assert.equal((await send(port, 'GET')).status, 400);
       assert.equal((await send(port, 'DELETE')).status, 400);
       for (const id of ['constructor', 'toString', '__proto__']) {
-        assert.equal((await send(port, 'GET', { sessionId: id })).status, 404, `GET with id ${id}`);
-        assert.equal((await send(port, 'POST', { sessionId: id, body: LIST })).status, 200, `POST with id ${id}`);
+        await assertGone(port, id);
       }
     });
   });
 
   await withServer({ idleTimeoutMs: 0, maxSessions: 3 }, async ({ port, runtime, live }) => {
+    await check('a session from before a restart is gone', () => assertGone(port, fromEarlierServer));
+
     await check('at the cap the session unused for longest gives way', async () => {
       const [first, second, third] = [await open(port), await open(port), await open(port)];
       await sleep(5);
@@ -244,6 +301,7 @@ async function overTheWire() {
       assert.deepEqual(Object.keys(runtime.sessions).sort(), [first, third, fourth].sort());
       assert.ok(!runtime.sessions[second]);
       assert.equal(live.size, 3);
+      await assertGone(port, second);
     });
 
     await check('a burst of initializes does not pass the cap', async () => {

@@ -311,14 +311,16 @@ sent to test a token gets this answer once the token is accepted.
 
 ### `404` `Session not found`
 
-**Cause.** A `GET` or `DELETE /mcp` whose `Mcp-Session-Id` names no live session: the session was
-deleted, went unused for `HTTP_SESSION_IDLE_TIMEOUT_MS`, gave way at `HTTP_MAX_SESSIONS`, or was opened
-before the server restarted. A `POST` that carries a stale id is not refused; it is answered as a
-one-shot request, so a client can go on calling tools without learning that its session has gone, and
-receives no notifications.
+The body is a JSON-RPC error with code `-32001`.
 
-**Fix.** Open a new session: send `initialize` without the `Mcp-Session-Id` header
-([Session clients](TRANSPORT_ARCHITECTURE.md#session-clients)).
+**Cause.** The request's `Mcp-Session-Id` names no live session: the session was deleted, went unused
+for `HTTP_SESSION_IDLE_TIMEOUT_MS`, gave way at `HTTP_MAX_SESSIONS`, or was opened before the server
+restarted. A client that follows the MCP specification opens a new session by itself.
+
+**Fix.** Reconnect the client. In a client you write, send `initialize` without the `Mcp-Session-Id`
+header ([Session clients](TRANSPORT_ARCHITECTURE.md#session-clients)). For a client that cannot
+reconnect and goes quiet for longer than an hour, raise `HTTP_SESSION_IDLE_TIMEOUT_MS`, or set it to
+`0`. A restart ends every session whatever that value is.
 
 ### `503` `Too many open sessions; try again later`
 

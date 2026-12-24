@@ -154,7 +154,7 @@ Two request shapes are served on `POST /mcp` (`handlePostRequest()`):
   and also required to carry an `id` (the `isInitializeCall` check), mints a session id, records the
   transport in `sessions`, and creates one server for it. Without the `id` check a schema-valid
   _notification_ would open a session. Subsequent calls route by `Mcp-Session-Id`.
-- **Stateless one-shot.** Any other well-formed JSON-RPC 2.0 body is served by a per-request
+- **Stateless one-shot.** Any other well-formed JSON-RPC 2.0 body with no `Mcp-Session-Id` is served by a per-request
   transport built in the SDK's stateless mode (`sessionIdGenerator` omitted in
   `createSessionTransport()`), which is closed in a `finally` once the response is written. It is
   never registered in `sessions` and never receives a session id.
@@ -187,10 +187,10 @@ The `HTTP transport listening` log line states what is checked, and each refusal
 header it refused. `testing/test_http_exposure_default.js` (contract group) sends foreign and
 loopback `Host` and `Origin` headers over a real socket to each kind of bind.
 
-A POST whose `Mcp-Session-Id` names no live session is not rejected: it is served as a stateless
-one-shot like any other JSON-RPC 2.0 body, so a client whose session has gone goes on working and is
-not told so with the spec's `404`. `GET` and `DELETE /mcp`, which mean nothing without a session, are
-answered `404 Session not found` for such an id, and `400 Invalid or missing session ID` with no id.
+A request whose `Mcp-Session-Id` names no live session is answered `404` with JSON-RPC error `-32001`,
+`Session not found`, whatever its method and body (`answerSessionNotFound()`). The MCP specification
+requires that status, and it is what tells a client to initialize again. `GET` and `DELETE /mcp`, which
+mean nothing without a session, are answered `400 Invalid or missing session ID` with no id.
 
 **Credential headers are withheld from the MCP layer.** `withholdCredentialHeaders()` removes
 `Authorization`, `Proxy-Authorization` and `Cookie` from every `POST`, `GET` and `DELETE /mcp`
@@ -302,10 +302,11 @@ stores them for later delivery.
 
 A session ends when the client deletes it, when it has gone unused for the
 [idle timeout](#session-limits), when it gives way at the session cap, or when the server stops. After
-that the old id names nothing: a `POST` that carries it is answered as a one-shot request with no
-session, and `GET` and `DELETE` are answered `404`. To open a new session, send `initialize`
-**without** the `Mcp-Session-Id` header; an `initialize` that carries a stale id is itself served
-one-shot and opens nothing.
+that every request that carries the old id is answered `404`, and the client has to open a new session:
+send `initialize` **without** the `Mcp-Session-Id` header, since an `initialize` that carries the old id
+is answered `404` too. The MCP SDK's TypeScript client does not do this on its own. Its call rejects
+with a `StreamableHTTPError` whose `code` is `404`, and the application connects again with a new
+transport.
 
 ### Session limits
 
@@ -321,17 +322,17 @@ the ones nobody uses (`src/transports/core/session-limits.ts`):
   header and JSON-RPC error `-32000`, `Too many open sessions; try again later`. One-shot requests are
   not counted.
 
-`0` turns either off. An ended session costs its client little: its next `POST` is still answered, as
-a one-shot. What it loses is the log level it set, and it has to `initialize` again before it can open
-a `GET` stream. The startup line `HTTP transport listening` states both limits, `Closed idle HTTP
+`0` turns either off. A client whose session was ended is told so with a `404` on its next request, and
+opens another. The new session starts from the current tool list and the default log level. For a client
+that holds no `GET` stream and does not reconnect after a `404`, raise the timeout. The startup line `HTTP transport listening` states both limits, `Closed idle HTTP
 sessions` reports each sweep that closed any, and `/health` reports the open count as
 `http.openSessions`.
 `testing/test_http_session_limits.js` (contract group) checks all of this over real sockets.
 
 ### One-shot clients
 
-A well-formed JSON-RPC 2.0 `POST` with no session id, or with an id the server does not know, is
-answered directly in the SDK's stateless mode: no `initialize` first, and no session id back. The
+A well-formed JSON-RPC 2.0 `POST` with no session id is answered directly in the SDK's stateless mode:
+no `initialize` first, and no session id back. The
 server sets the `Accept` pair itself on this path, so a client that sends only
 `Content-Type: application/json` is served; [Stateless MCP POST](QUICK_REFERENCE.md#stateless-mcp-post)
 has an example. This suits smoke tests and simple scripted clients.
@@ -384,9 +385,10 @@ read timeout shorter than 15 seconds still closes an idle stream between keepali
 - **Not a JSON-RPC message.** A body that parses but is not a single JSON-RPC 2.0 message (a batch
   array, for example), sent without a live session, is answered `400` with JSON-RPC error `-32000`,
   `Bad Request: No valid session ID provided or invalid request`.
-- **No session on `GET` or `DELETE`.** Without an `Mcp-Session-Id` header, answered `400` with the
-  plain-text body `Invalid or missing session ID`. With an id that names no live session, answered
-  `404` with the plain-text body `Session not found`.
+- **A session that has ended.** Any request whose `Mcp-Session-Id` names no live session is answered
+  `404` with JSON-RPC error `-32001`, `Session not found`.
+- **No session id on `GET` or `DELETE`.** Answered `400` with the plain-text body
+  `Invalid or missing session ID`.
 - **Every session in use.** At the [session cap](#session-limits), an `initialize` is answered `503`.
 - **Credential headers.** `Authorization`, `Proxy-Authorization` and `Cookie` never reach a tool
   handler; see [HTTP](#http).

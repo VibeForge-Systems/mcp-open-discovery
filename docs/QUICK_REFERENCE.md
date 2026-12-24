@@ -118,4 +118,4 @@ Then, for day-to-day work:
 
 ## Important Caveat
 
-The HTTP transport has no session expiry, no `Last-Event-ID` resumability and no Origin validation, and it answers CORS with `Access-Control-Allow-Origin: *`. [HTTP Client Compatibility](TRANSPORT_ARCHITECTURE.md#http-client-compatibility) covers what a client does get; read the operator responsibilities in [SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities) before exposing the port.
+The HTTP transport closes a session unused for an hour, and answers `404` to a request that still carries its id. It has no `Last-Event-ID` resumability and no Origin validation, and it answers CORS with `Access-Control-Allow-Origin: *`. [HTTP Client Compatibility](TRANSPORT_ARCHITECTURE.md#http-client-compatibility) covers what a client does get; read the operator responsibilities in [SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities) before exposing the port.

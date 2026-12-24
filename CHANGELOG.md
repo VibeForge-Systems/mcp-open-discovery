@@ -148,10 +148,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **`GET` and `DELETE /mcp` answer `404` for a session id the server does not know** (was `400`), the
-  status the MCP specification gives an ended session, so a client knows to initialize again. A
-  request with no session id is still answered `400`, and a `POST` that carries an unknown id is
-  still served as a one-shot.
+- **A request that carries the id of a session that has ended is answered `404`** with JSON-RPC error
+  `-32001`, `Session not found`, as the MCP specification requires, so the client knows to initialize
+  again. A session ends when it is deleted, unused for the idle timeout, or the server restarts.
+  Before, a `POST` was served as a one-shot, so its client was never told and received no
+  notifications, and `GET` and `DELETE` were answered `400`. A client that does not reconnect on a
+  `404` now reports an error where it went on working: reconnect it, or raise
+  `HTTP_SESSION_IDLE_TIMEOUT_MS`. A `POST` with no session id is still served as a one-shot, and a
+  `GET` or `DELETE` with none is still answered `400`.
 - **The container image ships `LICENSE`, `NOTICE` and `LICENSES/`** in its app directory, and
   carries the `org.opencontainers.image.licenses` label (`MPL-2.0 AND MIT`).
 - **A plugin manifest may carry up to 16 `signatures` (was 5).** Signing-key rotation fills the
