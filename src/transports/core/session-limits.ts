@@ -23,9 +23,8 @@ export function parseSessionLimit(raw: string | undefined, variable: string, fal
   }
   const parsed = /^\d+$/.test(value) ? Number(value) : Number.NaN;
   if (!Number.isSafeInteger(parsed)) {
-    throw new Error(
-      `${variable} must be a whole number, 0 or greater (0 turns the limit off); got ${JSON.stringify(raw)}`,
-    );
+    // The value is not repeated: this message is printed, and an environment value should not be.
+    throw new Error(`${variable} must be a whole number, 0 or greater (0 turns the limit off)`);
   }
   return parsed;
 }
