@@ -49,3 +49,4 @@ test_structured_content_is_object.js
 test_log_level_sessions.js
 test_push_deploy.js
 test_app_version_matches_package.js
+test_http_session_limits.js

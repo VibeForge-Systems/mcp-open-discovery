@@ -43,6 +43,7 @@ body is built by `buildHealthResponse` in `src/transports/core/transport-manager
 | `timestamp`                                                | When this answer was built, in ISO 8601 UTC.                                                                                                                                                                                                                                                                                           |
 | `oauth.enabled`                                            | Whether `/mcp` requires a token (`OAUTH_ENABLED`).                                                                                                                                                                                                                                                                                     |
 | `oauth.realm`, `oauth.protectedEndpoints`                  | The values of `OAUTH_REALM` and `OAUTH_PROTECTED_ENDPOINTS`, echoed. Neither changes what is protected ([HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)).                                                                                                                                                                    |
+| `http.openSessions`                                        | How many HTTP sessions are open ([Session limits](TRANSPORT_ARCHITECTURE.md#session-limits)).                                                                                                                                                                                                                                          |
 | `amqp.enabled`                                             | Whether the server runs the AMQP transport, connected or not. `false` when `TRANSPORT_MODE` does not select `amqp` or `AMQP_ENABLED` is off.                                                                                                                                                                                           |
 | `amqp.connected`                                           | Whether the server holds a broker connection at that moment.                                                                                                                                                                                                                                                                           |
 | `amqp.exchange`, `amqp.queuePrefix`, `amqp.error`          | Once the transport has reached the broker: the exchange and queue prefix it uses, and its last connection error. A start that never reached the broker reports its error under `recovery.lastError` while `AMQP_AUTO_RECOVERY` is on; with it off, the error appears only under `failed` in the `Transport startup complete` log line. |
@@ -68,8 +69,8 @@ The second line suits a deployment that runs the AMQP transport; on any other it
 ### What an unauthenticated caller sees
 
 Anyone who can reach the port can read `/health`: the version, the plugin and capability counts,
-whether OAuth is on, the AMQP exchange, queue prefix and last broker error, and the sandbox child's
-pid. It never carries the OAuth client id, client secret or introspection endpoint. `GET /` also
+whether OAuth is on, how many HTTP sessions are open, the AMQP exchange, queue prefix and last broker
+error, and the sandbox child's pid. It never carries the OAuth client id, client secret or introspection endpoint. `GET /` also
 answers without a token, with the service name, the version, the paths of `/health` and `/mcp`,
 whether OAuth is on and the authorization server. A tunnel or proxy that publishes `/mcp` publishes
 these paths too unless it limits the paths it forwards.

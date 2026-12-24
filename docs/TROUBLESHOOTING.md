@@ -303,15 +303,30 @@ same answer.
 
 ### `400` `Invalid or missing session ID`
 
-**Cause.** A `GET` or `DELETE /mcp` whose `Mcp-Session-Id` names no live session: the header is
-missing, the session was deleted, or it was opened before the server restarted. Sessions do not
-survive a restart. A `POST` that carries a stale id is not refused; it is answered as a one-shot
-request, so a client can go on calling tools after a restart without learning that its session has
-gone, and receives no notifications. The server never answers `404` for an unknown session. With
-OAuth on, a bare `GET /mcp` sent to test a token gets this answer once the token is accepted.
+**Cause.** A `GET` or `DELETE /mcp` with no `Mcp-Session-Id` header. With OAuth on, a bare `GET /mcp`
+sent to test a token gets this answer once the token is accepted.
+
+**Fix.** Send the id that `initialize` returned
+([Session clients](TRANSPORT_ARCHITECTURE.md#session-clients)).
+
+### `404` `Session not found`
+
+**Cause.** A `GET` or `DELETE /mcp` whose `Mcp-Session-Id` names no live session: the session was
+deleted, went unused for `HTTP_SESSION_IDLE_TIMEOUT_MS`, gave way at `HTTP_MAX_SESSIONS`, or was opened
+before the server restarted. A `POST` that carries a stale id is not refused; it is answered as a
+one-shot request, so a client can go on calling tools without learning that its session has gone, and
+receives no notifications.
 
 **Fix.** Open a new session: send `initialize` without the `Mcp-Session-Id` header
 ([Session clients](TRANSPORT_ARCHITECTURE.md#session-clients)).
+
+### `503` `Too many open sessions; try again later`
+
+**Cause.** `HTTP_MAX_SESSIONS` sessions are open and every one is in use, so none can give way to a new
+`initialize`. A session with an open `GET` stream counts as in use.
+
+**Fix.** Raise `HTTP_MAX_SESSIONS`, or find the client that opens the sessions. `/health` reports how
+many are open as `http.openSessions` ([Session limits](TRANSPORT_ARCHITECTURE.md#session-limits)).
 
 ### `409 Conflict`
 
@@ -562,6 +577,17 @@ secrets were stored.
 
 **Fix.** Give the server the key the store was written with
 ([What `MCP_CREDS_KEY` changes](OPERATIONS.md#what-mcp_creds_key-changes)).
+
+### A client that was already connected does not see a new plugin's tools
+
+**Cause.** The server adds the tools to every open session at once and sends
+`notifications/tools/list_changed`, but only on a session's `GET` stream
+([Session clients](TRANSPORT_ARCHITECTURE.md#session-clients)). A client that holds no stream open, or
+that does not read its tool list again when told to, keeps the list it read when it connected. The
+same client goes on listing the tools of a plugin that was turned off.
+
+**Fix.** Reconnect the client, or start a new conversation in it. A new connection reads the current
+list. `mcp_od_registry_list_plugins` shows whether the plugin is active on the server.
 
 ### A client lists only `mcp_od_claims_pending` and `mcp_od_claims_assert`
 

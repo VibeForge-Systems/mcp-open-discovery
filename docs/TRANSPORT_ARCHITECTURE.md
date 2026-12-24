@@ -188,9 +188,9 @@ header it refused. `testing/test_http_exposure_default.js` (contract group) send
 loopback `Host` and `Origin` headers over a real socket to each kind of bind.
 
 A POST whose `Mcp-Session-Id` names no live session is not rejected: it is served as a stateless
-one-shot like any other JSON-RPC 2.0 body, so a client whose session has gone is never told so with
-the spec's `404`. `GET` and `DELETE /mcp` with a missing or unknown session id are answered
-`400 Invalid or missing session ID`.
+one-shot like any other JSON-RPC 2.0 body, so a client whose session has gone goes on working and is
+not told so with the spec's `404`. `GET` and `DELETE /mcp`, which mean nothing without a session, are
+answered `404 Session not found` for such an id, and `400 Invalid or missing session ID` with no id.
 
 **Credential headers are withheld from the MCP layer.** `withholdCredentialHeaders()` removes
 `Authorization`, `Proxy-Authorization` and `Cookie` from every `POST`, `GET` and `DELETE /mcp`
@@ -300,11 +300,33 @@ messages, travel only on that `GET` stream: `broadcast()` in `src/runtime/notifi
 answers no request to that stream. A session with no stream open does not receive them, and nothing
 stores them for later delivery.
 
-A session ends when the client deletes it, when its transport closes, or when the server stops. After
-a restart the old id names nothing: a `POST` that carries it is answered as a one-shot request with no
-session, and `GET` and `DELETE` are answered `400`. To open a new session, send `initialize`
+A session ends when the client deletes it, when it has gone unused for the
+[idle timeout](#session-limits), when it gives way at the session cap, or when the server stops. After
+that the old id names nothing: a `POST` that carries it is answered as a one-shot request with no
+session, and `GET` and `DELETE` are answered `404`. To open a new session, send `initialize`
 **without** the `Mcp-Session-Id` header; an `initialize` that carries a stale id is itself served
 one-shot and opens nothing.
+
+### Session limits
+
+Each session holds a server of its own, with every active plugin's registrations, so the server ends
+the ones nobody uses (`src/transports/core/session-limits.ts`):
+
+- **Idle timeout, `HTTP_SESSION_IDLE_TIMEOUT_MS`, one hour by default.** A session is in use while any
+  response is open: a running tool call, however long, or a `GET` stream. The clock starts when the
+  last one ends. TCP keepalive ends the connection of a client that vanished without closing it, so
+  its stream does not hold the session.
+- **Cap, `HTTP_MAX_SESSIONS`, 1000 by default.** An `initialize` that would pass the cap ends the
+  session unused for longest. When every session is in use it is answered `503` with a `Retry-After`
+  header and JSON-RPC error `-32000`, `Too many open sessions; try again later`. One-shot requests are
+  not counted.
+
+`0` turns either off. An ended session costs its client little: its next `POST` is still answered, as
+a one-shot. What it loses is the log level it set, and it has to `initialize` again before it can open
+a `GET` stream. The startup line `HTTP transport listening` states both limits, `Closed idle HTTP
+sessions` reports each sweep that closed any, and `/health` reports the open count as
+`http.openSessions`.
+`testing/test_http_session_limits.js` (contract group) checks all of this over real sockets.
 
 ### One-shot clients
 
@@ -362,20 +384,18 @@ read timeout shorter than 15 seconds still closes an idle stream between keepali
 - **Not a JSON-RPC message.** A body that parses but is not a single JSON-RPC 2.0 message (a batch
   array, for example), sent without a live session, is answered `400` with JSON-RPC error `-32000`,
   `Bad Request: No valid session ID provided or invalid request`.
-- **Unknown session on `GET` or `DELETE`.** Answered `400` with the plain-text body
-  `Invalid or missing session ID`.
+- **No session on `GET` or `DELETE`.** Without an `Mcp-Session-Id` header, answered `400` with the
+  plain-text body `Invalid or missing session ID`. With an id that names no live session, answered
+  `404` with the plain-text body `Session not found`.
+- **Every session in use.** At the [session cap](#session-limits), an `initialize` is answered `503`.
 - **Credential headers.** `Authorization`, `Proxy-Authorization` and `Cookie` never reach a tool
   handler; see [HTTP](#http).
 
 ### Not provided
 
-- **Session expiry or a session cap.** There is no idle timeout or TTL, nothing in the environment
-  configures one, and nothing limits how many sessions are open at once; each keeps its own server
-  until it ends. A session lasts until the client deletes it, its transport closes, or the server
-  stops (`stopStreamableHttpTransport()` closes every session).
-  [Known limitations](../SECURITY.md#known-limitations) says what an operator does about it.
-- **Rate or connection limits.** Nothing limits requests or connections per client, and every
-  one-shot request builds and releases a server of its own. A reverse proxy in front of the port is
+- **Rate or connection limits per client.** Nothing limits requests or connections per client, the
+  [session cap](#session-limits) is shared by all of them, and every one-shot request builds and
+  releases a server of its own. A reverse proxy in front of the port is
   where such a limit goes.
 - **Stream resumability.** No event store is configured, so `Last-Event-ID` is not honoured, even
   though CORS allows the header. A message sent while a stream is down is lost.

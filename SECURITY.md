@@ -106,9 +106,11 @@ Each of these is a gap the server does not close, with what an operator does abo
   [archive expansion limits](docs/ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits), whose
   notes give its peak memory, but installs of different plugins run side by side. Restrict who can
   call `mcp_od_registry_install` and `mcp_od_store_install`, and keep a memory limit on the server.
-- **HTTP sessions have no idle timeout and no cap.** A session lasts until its client deletes it or
-  the server stops, so a client that keeps opening sessions grows the server's memory. Enable OAuth, or put the port behind a proxy that
-  limits connections per client. See [Not provided](docs/TRANSPORT_ARCHITECTURE.md#not-provided).
+- **The HTTP session cap is shared by every client.** `HTTP_MAX_SESSIONS` bounds how many sessions are
+  open, not how many one client opens, so a client that holds enough of them open keeps new clients from
+  opening a session. Requests without a session are still served. Enable OAuth, or put the port behind
+  a proxy that limits connections per client. See
+  [Session limits](docs/TRANSPORT_ARCHITECTURE.md#session-limits).
 - **Any client can change the log notification level for every client.** A `logging/setLevel`
   request replaces the process-wide default that `LOG_LEVEL` seeds as well as the caller's own
   level. The server's stderr log is unaffected. Restrict who can connect.

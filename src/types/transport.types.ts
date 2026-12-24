@@ -9,6 +9,22 @@ export interface StdioTransportConfig extends BaseTransportConfig {
   mode: 'stdio';
 }
 
+/**
+ * How long an unused HTTP session is kept, and how many may be open at once.
+ *
+ * WHY BOTH. The SDK ends a session when the client sends DELETE or when the server closes its
+ * transport, and at no other time. A client that goes away without a DELETE leaves its transport,
+ * and an McpServer carrying every active plugin's registrations, until the process stops. The
+ * timeout collects those. The cap bounds what a client can do between two sweeps by opening
+ * sessions faster than they age.
+ */
+export interface HttpSessionLimits {
+  /** Close a session this long after its last response ended. 0 keeps it until the client ends it. */
+  idleTimeoutMs: number;
+  /** The most sessions open at once. 0 means no cap. */
+  maxSessions: number;
+}
+
 export interface HttpTransportConfig extends BaseTransportConfig {
   mode: 'http';
   host: string;
@@ -23,6 +39,8 @@ export interface HttpTransportConfig extends BaseTransportConfig {
   allowedHosts?: string[] | null;
   /** HTTP_ALLOWED_ORIGINS as parsed: null when unset, ['*'] when turned off. */
   allowedOrigins?: string[] | null;
+  /** HTTP_SESSION_IDLE_TIMEOUT_MS and HTTP_MAX_SESSIONS. Absent, the transport uses its defaults. */
+  sessionLimits?: HttpSessionLimits | undefined;
 }
 
 export interface AmqpTransportConfig extends BaseTransportConfig {

@@ -54,6 +54,8 @@ export interface HealthResponse {
     realm: string;
     protectedEndpoints: string[];
   };
+  /** Absent when the HTTP transport is not running. */
+  http?: { openSessions: number } | undefined;
   amqp?: AmqpStatus | undefined;
   sandbox: SandboxHealth;
 }

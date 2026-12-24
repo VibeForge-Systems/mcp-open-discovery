@@ -75,6 +75,9 @@ const SECURITY_RELEVANT = [
   // bind behind cloudflared answers every tunnelled request 403 until the public hostname is listed.
   'HTTP_ALLOWED_HOSTS',
   'HTTP_ALLOWED_ORIGINS',
+  // What bounds the memory a client can hold by opening sessions. 0 in either removes the bound.
+  'HTTP_SESSION_IDLE_TIMEOUT_MS',
+  'HTTP_MAX_SESSIONS',
 ];
 
 function main() {

@@ -12,6 +12,8 @@ services:
       TRANSPORT_MODE: ${TRANSPORT_MODE:-http}
       HTTP_PORT: ${HTTP_PORT:-6270}
       HTTP_HOST: 0.0.0.0
+      HTTP_SESSION_IDLE_TIMEOUT_MS: ${HTTP_SESSION_IDLE_TIMEOUT_MS:-}
+      HTTP_MAX_SESSIONS: ${HTTP_MAX_SESSIONS:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       DATA_DIR: /home/mcpuser/app/data
       PLUGINS_ROOT: /home/mcpuser/plugins
