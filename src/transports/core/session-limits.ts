@@ -115,9 +115,8 @@ export class SessionLimiter {
    * the cap is reached and every session is in use.
    *
    * AT THE CAP THE SESSION UNUSED FOR LONGEST GIVES WAY, rather than the new client being refused.
-   * Losing an unused session costs its client almost nothing, because the server answers a request
-   * that carries an unknown session id on its own. Refusing would let abandoned sessions lock
-   * everyone out until they age.
+   * Its client, if there still is one, is answered 404 on its next request and opens another.
+   * Refusing would let abandoned sessions lock everyone out until they age.
    */
   async admit(): Promise<(() => void) | null> {
     const { maxSessions } = this.options;

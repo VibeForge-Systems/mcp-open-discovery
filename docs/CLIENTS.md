@@ -150,7 +150,8 @@ proxy.
 
 A session client sends `initialize` with `Accept: application/json, text/event-stream`, then sends
 the `Mcp-Session-Id` header from that response on every later request, and ends the session with
-`DELETE /mcp`. A client that sends one JSON-RPC request without a session id gets an answer to that
+`DELETE /mcp`. A `404` `Session not found` means the session has ended, after an hour unused by default
+or a server restart: send `initialize` again, without the header. A client that sends one JSON-RPC request without a session id gets an answer to that
 request alone. [HTTP Client Compatibility](TRANSPORT_ARCHITECTURE.md#http-client-compatibility) sets
 out what each kind of client gets, including one-shot and browser clients, response framing,
 notifications, proxies and error bodies.

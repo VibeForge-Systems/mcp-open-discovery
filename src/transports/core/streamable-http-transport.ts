@@ -160,6 +160,23 @@ function withholdCredentialHeaders(request: Request): void {
   }
 }
 
+/**
+ * Answer a request that names a session this server does not have: it expired, was deleted, gave way
+ * at the cap, or belongs to an earlier run of the process.
+ *
+ * 404 IS THE ANSWER THE MCP SPECIFICATION REQUIRES, and what tells the client to initialize again.
+ * A POST used to be served here as a stateless one-shot instead, which kept the client working and
+ * hid from it that its session was gone, and with it every notification, list_changed included.
+ * The code and message are the ones the SDK's own transport uses.
+ */
+function answerSessionNotFound(response: Response, requestId?: unknown): void {
+  response.status(404).json({
+    jsonrpc: '2.0',
+    error: { code: -32001, message: 'Session not found' },
+    id: typeof requestId === 'string' || typeof requestId === 'number' ? requestId : null,
+  });
+}
+
 async function handlePostRequest(
   request: Request,
   response: Response,
@@ -175,6 +192,11 @@ async function handlePostRequest(
   if (sessionId && existingTransport) {
     limiter.hold(sessionId, response);
     await existingTransport.handleRequest(request, response, requestBody);
+    return;
+  }
+  // Whatever the body holds, an initialize included: a client opens a session without an id.
+  if (sessionId) {
+    answerSessionNotFound(response, requestBody?.id);
     return;
   }
 
@@ -195,7 +217,7 @@ async function handlePostRequest(
     requestBody !== null &&
     (requestBody as { id?: unknown }).id !== undefined;
 
-  if (!sessionId && isInitializeCall) {
+  if (isInitializeCall) {
     const doneOpening = await limiter.admit();
     if (!doneOpening) {
       log('warn', 'Refused a new HTTP session: HTTP_MAX_SESSIONS are open and every one is in use', {
@@ -270,13 +292,7 @@ async function handlePostRequest(
   });
 }
 
-/**
- * Serve a GET or DELETE, which only mean something for a live session.
- *
- * An id this server does not know is answered 404, the status the MCP specification gives a session
- * the server has ended, so a client knows to initialize again. A POST is more lenient on purpose:
- * see handlePostRequest, which serves it as a one-shot.
- */
+/** Serve a GET or DELETE, which only mean something for a live session. */
 async function handleSessionRequest(
   request: Request,
   response: Response,
@@ -292,7 +308,7 @@ async function handleSessionRequest(
   }
   const transport = sessions[sessionId];
   if (!transport) {
-    response.status(404).send('Session not found');
+    answerSessionNotFound(response);
     return;
   }
   limiter.hold(sessionId, response);
