@@ -24,6 +24,7 @@ import {
   type ManagedTransports,
 } from './transports';
 import { parseAllowedHosts, parseAllowedOrigins } from './transports/core/http-request-validation';
+import { DEFAULT_HTTP_SESSION_LIMITS, parseSessionLimit } from './transports/core/session-limits';
 import { createLogger } from './utils';
 
 let serverInstance: McpServer | null = null;
@@ -144,6 +145,18 @@ export function createAppConfig(): AppConfig {
     host: process.env.HTTP_HOST || (isContainerEnvironment() ? '0.0.0.0' : '127.0.0.1'),
     allowedHosts: parseAllowedHosts(process.env.HTTP_ALLOWED_HOSTS),
     allowedOrigins: parseAllowedOrigins(process.env.HTTP_ALLOWED_ORIGINS),
+    sessionLimits: {
+      idleTimeoutMs: parseSessionLimit(
+        process.env.HTTP_SESSION_IDLE_TIMEOUT_MS,
+        'HTTP_SESSION_IDLE_TIMEOUT_MS',
+        DEFAULT_HTTP_SESSION_LIMITS.idleTimeoutMs,
+      ),
+      maxSessions: parseSessionLimit(
+        process.env.HTTP_MAX_SESSIONS,
+        'HTTP_MAX_SESSIONS',
+        DEFAULT_HTTP_SESSION_LIMITS.maxSessions,
+      ),
+    },
     pluginsRoot: resolvePluginsRoot(),
     dataDir: resolveDataDir(),
     logLevel: process.env.LOG_LEVEL || 'info',

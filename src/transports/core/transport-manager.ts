@@ -95,7 +95,11 @@ export function determineEnabledTransports(
   return ['stdio'];
 }
 
-function buildHealthResponse(config: AppConfig, amqpStatus?: AmqpStatus): HealthResponse {
+function buildHealthResponse(
+  config: AppConfig,
+  amqpStatus: AmqpStatus | undefined,
+  http: HttpTransportRuntime | undefined,
+): HealthResponse {
   return {
     status: 'healthy',
     version: APP_VERSION,
@@ -110,6 +114,7 @@ function buildHealthResponse(config: AppConfig, amqpStatus?: AmqpStatus): Health
       realm: config.oauth.realm,
       protectedEndpoints: config.oauth.protectedEndpoints,
     },
+    http: http && { openSessions: http.sessionLimiter.size },
     amqp: amqpStatus,
     // Three sync getters, never listChildTools(). See SandboxHealth for why an unauthenticated
     // probe must not be able to turn itself into a request against the contained process.
@@ -129,6 +134,7 @@ function createHttpConfig(config: AppConfig): HttpTransportConfig {
     // `?? null` for callers that build the config by hand without these fields: unset, not off.
     allowedHosts: config.allowedHosts ?? null,
     allowedOrigins: config.allowedOrigins ?? null,
+    sessionLimits: config.sessionLimits,
   };
 }
 
@@ -188,7 +194,8 @@ export async function startConfiguredTransports(
           oauthMiddleware: options.oauthMiddleware ?? null,
           protectedResourceMetadataHandler: options.protectedResourceMetadataHandler ?? null,
           authorizationServer: config.oauth.authorizationServer,
-          getHealthResponse: () => buildHealthResponse(config, getAmqpTransportStatus(managed.amqpRuntime)),
+          getHealthResponse: () =>
+            buildHealthResponse(config, getAmqpTransportStatus(managed.amqpRuntime), managed.http),
         });
         managed.http = http.runtime;
         results.push(http.result);
@@ -289,7 +296,7 @@ export function getTransportStatus(
 
   return {
     environment,
-    health: buildHealthResponse(config, getAmqpTransportStatus(managed.amqpRuntime)),
+    health: buildHealthResponse(config, getAmqpTransportStatus(managed.amqpRuntime), managed.http),
     active,
   };
 }

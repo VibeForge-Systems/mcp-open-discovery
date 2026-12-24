@@ -1,3 +1,5 @@
+import type { HttpSessionLimits } from './types';
+
 export type TransportMode = 'stdio' | 'http' | 'amqp';
 
 export interface OAuthConfig {
@@ -70,6 +72,8 @@ export interface AppConfig {
   allowedHosts: string[] | null;
   /** HTTP_ALLOWED_ORIGINS: null when unset, so the Host check decides; ['*'] turns the check off. */
   allowedOrigins: string[] | null;
+  /** HTTP_SESSION_IDLE_TIMEOUT_MS and HTTP_MAX_SESSIONS. */
+  sessionLimits: HttpSessionLimits;
   pluginsRoot: string;
   dataDir: string;
   logLevel: string;

@@ -62,6 +62,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **The HTTP transport closes idle sessions and caps how many are open.** A session ended only when
+  its client deleted it or the server stopped, so a client that went away left its session, and a
+  server holding every plugin's registrations, in memory. A session unused for an hour is now closed,
+  and at most 1,000 are open at once: one more ends the session unused for longest, or is answered
+  `503` when all are in use. A session with a request running or a `GET` stream open is in use.
+  `HTTP_SESSION_IDLE_TIMEOUT_MS` and `HTTP_MAX_SESSIONS` change the limits, `0` turns either off, and
+  `/health` reports the open count as `http.openSessions`.
+  [Session limits](docs/TRANSPORT_ARCHITECTURE.md#session-limits) has the rules.
 - **Zabbix no longer sends the server's credentials to a host the caller names.** Every zabbix
   tool takes a `baseUrl` argument and filled a missing `username` or `password` from
   `ZABBIX_USERNAME` and `ZABBIX_PASSWORD`, so a call that passed only `baseUrl` sent the operator's
@@ -140,6 +148,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **`GET` and `DELETE /mcp` answer `404` for a session id the server does not know** (was `400`), the
+  status the MCP specification gives an ended session, so a client knows to initialize again. A
+  request with no session id is still answered `400`, and a `POST` that carries an unknown id is
+  still served as a one-shot.
 - **The container image ships `LICENSE`, `NOTICE` and `LICENSES/`** in its app directory, and
   carries the `org.opencontainers.image.licenses` label (`MPL-2.0 AND MIT`).
 - **A plugin manifest may carry up to 16 `signatures` (was 5).** Signing-key rotation fills the

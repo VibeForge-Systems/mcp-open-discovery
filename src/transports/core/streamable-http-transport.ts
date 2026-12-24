@@ -16,11 +16,16 @@ import { forgetSessionLevel } from '../../runtime/logging';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
 import { createLogger } from '../../utils/logger';
 import { createHttpRequestValidation, describeHttpRequestValidation } from './http-request-validation';
+import { DEFAULT_HTTP_SESSION_LIMITS, SessionLimiter } from './session-limits';
+
+/** How long a connection is silent before the kernel starts asking whether its peer is still there. */
+const TCP_KEEPALIVE_DELAY_MS = 60 * 1000;
 
 export interface HttpTransportRuntime {
   app: Express;
   server: HttpServer;
   sessions: Record<string, StreamableHTTPServerTransport>;
+  sessionLimiter: SessionLimiter;
 }
 
 export interface StartHttpTransportOptions {
@@ -83,17 +88,20 @@ function setupCors(app: Express): void {
 async function createSessionTransport(
   serverFactory: McpServerFactory,
   sessions: Record<string, StreamableHTTPServerTransport>,
-  persistSession = true,
+  // The limiter and the initialize response for a session; null for a stateless one-shot.
+  session: { limiter: SessionLimiter; response: Response } | null,
 ): Promise<StreamableHTTPServerTransport> {
   // A stateless transport OMITS sessionIdGenerator, which is the SDK's
   // documented stateless mode: no session is created, no initialize handshake
   // is demanded, and a one-shot request body is answered directly.
   const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport(
-    persistSession
+    session
       ? {
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (sessionId) => {
             sessions[sessionId] = transport;
+            session.limiter.opened(sessionId);
+            session.limiter.hold(sessionId, session.response);
           },
         }
       : {},
@@ -105,8 +113,9 @@ async function createSessionTransport(
   const server = await serverFactory.create();
 
   transport.onclose = () => {
-    if (persistSession && transport.sessionId && sessions[transport.sessionId]) {
+    if (session && transport.sessionId) {
       delete sessions[transport.sessionId];
+      session.limiter.closed(transport.sessionId);
     }
     forgetSessionLevel(transport.sessionId);
     serverFactory.release?.(server);
@@ -156,13 +165,15 @@ async function handlePostRequest(
   response: Response,
   serverFactory: McpServerFactory,
   sessions: Record<string, StreamableHTTPServerTransport>,
+  limiter: SessionLimiter,
 ): Promise<void> {
   const sessionIdHeader = request.headers['mcp-session-id'];
   const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
   const existingTransport = sessionId ? sessions[sessionId] : undefined;
   const requestBody = request.body as { id?: unknown; method?: string; jsonrpc?: string } | undefined;
 
-  if (existingTransport) {
+  if (sessionId && existingTransport) {
+    limiter.hold(sessionId, response);
     await existingTransport.handleRequest(request, response, requestBody);
     return;
   }
@@ -185,23 +196,42 @@ async function handlePostRequest(
     (requestBody as { id?: unknown }).id !== undefined;
 
   if (!sessionId && isInitializeCall) {
-    const transport = await createSessionTransport(serverFactory, sessions, true);
-    try {
-      await transport.handleRequest(request, response, requestBody);
-    } catch (error) {
-      await transport.close().catch(() => undefined);
-      throw error;
+    const doneOpening = await limiter.admit();
+    if (!doneOpening) {
+      log('warn', 'Refused a new HTTP session: HTTP_MAX_SESSIONS are open and every one is in use', {
+        open: limiter.size,
+      });
+      response
+        .status(503)
+        .set('Retry-After', '30')
+        .json({
+          jsonrpc: '2.0',
+          error: { code: -32000, message: 'Too many open sessions; try again later' },
+          id: (requestBody as { id?: unknown }).id ?? null,
+        });
+      return;
     }
-    // A rejected initialize leaves sessionId undefined and nothing else will
-    // ever close this transport, so close it here to trigger onclose -> release.
-    if (!transport.sessionId) {
-      await transport.close().catch(() => undefined);
+    try {
+      const transport = await createSessionTransport(serverFactory, sessions, { limiter, response });
+      try {
+        await transport.handleRequest(request, response, requestBody);
+      } catch (error) {
+        await transport.close().catch(() => undefined);
+        throw error;
+      }
+      // A rejected initialize leaves sessionId undefined and nothing else will
+      // ever close this transport, so close it here to trigger onclose -> release.
+      if (!transport.sessionId) {
+        await transport.close().catch(() => undefined);
+      }
+    } finally {
+      doneOpening();
     }
     return;
   }
 
   if (requestBody?.jsonrpc === '2.0') {
-    // Stateless one-shot POST: the transport is per-request (persistSession=false, so it is not
+    // Stateless one-shot POST: the transport is per-request (no session, so it is not
     // registered in `sessions`) and is built in the SDK's stateless mode, which answers the
     // request directly with no initialize handshake and no session id. It MUST be closed once
     // the response is written, or every stateless request leaks a transport, its listeners, and
@@ -216,7 +246,7 @@ async function handlePostRequest(
     // used to do both (a synthetic initialize into a mock response, then a spread copy), which
     // is why every stateless POST answered 500 from the 1.26.0 bump onward. Only real
     // IncomingMessage/ServerResponse objects may be handed to the SDK.
-    const transport = await createSessionTransport(serverFactory, sessions, false);
+    const transport = await createSessionTransport(serverFactory, sessions, null);
     try {
       // One-shot clients (curl-style) often omit the Accept pair the streamable transport
       // insists on, so force it. @hono/node-server 1.x snapshots headers from rawHeaders and
@@ -240,10 +270,40 @@ async function handlePostRequest(
   });
 }
 
+/**
+ * Serve a GET or DELETE, which only mean something for a live session.
+ *
+ * An id this server does not know is answered 404, the status the MCP specification gives a session
+ * the server has ended, so a client knows to initialize again. A POST is more lenient on purpose:
+ * see handlePostRequest, which serves it as a one-shot.
+ */
+async function handleSessionRequest(
+  request: Request,
+  response: Response,
+  sessions: Record<string, StreamableHTTPServerTransport>,
+  limiter: SessionLimiter,
+): Promise<void> {
+  withholdCredentialHeaders(request);
+  const sessionIdHeader = request.headers['mcp-session-id'];
+  const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
+  if (!sessionId) {
+    response.status(400).send('Invalid or missing session ID');
+    return;
+  }
+  const transport = sessions[sessionId];
+  if (!transport) {
+    response.status(404).send('Session not found');
+    return;
+  }
+  limiter.hold(sessionId, response);
+  await transport.handleRequest(request, response);
+}
+
 function setupRoutes(
   app: Express,
   serverFactory: McpServerFactory,
   sessions: Record<string, StreamableHTTPServerTransport>,
+  limiter: SessionLimiter,
   config: HttpTransportConfig,
   options: StartHttpTransportOptions,
 ): void {
@@ -291,7 +351,7 @@ function setupRoutes(
   app.post(config.mcpPath, async (request, response) => {
     withholdCredentialHeaders(request);
     try {
-      await handlePostRequest(request, response, serverFactory, sessions);
+      await handlePostRequest(request, response, serverFactory, sessions, limiter);
     } catch (error) {
       log('error', 'Failed to handle HTTP MCP request', {
         error: error instanceof Error ? error.message : 'Unknown error',
@@ -306,27 +366,8 @@ function setupRoutes(
     }
   });
 
-  app.get(config.mcpPath, async (request, response) => {
-    withholdCredentialHeaders(request);
-    const sessionIdHeader = request.headers['mcp-session-id'];
-    const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
-    if (!sessionId || !sessions[sessionId]) {
-      response.status(400).send('Invalid or missing session ID');
-      return;
-    }
-    await sessions[sessionId].handleRequest(request, response);
-  });
-
-  app.delete(config.mcpPath, async (request, response) => {
-    withholdCredentialHeaders(request);
-    const sessionIdHeader = request.headers['mcp-session-id'];
-    const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
-    if (!sessionId || !sessions[sessionId]) {
-      response.status(400).send('Invalid or missing session ID');
-      return;
-    }
-    await sessions[sessionId].handleRequest(request, response);
-  });
+  app.get(config.mcpPath, (request, response) => handleSessionRequest(request, response, sessions, limiter));
+  app.delete(config.mcpPath, (request, response) => handleSessionRequest(request, response, sessions, limiter));
 }
 
 /** The status an error asks for, when it names one in the 4xx or 5xx range; 500 otherwise. */
@@ -420,9 +461,18 @@ export async function startStreamableHttpTransport(
   const requestValidation = createHttpRequestValidation(config);
   app.use(requestValidation.handler);
 
-  const sessions: Record<string, StreamableHTTPServerTransport> = {};
+  // No prototype: a session id is looked up here straight from a request header, and `constructor`
+  // or `toString` must be an unknown session rather than an inherited function.
+  const sessions: Record<string, StreamableHTTPServerTransport> = Object.create(null);
+  const limits = config.sessionLimits ?? DEFAULT_HTTP_SESSION_LIMITS;
+  const sessionLimiter = new SessionLimiter({
+    ...limits,
+    close: async (sessionId) => sessions[sessionId]?.close(),
+    onIdleClosed: (closed, open) =>
+      log('info', 'Closed idle HTTP sessions', { closed, open, idleTimeoutMs: limits.idleTimeoutMs }),
+  });
   setupCors(app);
-  setupRoutes(app, serverFactory, sessions, config, options);
+  setupRoutes(app, serverFactory, sessions, sessionLimiter, config, options);
   // LAST, after every route, so every error any of them raises reaches it.
   app.use(answerUnhandledError);
 
@@ -435,9 +485,15 @@ export async function startStreamableHttpTransport(
         address: boundAddress,
         port: listeningPortOf(httpServer, config.port),
         ...describeHttpRequestValidation(policy),
+        sessionIdleTimeoutMs: limits.idleTimeoutMs,
+        maxSessions: limits.maxSessions,
       });
-      resolve({ app, server: httpServer, sessions });
+      sessionLimiter.start();
+      resolve({ app, server: httpServer, sessions, sessionLimiter });
     });
+    // A client that lost power or its network never closes its socket. While it holds a GET stream
+    // open its session counts as in use, so without a probe that session would never expire.
+    httpServer.on('connection', (socket) => socket.setKeepAlive(true, TCP_KEEPALIVE_DELAY_MS));
     httpServer.on('error', reject);
   });
 
@@ -452,6 +508,8 @@ export async function startStreamableHttpTransport(
 }
 
 export async function stopStreamableHttpTransport(runtime: HttpTransportRuntime, timeoutMs = 5000): Promise<void> {
+  runtime.sessionLimiter.stop();
+
   // 1. Close every per-session transport so long-lived SSE/GET connections are released.
   await Promise.allSettled(
     Object.values(runtime.sessions).map((transport) => Promise.resolve(transport.close?.()).catch(() => undefined)),
