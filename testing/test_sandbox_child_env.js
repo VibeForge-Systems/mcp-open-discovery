@@ -281,6 +281,7 @@ async function main() {
       {
         apiId: 'widgets',
         file: specFile,
+        baseUrl: 'https://widgets.invalid/v1',
         upstreamAuth: { type: 'bearer', tokenEnvVar: SYNTHETIC_TOKEN_VAR },
       },
     ],
@@ -466,10 +467,11 @@ async function main() {
               apiId: 'c',
               url: 'https://example.invalid/s.json',
               upstreamAuth: { type: 'basic', usernameEnvVar: 'SYNTHETIC_U', passwordEnvVar: 'SYNTHETIC_P' },
+              specAuth: { type: 'bearer', tokenEnvVar: 'SYNTHETIC_SPEC' },
             },
           ],
         }),
-        ['SYNTHETIC_K', 'SYNTHETIC_P', 'SYNTHETIC_U'],
+        ['SYNTHETIC_K', 'SYNTHETIC_P', 'SYNTHETIC_SPEC', 'SYNTHETIC_U'],
       );
     });
 

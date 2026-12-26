@@ -62,7 +62,10 @@ https.request = function recordRequest(options, onResponse) {
       response.statusCode = 200;
       onResponse(response);
       const body =
-        record.path === TICKET_PATH ? { data: { ticket: 'PVE:test', CSRFPreventionToken: 'csrf' } } : { data: [] };
+        record.path === TICKET_PATH
+          ? { data: { ticket: 'PVE:test', CSRFPreventionToken: 'csrf' } }
+          : // One node, guest or configuration is an object, and everything else a list.
+            { data: /\/(status|config|current)$/.test(record.path) ? {} : [] };
       response.emit('data', Buffer.from(JSON.stringify(body)));
       response.emit('end');
     });

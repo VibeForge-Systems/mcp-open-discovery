@@ -71,7 +71,7 @@ function stubZabbix(handlers) {
     }
     const result = handler(payload.params ?? {});
     if (result === HTTP_FAILURE) {
-      return { ok: false, status: 503, statusText: 'Service Unavailable', json: async () => ({}) };
+      return Response.json({}, { status: 503 });
     }
     return jsonResponse(payload.id, result);
   };
@@ -85,7 +85,7 @@ function stubZabbix(handlers) {
 }
 
 function jsonResponse(id, result) {
-  return { ok: true, status: 200, statusText: 'OK', json: async () => ({ jsonrpc: '2.0', id, result }) };
+  return Response.json({ jsonrpc: '2.0', id, result });
 }
 
 // getZabbixClient memoises clients by `baseUrl:username:password`, so every case needs its own

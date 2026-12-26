@@ -1,103 +1,162 @@
-import type { JsonRpcRequest, JsonRpcResponse, ZabbixClientConfig } from './types';
-
-const clients = new Map<string, ZabbixApiClient>();
+import { boundedFetch, trimTrailingSlashes } from './bounded-fetch';
+import type { JsonRpcRequest, ZabbixClientConfig } from './types';
 
 type UnknownRecord = Record<string, unknown>;
 
+/** How long one tool call may take on the network, over all its requests. */
+const CALL_DEADLINE_MS = 45_000;
+const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+/** The longest text kept in one field of an answer. */
+const MAX_FIELD_LENGTH = 16_384;
+
+function isRecord(value: unknown): value is UnknownRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Text from the server for an error message: one line, and not too long. */
+function forError(text: string): string {
+  // eslint-disable-next-line no-control-regex -- removing them is the purpose
+  const flat = text.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
+  return flat.length > 500 ? `${flat.slice(0, 500)}…` : flat;
+}
+
+class ZabbixApiError extends Error {
+  /** Zabbix reports an expired session under general codes, so only the text tells. */
+  readonly sessionEnded: boolean;
+
+  constructor(error: UnknownRecord) {
+    const text = [error.message, error.data].filter((part) => typeof part === 'string' && part).join(' ');
+    super(`Zabbix API error: ${forError(text) || 'no details given'}`);
+    this.sessionEnded = /session|re-?login|not authori[sz]ed/i.test(text);
+  }
+}
+
+/** One tool call's use of a client: every request in it shares a deadline and the caller's cancellation. */
+export interface ZabbixCall {
+  /**
+   * Runs a method that answers with a list of objects, as every *.get method does. Each object must
+   * have the `required` fields: a result that is missing one would be reported with a made-up value.
+   */
+  getRecords(method: string, params: UnknownRecord, required?: string[]): Promise<UnknownRecord[]>;
+}
+
+interface CallLimits {
+  startedAt: number;
+  signal: AbortSignal | undefined;
+}
+
 class ZabbixApiClient {
-  private readonly baseUrl: string;
+  private readonly endpoint: string;
   private readonly username: string;
   private readonly password: string;
   private sessionId: string | null = null;
 
   constructor(config: ZabbixClientConfig) {
-    this.baseUrl = config.baseUrl;
+    this.endpoint = endpointFor(config.baseUrl);
     this.username = config.username;
     this.password = config.password;
   }
 
-  async authenticate(): Promise<void> {
-    const payload: JsonRpcRequest<UnknownRecord> = {
-      jsonrpc: '2.0',
-      method: 'user.login',
-      params: {
-        username: this.username,
-        password: this.password,
+  startCall(signal?: AbortSignal): ZabbixCall {
+    const limits: CallLimits = { startedAt: Date.now(), signal };
+    return {
+      getRecords: async (method, params, required = []) => {
+        const result = await this.apiRequest(method, params, limits);
+        if (!Array.isArray(result) || !result.every(isRecord)) {
+          throw new Error(`Zabbix answered ${method} with something other than a list of objects`);
+        }
+        const missing = required.find((field) => result.some((record) => typeof record[field] !== 'string'));
+        if (missing) {
+          throw new Error(`Zabbix answered ${method} with a record that has no ${missing}`);
+        }
+        return result;
       },
-      id: 1,
     };
-    const data = await this.post<string>(payload);
-    if (!data) {
+  }
+
+  private async authenticate(limits: CallLimits): Promise<string> {
+    const params = { username: this.username, password: this.password };
+    const session = await this.post({ jsonrpc: '2.0', method: 'user.login', params, id: 1 }, limits);
+    if (typeof session !== 'string' || !session) {
       throw new Error('Zabbix authentication failed: missing session ID');
     }
-    this.sessionId = data;
+    this.sessionId = session;
+    return session;
   }
 
-  async apiRequest<T>(method: string, params: UnknownRecord = {}): Promise<T> {
-    if (!this.sessionId) {
-      await this.authenticate();
+  private async apiRequest(method: string, params: UnknownRecord, limits: CallLimits): Promise<unknown> {
+    const send = (auth: string): Promise<unknown> =>
+      this.post({ jsonrpc: '2.0', method, params, id: Date.now(), auth }, limits);
+    const session = this.sessionId;
+    if (!session) {
+      return send(await this.authenticate(limits));
     }
-
     try {
-      return await this.post<T>(this.buildRequest(method, params));
+      return await send(session);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes('Session') || message.includes('-32602')) {
-        this.sessionId = null;
-        await this.authenticate();
-        return this.post<T>(this.buildRequest(method, params));
+      if (!(error instanceof ZabbixApiError) || !error.sessionEnded) {
+        throw error;
       }
-      throw error;
+      // Another call may have logged in again meanwhile.
+      if (this.sessionId === session) {
+        this.sessionId = null;
+      }
+      return send(this.sessionId ?? (await this.authenticate(limits)));
     }
   }
 
-  private buildRequest(method: string, params: UnknownRecord): JsonRpcRequest<UnknownRecord> {
-    const payload: JsonRpcRequest<UnknownRecord> = {
-      jsonrpc: '2.0',
-      method,
-      params,
-      id: Date.now(),
-    };
-
-    if (this.sessionId) {
-      payload.auth = this.sessionId;
+  private async post(payload: JsonRpcRequest<UnknownRecord>, limits: CallLimits): Promise<unknown> {
+    let reply;
+    try {
+      reply = await boundedFetch(
+        this.endpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json-rpc' },
+          body: JSON.stringify(payload),
+        },
+        { ...limits, deadlineMs: CALL_DEADLINE_MS, maxBytes: MAX_RESPONSE_BYTES },
+      );
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`Zabbix ${payload.method} failed: ${reason}`, { cause: error });
     }
 
-    return payload;
-  }
-
-  private async post<T>(payload: JsonRpcRequest<UnknownRecord>): Promise<T> {
-    // redirect: 'manual'. Every request carries either the password (user.login) or a session ID
-    // (the auth field), and fetch re-sends the body of a 307 or 308 to wherever the Location header
-    // points, on any origin. That would carry them past the origin check in resolveZabbixConfig, so a
-    // redirect is refused instead of followed. A 301, 302 or 303 turned the POST into a GET without a
-    // body, which the JSON-RPC endpoint never answers, so no working setup relied on following one.
-    const response = await fetch(endpointFor(this.baseUrl), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json-rpc' },
-      body: JSON.stringify(payload),
-      redirect: 'manual',
-    });
-
-    if (response.status >= 300 && response.status < 400) {
+    // Every request carries either the password (user.login) or a session ID (the auth field), and a
+    // 307 or 308 asks for the body to be sent again wherever its Location points. That would carry them
+    // past the check in resolveZabbixConfig, so a redirect is refused instead of followed.
+    if (reply.status >= 300 && reply.status < 400) {
       throw new Error(
-        `Zabbix answered HTTP ${response.status} with a redirect, which is not followed because the request carries credentials. ` +
+        `Zabbix answered HTTP ${reply.status} with a redirect, which is not followed because the request carries credentials. ` +
           'Set the base URL to the address the Zabbix API answers at directly.',
       );
     }
-
-    if (!response.ok) {
-      throw new Error(`Zabbix HTTP error: ${response.status} ${response.statusText}`);
+    if (!reply.ok) {
+      throw new Error(`Zabbix HTTP error: ${reply.status}`);
     }
 
-    const data = (await response.json()) as JsonRpcResponse<T>;
-    if (data.error) {
-      throw new Error(`Zabbix API error: ${data.error.message}`);
+    let data: unknown;
+    try {
+      data = JSON.parse(reply.text(), (key, value: unknown) => {
+        if (key === '__proto__') {
+          return undefined;
+        }
+        return typeof value === 'string' && value.length > MAX_FIELD_LENGTH
+          ? `${value.slice(0, MAX_FIELD_LENGTH)}… [${value.length - MAX_FIELD_LENGTH} more characters]`
+          : value;
+      });
+    } catch {
+      data = undefined;
     }
-    if (typeof data.result === 'undefined') {
+    if (!isRecord(data)) {
+      throw new Error('Zabbix answered with something other than a JSON-RPC response; check the base URL');
+    }
+    if (isRecord(data.error)) {
+      throw new ZabbixApiError(data.error);
+    }
+    if (data.result === undefined) {
       throw new Error('Zabbix API returned no result');
     }
-
     return data.result;
   }
 }
@@ -135,6 +194,9 @@ function parseZabbixUrl(url: string, label: string): URL {
   if (!parsed.hostname) {
     throw new Error(`Zabbix ${label} has no host`);
   }
+  if (parsed.search || parsed.hash) {
+    throw new Error(`Zabbix ${label} must not have a query or a fragment`);
+  }
   if (parsed.hostname.endsWith('.')) {
     throw new Error(`Zabbix ${label} must not end its host name with a dot; name the host exactly as configured`);
   }
@@ -153,18 +215,18 @@ export function normalisedOrigin(url: string, label: string): string {
 
 /**
  * The whole base URL, normalised: the origin as above, then the path with dot segments resolved (the
- * parser does that) and trailing slashes dropped, then any query and fragment unchanged. Two base
- * URLs that are equal here send the request to the same endpoint.
+ * parser does that) and trailing slashes dropped. The endpoint is built from this form, so two base
+ * URLs that are equal here send the request to the same place.
  */
 export function normalisedBaseUrl(url: string, label: string): string {
   const parsed = parseZabbixUrl(url, label);
-  const path = parsed.pathname.replace(/\/+$/, '');
-  return `${normalisedOrigin(url, label)}${path}${parsed.search}${parsed.hash}`;
+  const path = trimTrailingSlashes(parsed.pathname);
+  return `${normalisedOrigin(url, label)}${path}`;
 }
 
-/** The JSON-RPC endpoint the client posts to, built exactly as ZabbixApiClient builds it. */
+/** The JSON-RPC endpoint the client posts to. */
 function endpointFor(baseUrl: string): string {
-  return `${baseUrl.replace(/\/$/, '')}/api_jsonrpc.php`;
+  return `${normalisedBaseUrl(baseUrl, 'base URL')}/api_jsonrpc.php`;
 }
 
 /**
@@ -180,9 +242,7 @@ function endpointFor(baseUrl: string): string {
  * hand the login body to a different application. A caller who supplies BOTH username and password
  * may name any http(s) server, since then nothing of the operator's is sent.
  *
- * Both the base URL and the derived endpoint are checked, so string concatenation cannot move the
- * request to another origin after the base URL passed. Userinfo and trailing-dot hosts are refused
- * everywhere.
+ * Userinfo, a query, a fragment and trailing-dot hosts are refused everywhere.
  */
 export function resolveZabbixConfig(args: UnknownRecord): ZabbixClientConfig {
   const argUsername = typeof args.username === 'string' && args.username ? args.username : undefined;
@@ -202,18 +262,15 @@ export function resolveZabbixConfig(args: UnknownRecord): ZabbixClientConfig {
   const label = argBaseUrl === undefined ? envLabel : 'baseUrl';
 
   const origin = normalisedOrigin(baseUrl, label);
-  if (normalisedOrigin(endpointFor(baseUrl), label) !== origin) {
-    throw new Error(`Zabbix ${label} does not resolve to a single origin`);
-  }
 
   if (credentialsFromEnvironment && argBaseUrl !== undefined) {
     const pinnedOrigin = normalisedOrigin(envBaseUrl, envLabel);
     if (normalisedBaseUrl(argBaseUrl, label) !== normalisedBaseUrl(envBaseUrl, envLabel)) {
-      // Only origins are named: a path or query can carry something the operator did not mean to
-      // print, and the origins are enough to see which server was asked for.
+      // Only origins are named: a path can carry something the operator did not mean to print, and the
+      // origins are enough to see which server was asked for.
       const where =
         origin === pinnedOrigin
-          ? `has the configured origin ${pinnedOrigin} but a different path or query`
+          ? `has the configured origin ${pinnedOrigin} but a different path`
           : `origin ${origin} does not match the configured ZABBIX_BASE_URL origin ${pinnedOrigin}`;
       throw new Error(
         `Zabbix baseUrl ${where}. ` +
@@ -227,34 +284,79 @@ export function resolveZabbixConfig(args: UnknownRecord): ZabbixClientConfig {
   return { baseUrl, username, password };
 }
 
-export function getZabbixClient(config: ZabbixClientConfig): ZabbixApiClient {
-  // JSON-encoded so that no choice of field values can make two configs share a key: with a plain
-  // `:` join, a colon inside one field can stand in for the separator.
-  const key = JSON.stringify([config.baseUrl, config.username, config.password]);
-  let client = clients.get(key);
-  if (!client) {
-    client = new ZabbixApiClient(config);
-    clients.set(key, client);
-  }
+const MAX_CLIENTS = 32;
+const CLIENT_IDLE_MS = 30 * 60_000;
+
+interface KeptClient extends ZabbixClientConfig {
+  client: ZabbixApiClient;
+  usedAt: number;
+}
+
+/** Clients with their sessions, least recently used first. */
+let clients: KeptClient[] = [];
+let sweeper: NodeJS.Timeout | undefined;
+
+export function getZabbixClient({ baseUrl, username, password }: ZabbixClientConfig): ZabbixApiClient {
+  dropIdleClients();
+  const endpoint = normalisedBaseUrl(baseUrl, 'base URL');
+  const known = clients.find(
+    (kept) => kept.baseUrl === endpoint && kept.username === username && kept.password === password,
+  );
+  const client = known?.client ?? new ZabbixApiClient({ baseUrl, username, password });
+  clients = clients.filter((kept) => kept !== known).slice(-(MAX_CLIENTS - 1));
+  clients.push({ client, baseUrl: endpoint, username, password, usedAt: Date.now() });
+  sweeper ??= setInterval(dropIdleClients, 60_000).unref();
   return client;
 }
 
-export function parseTimeString(value?: string): number | undefined {
+function dropIdleClients(): void {
+  const now = Date.now();
+  clients = clients.filter(({ usedAt }) => now - usedAt < CLIENT_IDLE_MS);
+  if (!clients.length) {
+    clearInterval(sweeper);
+    sweeper = undefined;
+  }
+}
+
+/** For tests. */
+export function keptClientCount(): number {
+  return clients.length;
+}
+
+const UNIT_SECONDS: Record<string, number> = { h: 3600, d: 86400, w: 604800, m: 2592000, y: 31536000 };
+const DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
+
+/**
+ * A point in time as Unix seconds, or undefined when none is given. Anything it does not know is an
+ * error: a guess would answer about another period than the one asked for.
+ */
+export function parseTime(value: string | undefined, label: string): number | undefined {
   if (!value) {
     return undefined;
   }
-
-  const relative = value.match(/^(\d+)([hdwmy])$/);
-  if (relative) {
-    const magnitude = Number.parseInt(relative[1] ?? '0', 10);
-    const unit = relative[2];
-    const multipliers: Record<string, number> = { h: 3600, d: 86400, w: 604800, m: 2592000, y: 31536000 };
-    if (!unit) {
-      return Math.floor(Date.now() / 1000) - 3600;
-    }
-    return Math.floor(Date.now() / 1000) - magnitude * (multipliers[unit] ?? 3600);
+  const text = value.trim();
+  const now = Math.floor(Date.now() / 1000);
+  if (text === 'now') {
+    return now;
   }
-
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? Math.floor(Date.now() / 1000) - 3600 : Math.floor(parsed / 1000);
+  const relative = /^(\d{1,6})([hdwmy])$/.exec(text);
+  if (relative) {
+    return Math.max(0, now - Number(relative[1]) * UNIT_SECONDS[relative[2]!]!);
+  }
+  if (/^\d{9,10}$/.test(text)) {
+    return Number(text);
+  }
+  const date = DATE_TIME.exec(text);
+  const parsed = date ? Date.parse(text) : Number.NaN;
+  if (date && !Number.isNaN(parsed)) {
+    const [, year, month, day] = date;
+    // Date.parse reads 30 February as 2 March.
+    if (new Date(`${year}-${month}-${day}T00:00:00Z`).getUTCDate() === Number(day)) {
+      return Math.floor(parsed / 1000);
+    }
+  }
+  throw new Error(
+    `${label} is not a time this tool knows. Use an ISO 8601 date or time such as 2026-01-31 or 2026-01-31T08:00:00Z, ` +
+      'Unix seconds, now, or a time ago such as 6h, 2d, 1w, 3m (30-day months) or 1y.',
+  );
 }

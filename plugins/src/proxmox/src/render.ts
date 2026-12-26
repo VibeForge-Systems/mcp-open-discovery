@@ -20,14 +20,31 @@ type Row = Record<string, unknown>;
 const DASH = '—';
 
 function asRows(value: unknown): Row[] {
-  return Array.isArray(value) ? (value as Row[]) : [];
+  return Array.isArray(value) ? value.filter(isRow) : [];
 }
+
+function isRow(value: unknown): value is Row {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The value as an object, or an empty one when the server answered with something else. */
+function asRow(value: unknown): Row {
+  return isRow(value) ? value : {};
+}
+
+/** The longest text one cell shows. The json format has all of it. */
+const MAX_CELL = 500;
 
 // Escapes a value for a GFM table cell. Backslashes go first: a pipe alone keeps the cell intact,
 // but a backslash already in the value would then pair with the escape and be dropped from the
 // rendered cell, so a value of a\|b displayed as a|b. Checked against cmark-gfm and markdown-it.
-function cell(text: string): string {
-  return text.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+// A line break would end the row, and what follows it could pass for another one. An opening bracket
+// would start a link or an image, and a less-than sign HTML.
+function cell(value: string): string {
+  // eslint-disable-next-line no-control-regex -- removing them is the purpose
+  const flat = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
+  const text = flat.length > MAX_CELL ? `${flat.slice(0, MAX_CELL)}…` : flat;
+  return text.replace(/[\\|<[]/g, '\\$&');
 }
 
 function str(value: unknown): string {
@@ -129,10 +146,10 @@ export function renderNodes(data: unknown): string {
 }
 
 export function renderNodeStatus(data: unknown, node: string): string {
-  const s = (data ?? {}) as Row;
-  const memory = (s.memory ?? {}) as Row;
-  const rootfs = (s.rootfs ?? {}) as Row;
-  const cpuinfo = (s.cpuinfo ?? {}) as Row;
+  const s = asRow(data);
+  const memory = asRow(s.memory);
+  const rootfs = asRow(s.rootfs);
+  const cpuinfo = asRow(s.cpuinfo);
   const loadavg = Array.isArray(s.loadavg) ? (s.loadavg as unknown[]).map(str).join(', ') : DASH;
 
   return [
@@ -173,13 +190,13 @@ export function renderGuestList(data: unknown, node: string, kind: 'VM' | 'Conta
  * unused3...). Rendering it as a table of whatever came back beats guessing at a fixed schema.
  */
 export function renderGuestConfig(data: unknown, node: string, vmid: string, kind: 'VM' | 'Container'): string {
-  const config = (data ?? {}) as Row;
+  const config = asRow(data);
   const keys = Object.keys(config).sort();
   const named = config.name ?? config.hostname;
   const heading = `## ${kind} ${vmid} on ${node}${named ? ` — ${str(named)}` : ''}`;
   const body = table(
     ['Setting', 'Value'],
-    keys.filter((key) => key !== 'digest').map((key) => [`\`${key}\``, str(config[key])]),
+    keys.filter((key) => key !== 'digest').map((key) => [`\`${cell(key).replace(/`/g, "'")}\``, str(config[key])]),
     'No configuration returned.',
   );
   return `${heading}\n\n${body}`;
@@ -230,7 +247,7 @@ export function renderClusterResources(data: unknown): string {
   }
   const summary = table(
     ['Type', 'Count'],
-    [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([type, count]) => [type, String(count)]),
+    [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([type, count]) => [str(type), String(count)]),
     'No resources returned.',
   );
 
@@ -255,11 +272,11 @@ export function renderClusterResources(data: unknown): string {
 }
 
 export function renderMetrics(data: unknown, node: string, vmid?: string): string {
-  const m = (data ?? {}) as Row;
+  const m = asRow(data);
   const target = vmid ? `VM ${vmid} on ${node}` : `node ${node}`;
 
   // A node reports memory as a nested object; a guest reports flat mem/maxmem.
-  const memory = (m.memory ?? {}) as Row;
+  const memory = asRow(m.memory);
   const memUsed = memory.used ?? m.mem;
   const memTotal = memory.total ?? m.maxmem;
 

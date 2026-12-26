@@ -583,8 +583,8 @@ that is set and nothing else. `envAllowlist` is the union of three sources:
 - `SANDBOX_ENV_ALLOWLIST`, the names Node itself reads;
 - `pluginEnvAllowlist` over the plugins this deployment routes, from `SHARED_TIER_PLUGIN_ENV_READS`,
   a scan of each shared-tier bundle for literal `process.env` reads;
-- `deriveUpstreamAuthEnvVars`, the variables named by the `upstreamAuth` entries in the operator's
-  `OPENAPI_BRIDGE_CONFIG`.
+- `deriveUpstreamAuthEnvVars`, the variables named by the `upstreamAuth` and `specAuth` entries in
+  the operator's `OPENAPI_BRIDGE_CONFIG`.
 
 `SANDBOX_ENV_WITHHELD` is subtracted from the whole union, so no source can put a withheld name
 back. Underneath that object `StdioClientTransport` spreads the SDK's `getDefaultEnvironment()`,
