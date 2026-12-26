@@ -103,6 +103,33 @@ On a server that configures nothing, only the plugins in `DEFAULT_ROUTED`
 installed plugin runs in the server process with advisory checks;
 [the plugin reference](reference/PLUGINS.md) lists where each built-in runs.
 
+### The limits on external programs
+
+The three plugins hold every program they run to the same rules. The rules are checks in the plugins'
+code, inside the boundary the next section describes.
+
+- **Arguments.** No shell is involved. A host, scan target, interface name or OID is accepted only in
+  its own format and is refused otherwise, never rewritten. Where the program supports it, the option
+  list is closed with `--` before the first such value.
+- **Environment.** A program gets a short list of variables
+  ([Built-in plugin settings](ENVIRONMENT_VARIABLES.md#built-in-plugin-settings)), so the server's
+  keys and passwords are not in it.
+- **Time.** Every program has a deadline, and is ended when the client cancels the call. A Net-SNMP
+  command that runs in a container is ended there too.
+- **Output.** At most 1 MiB of output is kept. The result says when it was cut off.
+- **Number.** At most 32 programs run at once over the three plugins; further ones wait, up to
+  1,024 of them. At most 8 are
+  nmap scans, and a ninth is refused.
+- **Range.** One nmap call covers at most `MCP_OD_MAX_SCAN_ADDRESSES` addresses, and one SNMP discovery
+  at most a /24.
+
+`mcp_od_net_wget` runs no program. It fetches at most 2 MiB, counted after decompression, within its
+`timeout`, and follows at most `max_redirect` redirects. By default it reaches any address the server
+can, private ones included, because looking at internal services is its purpose. Set
+`MCP_OD_FETCH_PUBLIC_ONLY` where it should not.
+
+SNMP results are read from numeric, quoted output, so text a device returns stays one value.
+
 ### The container and the systemd unit
 
 For `net-utils`, `nmap` and `snmp`, and for everything else in the server process, the deployment
@@ -310,7 +337,7 @@ while the rest of its plugin keeps running. The capability leaves the lists, cal
 rejected on connected sessions and on later ones, and the decision persists across restarts, for
 built-in plugins too. `mcp_od_registry_enable_capability` reverses it, and
 `mcp_od_registry_deactivate` stops a whole plugin. For `net-utils`, `nmap` and `snmp`, which run
-external binaries, it is the one control the server itself offers
+external binaries, it is the one control the server itself offers over whether a tool can run
 ([why](PLUGIN_SANDBOXING.md#the-plugins-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)).
 
 - **A disabled resource template stays listed, and on an in-process plugin it stays readable**,

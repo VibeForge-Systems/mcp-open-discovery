@@ -35,3 +35,9 @@ test_memory_cmdb_query_matcher.js
 test_nmap_ping_scan_command.js
 test_credentials_hardening.js
 test_proxmox_credential_use.js
+test_command_runner.js
+test_net_target_validation.js
+test_nmap_scan_limits.js
+test_snmp_input_and_limits.js
+test_snmp_docker_exec.js
+test_net_utils_limits.js

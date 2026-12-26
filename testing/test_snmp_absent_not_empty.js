@@ -68,22 +68,30 @@ const spawnLog = [];
 let responder = null;
 
 function parseTarget(args) {
-  const index = args.findIndex((arg) => /^[^\s]+:\d+$/.test(arg));
-  if (index === -1) {
+  // The agent address follows the end-of-options marker as udp:<host>:<port>, then the OIDs with a
+  // leading dot. The fixtures are keyed without either prefix.
+  const index = args.indexOf('--') + 1;
+  if (index === 0) {
     return { target: null, oids: [] };
   }
-  return { target: args[index], oids: args.slice(index + 1) };
+  return { target: args[index].replace(/^udp:/, ''), oids: args.slice(index + 1).map((oid) => oid.replace(/^\./, '')) };
 }
 
 function installStubs() {
-  // commandExists('snmpwalk') and the `docker ps` container lookup both go through spawnSync.
-  // status 0 with empty stdout => "host binary present, no compose container", which keeps
-  // executeSnmpCommand on the direct-command path and out of docker entirely.
-  childProcess.spawnSync = function stubSpawnSync() {
-    return { status: 0, stdout: '', stderr: '' };
+  childProcess.spawnSync = function stubSpawnSync(command) {
+    throw new Error(`${command} was run synchronously, which blocks every other session`);
   };
 
   childProcess.spawn = function stubSpawn(command, args) {
+    // The lookup for the program and for a compose container. Exit 0 with no output means "program
+    // present, no container", which keeps the plugin on the direct-command path.
+    if (command === 'which' || command === 'docker') {
+      const probe = new EventEmitter();
+      probe.stdout = new EventEmitter();
+      probe.stderr = new EventEmitter();
+      setImmediate(() => probe.emit('close', 0));
+      return probe;
+    }
     const { target, oids } = parseTarget(args || []);
     spawnLog.push({ command, target, oids });
 
@@ -178,7 +186,7 @@ async function testServiceDiscoveryPortsNotCollected(plugin) {
   // The half that IS measured must still work - the fix must not punish working output.
   assert.equal(payload.ip, SERVICE_HOST);
   assert.equal(payload.services.length, 1, 'the hrSWRunTable process must still be reported');
-  assert.equal(payload.services[0].name, '"synthetic-agent"');
+  assert.equal(payload.services[0].name, 'synthetic-agent');
   assert.equal(payload.services[0].statusText, 'running');
 
   // The half that is NOT measured must not be claimed.

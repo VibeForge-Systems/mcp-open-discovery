@@ -35,6 +35,10 @@ const SECURITY_RELEVANT = [
   'OAUTH_ALLOW_DEV_TOKENS',
   'MCP_CREDS_KEY',
   'MCP_CREDS_ALLOW_REVEAL',
+  // What the network tools may reach and how much of a network one scan may cover.
+  'MCP_OD_FETCH_PUBLIC_ONLY',
+  'MCP_OD_MAX_SCAN_ADDRESSES',
+  'MCP_OD_NMAP_ALLOW_T5',
   'REQUIRE_SIGNATURES',
   'MCP_ALLOW_RUNTIME_TRUST_ANCHOR',
   // The out-of-band trust anchor and the id it is trusted under. The id is what a signature must name,

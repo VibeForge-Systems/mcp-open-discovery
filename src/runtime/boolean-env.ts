@@ -99,6 +99,18 @@ export const BOOLEAN_ENV_FLAGS = {
     fallback: false,
     effect: 'relaxes-protection',
   },
+  // net-utils: mcp_od_net_wget refuses loopback, link-local and private addresses.
+  MCP_OD_FETCH_PUBLIC_ONLY: {
+    read: () => process.env.MCP_OD_FETCH_PUBLIC_ONLY,
+    fallback: false,
+    effect: 'enables-protection',
+  },
+  // nmap: accepts timing template 5, which can flood a network.
+  MCP_OD_NMAP_ALLOW_T5: {
+    read: () => process.env.MCP_OD_NMAP_ALLOW_T5,
+    fallback: false,
+    effect: 'relaxes-protection',
+  },
   // memory-cmdb: periodic persistence of the CMDB store.
   MEMORY_AUTO_SAVE: { read: () => process.env.MEMORY_AUTO_SAVE, fallback: true, effect: 'operational' },
 

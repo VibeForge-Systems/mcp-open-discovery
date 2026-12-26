@@ -43,11 +43,11 @@ Docker image always compiles the addon (`npm_config_build_from_source=true` in `
 Three built-in plugins run system binaries. The server starts without them, and a tool whose binary
 is missing fails when it is called.
 
-| Plugin      | Runs                                                   | Ubuntu packages                      |
-| ----------- | ------------------------------------------------------ | ------------------------------------ |
-| `nmap`      | `nmap`                                                 | `nmap`                               |
-| `snmp`      | `snmpget`, `snmpgetnext`, `snmpwalk`, `snmptable`      | `snmp`                               |
-| `net-utils` | `ping`, `whois`, `arp`, `ifconfig`, `netstat`, `route` | `iputils-ping`, `whois`, `net-tools` |
+| Plugin      | Runs                                                               | Ubuntu packages                      |
+| ----------- | ------------------------------------------------------------------ | ------------------------------------ |
+| `nmap`      | `nmap`                                                             | `nmap`                               |
+| `snmp`      | `snmpget`, `snmpgetnext`, `snmpwalk`, `snmptable`, `snmptranslate` | `snmp`                               |
+| `net-utils` | `ping`, `whois`, `arp`, `ifconfig`, `netstat`, `route`             | `iputils-ping`, `whois`, `net-tools` |
 
 The Ubuntu installer installs these packages. The Docker image adds `nmap` and `net-snmp-tools` to
 its Alpine base, which already provides the `net-utils` binaries.
@@ -74,9 +74,11 @@ its Alpine base, which already provides the `net-utils` binaries.
 
 - **MIB files.** The image and the installer download five MIBs (`SNMPv2-MIB`, `IF-MIB`, `IP-MIB`,
   `HOST-RESOURCES-MIB` and `SNMP-FRAMEWORK-MIB`) into `/usr/share/snmp/mibs` and write `mibs +ALL`
-  to `/etc/snmp/snmp.conf`, so SNMP output carries symbolic names. The `snmp` plugin passes the
-  Net-SNMP commands no MIB options, so a from-source install uses the host's Net-SNMP configuration
-  as it stands. Where a MIB is missing, output shows numeric OIDs.
+  to `/etc/snmp/snmp.conf`. The `snmp` tools use them to read a name such as `SNMPv2-MIB::sysName.0`
+  in a request, and to find the columns of `mcp_od_snmp_table`. A from-source install uses the host's
+  Net-SNMP configuration as it stands. Where a MIB is missing, its names are refused, and
+  numeric OIDs still work in every tool but `mcp_od_snmp_table`, which cannot do without the MIB. The
+  other tools return numeric OIDs either way.
 
 ### Network access
 
@@ -99,7 +101,7 @@ Each step downloads from the hosts listed for it.
   - five MIB files from the `master` branch of the LibreNMS repository, on
     `raw.githubusercontent.com`. That branch is not pinned, so two builds of one commit can ship
     different MIB contents. A failed download leaves an empty file and the build still succeeds, so
-    an image built offline translates fewer SNMP names.
+    an image built offline accepts fewer SNMP names.
 - **The compose profiles**: their images from Docker Hub, and Keycloak's from `quay.io`. Each `snmp`
   agent container installs Net-SNMP from the Alpine mirror every time it starts.
 - **The Ubuntu installer**:
