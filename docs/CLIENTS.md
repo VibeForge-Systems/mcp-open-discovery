@@ -296,7 +296,7 @@ Every transport serves the same tool list: the tools of every active plugin, plu
 registers itself, `mcp_od_claims_pending` and `mcp_od_claims_assert`. Those two are present on
 every connection whatever the configuration, so a `tools/list` that returns only them means no
 plugin is serving
-([Troubleshooting](TROUBLESHOOTING.md#a-client-lists-only-mcp_od_claims_pending-and-mcp_od_claims_assert)).
+([Troubleshooting](TROUBLESHOOTING.md#some-plugins-tools-are-missing-from-the-tool-list)).
 Count the tools with `tools/list`. The checks below that count tools use `jq`.
 
 **stdio.** From a POSIX shell, the three messages below initialize a server, list its tools and
