@@ -29,12 +29,12 @@ cells?
 
 Four routes, each in use:
 
-| Route                       | Who uses it                                                                                                                      | Where the secret goes                                                                                                                                                                                                                                                                                                                                                                                |
-| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A reveal through the model  | any client: `mcp_od_credentials_get` with `reveal=true`, then the value passed to another tool                                   | Into the model's context and the client's transcript. `getCredential` audits it as `get-reveal` and fails closed if the audit line cannot be written, but records no caller.                                                                                                                                                                                                                         |
-| A secret as a tool argument | `mcp_od_zabbix_*` (`username`, `password`), `mcp_od_credentials_add` and `_update`, and marketplace packages that take a token   | Into the model's context on every call. `describeErrorResult` (`src/plugins/plugin-loader.ts`) never logs arguments for exactly this reason.                                                                                                                                                                                                                                                         |
-| The store read directly     | `proxmox` (`client.ts` vendors `creds-crypto` and reads `CREDS_STORE_PATH` with `fs`)                                            | Into the plugin, which holds the master key and can decrypt every credential. It is why `proxmox` and `credentials` list `DATA_DIR` and `MCP_CREDS_KEY` in `SHARED_TIER_PLUGIN_ENV_READS`, and one reason the shared tier refuses them.                                                                                                                                                              |
-| The host environment        | `zabbix` (`ZABBIX_*`), `openapi-bridge` (`upstreamAuth` names an env var), the marketplace package `prometheus` (`PROMETHEUS_*`) | Into the process environment, in plaintext in the compose file or unit, readable by every plugin in the process. It never reaches the model, and `openapi-bridge` and `prometheus` send it only to their configured upstream. Rotating it means restarting the server, and under the containment ADR an installed plugin's cell gets no plugin-specific variable, so this route stops working there. |
+| Route                       | Who uses it                                                                                                                           | Where the secret goes                                                                                                                                                                                                                                                                                                                                                                                |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A reveal through the model  | any client, where the operator turned on `MCP_CREDS_ALLOW_REVEAL`: `mcp_od_credentials_reveal`, then the value passed to another tool | Into the model's context and the client's transcript. `getCredential` audits it as `get-reveal` with the caller, and fails closed if the audit line cannot be written.                                                                                                                                                                                                                               |
+| A secret as a tool argument | `mcp_od_zabbix_*` (`username`, `password`), `mcp_od_credentials_add` and `_update`, and marketplace packages that take a token        | Into the model's context on every call. `describeErrorResult` (`src/plugins/plugin-loader.ts`) never logs arguments for exactly this reason.                                                                                                                                                                                                                                                         |
+| The store read directly     | `proxmox` (`client.ts` vendors `creds-crypto` and reads `CREDS_STORE_PATH` with `fs`)                                                 | Into the plugin, which holds the master key and can decrypt every credential. It is why `proxmox` and `credentials` list `DATA_DIR` and `MCP_CREDS_KEY` in `SHARED_TIER_PLUGIN_ENV_READS`, and one reason the shared tier refuses them.                                                                                                                                                              |
+| The host environment        | `zabbix` (`ZABBIX_*`), `openapi-bridge` (`upstreamAuth` names an env var), the marketplace package `prometheus` (`PROMETHEUS_*`)      | Into the process environment, in plaintext in the compose file or unit, readable by every plugin in the process. It never reaches the model, and `openapi-bridge` and `prometheus` send it only to their configured upstream. Rotating it means restarting the server, and under the containment ADR an installed plugin's cell gets no plugin-specific variable, so this route stops working there. |
 
 Two further facts shape the decision:
 
@@ -268,16 +268,18 @@ refuse secret-bearing arguments to `add` and `update`.
 
 ### Retiring reveal
 
-With the broker and an ingest route in place, `reveal=true` has no use the model should have. An
-operator who needs a stored value reads it on the host. Removing it breaks the reveal-then-pass
-workflow, so it goes in stages:
+With the broker and an ingest route in place, a reveal has no use the model should have. An
+operator who needs a stored value reads it on the host.
+
+Part of this shipped ahead of the broker, on 2026-12-26. Reveal left `mcp_od_credentials_get` for its
+own tool, `mcp_od_credentials_reveal`, which is registered only with `MCP_CREDS_ALLOW_REVEAL` on, and
+the flag is off by default. The project had few enough users that a period with the flag defaulting on
+was not worth its risk. What is left:
 
 1. The broker ships. `zabbix` gains a `creds_id` argument beside `username` and `password`.
    `openapi-bridge` gains `upstreamAuth: { type: 'credential', credentialId }`.
-2. `MCP_CREDS_ALLOW_REVEAL`, defaulting on, lets an operator turn reveal off.
-3. The default flips to off.
-4. Reveal is removed from `mcp_od_credentials_get` in `credentials` 2.0.0. Removing a behaviour
-   is a major change.
+2. `mcp_od_credentials_reveal` and its flag are removed in `credentials` 2.0.0. Removing a tool is a
+   major change.
 
 On versioning: the marketplace repository holds a `credentials@1.0.0` manifest that lists five
 tools, and this repository's source registers six (`mcp_od_credentials_update` was added) under the
@@ -322,7 +324,7 @@ next change to `credentials` should bump its version.
 | 5. `scripts/credential-add.js` and `MCP_CREDS_ALLOW_INLINE_SECRETS`                                   | Not built | nothing                              |
 | 6. Crossing into cells: `od/credentials/*` on the supervisor                                          | Not built | containment ADR stage 3              |
 | 7. URL-mode elicitation for `add`                                                                     | Not built | client support for URL mode          |
-| 8. Reveal: flag, default off, removed in `credentials` 2.0.0                                          | Not built | 3, and 5 or 7                        |
+| 8. Reveal: flag, default off (built), removed in `credentials` 2.0.0                                  | Partly    | 3, and 5 or 7                        |
 | 9. A signature over `name`, `version` and `dist.hash`, and follow-mode grants                         | Not built | 1, and the marketplace's signing run |
 
 ### Note: the containment flip must not outrun the broker

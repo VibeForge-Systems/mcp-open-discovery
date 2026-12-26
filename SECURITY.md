@@ -121,11 +121,6 @@ Each of these is a gap the server does not close, with what an operator does abo
 - **Tool errors pass the underlying message through.** A failed command's stderr or an exception's
   message reaches the client as the tool error and the audit log as a failure reason, and can name
   paths and internal hosts. Give a tool error the trust you give a tool result.
-- **A Proxmox credential's notes can turn off TLS verification.** When a Proxmox credential's
-  `verify_ssl` field is unset, notes containing `verify_ssl:false` disable certificate
-  verification, and `realm` falls back to `realm:<name>` in the notes, then to `pam`. Set
-  `verify_ssl` on every Proxmox credential, and restrict who can call `mcp_od_credentials_add` and
-  `mcp_od_credentials_update`.
 
 ## Two limits of the shared sandbox
 

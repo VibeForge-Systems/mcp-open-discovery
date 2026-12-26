@@ -1,6 +1,8 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
+import { actorFrom, type CallerExtra } from './caller';
+import { parseEnvFlag } from './env-flag';
 import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
   AddCredentialInputShape,
@@ -9,6 +11,8 @@ import {
   ReadOnlyAnnotations,
   RemoveAnnotations,
   RemoveCredentialInputShape,
+  RevealAnnotations,
+  RevealCredentialInputShape,
   RotateKeyInputShape,
   UpdateCredentialInputShape,
   WriteAnnotations,
@@ -28,10 +32,8 @@ type ToolRegistration = {
 // "off" — which for verify_ssl is the opposite of what actually happens, since an unset value
 // means verification is ON. State the effective default instead of leaving a gap.
 //
-// These describe only what is STORED. The consumer-side fallback (proxmox reads a legacy
-// verify_ssl:false / realm:x marker out of notes when the field is absent) deliberately is not
-// reimplemented here: one rule, one implementation. A credential showing the default here may
-// still be overridden by a legacy notes marker, and mcp_od_credentials_get shows the notes.
+// A setting an older version kept in the notes is turned into the field when the store is loaded, so
+// what is shown here is what applies.
 /**
  * The realm column has to answer per credential TYPE, not in the abstract.
  *
@@ -45,7 +47,7 @@ function describeRealm(realm: string | undefined, type: string): string {
   if (type === 'apiKey') {
     return '_in token id_';
   }
-  return realm ? realm : '_unset (default: pam)_';
+  return realm ? cell(realm) : '_unset (default: pam)_';
 }
 
 function describeVerifySsl(verifySsl: boolean | undefined): string {
@@ -54,15 +56,26 @@ function describeVerifySsl(verifySsl: boolean | undefined): string {
   return '_unset (default: verify)_';
 }
 
+/**
+ * A stored value as markdown shows it: on one line, and unable to end a table cell. Without this a
+ * value holding a pipe or a line break could draw rows of its own.
+ */
+function cell(value: string | undefined): string {
+  return (value ?? '')
+    .replace(/[\p{Cc}\u2028\u2029]+/gu, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/\|/g, '\\|');
+}
+
 const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_credentials_add',
     description: 'Stores an encrypted credential (password, API key, SSH key, OAuth token, etc.).',
     inputSchema: AddCredentialInputShape,
     annotations: WriteAnnotations,
-    handler: async (args) => {
+    handler: async (args, extra?: CallerExtra) => {
       try {
-        return buildJsonResponse(addCredential(args));
+        return buildJsonResponse(addCredential(args, actorFrom(extra)));
       } catch (error) {
         return buildErrorResponse(error, 'Failed to add credential');
       }
@@ -71,16 +84,24 @@ const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_credentials_get',
     description:
-      'Retrieves a stored credential. Secrets are MASKED by default; pass reveal=true to decrypt them into the response.',
+      'Retrieves a stored credential with its secrets masked. Plugins that use a credential take its id, so the secret itself is not needed.',
     inputSchema: GetCredentialInputShape,
     annotations: ReadOnlyAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, id }, extra?: CallerExtra) => {
       try {
-        const result = getCredential(args.id, args.reveal);
-        const secretNote = args.reveal
-          ? 'Secrets are DECRYPTED in this response and are now part of this transcript.'
-          : 'Secrets are masked. Pass reveal=true only if the value itself is needed.';
-        const markdown = `## Credential: ${result.id}\n- Type: ${result.type}\n- Username: ${result.username || 'N/A'}\n- URL: ${result.url || 'N/A'}\n- Created: ${result.createdAt}\n\n${secretNote}`;
+        const result = getCredential(id, false, actorFrom(extra));
+        const markdown = [
+          `## Credential: ${cell(result.id)}`,
+          `- Type: ${cell(result.type)}`,
+          `- Username: ${cell(result.username) || 'N/A'}`,
+          `- URL: ${cell(result.url) || 'N/A'}`,
+          `- Realm: ${describeRealm(result.realm, result.type)}`,
+          `- Verify TLS: ${describeVerifySsl(result.verify_ssl)}`,
+          `- Created: ${cell(result.createdAt)}`,
+          `- Updated: ${cell(result.updatedAt) || 'never'}`,
+          '',
+          'Secrets are masked.',
+        ].join('\n');
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Failed to get credential');
@@ -92,14 +113,14 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Lists all stored credentials (metadata only, no secrets decrypted).',
     inputSchema: ListCredentialsInputShape,
     annotations: ReadOnlyAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, type }, extra?: CallerExtra) => {
       try {
-        const result = listCredentials(args.type);
+        const result = listCredentials(type, actorFrom(extra));
         const rows = result.credentials.length
           ? result.credentials
               .map(
                 (credential) =>
-                  `| ${credential.id} | ${credential.type} | ${credential.username || ''} | ${credential.url || ''} | ${describeRealm(credential.realm, credential.type)} | ${describeVerifySsl(credential.verify_ssl)} |`,
+                  `| ${cell(credential.id)} | ${cell(credential.type)} | ${cell(credential.username)} | ${cell(credential.url)} | ${describeRealm(credential.realm, credential.type)} | ${describeVerifySsl(credential.verify_ssl)} |`,
               )
               .join('\n')
           : '| | | | | | |';
@@ -113,12 +134,13 @@ const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_credentials_update',
     description:
-      'Updates fields on an existing credential in place. Omitted fields are left unchanged, so a URL or TLS setting can be corrected without re-entering secrets.',
+      'Updates fields on an existing credential in place. Omitted fields are left unchanged. ' +
+      'Changing the scheme, host or port of the url, or turning verify_ssl off, needs every stored secret again in the same call.',
     inputSchema: UpdateCredentialInputShape,
     annotations: WriteAnnotations,
-    handler: async (args) => {
+    handler: async (args, extra?: CallerExtra) => {
       try {
-        return buildJsonResponse(updateCredential(args));
+        return buildJsonResponse(updateCredential(args, actorFrom(extra)));
       } catch (error) {
         return buildErrorResponse(error, 'Failed to update credential');
       }
@@ -129,9 +151,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Permanently removes a stored credential.',
     inputSchema: RemoveCredentialInputShape,
     annotations: RemoveAnnotations,
-    handler: async (args) => {
+    handler: async (args, extra?: CallerExtra) => {
       try {
-        return buildJsonResponse(removeCredential(args.id));
+        return buildJsonResponse(removeCredential(args.id, actorFrom(extra)));
       } catch (error) {
         return buildErrorResponse(error, 'Failed to remove credential');
       }
@@ -142,9 +164,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Generates a new encryption key and re-encrypts all stored credentials.',
     inputSchema: RotateKeyInputShape,
     annotations: WriteAnnotations,
-    handler: async () => {
+    handler: async (_args, extra?: CallerExtra) => {
       try {
-        return buildJsonResponse(rotateKey());
+        return buildJsonResponse(rotateKey(actorFrom(extra)));
       } catch (error) {
         return buildErrorResponse(error, 'Failed to rotate encryption key');
       }
@@ -152,8 +174,29 @@ const toolDefinitions: ToolRegistration[] = [
   },
 ];
 
+/**
+ * Registered only when the operator sets MCP_CREDS_ALLOW_REVEAL. Off, no client sees the tool at all.
+ * The manifest does not declare it, because a manifest declares what the plugin registers on its own.
+ */
+const revealTool: ToolRegistration = {
+  name: 'mcp_od_credentials_reveal',
+  description:
+    'Returns a stored credential with its secrets DECRYPTED. They become part of this conversation and its ' +
+    'transcript. Every call is audited, and refused if it cannot be.',
+  inputSchema: RevealCredentialInputShape,
+  annotations: RevealAnnotations,
+  handler: async ({ id }, extra?: CallerExtra) => {
+    try {
+      return buildJsonResponse(getCredential(id, true, actorFrom(extra)));
+    } catch (error) {
+      return buildErrorResponse(error, 'Failed to reveal credential');
+    }
+  },
+};
+
 export async function createPlugin(server: McpServer): Promise<void> {
-  for (const tool of toolDefinitions) {
+  const revealAllowed = parseEnvFlag('MCP_CREDS_ALLOW_REVEAL', process.env.MCP_CREDS_ALLOW_REVEAL, false);
+  for (const tool of revealAllowed ? [...toolDefinitions, revealTool] : toolDefinitions) {
     server.registerTool(
       tool.name,
       {

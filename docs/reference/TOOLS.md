@@ -129,17 +129,17 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: f
 
 Parameters:
 
-- `id`: string, **required**; minLength `1`. Unique identifier for this credential
+- `id`: string, **required**; pattern `^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$`. Unique identifier for this credential: 1 to 128 letters, digits, dots, underscores, colons, at signs and hyphens, starting with a letter or digit
 - `type`: string, **required**; one of `"password"`, `"apiKey"`, `"sshKey"`, `"oauth"`, `"certificate"`, `"custom"`. Credential type
-- `username`: string. Username or account name. For an apiKey credential used against Proxmox this is the FULL token identifier as shown in the Proxmox UI, USER@REALM!TOKENID (e.g. root@pam!mcp-readonly).
-- `password`: string. Password or secret value to encrypt
-- `apiKey`: string. API key or token SECRET to encrypt. For a Proxmox API token this is the secret alone; its identifier goes in username.
-- `sshKey`: string. SSH private key to encrypt
-- `oauthToken`: string. OAuth token to encrypt
-- `certificate`: string. Client certificate to encrypt
-- `url`: string. Service URL (https://hostname:port)
-- `notes`: string. Free-form notes
-- `realm`: string. Authentication realm for the target system (Proxmox: pam, pve, ...). Defaults to pam. Not used for apiKey credentials — a token carries its realm inside the identifier.
+- `username`: string; maxLength `256`. Username or account name. For an apiKey credential used against Proxmox this is the FULL token identifier as shown in the Proxmox UI, USER@REALM!TOKENID (e.g. root@pam!mcp-readonly).
+- `password`: string; maxLength `4096`. Password or secret value to encrypt
+- `apiKey`: string; maxLength `16384`. API key or token SECRET to encrypt. For a Proxmox API token this is the secret alone; its identifier goes in username.
+- `sshKey`: string; maxLength `32768`. SSH private key to encrypt
+- `oauthToken`: string; maxLength `16384`. OAuth token to encrypt
+- `certificate`: string; maxLength `65536`. Client certificate to encrypt
+- `url`: string; maxLength `2048`. Service URL, https://hostname:port. Must be https and must not contain a user name or password
+- `notes`: string; maxLength `4096`. Free-form notes, stored and shown in plain text. They set neither realm nor verify\_ssl. The Proxmox tools recognise a credential by the word proxmox in its id or notes, or by port 8006 in its url; with that word, a url without a port means port 8006
+- `realm`: string; maxLength `64`. Authentication realm for the target system (Proxmox: pam, pve, ...). Defaults to pam. Not used for apiKey credentials — a token carries its realm inside the identifier.
 - `verify_ssl`: boolean. Verify the TLS certificate of the target system. Defaults to true; set false only for self-signed certificates you accept.
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -152,8 +152,8 @@ Parameters:
   "properties": {
     "id": {
       "type": "string",
-      "minLength": 1,
-      "description": "Unique identifier for this credential"
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$",
+      "description": "Unique identifier for this credential: 1 to 128 letters, digits, dots, underscores, colons, at signs and hyphens, starting with a letter or digit"
     },
     "type": {
       "type": "string",
@@ -162,39 +162,48 @@ Parameters:
     },
     "username": {
       "description": "Username or account name. For an apiKey credential used against Proxmox this is the FULL token identifier as shown in the Proxmox UI, USER@REALM!TOKENID (e.g. root@pam!mcp-readonly).",
-      "type": "string"
+      "type": "string",
+      "maxLength": 256
     },
     "password": {
       "description": "Password or secret value to encrypt",
-      "type": "string"
+      "type": "string",
+      "maxLength": 4096
     },
     "apiKey": {
       "description": "API key or token SECRET to encrypt. For a Proxmox API token this is the secret alone; its identifier goes in username.",
-      "type": "string"
+      "type": "string",
+      "maxLength": 16384
     },
     "sshKey": {
       "description": "SSH private key to encrypt",
-      "type": "string"
+      "type": "string",
+      "maxLength": 32768
     },
     "oauthToken": {
       "description": "OAuth token to encrypt",
-      "type": "string"
+      "type": "string",
+      "maxLength": 16384
     },
     "certificate": {
       "description": "Client certificate to encrypt",
-      "type": "string"
+      "type": "string",
+      "maxLength": 65536
     },
     "url": {
-      "description": "Service URL (https://hostname:port)",
-      "type": "string"
+      "description": "Service URL, https://hostname:port. Must be https and must not contain a user name or password",
+      "type": "string",
+      "maxLength": 2048
     },
     "notes": {
-      "description": "Free-form notes",
-      "type": "string"
+      "description": "Free-form notes, stored and shown in plain text. They set neither realm nor verify_ssl. The Proxmox tools recognise a credential by the word proxmox in its id or notes, or by port 8006 in its url; with that word, a url without a port means port 8006",
+      "type": "string",
+      "maxLength": 4096
     },
     "realm": {
       "description": "Authentication realm for the target system (Proxmox: pam, pve, ...). Defaults to pam. Not used for apiKey credentials — a token carries its realm inside the identifier.",
-      "type": "string"
+      "type": "string",
+      "maxLength": 64
     },
     "verify_ssl": {
       "description": "Verify the TLS certificate of the target system. Defaults to true; set false only for self-signed certificates you accept.",
@@ -226,14 +235,13 @@ Parameters:
 
 ### `mcp_od_credentials_get`
 
-Retrieves a stored credential. Secrets are MASKED by default; pass reveal=true to decrypt them into the response.
+Retrieves a stored credential with its secrets masked. Plugins that use a credential take its id, so the secret itself is not needed.
 
 Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
 
 Parameters:
 
 - `id`: string, **required**; minLength `1`. Credential identifier to retrieve
-- `reveal`: boolean; default `false`. Return secret values in plaintext. Default false: secrets are masked. Setting this writes the decrypted secret into the conversation transcript — use only when the value itself is genuinely needed.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -248,11 +256,6 @@ Parameters:
       "type": "string",
       "minLength": 1,
       "description": "Credential identifier to retrieve"
-    },
-    "reveal": {
-      "default": false,
-      "description": "Return secret values in plaintext. Default false: secrets are masked. Setting this writes the decrypted secret into the conversation transcript — use only when the value itself is genuinely needed.",
-      "type": "boolean"
     },
     "response_format": {
       "default": "markdown",
@@ -426,23 +429,23 @@ Parameters:
 
 ### `mcp_od_credentials_update`
 
-Updates fields on an existing credential in place. Omitted fields are left unchanged, so a URL or TLS setting can be corrected without re-entering secrets.
+Updates fields on an existing credential in place. Omitted fields are left unchanged. Changing the scheme, host or port of the url, or turning verify\_ssl off, needs every stored secret again in the same call.
 
 Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: false`.
 
 Parameters:
 
 - `id`: string, **required**; minLength `1`. Credential identifier to update
-- `username`: string. Username or account name
-- `password`: string. Replacement password or secret value
-- `apiKey`: string. Replacement API key or token
-- `sshKey`: string. Replacement SSH private key
-- `oauthToken`: string. Replacement OAuth token
-- `certificate`: string. Replacement client certificate
-- `url`: string. Service URL (https://hostname:port)
-- `notes`: string. Free-form notes
-- `realm`: string. Authentication realm for the target system
-- `verify_ssl`: boolean. Verify the TLS certificate of the target system
+- `username`: string; maxLength `256`. Username or account name
+- `password`: string; maxLength `4096`. Replacement password or secret value. An empty string removes it
+- `apiKey`: string; maxLength `16384`. Replacement API key or token
+- `sshKey`: string; maxLength `32768`. Replacement SSH private key
+- `oauthToken`: string; maxLength `16384`. Replacement OAuth token
+- `certificate`: string; maxLength `65536`. Replacement client certificate
+- `url`: string; maxLength `2048`. Service URL, https://hostname:port. A different scheme, host or port needs the stored secrets in the same call
+- `notes`: string; maxLength `4096`. Free-form notes, stored and shown in plain text. They set neither realm nor verify\_ssl
+- `realm`: string; maxLength `64`. Authentication realm for the target system
+- `verify_ssl`: boolean. Verify the TLS certificate of the target system. Turning this off needs the stored secrets in the same call
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
 <details>
@@ -459,42 +462,51 @@ Parameters:
     },
     "username": {
       "description": "Username or account name",
-      "type": "string"
+      "type": "string",
+      "maxLength": 256
     },
     "password": {
-      "description": "Replacement password or secret value",
-      "type": "string"
+      "description": "Replacement password or secret value. An empty string removes it",
+      "type": "string",
+      "maxLength": 4096
     },
     "apiKey": {
       "description": "Replacement API key or token",
-      "type": "string"
+      "type": "string",
+      "maxLength": 16384
     },
     "sshKey": {
       "description": "Replacement SSH private key",
-      "type": "string"
+      "type": "string",
+      "maxLength": 32768
     },
     "oauthToken": {
       "description": "Replacement OAuth token",
-      "type": "string"
+      "type": "string",
+      "maxLength": 16384
     },
     "certificate": {
       "description": "Replacement client certificate",
-      "type": "string"
+      "type": "string",
+      "maxLength": 65536
     },
     "url": {
-      "description": "Service URL (https://hostname:port)",
-      "type": "string"
+      "description": "Service URL, https://hostname:port. A different scheme, host or port needs the stored secrets in the same call",
+      "type": "string",
+      "maxLength": 2048
     },
     "notes": {
-      "description": "Free-form notes",
-      "type": "string"
+      "description": "Free-form notes, stored and shown in plain text. They set neither realm nor verify_ssl",
+      "type": "string",
+      "maxLength": 4096
     },
     "realm": {
       "description": "Authentication realm for the target system",
-      "type": "string"
+      "type": "string",
+      "maxLength": 64
     },
     "verify_ssl": {
-      "description": "Verify the TLS certificate of the target system",
+      "description": "Verify the TLS certificate of the target system. Turning this off needs the stored secrets in the same call",
       "type": "boolean"
     },
     "dry_run": {
@@ -2576,7 +2588,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `creds_id`: string.
+- `creds_id`: string. Id of the stored credential to use. Needed when more than one is for Proxmox
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -2588,6 +2600,7 @@ Parameters:
   "type": "object",
   "properties": {
     "creds_id": {
+      "description": "Id of the stored credential to use. Needed when more than one is for Proxmox",
       "type": "string"
     },
     "response_format": {
@@ -2629,7 +2642,7 @@ Parameters:
 
 - `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
 - `vmid`: string, **required**; pattern `^[1-9][0-9]{2,8}$`. VM identifier. Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example "100"
-- `creds_id`: string.
+- `creds_id`: string. Id of the stored credential to use. Needed when more than one is for Proxmox
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -2652,6 +2665,7 @@ Parameters:
       "description": "VM identifier. Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example \"100\""
     },
     "creds_id": {
+      "description": "Id of the stored credential to use. Needed when more than one is for Proxmox",
       "type": "string"
     },
     "response_format": {
@@ -2694,7 +2708,7 @@ Parameters:
 
 - `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
 - `vmid`: string; pattern `^[1-9][0-9]{2,8}$`. Optional VM identifier for VM metrics. Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example "100"
-- `creds_id`: string.
+- `creds_id`: string. Id of the stored credential to use. Needed when more than one is for Proxmox
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -2717,6 +2731,7 @@ Parameters:
       "pattern": "^[1-9][0-9]{2,8}$"
     },
     "creds_id": {
+      "description": "Id of the stored credential to use. Needed when more than one is for Proxmox",
       "type": "string"
     },
     "response_format": {
@@ -2758,7 +2773,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 Parameters:
 
 - `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
-- `creds_id`: string.
+- `creds_id`: string. Id of the stored credential to use. Needed when more than one is for Proxmox
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -2776,6 +2791,7 @@ Parameters:
       "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "creds_id": {
+      "description": "Id of the stored credential to use. Needed when more than one is for Proxmox",
       "type": "string"
     },
     "response_format": {
@@ -2818,7 +2834,7 @@ Parameters:
 
 - `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
 - `vmid`: string, **required**; pattern `^[1-9][0-9]{2,8}$`. VM identifier. Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example "100"
-- `creds_id`: string.
+- `creds_id`: string. Id of the stored credential to use. Needed when more than one is for Proxmox
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -2841,6 +2857,7 @@ Parameters:
       "description": "VM identifier. Proxmox VMID: an integer from 100 to 999999999, passed as a string, for example \"100\""
     },
     "creds_id": {
+      "description": "Id of the stored credential to use. Needed when more than one is for Proxmox",
       "type": "string"
     },
     "response_format": {
@@ -2882,7 +2899,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 Parameters:
 
 - `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
-- `creds_id`: string.
+- `creds_id`: string. Id of the stored credential to use. Needed when more than one is for Proxmox
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -2900,6 +2917,7 @@ Parameters:
       "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "creds_id": {
+      "description": "Id of the stored credential to use. Needed when more than one is for Proxmox",
       "type": "string"
     },
     "response_format": {
@@ -2941,7 +2959,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 Parameters:
 
 - `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
-- `creds_id`: string.
+- `creds_id`: string. Id of the stored credential to use. Needed when more than one is for Proxmox
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -2959,6 +2977,7 @@ Parameters:
       "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "creds_id": {
+      "description": "Id of the stored credential to use. Needed when more than one is for Proxmox",
       "type": "string"
     },
     "response_format": {
@@ -2999,7 +3018,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `creds_id`: string.
+- `creds_id`: string. Id of the stored credential to use. Needed when more than one is for Proxmox
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -3011,6 +3030,7 @@ Parameters:
   "type": "object",
   "properties": {
     "creds_id": {
+      "description": "Id of the stored credential to use. Needed when more than one is for Proxmox",
       "type": "string"
     },
     "response_format": {
@@ -3051,7 +3071,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 Parameters:
 
 - `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
-- `creds_id`: string.
+- `creds_id`: string. Id of the stored credential to use. Needed when more than one is for Proxmox
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -3069,6 +3089,7 @@ Parameters:
       "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "creds_id": {
+      "description": "Id of the stored credential to use. Needed when more than one is for Proxmox",
       "type": "string"
     },
     "response_format": {
@@ -3110,7 +3131,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 Parameters:
 
 - `node`: string, **required**; maxLength `63`, pattern `^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`. Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters
-- `creds_id`: string.
+- `creds_id`: string. Id of the stored credential to use. Needed when more than one is for Proxmox
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -3128,6 +3149,7 @@ Parameters:
       "description": "Proxmox node name: letters, digits and hyphens, not starting or ending with a hyphen, at most 63 characters"
     },
     "creds_id": {
+      "description": "Id of the stored credential to use. Needed when more than one is for Proxmox",
       "type": "string"
     },
     "response_format": {

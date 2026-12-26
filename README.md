@@ -285,8 +285,7 @@ and upgrading.
   default, with OAuth off and no `Host` or `Origin` check. A bare `npm start` or stdio launch opens
   no HTTP port, and `npm run start:http` binds loopback.
 - **Who can reach it.** Anyone who reaches `/mcp` can run every tool on this page. That includes
-  `mcp_od_credentials_get` with `reveal=true`, which decrypts stored secrets, and installing any
-  plugin your trust store accepts.
+  the tools that use your stored credentials, and installing any plugin your trust store accepts.
 - **Turn OAuth on.** Use [docs/OAUTH_DEPLOYMENT.md](docs/OAUTH_DEPLOYMENT.md), with
   [docs/KEYCLOAK_PRODUCTION.md](docs/KEYCLOAK_PRODUCTION.md) for the identity provider.
 - **Otherwise, stay on loopback**, and read
