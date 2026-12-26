@@ -65,9 +65,15 @@ const CONTRACTS = [
   },
   {
     clause: 'ORDER BY is_builtin DESC, name ASC, id ASC',
-    surface: 'getActivePlugins, getBootActivationPlugins',
+    surface: 'getActivePlugins',
     contract: 'ranked',
-    why: 'Governs boot activation order, and therefore the WIRE order of tools/list. Builtins deliberately come first, so this is NOT alphabetical and must never be asserted as such. getBootActivationPlugins is the same read with the rows a boot recorded as error added, so a plugin that recovers registers in the same place.',
+    why: 'Governs boot activation order, and therefore the WIRE order of tools/list. Builtins deliberately come first, so this is NOT alphabetical and must never be asserted as such.',
+  },
+  {
+    clause: "ORDER BY is_builtin DESC, name ASC, CASE lifecycle_state WHEN 'active' THEN 0 ELSE 1 END, id ASC",
+    surface: 'getBootActivationPlugins',
+    contract: 'ranked',
+    why: 'The same read as getActivePlugins with the rows a boot recorded as error added, so a plugin that recovers registers in the same place. Within one name the version that serves is tried first, because the first one tried takes the names.',
   },
   {
     clause: 'ORDER BY is_builtin DESC, name ASC',
@@ -285,12 +291,14 @@ function main() {
       seed(db, { id: 'aaa-third@1.0.0', name: 'aaa-third', tools: ['a'], isBuiltin: 0 });
       seed(db, { id: 'mmm-failed@1.0.0', name: 'mmm-failed', tools: ['m'], isBuiltin: 0, state: 'error' });
       seed(db, { id: 'nnn-off@1.0.0', name: 'nnn-off', tools: ['n'], isBuiltin: 0, state: 'inactive' });
-      seed(db, { id: 'zzz-builtin@1.0.0', name: 'zzz-builtin', tools: ['z'], isBuiltin: 1 });
+      seed(db, { id: 'zzz-builtin@1.9.0', name: 'zzz-builtin', tools: ['z'], isBuiltin: 1 });
+      // Sorts first as text, and must not go first: it failed because the other one serves.
+      seed(db, { id: 'zzz-builtin@1.10.0', name: 'zzz-builtin', tools: ['z'], isBuiltin: 1, state: 'error' });
       const ids = assertDeterministic(() => db.getBootActivationPlugins().map((p) => p.id), 'getBootActivationPlugins');
 
       // Builtins first, then by name; the error row sits where it would if it were active, and an
       // inactive row is not tried at all.
-      assert.deepEqual(ids, ['zzz-builtin@1.0.0', 'aaa-third@1.0.0', 'mmm-failed@1.0.0']);
+      assert.deepEqual(ids, ['zzz-builtin@1.9.0', 'zzz-builtin@1.10.0', 'aaa-third@1.0.0', 'mmm-failed@1.0.0']);
       assert.throws(
         () => assertSortedBy(ids, (id) => id, 'wrong-contract'),
         /contract is sortedness/,
@@ -299,7 +307,7 @@ function main() {
       // And getActivePlugins still lists only what is active: update() reads it as "what is serving".
       assert.deepEqual(
         db.getActivePlugins().map((p) => p.id),
-        ['zzz-builtin@1.0.0', 'aaa-third@1.0.0'],
+        ['zzz-builtin@1.9.0', 'aaa-third@1.0.0'],
       );
     });
   });

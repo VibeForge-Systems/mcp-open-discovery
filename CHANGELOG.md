@@ -311,6 +311,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **One failing built-in plugin no longer stops the server.** A built-in that failed on a first start,
+  or after it was turned off, ended the start. The server now logs it at `ERROR`, lists it as `error`
+  and starts with the others. When no plugin at all activates, the server refuses to start, where one
+  that had run before used to start with nothing to serve.
+- **A failed plugin serves nothing.** A plugin whose activation failed at its last step was listed as
+  not active while its tools still answered. Its tools are now withdrawn.
+- **The version of a built-in that serves keeps serving after a restart**, and a tool switched off on it
+  stays off when a newer version takes over.
+- **The audit log shows `<path>` in place of a file path** in every failed activation and update.
 - **A server starts after a built-in plugin was updated to an installed release.** Boot activated the
   built-in again beside the release that had replaced it, both registered the same names, and the
   server stopped. A built-in now stays inactive once an installed release of the same name has

@@ -32,6 +32,7 @@ import {
   getAllPlugins,
   getCurrentExtraction,
   getCapabilityStates,
+  getDb,
   getDisabledCapabilities,
   getLastServedPlugin,
   getPlugin,
@@ -50,6 +51,7 @@ import {
   type CapturedRegistrations,
   type TrackedRegistration,
 } from './plugin-loader';
+import { describeActivationFailure } from './activation-failure';
 import { booleanEnv } from '../runtime/boolean-env';
 import { BUILTIN_SOURCE_ROOT, APP_ROOT, resolvePluginsRoot } from '../runtime/app-root';
 import { createLogger } from '../utils';
@@ -1350,13 +1352,14 @@ async function performInstall(
       setPluginLifecycleState(id, 'active');
     } catch (error) {
       // The row was written 'active' above, so activate() took its already-active branch, and that
-      // branch has no state of its own to undo: activatePluginCapabilities has already removed
-      // whatever the plugin registered before it threw. Left 'active', the row claimed capabilities
+      // branch has no state of its own to undo. What it registered is withdrawn: by activate() when
+      // that threw, and here when the write after it did. Left 'active', the row claimed capabilities
       // nothing served, and the next boot would try to activate it again. Measured on the live
       // server: an update left exactly that row behind.
+      await withdrawRegistrations(id);
       setPluginLifecycleState(id, 'installed');
       auditLog(id, manifest.name, manifest.version, 'activation_failed', options.actor ?? 'system', {
-        reason: error instanceof Error ? error.message : String(error),
+        reason: describeActivationFailure(error).message,
       });
       throw error;
     }
@@ -1543,20 +1546,37 @@ async function activatePluginCapabilities(
   // known, and it is reached on every activation including an upgrade of an existing builtin. For
   // a routed plugin the real set is the CHILD's own advertisement, which is better evidence than
   // the manifest ever was.
-  const changed = reconcilePluginCapabilities(pluginIdValue, {
-    tools: produced.captured.tools.map((tool) => tool.name),
-    resources: produced.captured.resources.map((resource) => resource.name),
-    prompts: produced.captured.prompts.map((prompt) => prompt.name),
-  });
-  if (changed.toolsAdded.length || changed.toolsRemoved.length) {
-    logger.info('Reconciled plugin capability rows against what actually registered', {
-      pluginId: pluginIdValue,
-      added: changed.toolsAdded,
-      removed: changed.toolsRemoved,
+  //
+  // Bookkeeping, so a write that fails (a full disk) is logged and the plugin serves: the operator's
+  // gates are read from these rows, not written here.
+  recordCapabilityState(pluginIdValue, () => {
+    const changed = reconcilePluginCapabilities(pluginIdValue, {
+      tools: produced.captured.tools.map((tool) => tool.name),
+      resources: produced.captured.resources.map((resource) => resource.name),
+      prompts: produced.captured.prompts.map((prompt) => prompt.name),
     });
-  }
+    if (changed.toolsAdded.length || changed.toolsRemoved.length) {
+      logger.info('Reconciled plugin capability rows against what actually registered', {
+        pluginId: pluginIdValue,
+        added: changed.toolsAdded,
+        removed: changed.toolsRemoved,
+      });
+    }
+  });
 
   return produced.captured;
+}
+
+/** Run a write that only records what is being served. The plugin serves either way, so it never throws. */
+function recordCapabilityState(pluginIdValue: string, write: () => void): void {
+  try {
+    write();
+  } catch (error) {
+    logger.error('Could not record the capabilities of a plugin that is being served', {
+      pluginId: pluginIdValue,
+      error: describeActivationFailure(error).message,
+    });
+  }
 }
 
 // What registered, falling back to what was declared only when there is no server to register
@@ -1731,7 +1751,7 @@ export async function reconcileAfterSandboxRestart(result: SandboxRestartResult)
       outcome.withdrawn.push(pluginIdValue);
       const reason = error instanceof Error ? error.message : String(error);
       auditLog(plugin.id, plugin.name, plugin.version, 'activation_failed', 'system', {
-        reason: `sandbox restart reconciliation failed: ${reason}`,
+        reason: `sandbox restart reconciliation failed: ${describeActivationFailure(error).message}`,
       });
       logger.error('Re-registering a plugin after a sandbox restart failed; it has been withdrawn', {
         pluginId: pluginIdValue,
@@ -1747,7 +1767,7 @@ export async function reconcileAfterSandboxRestart(result: SandboxRestartResult)
     if (plugin) {
       setPluginLifecycleState(pluginIdValue, 'inactive');
       auditLog(plugin.id, plugin.name, plugin.version, 'activation_failed', 'system', {
-        reason: `did not come back after a sandbox restart: ${failure.reason}`,
+        reason: `did not come back after a sandbox restart: ${describeActivationFailure(failure.reason).message}`,
         registrationsRemoved: removal.removed,
       });
     }
@@ -1799,6 +1819,15 @@ function takeOverDisabledCapabilities(pluginIdValue: string, name: string): void
   }
 }
 
+/** Take back everything a plugin registered, on the template, on every session and in the sandbox child. */
+async function withdrawRegistrations(pluginIdValue: string): Promise<CapturedRemovalOutcome> {
+  // Started before the sweep and awaited after it, for the reasons in deactivateInner.
+  const withdrawal = tierRuntimeForActive(pluginIdValue).withdraw(pluginIdValue);
+  const removal = unregisterCaptured(pluginIdValue);
+  await withdrawal;
+  return removal;
+}
+
 async function activateInner(
   pluginIdValue: string,
   options: PluginActivateOptions = {},
@@ -1817,7 +1846,7 @@ async function activateInner(
       captured = await activatePluginCapabilities(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
     }
 
-    setPluginCapabilityActiveState(pluginIdValue, true);
+    recordCapabilityState(pluginIdValue, () => setPluginCapabilityActiveState(pluginIdValue, true));
 
     return {
       activated: true,
@@ -1829,7 +1858,10 @@ async function activateInner(
 
   // Here and not in update(), because an operator can also activate a new version by hand: after a
   // review, or after a plain install.
-  if (plugin.lifecycle_state === 'installed') {
+  //
+  // Also a version that was tried and has never served: it stands in 'error' beside the version that
+  // serves, whose switches can have changed since the first try.
+  if (plugin.lifecycle_state === 'installed' || !plugin.last_activated) {
     takeOverDisabledCapabilities(pluginIdValue, plugin.name);
   }
 
@@ -1837,8 +1869,17 @@ async function activateInner(
   if (mcpServerRef) {
     captured = await activatePluginCapabilities(mcpServerRef, pluginIdValue, manifest, Boolean(plugin.is_builtin));
   }
-  setPluginLifecycleState(pluginIdValue, 'active');
-  auditLog(plugin.id, plugin.name, plugin.version, 'activated', options.actor ?? 'system');
+  try {
+    // Both writes or neither, so a plugin that is not served is not left 'active'.
+    getDb().transaction(() => {
+      setPluginLifecycleState(pluginIdValue, 'active');
+      auditLog(plugin.id, plugin.name, plugin.version, 'activated', options.actor ?? 'system');
+    })();
+  } catch (error) {
+    // The caller reports the plugin as not served, so it must not be.
+    await withdrawRegistrations(pluginIdValue);
+    throw error;
+  }
   // What actually registered. `captured` is undefined only when there was no template server to
   // register onto, and then the manifest is genuinely all there is to go on.
   await publishCapabilityListChanged(manifest, captured);
@@ -2067,7 +2108,7 @@ async function updateInner(
     restoreLifecycleState(previous);
     auditLog(previous.id, previous.name, previous.version, 'hot_swap_failed', actor, {
       stage: 'install',
-      reason: error instanceof Error ? error.message : String(error),
+      reason: describeActivationFailure(error).message,
     });
     throw error;
   }
@@ -2135,8 +2176,8 @@ async function updateInner(
     auditLog(previous.id, previous.name, previous.version, 'hot_swap_failed', actor, {
       stage: 'activate',
       newVersion: current.id,
-      reason,
-      previous: previousOutcome,
+      reason: describeActivationFailure(error).message,
+      previous: describeActivationFailure(previousOutcome).message,
       newVersionRemoved: newVersionOutcome === 'was removed',
     });
     throw new Error(

@@ -487,11 +487,11 @@ the secrets, and fails if it cannot, although it returns them masked.
   tree they are in, so `git diff <current> <new> -- docs/reference/` lists every tool, plugin and
   plugin variable that changed between two versions of the repository.
 - **Compare the built-in plugins' versions.** The plugin reference gives each built-in's version,
-  and `mcp_od_registry_list_plugins` gives the running server's. A release that changes a
-  built-in's version cannot start on an existing plugin database: it stops at startup with an
-  `… is already registered` error, such as `Error: Tool <name> is already registered`. No upgrade
-  step avoids that, and the maintainer tracks it. Stay on the current release; a server already
-  upgraded goes back to it by restoring the backup.
+  and `mcp_od_registry_list_plugins` gives the running server's. When a release changes a
+  built-in's version, an existing plugin database keeps serving the built-in under the old version's
+  id, and lists the new one as `error` with `Tool <name> is already registered`.
+  [Troubleshooting](TROUBLESHOOTING.md#after-an-upgrade-a-built-in-is-listed-as-error-with-tool-name-is-already-registered)
+  says how to move to the new one.
 
 The server's version is `version` in `/health`, and `serverInfo.version` in the answer to a stdio
 client's `initialize`. Keycloak, under the `oauth` profile or the installer's `--with-oauth`, is
@@ -636,7 +636,9 @@ the refs before the hook runs and ignores the hook's exit status.
    it gives up. If it does not see the new version, it stops the service, puts the previous tree
    and the copied state back, starts that, and leaves the tree that failed in
    `/opt/mcp-open-discovery.withdrawn-<time>`. The state is put back because a server changes its
-   plugin database in place when it starts ([Before you upgrade](#before-you-upgrade)).
+   plugin database in place when it starts ([Before you upgrade](#before-you-upgrade)). A release in
+   which some plugins fail still reports `healthy`, so it stays live. After a deploy, look in the log
+   for `Plugin failed to activate at boot`.
 
 The deployed commit is in `/opt/mcp-open-discovery/REVISION`, and in root's own record,
 `/var/lib/od-deploy/live-commit`, which is the one the older-tag check reads. When the two disagree,

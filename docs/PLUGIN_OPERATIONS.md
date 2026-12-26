@@ -245,8 +245,10 @@ revoked key, when, by whom and why.
   `reason`, in which every absolute path reads `<path>`. Its tools, resources and prompts are not
   served, and `/health` does not count them. `mcp_od_registry_list_plugins` with `filter_state`
   `error` lists every such plugin. Each start tries it again, and one that activates is `active`
-  again. Fix the cause and restart, or call `mcp_od_registry_activate`. For a plugin that is not a
-  built-in, `mcp_od_registry_deactivate` stops the retries.
+  again. Fix the cause and restart, or call `mcp_od_registry_activate`. A built-in that failed
+  before it was ever installed has no row, so it is in the log only, and the next start installs it.
+  When no plugin at all activates, the server refuses to start. For a plugin that is not a built-in,
+  `mcp_od_registry_deactivate` stops the retries.
 - **A plugin stuck in `uninstalling`** after a crash keeps its directory, and the boot sweep leaves
   it alone because the database still accounts for it. Run `mcp_od_store_remove` on it again.
 - **A plugin that no longer activates after a limit was lowered.** Activation hashes `dist/` under

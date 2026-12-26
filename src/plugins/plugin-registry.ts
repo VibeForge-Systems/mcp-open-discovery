@@ -16,12 +16,15 @@ import {
   setPluginLifecycleState,
 } from './db/plugin-db';
 import type { ActivePluginRecord } from './db/plugin-db';
+import { describeActivationFailure } from './activation-failure';
 import { isDistTreeError, parseDistHash } from './integrity/dist-hash-v2';
 import { pluginId as buildPluginId } from './manifest-identity';
-import { activate, install, setMcpServer, sweepExtractionRoot } from './plugin-manager';
+import { activate, getActiveRegistrations, install, setMcpServer, sweepExtractionRoot } from './plugin-manager';
 import { sweepStagingRoot } from './marketplace/staging';
 import { BUILTIN_SOURCE_ROOT, APP_ROOT } from '../runtime/app-root';
 import { createLogger } from '../utils';
+
+export { describeActivationFailure };
 
 const logger = createLogger('PLUGIN_REGISTRY');
 
@@ -33,6 +36,8 @@ let stats: PluginRegistryStats = {
   activePrompts: 0,
 };
 let initialized = false;
+/** The ids of the plugins that failed to activate at this boot, in either phase. */
+const bootFailures = new Set<string>();
 
 function refreshStats(): void {
   const database = getDb();
@@ -111,39 +116,6 @@ function logRetiredDistHashSummary(): void {
 
 /** Boot activation failures logged one line each; any beyond this are counted in one more line. */
 const BOOT_FAILURE_LOG_LIMIT = 20;
-/** Longest error text kept from one boot activation failure. */
-const BOOT_FAILURE_MESSAGE_LIMIT = 300;
-/** The code recorded for an error that carries no code of its own. */
-const UNCLASSIFIED_ACTIVATION_CODE = 'ACTIVATION_FAILED';
-/** The shape of the codes this codebase's errors carry: DIST_HASH_V1, ERR_SANDBOX_STARTUP_FAILED, ENOENT. */
-const ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,63}$/;
-/**
- * An absolute POSIX or Windows path, or a file: URL. It has to start a token, so the `/x` inside
- * `dist/x` or `https://host/x` is not one, and a relative path (`dist/x`, `./x`) is kept.
- */
-const ABSOLUTE_PATH = /(?<![\w.~:/\\-])(?:file:\/\/)?(?:[A-Za-z]:)?[/\\][^\s'"`,;()<>[\]{}]+/g;
-
-/**
- * A boot activation failure as a stable code and one bounded line of text.
- *
- * The text goes to the log, to the row's last_error and to the audit log, and the audit log is
- * returned to any client that can call mcp_od_registry_audit_log. So every absolute filesystem path
- * in it is replaced by `<path>`: an activation error can carry the install directory, and the
- * deployment's layout is not the client's to read.
- *
- * EXPORTED FOR TEST.
- */
-export function describeActivationFailure(error: unknown): { code: string; message: string } {
-  const ownCode = error !== null && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
-  const code = typeof ownCode === 'string' && ERROR_CODE_PATTERN.test(ownCode) ? ownCode : UNCLASSIFIED_ACTIVATION_CODE;
-  const text = (error instanceof Error ? error.message : String(error))
-    .replace(ABSOLUTE_PATH, '<path>')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const message = text.length > BOOT_FAILURE_MESSAGE_LIMIT ? `${text.slice(0, BOOT_FAILURE_MESSAGE_LIMIT)}…` : text;
-  return { code, message: message || code };
-}
-
 /**
  * Record on the plugin's row that it failed to activate at boot: lifecycle state 'error', the code
  * and message in last_error, and an `activation_failed` audit entry. setPluginLifecycleState also
@@ -176,6 +148,7 @@ function recordBootActivationFailure(plugin: ActivePluginRecord, failure: { code
  * log rather than only in a count that went down.
  */
 function logBootActivationFailures(failed: PluginLoaderResult['failed']): void {
+  failed.forEach((failure) => bootFailures.add(failure.id));
   for (const failure of failed.slice(0, BOOT_FAILURE_LOG_LIMIT)) {
     logger.error('Plugin failed to activate at boot and is not served', {
       pluginId: failure.id,
@@ -303,6 +276,77 @@ function logBuiltinKeptOff(pluginId: string, release: { id: string; lifecycle_st
   });
 }
 
+/** Install a built-in the database does not hold yet, or refresh and activate the one it does. */
+async function bootstrapBuiltin(pluginRoot: string, manifest: PluginManifestV2, pluginId: string): Promise<void> {
+  const existing = getPlugin(pluginId);
+  // An installed release of the same name registers the same names, so the built-in stays off while
+  // one has taken over from it (mcp_od_registry_update leaves exactly that): activating both fails.
+  const replacedBy = getReleaseReplacingBuiltin(manifest.name);
+
+  if (!existing) {
+    if (replacedBy) {
+      await install(pluginRoot, { actor: 'system', isBuiltin: true, autoActivate: false });
+      logBuiltinKeptOff(pluginId, replacedBy);
+      return;
+    }
+    await install(pluginRoot, { actor: 'system', isBuiltin: true, autoActivate: true });
+    return;
+  }
+
+  // An upgraded deployment keeps the row its first boot wrote, version and all, so the manifest
+  // it records is the one shipped back then. Bring it up to date with what is on disk now; see
+  // refreshBuiltinRecord for what is rewritten and why a non-builtin row never is.
+  //
+  // A failed refresh is logged, not thrown. The row is bookkeeping: activation reads a builtin's
+  // manifest from disk either way, and mcp_od_store_verify reports a row left stale as a
+  // dist.hash mismatch. Throwing here once crash-looped a live server on boot over that row.
+  try {
+    if (refreshBuiltinRecord(pluginId, manifest, pluginRoot)) {
+      logger.info('Refreshed the stored manifest of an upgraded builtin', {
+        pluginId,
+        previousDistHash: existing.dist_hash,
+        distHash: manifest.dist.hash,
+      });
+    }
+  } catch (error) {
+    logger.error('Could not refresh the stored manifest of an upgraded builtin; its row is left stale', {
+      pluginId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  // NOT an 'error' row. server.ts runs initialize() first. It passes over a built-in in 'error' that
+  // a release has replaced, and tries every other 'error' row and records the ones that fail again as
+  // 'error'. So a built-in in that state here is either replaced, or has already failed on this boot
+  // against the same manifest and tree on disk, and would fail the same way again. The next boot's
+  // initialize() tries it again.
+  if (existing.lifecycle_state !== 'active' && existing.lifecycle_state !== 'error') {
+    if (replacedBy) {
+      logBuiltinKeptOff(pluginId, replacedBy);
+      return;
+    }
+    await activate(pluginId, { actor: 'system_bootstrap' });
+  }
+}
+
+/**
+ * Refuse to start when plugins failed and none is served. Such a server answers `initialize` and
+ * serves next to nothing, which a client cannot tell from one configured that way; see
+ * discoverBuiltinPluginRoots, which refuses an empty built-in tree for the same reason. The cause is
+ * then the deployment (a build without the plugins, a wrong MCPOD_SANDBOX_TIER), not one plugin.
+ *
+ * Decided by what is registered in this process, not by the rows: a failure that could not be
+ * recorded leaves its row 'active'.
+ */
+function refuseToServeNothing(): void {
+  if (getActiveRegistrations().size === 0 && bootFailures.size > 0) {
+    throw new Error(
+      `No plugin is active: ${bootFailures.size} plugin(s) failed to activate at boot. ` +
+        'The ERROR lines above name each one and its cause.',
+    );
+  }
+}
+
 export async function bootstrapBuiltinPlugins(): Promise<void> {
   // Reclaim staging directories orphaned by a crash, BEFORE anything creates a new one.
   //
@@ -375,68 +419,39 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
   // a first-boot tool order that quietly differs from every subsequent boot.
   const pluginRoots = discoverBuiltinPluginRoots(BUILTIN_SOURCE_ROOT);
 
+  // ONE BUILT-IN THAT FAILS DOES NOT TAKE THE OTHERS WITH IT. This function is awaited from server.ts
+  // with nothing between it and the startup promise, so a throw from this loop is a server that does
+  // not start. The failure is handled as initialize() handles one: an ERROR line, and the row in
+  // 'error', which the next boot tries again. A built-in that failed before it had a row is in the log
+  // only, and the next boot installs it.
+  const failed: PluginLoaderResult['failed'] = [];
   for (const pluginRoot of pluginRoots) {
-    const manifestPath = path.join(pluginRoot, 'mcp-plugin.json');
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as PluginManifestV2;
-    // Must be the SAME construction install() uses. Reconstructing it inline here is how the
-    // two drift: if this said `name@version` while install() said something else, every boot
-    // would miss on getPlugin, reinstall, and then collide on the plugins.id PRIMARY KEY.
-    // A malformed in-repo manifest now aborts bootstrap, which matches how this loop already
-    // treats any other install() failure — and first-party content is exactly what should
-    // fail loudly rather than be quietly skipped.
-    const pluginId = buildPluginId(manifest);
-    const existing = getPlugin(pluginId);
-    // An installed release of the same name registers the same names, so the built-in stays off while
-    // one has taken over from it (mcp_od_registry_update leaves exactly that). Activating both throws,
-    // and a throw from this loop stops the server from starting, on this boot and every boot after.
-    const replacedBy = getReleaseReplacingBuiltin(manifest.name);
-
-    if (!existing) {
-      if (replacedBy) {
-        await install(pluginRoot, { actor: 'system', isBuiltin: true, autoActivate: false });
-        logBuiltinKeptOff(pluginId, replacedBy);
-        continue;
-      }
-      await install(pluginRoot, { actor: 'system', isBuiltin: true, autoActivate: true });
-      continue;
-    }
-
-    // An upgraded deployment keeps the row its first boot wrote, version and all, so the manifest
-    // it records is the one shipped back then. Bring it up to date with what is on disk now; see
-    // refreshBuiltinRecord for what is rewritten and why a non-builtin row never is.
-    //
-    // A failed refresh is logged, not thrown. The row is bookkeeping: activation reads a builtin's
-    // manifest from disk either way, and mcp_od_store_verify reports a row left stale as a
-    // dist.hash mismatch. Throwing here once crash-looped a live server on boot over that row.
+    let pluginId: string | null = null;
     try {
-      if (refreshBuiltinRecord(pluginId, manifest, pluginRoot)) {
-        logger.info('Refreshed the stored manifest of an upgraded builtin', {
-          pluginId,
-          previousDistHash: existing.dist_hash,
-          distHash: manifest.dist.hash,
-        });
-      }
+      const manifest = JSON.parse(
+        fs.readFileSync(path.join(pluginRoot, 'mcp-plugin.json'), 'utf8'),
+      ) as PluginManifestV2;
+      // Must be the SAME construction install() uses. Reconstructing it inline here is how the
+      // two drift: if this said `name@version` while install() said something else, every boot
+      // would miss on getPlugin, reinstall, and then collide on the plugins.id PRIMARY KEY.
+      pluginId = buildPluginId(manifest);
+      await bootstrapBuiltin(pluginRoot, manifest, pluginId);
     } catch (error) {
-      logger.error('Could not refresh the stored manifest of an upgraded builtin; its row is left stale', {
-        pluginId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-
-    // NOT an 'error' row. server.ts runs initialize() first. It passes over a built-in in 'error' that
-    // a release has replaced, and tries every other 'error' row and records the ones that fail again as
-    // 'error'. So a built-in in that state here is either replaced, or has already failed on this boot
-    // against the same manifest and tree on disk. Trying it again would fail the same way, and a throw
-    // from this loop stops the server from starting: one failing built-in would take every other plugin
-    // with it, on this boot and every boot after. The next boot's initialize() tries it again.
-    if (existing.lifecycle_state !== 'active' && existing.lifecycle_state !== 'error') {
-      if (replacedBy) {
-        logBuiltinKeptOff(pluginId, replacedBy);
+      const directory = path.basename(pluginRoot);
+      if (pluginId === null && [...bootFailures].some((id) => id.startsWith(`${directory}@`))) {
+        // initialize() read the same manifest for the row it has, and has reported it.
         continue;
       }
-      await activate(pluginId, { actor: 'system_bootstrap' });
+      const failure = describeActivationFailure(error);
+      failed.push({ id: pluginId ?? directory, code: failure.code, error: failure.message });
+      const row = pluginId === null ? undefined : getPlugin(pluginId);
+      if (row) {
+        recordBootActivationFailure(row, failure);
+      }
     }
   }
+  logBootActivationFailures(failed);
+  refuseToServeNothing();
 
   refreshStats();
 }

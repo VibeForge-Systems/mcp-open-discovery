@@ -644,6 +644,9 @@ export function getActivePlugins(): ActivePluginRecord[] {
  * - an 'updating' row beside an 'active' one of its name: the update had already finished.
  * - a built-in in 'error' beside a release boot activates. Built-ins come first, so one that
  *   recovered would take the names, and the release the operator chose would fail instead.
+ *
+ * And for the same reason the 'active' row of a name comes before its 'error' rows, whatever their
+ * ids: a version that failed because another one served must not take over at the next restart.
  */
 export function getBootActivationPlugins(): ActivePluginRecord[] {
   return getDb()
@@ -654,7 +657,7 @@ export function getBootActivationPlugins(): ActivePluginRecord[] {
         "AND NOT (is_builtin = 1 AND lifecycle_state = 'error' AND EXISTS (SELECT 1 FROM plugins AS release " +
         'WHERE release.name = plugins.name AND release.is_builtin = 0 ' +
         "AND release.lifecycle_state IN ('active', 'error', 'updating'))) " +
-        'ORDER BY is_builtin DESC, name ASC, id ASC',
+        "ORDER BY is_builtin DESC, name ASC, CASE lifecycle_state WHEN 'active' THEN 0 ELSE 1 END, id ASC",
     )
     .all() as ActivePluginRecord[];
 }

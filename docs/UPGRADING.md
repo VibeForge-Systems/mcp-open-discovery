@@ -267,7 +267,7 @@ removed, whatever its id. What changes is what the tools accept and what they re
 | move a credential to another host, or turn its `verify_ssl` off                                   | pass every secret the record holds in the same `mcp_od_credentials_update` call, or an empty string for one to remove                                                               |
 | wrote `realm:<name>` or `verify_ssl:false` in a credential's notes                                | nothing: the record gets the real fields. Look at the Realm and Verify TLS columns of `mcp_od_credentials_list`, because a credential with verification off now shows it            |
 | read `mcp_creds_audit.log`                                                                        | expect new fields, an `outcome` on an operation that did not happen, a `use` action, and the rotated files `mcp_creds_audit.log.1` to `.5` ([Audit logs](OPERATIONS.md#audit-logs)) |
-| set `STRICT_CAPABILITIES` or `PLUGIN_STRICT_CAPABILITIES`                                         | leave `MCP_CREDS_ALLOW_REVEAL` off. The manifest does not declare the reveal tool, so with both on the server does not start                                                        |
+| set `STRICT_CAPABILITIES` or `PLUGIN_STRICT_CAPABILITIES`                                         | leave `MCP_CREDS_ALLOW_REVEAL` off. The manifest does not declare the reveal tool, so with both on the `credentials` plugin does not start                                          |
 
 An older server reads a store this version has written. It takes `verify_ssl:false` from the notes
 only where the field is unset, as before.

@@ -142,10 +142,10 @@ Each step downloads from the hosts listed for it.
 
    `build:ts` compiles `src/` into `dist-ts/`, and `build:plugins` compiles each plugin under
    `plugins/src/` into its own `dist/`. The `start*` scripts run only `build:ts`, and the server
-   loads each built-in plugin from its `dist/` at boot and refuses to start when one is missing, so
-   run `npm run build` once after cloning and again after any change under `plugins/src/`. A server
-   started without the plugin build exits with
-   `Error: dist directory missing for plugin credentials`.
+   loads each built-in plugin from its `dist/` at boot, so run `npm run build` once after cloning
+   and again after any change under `plugins/src/`. A server started without the plugin build logs
+   `dist directory missing for plugin <name>` for each plugin and exits with
+   `Error: No plugin is active`.
 
 4. Start the server over HTTP, bound to loopback.
 
