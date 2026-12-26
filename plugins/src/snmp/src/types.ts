@@ -1,9 +1,15 @@
 import { z } from 'zod';
 
+import { HOST_RULE, unbracketHost } from './net-target';
 import { ResponseFormatSchema, type ResponseFormat, type ToolResponse } from './shared';
+
+import { isOid } from './varbinds';
 
 export { ResponseFormatSchema };
 export type { ResponseFormat, ToolResponse };
+
+export const SECURITY_LEVELS = ['noAuthNoPriv', 'authNoPriv', 'authPriv'] as const;
+export type SecurityLevel = (typeof SECURITY_LEVELS)[number];
 
 export interface ToolAnnotationHints {
   [key: string]: unknown;
@@ -41,60 +47,96 @@ export const SnmpGetAnnotations: ToolAnnotationHints = {
   openWorldHint: true,
 };
 
+const HostSchema = z
+  .string()
+  .max(255)
+  .refine((value) => unbracketHost(value) !== null, `host ${HOST_RULE}`)
+  .describe('Hostname or IP address of target device');
+
+const OidSchema = z.string().max(512).refine(isOid, 'Use a numeric OID or a name such as SNMPv2-MIB::sysName.0');
+
+/** What Net-SNMP takes as one argument. It cannot carry a NUL, and no agent needs more than this. */
+const CredentialSchema = z.string().min(1).max(255);
+/** Net-SNMP refuses a shorter passphrase. */
+const PassphraseSchema = z.string().min(8).max(255);
+
+const CommunitySchema = CredentialSchema.optional().describe('SNMP community string');
+const VersionSchema = z.enum(['1', '2c', '3']).optional().describe('SNMP version');
+/** For the tools that take no user and no keys, and so cannot speak version 3. */
+const CommunityVersionSchema = z
+  .enum(['1', '2c'])
+  .optional()
+  .describe('SNMP version. For version 3, use mcp_od_snmp_create_session.');
+const PortSchema = z.number().int().min(1).max(65535).optional().describe('SNMP port (default: 161)');
+const TimeoutSchema = z
+  .number()
+  .int()
+  .min(1000)
+  .max(60_000)
+  .optional()
+  .describe('Time to wait for each answer, in ms (1000-60000, default: 5000)');
+const RangeSchema = z.string().max(64).describe('IPv4 network in CIDR notation, /24 or smaller (e.g., 192.168.1.0/24)');
+
 export const SnmpSessionOptionsShape = {
-  community: z.string().optional().describe('SNMP community string'),
-  version: z.enum(['1', '2c', '3']).optional().describe('SNMP version'),
-  port: z.number().optional().describe('SNMP port (default: 161)'),
-  timeout: z.number().optional().describe('Timeout in ms (default: 5000)'),
-  retries: z.number().optional().describe('Retry count (default: 1)'),
-  user: z.string().optional().describe('SNMPv3 username (v3 only)'),
+  community: CommunitySchema,
+  version: VersionSchema,
+  port: PortSchema,
+  timeout: TimeoutSchema,
+  retries: z.number().int().min(0).max(5).optional().describe('Retry count (0-5, default: 1)'),
+  user: CredentialSchema.optional().describe('SNMPv3 username (v3 only)'),
   authProtocol: z.enum(['md5', 'sha', 'sha224', 'sha256', 'sha384', 'sha512']).optional(),
-  authKey: z.string().optional().describe('SNMPv3 auth key (v3 only)'),
+  authKey: PassphraseSchema.optional().describe('SNMPv3 auth key, at least 8 characters (v3 only)'),
   privProtocol: z.enum(['des', 'aes', 'aes128', 'aes192', 'aes256']).optional(),
-  privKey: z.string().optional().describe('SNMPv3 privacy key (v3 only)'),
+  privKey: PassphraseSchema.optional().describe('SNMPv3 privacy key, at least 8 characters (v3 only)'),
+  securityLevel: z
+    .enum(SECURITY_LEVELS)
+    .optional()
+    .describe('SNMPv3 security level (v3 only). Unset, it is the highest level the given keys allow.'),
 } satisfies z.ZodRawShape;
 
 export const CreateSessionInputShape = {
-  host: z.string().describe('Hostname or IP address of target device'),
+  host: HostSchema,
   ...SnmpSessionOptionsShape,
 } satisfies z.ZodRawShape;
 
+const SessionIdSchema = z.string().max(64).describe('Session ID from mcp_od_snmp_create_session');
+
 export const CloseSessionInputShape = {
-  sessionId: z.string().describe('Session ID from mcp_od_snmp_create_session'),
+  sessionId: SessionIdSchema,
 } satisfies z.ZodRawShape;
 
 export const SessionOidArrayInputShape = {
-  sessionId: z.string(),
-  oids: z.array(z.string()).max(1000).describe('Array of OIDs to retrieve (at most 1000)'),
+  sessionId: SessionIdSchema,
+  oids: z.array(OidSchema).min(1).max(100).describe('Array of OIDs to retrieve (at most 100)'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
 export const SessionOidInputShape = {
-  sessionId: z.string(),
-  oid: z.string().describe('Base OID'),
+  sessionId: SessionIdSchema,
+  oid: OidSchema.describe('Base OID'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
 export const DiscoverInputShape = {
-  targetRange: z.string().describe('Network range in CIDR notation (e.g., 192.168.1.0/24)'),
-  community: z.string().optional(),
-  version: z.enum(['1', '2c', '3']).optional(),
-  port: z.number().optional(),
-  timeout: z.number().optional(),
+  targetRange: RangeSchema,
+  community: CommunitySchema,
+  version: CommunityVersionSchema,
+  port: PortSchema,
+  timeout: TimeoutSchema,
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
 export const HostInputShape = {
-  host: z.string().describe('Hostname or IP address of target device'),
-  community: z.string().optional(),
-  version: z.enum(['1', '2c', '3']).optional(),
+  host: HostSchema,
+  community: CommunitySchema,
+  version: CommunityVersionSchema,
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
 export const TopologyInputShape = {
-  networkRange: z.string().describe('Network range in CIDR notation'),
-  community: z.string().optional(),
-  version: z.enum(['1', '2c', '3']).optional(),
+  networkRange: RangeSchema,
+  community: CommunitySchema,
+  version: CommunityVersionSchema,
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
@@ -110,6 +152,7 @@ export interface SnmpSessionOptions {
   authKey?: string;
   privProtocol?: 'des' | 'aes' | 'aes128' | 'aes192' | 'aes256';
   privKey?: string;
+  securityLevel?: SecurityLevel;
 }
 
 export interface SnmpSessionRecord {
@@ -125,6 +168,13 @@ export interface SnmpResponseItem {
 
 export interface CommandExecutionResult {
   output: string;
+  truncated: boolean;
+}
+
+/** Values read from a device. `truncated` means the device had more than the server keeps. */
+export interface SnmpItems {
+  items: SnmpResponseItem[];
+  truncated: boolean;
 }
 
 export interface InterfaceDetails {

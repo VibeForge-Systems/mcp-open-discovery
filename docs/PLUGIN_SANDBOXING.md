@@ -219,8 +219,10 @@ Each one fails at tool-call time on a deployed host, not at commit time, when it
 
 The controls that apply to these three are unit-level: which networks the container joins or the
 host reaches, which paths are writable, which capabilities the unit holds, and whether the plugins
-run at all. Inside the server, the one control is
-[the per-capability gate](SECURITY_MODEL.md#the-per-capability-gate).
+run at all. Inside the server, [the per-capability gate](SECURITY_MODEL.md#the-per-capability-gate)
+turns a tool off, and the plugins limit what a tool call can ask of a binary
+([The limits on external programs](SECURITY_MODEL.md#the-limits-on-external-programs)). Those limits
+are checks in the plugins' own code, not confinement of the binary.
 
 #### The exec-broker alternative: costed, not built
 

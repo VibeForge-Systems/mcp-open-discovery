@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
+import { signalFrom } from './command';
 import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
   CloseSessionInputShape,
@@ -14,8 +15,11 @@ import {
   SnmpGetAnnotations,
   SnmpReadAnnotations,
   TopologyInputShape,
+  type ResponseFormat,
+  type SnmpItems,
 } from './types';
 import {
+  clearSnmpSessions,
   closeSnmpSession,
   createSnmpSession,
   snmpDeviceInventory,
@@ -37,6 +41,17 @@ type ToolRegistration = {
   annotations: Record<string, unknown>;
   handler: (...args: any[]) => Promise<ToolResponse>;
 };
+
+const TRUNCATED_NOTE = 'The device returned more than the server keeps. Ask for a smaller subtree.';
+
+/** The values as a list, or, when some are missing, as an object that says so. */
+function itemsResponse(result: SnmpItems, heading: string, format: ResponseFormat): ToolResponse {
+  if (!result.truncated) {
+    return buildTextResponse(result.items, `${heading}${JSON.stringify(result.items, null, 2)}`, format);
+  }
+  const data = { items: result.items, truncated: true, note: TRUNCATED_NOTE };
+  return buildTextResponse(data, `${heading}${JSON.stringify(data, null, 2)}`, format);
+}
 
 const toolDefinitions: ToolRegistration[] = [
   {
@@ -70,14 +85,10 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Performs an SNMP GET operation to retrieve specific OID values.',
     inputSchema: SessionOidArrayInputShape,
     annotations: SnmpGetAnnotations,
-    handler: async ({ oids, response_format, sessionId }) => {
+    handler: async ({ oids, response_format, sessionId }, extra) => {
       try {
-        const result = await snmpGet(sessionId, oids);
-        return buildTextResponse(
-          result,
-          `SNMP GET results for ${oids.length} OID(s)\n\n${JSON.stringify(result, null, 2)}`,
-          response_format,
-        );
+        const result = await snmpGet(sessionId, oids, signalFrom(extra));
+        return itemsResponse(result, `SNMP GET results for ${oids.length} OID(s)\n\n`, response_format);
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -88,14 +99,10 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Performs an SNMP GETNEXT operation for OIDs.',
     inputSchema: SessionOidArrayInputShape,
     annotations: SnmpGetAnnotations,
-    handler: async ({ oids, response_format, sessionId }) => {
+    handler: async ({ oids, response_format, sessionId }, extra) => {
       try {
-        const result = await snmpGetNext(sessionId, oids);
-        return buildTextResponse(
-          result,
-          `SNMP GETNEXT results for ${oids.length} OID(s)\n\n${JSON.stringify(result, null, 2)}`,
-          response_format,
-        );
+        const result = await snmpGetNext(sessionId, oids, signalFrom(extra));
+        return itemsResponse(result, `SNMP GETNEXT results for ${oids.length} OID(s)\n\n`, response_format);
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -106,14 +113,10 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Performs an SNMP WALK operation to retrieve a subtree of OIDs.',
     inputSchema: SessionOidInputShape,
     annotations: SnmpReadAnnotations,
-    handler: async ({ oid, response_format, sessionId }) => {
+    handler: async ({ oid, response_format, sessionId }, extra) => {
       try {
-        const result = await snmpWalk(sessionId, oid);
-        return buildTextResponse(
-          result,
-          `SNMP WALK results for OID ${oid}\n\n${JSON.stringify(result, null, 2)}`,
-          response_format,
-        );
+        const result = await snmpWalk(sessionId, oid, signalFrom(extra));
+        return itemsResponse(result, `SNMP WALK results for OID ${oid}\n\n`, response_format);
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -124,9 +127,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Retrieves an SNMP table.',
     inputSchema: SessionOidInputShape,
     annotations: SnmpReadAnnotations,
-    handler: async ({ oid, response_format, sessionId }) => {
+    handler: async ({ oid, response_format, sessionId }, extra) => {
       try {
-        const result = await snmpTable(sessionId, oid);
+        const result = await snmpTable(sessionId, oid, signalFrom(extra));
         return buildTextResponse(
           result,
           `SNMP TABLE results for OID ${oid}\n\n${JSON.stringify(result, null, 2)}`,
@@ -142,9 +145,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Discovers SNMP-enabled devices in the specified network range.',
     inputSchema: DiscoverInputShape,
     annotations: SnmpReadAnnotations,
-    handler: async ({ community, port, response_format, targetRange, timeout, version }) => {
+    handler: async ({ community, port, response_format, targetRange, timeout, version }, extra) => {
       try {
-        const result = await snmpDiscover(targetRange, { community, port, timeout, version });
+        const result = await snmpDiscover(targetRange, { community, port, timeout, version }, signalFrom(extra));
         return buildTextResponse(
           result,
           `SNMP Discovery results for ${targetRange}\n\n${JSON.stringify(result, null, 2)}`,
@@ -160,9 +163,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Performs a comprehensive device inventory via SNMP.',
     inputSchema: HostInputShape,
     annotations: SnmpReadAnnotations,
-    handler: async ({ community, host, response_format, version }) => {
+    handler: async ({ community, host, response_format, version }, extra) => {
       try {
-        const result = await snmpDeviceInventory(host, { community, version });
+        const result = await snmpDeviceInventory(host, { community, version }, signalFrom(extra));
         return buildTextResponse(
           result,
           `Device inventory for ${host}\n\n${JSON.stringify(result, null, 2)}`,
@@ -178,9 +181,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Discovers and details all network interfaces on a device via SNMP.',
     inputSchema: HostInputShape,
     annotations: SnmpReadAnnotations,
-    handler: async ({ community, host, response_format, version }) => {
+    handler: async ({ community, host, response_format, version }, extra) => {
       try {
-        const result = await snmpInterfaceDiscovery(host, { community, version });
+        const result = await snmpInterfaceDiscovery(host, { community, version }, signalFrom(extra));
         return buildTextResponse(
           result,
           `Interface discovery for ${host}\n\n${JSON.stringify(result, null, 2)}`,
@@ -196,9 +199,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Checks system health metrics via SNMP.',
     inputSchema: HostInputShape,
     annotations: SnmpReadAnnotations,
-    handler: async ({ community, host, response_format, version }) => {
+    handler: async ({ community, host, response_format, version }, extra) => {
       try {
-        const result = await snmpSystemHealthCheck(host, { community, version });
+        const result = await snmpSystemHealthCheck(host, { community, version }, signalFrom(extra));
         return buildTextResponse(
           result,
           `System health for ${host}\n\n${JSON.stringify(result, null, 2)}`,
@@ -219,9 +222,9 @@ const toolDefinitions: ToolRegistration[] = [
       'Lists running software/processes on a host via SNMP (hrSWRunTable). Does NOT enumerate listening TCP/UDP ports - those are reported as not collected.',
     inputSchema: HostInputShape,
     annotations: SnmpReadAnnotations,
-    handler: async ({ community, host, response_format, version }) => {
+    handler: async ({ community, host, response_format, version }, extra) => {
       try {
-        const result = await snmpServiceDiscovery(host, { community, version });
+        const result = await snmpServiceDiscovery(host, { community, version }, signalFrom(extra));
         return buildTextResponse(
           result,
           `Service discovery for ${host}\n\n${JSON.stringify(result, null, 2)}`,
@@ -240,9 +243,9 @@ const toolDefinitions: ToolRegistration[] = [
       'Inventories SNMP-reachable devices and their interfaces across a network range. Does NOT discover adjacencies (no CDP/LLDP) - links are reported as not collected.',
     inputSchema: TopologyInputShape,
     annotations: SnmpReadAnnotations,
-    handler: async ({ community, networkRange, response_format, version }) => {
+    handler: async ({ community, networkRange, response_format, version }, extra) => {
       try {
-        const result = await snmpNetworkTopologyMapper(networkRange, { community, version });
+        const result = await snmpNetworkTopologyMapper(networkRange, { community, version }, signalFrom(extra));
         return buildTextResponse(
           result,
           `Network topology for ${networkRange}\n\n${JSON.stringify(result, null, 2)}`,
@@ -256,6 +259,7 @@ const toolDefinitions: ToolRegistration[] = [
 ];
 
 export async function createPlugin(server: McpServer): Promise<void> {
+  clearSnmpSessions();
   for (const tool of toolDefinitions) {
     server.registerTool(
       tool.name,

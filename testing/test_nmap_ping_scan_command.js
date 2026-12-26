@@ -25,12 +25,12 @@ function check(label, fn) {
   }
 }
 
-check('the default argv is unchanged: -sn and the target, nothing else', () => {
-  assert.deepEqual(buildPingScanCommand({ target: '192.168.1.0/24' }), ['nmap', '-sn', '192.168.1.0/24']);
+check('the default argv is unchanged: -sn, the end-of-options marker and the target', () => {
+  assert.deepEqual(buildPingScanCommand({ target: '192.168.1.0/24' }), ['nmap', '-sn', '--', '192.168.1.0/24']);
 });
 
 check('privileged: false adds nothing', () => {
-  assert.deepEqual(buildPingScanCommand({ target: '10.0.0.1', privileged: false }), ['nmap', '-sn', '10.0.0.1']);
+  assert.deepEqual(buildPingScanCommand({ target: '10.0.0.1', privileged: false }), ['nmap', '-sn', '--', '10.0.0.1']);
 });
 
 check('privileged: true adds --privileged before the target', () => {
@@ -38,6 +38,7 @@ check('privileged: true adds --privileged before the target', () => {
     'nmap',
     '-sn',
     '--privileged',
+    '--',
     '10.0.0.0/24',
   ]);
 });
@@ -47,25 +48,27 @@ check('timing_template becomes -T<n>, including 0', () => {
     'nmap',
     '-sn',
     '-T4',
+    '--',
     '10.0.0.1',
   ]);
   assert.deepEqual(buildPingScanCommand({ target: '10.0.0.1', timing_template: 0 }), [
     'nmap',
     '-sn',
     '-T0',
+    '--',
     '10.0.0.1',
   ]);
 });
 
-check('the target is still sanitised, so it cannot smuggle an option', () => {
-  const argv = buildPingScanCommand({ target: '10.0.0.1 --script=evil;rm', privileged: true });
-  assert.equal(argv[argv.length - 1], '10.0.0.1--scriptevilrm');
-  assert.ok(!argv.some((arg) => arg.startsWith('--script')));
+check('a target that is not a target is refused, not rewritten', () => {
+  for (const target of ['10.0.0.1 --script=x', '--version', '10.0.0.1;rm', '-iL/etc/hosts']) {
+    assert.throws(() => buildPingScanCommand({ target, privileged: true }), /Invalid target/, target);
+  }
 });
 
 check('fields outside the schema (claim flags, response_format) do not reach argv', () => {
   const argv = buildPingScanCommand({ target: '10.0.0.1', dry_run: true, batch_id: 'b', response_format: 'json' });
-  assert.deepEqual(argv, ['nmap', '-sn', '10.0.0.1']);
+  assert.deepEqual(argv, ['nmap', '-sn', '--', '10.0.0.1']);
 });
 
 if (failures > 0) {
