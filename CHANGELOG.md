@@ -426,7 +426,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   passphrase-protected key file, or takes a signature made elsewhere, with Cosign say. It works out the
   hash from the package, checks every signature as the server does before it writes one, and needs only
   Node.js. Each key service is one file with a small contract, so adding one, or keeping a private one,
-  touches nothing else. The three cloud services have not been tried with a real account yet.
+  touches nothing else. AWS has been tried with a real account; Google Cloud and Azure have not yet.
   [Signing A Plugin](docs/PLUGIN_SIGNING.md) is the guide.
 - **ECDSA P-256 is a supported kind of signing key,** added as `ECDSA-P256-SHA256`. The server already
   verified such a signature when its key was added as `RSA-SHA256`; now it has a name, and tests.

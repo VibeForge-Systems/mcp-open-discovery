@@ -63,8 +63,9 @@ The provider runs your vendor's own command-line tool, under the sign-in that to
 signing tool itself opens no network connection and reads no cloud credentials.
 
 **How far each has been tested.** Vault 1.21, OpenBao 2.5, key files, SoftHSM 2 through OpenSC 0.25,
-and Cosign 3.0 signed packages that the server accepted. The AWS, Google Cloud and Azure providers
-are tested against simulated services, **not yet with a real account**.
+and Cosign 3.0 signed packages that the server accepted. AWS KMS signed with a real account, with
+Ed25519, P-256 and RSA 3072 keys. The Google Cloud and Azure providers are tested against simulated
+services, **not yet with a real account**.
 No hardware HSM has been tested, and neither has the tool on Windows. A signature that is wrong for
 any reason is refused, so the risk with an untested one is that it does not work, not that it
 produces a bad package. Reports are welcome either way.
