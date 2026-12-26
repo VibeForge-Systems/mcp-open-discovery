@@ -445,6 +445,40 @@ export function getDisabledCapabilities(pluginId: string): DisabledCapabilities 
   return { tools: read('tool'), resources: read('resource'), prompts: read('prompt') };
 }
 
+/**
+ * Copy the operator's switched-off capabilities from one version of a plugin to another.
+ *
+ * The switches live on rows keyed by plugin id, and an id carries the version, so a new version
+ * starts with every capability enabled. This runs before the new version is activated:
+ * activation gates the template, each session and the sandbox from these rows, so nothing the
+ * operator switched off is served in between.
+ *
+ * A row is created when the new version's manifest does not declare the name, because activation
+ * registers what the code registers. If it does not register the name, reconcilePluginCapabilities
+ * removes the row again. Only 'off' is copied: a capability already off on the target stays off.
+ */
+export function copyDisabledCapabilities(fromPluginId: string, toPluginId: string): void {
+  const database = getDb();
+  const copy = database.transaction(() => {
+    const disabled = getDisabledCapabilities(fromPluginId);
+    for (const [kind, names] of [
+      ['tool', disabled.tools],
+      ['resource', disabled.resources],
+      ['prompt', disabled.prompts],
+    ] as Array<[CapabilityKind, string[]]>) {
+      const { table, column } = getCapabilityTable(kind);
+      const statement = database.prepare(
+        `INSERT INTO ${table} (plugin_id, ${column}, is_enabled) VALUES (?, ?, 0) ` +
+          `ON CONFLICT (plugin_id, ${column}) DO UPDATE SET is_enabled = 0`,
+      );
+      for (const name of names) {
+        statement.run(toPluginId, name);
+      }
+    }
+  });
+  copy();
+}
+
 export interface PluginCapabilityState {
   pluginId: string;
   kind: CapabilityKind;
@@ -529,6 +563,43 @@ export function getPluginByName(name: string): PluginRecord | undefined {
 }
 
 /**
+ * The version of a plugin that is serving, or else the one that served last. A version that was only
+ * installed comes last, whatever its age. `exceptId` leaves one row out.
+ *
+ * update() replaces this row, and a new version takes its switched-off capabilities from it.
+ */
+export function getLastServedPlugin(name: string, exceptId = ''): PluginRecord | undefined {
+  return getDb()
+    .prepare(
+      "SELECT * FROM plugins WHERE name = ? AND id != ? AND lifecycle_state != 'uninstalling' " +
+        "ORDER BY CASE lifecycle_state WHEN 'active' THEN 0 WHEN 'updating' THEN 1 WHEN 'error' THEN 2 WHEN 'inactive' THEN 3 ELSE 4 END, last_activated DESC, installed_at DESC, id ASC LIMIT 1",
+    )
+    .get(name, exceptId) as PluginRecord | undefined;
+}
+
+/**
+ * The installed release that has taken over from the built-in of this name, if there is one: a
+ * release boot activates or tries to ('active', 'error'), or one that was turned off but served
+ * after the built-in last did. Without the second case a release the operator deactivated would be
+ * replaced by its built-in at the next boot.
+ *
+ * Decided by which of the two was activated last, not by the release row existing. An operator who
+ * went back to the built-in still has that row, and so does every update of a release.
+ */
+export function getReleaseReplacingBuiltin(name: string): Pick<PluginRecord, 'id' | 'lifecycle_state'> | undefined {
+  const release = getDb()
+    .prepare(
+      'SELECT id, lifecycle_state FROM plugins WHERE name = @name AND is_builtin = 0 ' +
+        "AND (lifecycle_state IN ('active', 'error') OR (lifecycle_state = 'inactive' AND last_activated > " +
+        "COALESCE((SELECT MAX(last_activated) FROM plugins WHERE name = @name AND is_builtin = 1), ''))) " +
+        "ORDER BY CASE lifecycle_state WHEN 'active' THEN 0 WHEN 'error' THEN 1 ELSE 2 END, last_activated DESC, id ASC " +
+        'LIMIT 1',
+    )
+    .get({ name });
+  return release as Pick<PluginRecord, 'id' | 'lifecycle_state'> | undefined;
+}
+
+/**
  * The plugins to activate at boot, in a fixed sequence.
  *
  * This is the other half of deterministic tools/list. The SDK derives the wire order from the
@@ -563,11 +634,25 @@ export function getActivePlugins(): ActivePluginRecord[] {
  * failure left the row 'active'. A plugin whose failure was transient serves again after the next
  * restart without anyone re-activating it. An operator who wants it off deactivates it ('inactive'),
  * which boot does not try.
+ *
+ * An 'updating' row was serving when its process died part way through an update, so it is what
+ * serves again. update() marks only a serving version that way.
+ *
+ * TWO EXCEPTIONS, because versions of one plugin register the same names and the first one tried
+ * takes them:
+ * - an 'updating' row beside an 'active' one of its name: the update had already finished.
+ * - a built-in in 'error' beside a release boot activates. Built-ins come first, so one that
+ *   recovered would take the names, and the release the operator chose would fail instead.
  */
 export function getBootActivationPlugins(): ActivePluginRecord[] {
   return getDb()
     .prepare(
-      "SELECT id, name, version, manifest_json FROM plugins WHERE lifecycle_state IN ('active', 'error') " +
+      "SELECT id, name, version, manifest_json FROM plugins WHERE lifecycle_state IN ('active', 'error', 'updating') " +
+        "AND NOT (lifecycle_state = 'updating' AND EXISTS (SELECT 1 FROM plugins AS other " +
+        "WHERE other.name = plugins.name AND other.lifecycle_state = 'active')) " +
+        "AND NOT (is_builtin = 1 AND lifecycle_state = 'error' AND EXISTS (SELECT 1 FROM plugins AS release " +
+        'WHERE release.name = plugins.name AND release.is_builtin = 0 ' +
+        "AND release.lifecycle_state IN ('active', 'error', 'updating'))) " +
         'ORDER BY is_builtin DESC, name ASC, id ASC',
     )
     .all() as ActivePluginRecord[];

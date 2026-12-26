@@ -93,6 +93,20 @@ const CONTRACTS = [
     why: 'Picks the most recently installed row when a name has several. A single-row pick, not a list order.',
   },
   {
+    clause:
+      "ORDER BY CASE lifecycle_state WHEN 'active' THEN 0 WHEN 'updating' THEN 1 WHEN 'error' THEN 2 WHEN 'inactive' THEN 3 ELSE 4 END, last_activated DESC, installed_at DESC, id ASC LIMIT 1",
+    surface: 'getLastServedPlugin',
+    contract: 'ranked',
+    why: 'Picks the version update() replaces, and the one a new version takes its switched-off capabilities from: the one serving, else the one that served last, else one that was only installed. A single-row pick, not a list order.',
+  },
+  {
+    clause:
+      "ORDER BY CASE lifecycle_state WHEN 'active' THEN 0 WHEN 'error' THEN 1 ELSE 2 END, last_activated DESC, id ASC",
+    surface: 'getReleaseReplacingBuiltin',
+    contract: 'ranked',
+    why: 'Picks the release a built-in is off for, which the boot log names: the one serving, then one that failed, then the one turned off that served last. A single-row pick, not a list order.',
+  },
+  {
     clause: 'ORDER BY occurred_at DESC LIMIT ?',
     surface: 'getAuditLog',
     contract: 'ranked',
@@ -286,6 +300,44 @@ function main() {
         db.getActivePlugins().map((p) => p.id),
         ['zzz-builtin@1.0.0', 'aaa-third@1.0.0'],
       );
+    });
+  });
+
+  check('getReleaseReplacingBuiltin is RANKED: serving, then failed, then turned off', () => {
+    withDb((db) => {
+      const pick = () =>
+        assertDeterministic(() => db.getReleaseReplacingBuiltin('p')?.id, 'getReleaseReplacingBuiltin');
+      seed(db, { id: 'p@1.0.0', name: 'p', isBuiltin: 1 });
+      seed(db, { id: 'p@5.0.0', name: 'p', isBuiltin: 0, state: 'installed' });
+      assert.equal(pick(), undefined, 'neither the built-in nor a release that never served');
+      seed(db, { id: 'p@2.0.0', name: 'p', isBuiltin: 0, state: 'inactive' });
+      assert.equal(pick(), undefined, 'turned off without ever having been activated');
+      db.setPluginLifecycleState('p@2.0.0', 'active');
+      db.setPluginLifecycleState('p@2.0.0', 'inactive');
+      assert.equal(pick(), 'p@2.0.0');
+      seed(db, { id: 'p@4.0.0', name: 'p', isBuiltin: 0, state: 'error' });
+      assert.equal(pick(), 'p@4.0.0');
+      seed(db, { id: 'p@3.0.0', name: 'p', isBuiltin: 0 });
+      assert.equal(pick(), 'p@3.0.0');
+    });
+  });
+
+  check('getLastServedPlugin is RANKED: what served, before what was only installed', () => {
+    withDb((db) => {
+      const pick = (except) =>
+        assertDeterministic(() => db.getLastServedPlugin('p', except)?.id, 'getLastServedPlugin');
+      assert.equal(pick(), undefined);
+      seed(db, { id: 'p@9.0.0', name: 'p', isBuiltin: 0, state: 'installed', installedAt: '2026-09-01T00:00:00.000Z' });
+      assert.equal(pick(), 'p@9.0.0');
+      seed(db, { id: 'p@1.0.0', name: 'p', isBuiltin: 0, state: 'inactive' });
+      assert.equal(pick(), 'p@1.0.0');
+      seed(db, { id: 'p@2.0.0', name: 'p', isBuiltin: 0, state: 'error' });
+      assert.equal(pick(), 'p@2.0.0');
+      seed(db, { id: 'p@3.0.0', name: 'p', isBuiltin: 0, state: 'updating' });
+      assert.equal(pick(), 'p@3.0.0');
+      seed(db, { id: 'p@4.0.0', name: 'p', isBuiltin: 0 });
+      assert.equal(pick(), 'p@4.0.0');
+      assert.equal(pick('p@4.0.0'), 'p@3.0.0');
     });
   });
 
