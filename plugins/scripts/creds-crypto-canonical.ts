@@ -40,9 +40,13 @@ export const CREDS_LOCK_PATH = path.join(DATA_DIR, 'mcp_creds_store.lock');
 // interrupted rotation has to know which values to test, and a second list would drift.
 export const CREDS_SECRET_FIELDS = ['password', 'apiKey', 'sshKey', 'oauthToken', 'certificate'] as const;
 
+/**
+ * Create DATA_DIR when it is missing, readable by this account only. A directory that is already
+ * there keeps the mode its operator gave it.
+ */
 export function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 });
   }
 }
 
@@ -100,8 +104,45 @@ function resolveCredsKeyFiles(): Buffer {
   return rotatedStoreLanded(readCredsStoreFile(), next) ? next : current;
 }
 
+const warnedKeyFiles = new Set<string>();
+
+/**
+ * Say so, once per process and file, when a key file is open to other accounts. It is a warning and
+ * not a refusal: a key restored from a backup with the wrong mode is still the only key that reads
+ * the store. Windows has no such modes, so there is nothing to check there.
+ */
+function warnIfKeyFileIsExposed(file: string, stats: fs.Stats): void {
+  if (process.platform === 'win32' || warnedKeyFiles.has(file)) {
+    return;
+  }
+  const problems: string[] = [];
+  if ((stats.mode & 0o077) !== 0) {
+    problems.push(`its mode is 0${(stats.mode & 0o777).toString(8)}, so other accounts may open it`);
+  }
+  const uid = process.getuid?.();
+  if (uid !== undefined && uid !== 0 && stats.uid !== 0 && stats.uid !== uid) {
+    problems.push(`it belongs to uid ${stats.uid}, not to this process (uid ${uid})`);
+  }
+  if (problems.length === 0) {
+    return;
+  }
+  warnedKeyFiles.add(file);
+  console.error(
+    `[credentials] WARNING: the credential key file ${file} is not private: ${problems.join('; ')}. ` +
+      `Anyone who can read it can decrypt every stored credential. Set its owner and mode 0600, and ` +
+      `rotate the key if another account may have read it.`,
+  );
+}
+
 function readKeyFile(file: string): Buffer {
-  const key = fs.readFileSync(file);
+  const fd = fs.openSync(file, 'r');
+  let key: Buffer;
+  try {
+    warnIfKeyFileIsExposed(file, fs.fstatSync(fd));
+    key = fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   if (key.length !== AES_256_KEY_BYTES) {
     throw new Error(
       `The credential key file at ${file} holds ${key.length} bytes, not ${AES_256_KEY_BYTES}. ` +
@@ -267,7 +308,7 @@ export function writeFileAtomicSync(target: string, data: string | Buffer): void
  */
 export function readCredsStoreFile<T extends object = Record<string, unknown>>(): T {
   if (!fs.existsSync(CREDS_STORE_PATH)) {
-    return {} as T;
+    return Object.create(null) as T;
   }
 
   let raw: string;
@@ -294,7 +335,13 @@ export function readCredsStoreFile<T extends object = Record<string, unknown>>()
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error(`expected a JSON object, got ${Array.isArray(parsed) ? 'an array' : typeof parsed}`);
     }
-    return parsed as T;
+    // No prototype, so an id such as constructor names a record or nothing, never something every
+    // object inherits. Look records up with ownCredsEntry all the same.
+    const store = Object.assign(Object.create(null) as Record<string, unknown>, parsed);
+    for (const entry of Object.values(store)) {
+      adoptLegacyNotesMarkers(entry);
+    }
+    return store as T;
   } catch (error) {
     // The SyntaxError carries the byte offset of the first bad character, which distinguishes a
     // truncated write (offset at the very end) from corruption in the middle.
@@ -306,6 +353,121 @@ export function readCredsStoreFile<T extends object = Record<string, unknown>>()
       { cause: error },
     );
   }
+}
+
+/** The record stored under exactly this id, or undefined. The only way to look a caller's id up. */
+export function ownCredsEntry<V>(store: Record<string, V>, id: string): V | undefined {
+  const entry = Object.hasOwn(store, id) ? store[id] : undefined;
+  return entry && typeof entry === 'object' ? entry : undefined;
+}
+
+/** Every record with its id. A value that is not a record, in a file edited by hand, is passed over. */
+export function credsEntries<V>(store: Record<string, V>): [string, V][] {
+  return Object.entries(store).filter(([, entry]) => Boolean(entry) && typeof entry === 'object');
+}
+
+// ---------------------------------------------------------------------------------------------
+// Where a secret is sent. The credentials plugin protects it and the proxmox plugin uses it, so both
+// take it from here.
+// ---------------------------------------------------------------------------------------------
+
+export const PROXMOX_PORT = 8006;
+
+/** Whether a record says it is for Proxmox, by the word in its id or its notes. */
+export function saysProxmox(id: string, notes: unknown): boolean {
+  return id.toLowerCase().includes('proxmox') || (typeof notes === 'string' && notes.toLowerCase().includes('proxmox'));
+}
+
+/** The port written in a url. The URL class cannot tell: it drops a port that is the default one. */
+export function statedPort(url: string): number | undefined {
+  const port = url.trim().match(/^[a-z][a-z0-9+.-]*:[\\/]*[^\\/?#]*:(\d+)(?:[\\/?#]|$)/i)?.[1];
+  return port === undefined ? undefined : Number(port);
+}
+
+/**
+ * Scheme, host and port a record's secret is sent to; undefined without a url. A url with no port
+ * means the Proxmox port on a record that says it is for Proxmox, and the default port on any other.
+ */
+export function credsDestination(id: string, entry: { url?: unknown; notes?: unknown }): string | undefined {
+  if (typeof entry.url !== 'string' || !entry.url) {
+    return undefined;
+  }
+  let url: URL;
+  try {
+    url = new URL(entry.url);
+  } catch {
+    // Not quoted, because it may hold anything.
+    return 'unreadable';
+  }
+  const port = statedPort(entry.url) ?? (saysProxmox(id, entry.notes) ? PROXMOX_PORT : undefined);
+  const isDefault = port === undefined || (url.protocol === 'https:' && port === 443);
+  return `${url.protocol}//${url.hostname}${isDefault ? '' : `:${port}`}`;
+}
+
+interface NotesMarkerFields {
+  notes?: unknown;
+  realm?: unknown;
+  verify_ssl?: unknown;
+}
+
+/** The settings that older versions read out of the free-text notes. */
+export function legacyNotesMarkers(notes: unknown): { realm?: string; verify_ssl?: false } {
+  if (typeof notes !== 'string') {
+    return {};
+  }
+  const realm = notes.match(/realm:([^,]+)/i)?.[1]?.trim();
+  return {
+    ...(realm ? { realm } : {}),
+    ...(notes.toLowerCase().includes('verify_ssl:false') ? { verify_ssl: false as const } : {}),
+  };
+}
+
+/**
+ * Turn a legacy notes marker into the real field, where the field is unset.
+ *
+ * Realm and verify_ssl were once read from the notes at the moment of use. They are fields now, and
+ * nothing reads the notes for settings except this function, which every load of the store goes
+ * through. So an old record keeps working, and every tool shows the setting that applies. The next
+ * write of the store saves the fields.
+ *
+ * It must never act on notes written today, or a change to free text could turn certificate
+ * verification off. The credentials store therefore pins both fields on every record it writes
+ * whose notes hold a marker (pinNotesMarkers), and a set field always wins here.
+ */
+function adoptLegacyNotesMarkers(entry: unknown): void {
+  if (!entry || typeof entry !== 'object') {
+    return;
+  }
+  const fields = entry as NotesMarkerFields;
+  const markers = legacyNotesMarkers(fields.notes);
+  if (!fields.realm && markers.realm !== undefined) {
+    fields.realm = markers.realm;
+  }
+  if (typeof fields.verify_ssl !== 'boolean' && markers.verify_ssl !== undefined) {
+    fields.verify_ssl = markers.verify_ssl;
+  }
+}
+
+/**
+ * Give a record about to be written explicit values for whatever its notes seem to set, so the
+ * notes stay text. Returns the names of the fields it had to set.
+ */
+export function pinNotesMarkers(entry: {
+  notes?: unknown;
+  realm?: string | undefined;
+  verify_ssl?: boolean | undefined;
+}): string[] {
+  const markers = legacyNotesMarkers(entry.notes);
+  const pinned: string[] = [];
+  if (!entry.realm && markers.realm !== undefined) {
+    entry.realm = 'pam';
+    pinned.push('realm');
+  }
+  if (typeof entry.verify_ssl !== 'boolean' && markers.verify_ssl !== undefined) {
+    entry.verify_ssl = true;
+    pinned.push('verify_ssl');
+  }
+  return pinned;
 }
 
 /** Replace the store atomically. Call it only while holding the lock (withCredsLock). */
@@ -746,4 +908,112 @@ export function decryptWith(data: string, key: Buffer): string {
 
 export function decrypt(data: string): string {
   return decryptWith(data, getCredsKey());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The audit log.
+// ---------------------------------------------------------------------------------------------
+
+/** The audit log is rotated when it reaches this size, */
+export const AUDIT_LOG_MAX_BYTES = 10 * 1024 * 1024;
+/** and this many rotated files are kept beside it, .1 the newest. */
+export const AUDIT_LOG_KEEP = 5;
+/** Longest string written into one audit field. An id a caller asked for can be any length. */
+const AUDIT_FIELD_MAX = 256;
+
+export interface CredsAuditEntry {
+  action: string;
+  id: string;
+  type: string;
+  /** Who asked, as actorFrom in caller.ts names them. */
+  actor: string;
+  /** The plugin writing the line. */
+  plugin: string;
+  /** Present when the operation did not happen: not-found, refused or failed. */
+  outcome?: string;
+  /** Where a secret was sent, as an origin. */
+  destination?: string;
+  [detail: string]: unknown;
+}
+
+function boundAuditValue(value: unknown): unknown {
+  return typeof value === 'string' && value.length > AUDIT_FIELD_MAX ? `${value.slice(0, AUDIT_FIELD_MAX)}…` : value;
+}
+
+/**
+ * A log from an older version may be open to every account. Group read is left alone: an operator may
+ * have granted it to a log shipper.
+ */
+function closeAuditLogToOthers(stats: fs.Stats, chmod: (mode: number) => void): void {
+  const mode = stats.mode & 0o777;
+  if ((mode & 0o027) === 0) {
+    return;
+  }
+  try {
+    chmod(mode & ~0o027);
+  } catch {
+    // not the owner, or no modes here
+  }
+}
+
+function rotateAuditLog(): void {
+  let stats: fs.Stats;
+  try {
+    stats = fs.statSync(AUDIT_LOG_PATH);
+  } catch {
+    return;
+  }
+  if (!stats.isFile() || stats.size < AUDIT_LOG_MAX_BYTES) {
+    return;
+  }
+  closeAuditLogToOthers(stats, (mode) => fs.chmodSync(AUDIT_LOG_PATH, mode));
+  for (let index = AUDIT_LOG_KEEP - 1; index >= 1; index -= 1) {
+    try {
+      fs.renameSync(`${AUDIT_LOG_PATH}.${index}`, `${AUDIT_LOG_PATH}.${index + 1}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error;
+      }
+    }
+  }
+  fs.renameSync(AUDIT_LOG_PATH, `${AUDIT_LOG_PATH}.1`);
+}
+
+/**
+ * Append one line to the audit log. Returns whether it was written, and never throws.
+ *
+ * A caller about to do something that cannot be undone, which is to disclose a secret or to send it
+ * somewhere, must check the answer and refuse when it is false. Anything else goes
+ * on without its line, and the failure goes to stderr. It never goes into a tool result,
+ * which would tell whoever caused it that nothing is being recorded.
+ *
+ * Under the store lock, so that two processes cannot both rotate the file.
+ */
+export function appendCredsAudit(entry: CredsAuditEntry): boolean {
+  try {
+    withCredsLock(() => {
+      ensureDataDir();
+      rotateAuditLog();
+      const line: Record<string, unknown> = { timestamp: new Date().toISOString() };
+      for (const [name, value] of Object.entries(entry)) {
+        line[name] = boundAuditValue(value);
+      }
+      line.pid = process.pid;
+      const fd = fs.openSync(AUDIT_LOG_PATH, 'a', 0o600);
+      try {
+        closeAuditLogToOthers(fs.fstatSync(fd), (mode) => fs.fchmodSync(fd, mode));
+        fs.writeFileSync(fd, `${JSON.stringify(line)}\n`);
+      } finally {
+        fs.closeSync(fd);
+      }
+    });
+    return true;
+  } catch (error) {
+    console.error(
+      `[${entry.plugin}] AUDIT WRITE FAILED for action='${entry.action}' id=${JSON.stringify(boundAuditValue(entry.id))}: ` +
+        `${error instanceof Error ? error.message : String(error)}. ` +
+        `The audit log at ${AUDIT_LOG_PATH} is not recording.`,
+    );
+    return false;
+  }
 }

@@ -253,3 +253,21 @@ Move everything the plugin needs under `dist/`, and rename anything there that b
 [naming rules](PLUGIN_AUTHORING.md#bundle-layout). The packager removes dot-entries and empty
 directories from its staging copy and prints a `[PRUNE]` line for each, so read its output. A tree
 that hashed under the old format can be refused under the new one, and the error names the entry.
+
+## Stored credentials and the Proxmox tools
+
+The credential store keeps its format, and every record in it can still be read, updated and
+removed, whatever its id. What changes is what the tools accept and what they return.
+
+| If you                                                                                            | Then                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| read secrets back with `mcp_od_credentials_get` and `reveal=true`                                 | set [`MCP_CREDS_ALLOW_REVEAL`](ENVIRONMENT_VARIABLES.md#credential--persistence-paths) and call `mcp_od_credentials_reveal`. Without the flag that tool does not exist              |
+| store more than one Proxmox credential                                                            | pass `creds_id` to every Proxmox tool. Without it the call is refused, and the error lists the ids                                                                                  |
+| store a Proxmox credential that names neither port 8006 nor the word `proxmox` in its id or notes | name port 8006 in its `url`, or name the port it uses there and put `proxmox` in its notes. Where that changes the port the secret is sent to, pass the secret in the same call     |
+| move a credential to another host, or turn its `verify_ssl` off                                   | pass every secret the record holds in the same `mcp_od_credentials_update` call, or an empty string for one to remove                                                               |
+| wrote `realm:<name>` or `verify_ssl:false` in a credential's notes                                | nothing: the record gets the real fields. Look at the Realm and Verify TLS columns of `mcp_od_credentials_list`, because a credential with verification off now shows it            |
+| read `mcp_creds_audit.log`                                                                        | expect new fields, an `outcome` on an operation that did not happen, a `use` action, and the rotated files `mcp_creds_audit.log.1` to `.5` ([Audit logs](OPERATIONS.md#audit-logs)) |
+| set `STRICT_CAPABILITIES` or `PLUGIN_STRICT_CAPABILITIES`                                         | leave `MCP_CREDS_ALLOW_REVEAL` off. The manifest does not declare the reveal tool, so with both on the server does not start                                                        |
+
+An older server reads a store this version has written. It takes `verify_ssl:false` from the notes
+only where the field is unset, as before.

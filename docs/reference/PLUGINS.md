@@ -37,7 +37,7 @@ Secure credential storage and retrieval tools
 - **Declared permissions:** `fsRead`
 - **External binaries:** none
 - **Credential store:** used
-- **Environment variables read:** `DATA_DIR`, `MCP_CREDS_KEY`
+- **Environment variables read:** `DATA_DIR`, `MCP_CREDS_ALLOW_REVEAL`, `MCP_CREDS_KEY`
 - **Tools (6):** [`mcp_od_credentials_add`](TOOLS.md#mcp_od_credentials_add), [`mcp_od_credentials_get`](TOOLS.md#mcp_od_credentials_get), [`mcp_od_credentials_list`](TOOLS.md#mcp_od_credentials_list), [`mcp_od_credentials_remove`](TOOLS.md#mcp_od_credentials_remove), [`mcp_od_credentials_rotate_key`](TOOLS.md#mcp_od_credentials_rotate_key), [`mcp_od_credentials_update`](TOOLS.md#mcp_od_credentials_update)
 
 ## `marketplace`

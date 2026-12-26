@@ -187,12 +187,17 @@ level that `LOG_LEVEL` sets for the whole process
   ([Auditing Installed Plugins](PLUGIN_OPERATIONS.md#auditing-installed-plugins)), and
   [The audit trail](SECURITY_MODEL.md#the-audit-trail) says what an actor can and cannot tell you.
 - **The credential store.** `mcp_creds_audit.log` in `DATA_DIR` gets one JSON line per operation,
-  with `timestamp`, `action`, `id`, `type` and `pid`. The credentials plugin writes `add`,
-  `add-failed`, `get`, `get-reveal`, `update`, `remove` and `rotate`, and the proxmox plugin writes
-  `get` when it reads a credential. The line names no caller
-  ([Credentials and data at rest](SECURITY_MODEL.md#credentials-and-data-at-rest)). The file is
-  appended to and never rotated. A line that cannot be written is reported on standard error as
-  `AUDIT WRITE FAILED`, and a reveal whose line cannot be written is refused.
+  with `timestamp`, `action`, `id`, `type`, `actor`, `plugin` and `pid`. The credentials plugin
+  writes `add`, `add-failed`, `get`, `get-reveal`, `list`, `update`, `remove` and `rotate`. The
+  proxmox plugin writes `use` for each call, with the `destination`, `verify_ssl` and the API path
+  as `request`. A line with an `outcome`, which is `not-found`, `no-default`, `refused` or `failed`,
+  is an operation that did not happen. A `use` line says that the secret was about to be sent, not
+  that Proxmox accepted it. Arguments a tool's schema rejects never reach the plugin, and are not
+  logged. A
+  line that cannot be written is reported on standard error as `AUDIT WRITE FAILED`, and a reveal or
+  a use whose line cannot be written is refused. At 10 MiB the file becomes
+  `mcp_creds_audit.log.1`, and the five newest old files are kept. Copy them elsewhere if you have to
+  keep more. The file is created with mode `0600`; group read is left in place if you add it.
 - **memory-cmdb** records each write and clear in a `memory_audit` table in its own database.
 
 ## Shutting down
@@ -297,7 +302,7 @@ source; only its `.installed/` directory is state.
 | `DATA_DIR/mcp_creds_key.next`                                                    | Present only while `mcp_od_credentials_rotate_key` runs, or after a rotation a crash interrupted: the new key. The next credential operation finishes or undoes that rotation, whichever matches the store on disk, and removes it. Back it up with the key file when it is present.                                                                                                                                                                                                |
 | `DATA_DIR/mcp_creds_store.lock`                                                  | The lock every credential read and write takes, credentials and proxmox alike. Transient; one a crashed process left behind is broken once its process is gone, or after two minutes.                                                                                                                                                                                                                                                                                               |
 | `DATA_DIR/mcp_creds_key.superseded-*`, `DATA_DIR/mcp_creds_key.next.discarded-*` | Keys an interrupted rotation's recovery set aside instead of deleting: the previous key when the rotation was completed, the unused new key when it was undone. Each is as sensitive as the key file. Remove them once every credential reads back; stderr reports any value the current key cannot read.                                                                                                                                                                           |
-| `DATA_DIR/mcp_creds_audit.log`                                                   | The credential audit log ([Audit logs](#audit-logs)).                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `DATA_DIR/mcp_creds_audit.log`                                                   | The credential audit log, and its rotated files `.1` to `.5` ([Audit logs](#audit-logs)).                                                                                                                                                                                                                                                                                                                                                                                           |
 | `DATA_DIR/mcp_memory.db`, with `mcp_memory.db-wal` and `-shm`                    | The memory-cmdb database, in plaintext, opened and read into memory once, at memory-cmdb's first use. Every `mcp_od_memory_set` and `mcp_od_memory_merge` writes every key the process holds before it answers. `MEMORY_AUTO_SAVE`, on an interval, and `mcp_od_memory_save` repeat that write, so in one process neither saves anything a set or merge has not. `mcp_od_memory_clear` empties the database as well as the process's copy (`plugins/src/memory-cmdb/src/store.ts`). |
 | `DATA_DIR/plugin-staging/`                                                       | Where a plugin archive unpacks during an install. Transient and swept at startup, so a backup can leave it out.                                                                                                                                                                                                                                                                                                                                                                     |
 | `PLUGINS_ROOT/.installed/<name>@<version>/`                                      | Each plugin installed from an archive, which runs from this copy ([Where An Installed Plugin Lives](PLUGIN_OPERATIONS.md#where-an-installed-plugin-lives)).                                                                                                                                                                                                                                                                                                                         |
@@ -419,7 +424,7 @@ sudo -u mcpod node -e "const D=require('better-sqlite3');(async()=>{for(const f 
 From source, run the `node` line from the clone with your own `DATA_DIR` and destination. Each copy
 is a complete database file with no `-wal` file. Drop `mcp_memory.db` from the list on a server
 where memory-cmdb has never written. Then copy `mcp_creds_store.json`, `mcp_creds_key` when it
-exists, `mcp_creds_audit.log` and `PLUGINS_ROOT/.installed/`, while no one rotates the credential
+exists, `mcp_creds_audit.log` with its rotated files, and `PLUGINS_ROOT/.installed/`, while no one rotates the credential
 key.
 
 ### Restoring
@@ -464,8 +469,8 @@ On a new host, start the stack once with `npm run docker:up` to create the volum
 three commands above.
 
 After a restore, `/health` should count the plugins and tools you expect. Reading one stored
-credential with `mcp_od_credentials_get` and `reveal=true` confirms that the key matches the store;
-the call returns the secret to the caller and is audited as `get-reveal`.
+credential with `mcp_od_credentials_get` confirms that the key matches the store: the call decrypts
+the secrets, and fails if it cannot, although it returns them masked.
 
 ## Upgrading
 

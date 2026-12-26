@@ -34,6 +34,7 @@ const SECURITY_RELEVANT = [
   'OAUTH_ENABLED',
   'OAUTH_ALLOW_DEV_TOKENS',
   'MCP_CREDS_KEY',
+  'MCP_CREDS_ALLOW_REVEAL',
   'REQUIRE_SIGNATURES',
   'MCP_ALLOW_RUNTIME_TRUST_ANCHOR',
   // The out-of-band trust anchor and the id it is trusted under. The id is what a signature must name,

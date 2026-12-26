@@ -129,7 +129,9 @@ function main() {
     }
     for (let round = 0; round < args.rounds; round += 1) {
       for (const { id, field } of args.targets) {
-        store.updateCredential({ id, [field]: `${args.worker}-${field}-${round}` });
+        const value = `${args.worker}-${field}-${round}`;
+        // Only the path of the url changes. Another origin would need the secrets in the same call.
+        store.updateCredential({ id, [field]: field === 'url' ? `${args.origin}/${value}` : value });
       }
     }
     return;

@@ -59,9 +59,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `manifest.entry` must name a file in `dist/`, and `sbom.path` must start with `dist/`.
   - `mcp_od_store_verify` and `mcp_od_store_rescan` compare the two values exactly and report a
     `code` with `match: false`; a row under the old format reads `v1 dist hash: re-sign needed`.
+- **The credentials and Proxmox tools are stricter about where a secret goes.** Existing stores keep
+  working. [Upgrading](docs/UPGRADING.md#stored-credentials-and-the-proxmox-tools) lists what to
+  check.
+  - `mcp_od_credentials_get` no longer takes `reveal`, and always masks secrets, as `********`. The
+    new tool `mcp_od_credentials_reveal` returns them, and exists only when `MCP_CREDS_ALLOW_REVEAL`
+    is on. It is off by default.
+  - `mcp_od_credentials_update` needs every stored secret in the same call when it changes where the
+    credential is sent, or turns `verify_ssl` off. An empty string removes a secret.
+  - A Proxmox tool called without `creds_id` is refused when more than one stored credential is for
+    Proxmox, and lists their ids. It used the first one.
+  - A Proxmox tool uses a credential only when it names port 8006, or has `proxmox` in its id or
+    notes. A port written in the `url` is always used, `443` included.
+  - A new `url` must be `https://` without a user name or password. A new id is 1 to 128 letters,
+    digits and `. _ : @ -`, starting with a letter or digit. Field lengths are limited, and a store
+    holds at most 1,000 credentials.
+  - `realm:` and `verify_ssl:false` in a credential's notes are no longer settings. In a record
+    written before this release they become the `realm` and `verify_ssl` fields.
 
 ### Security
 
+- **Every use of a stored credential is recorded with its caller and destination.** The credential
+  audit log names the caller and the plugin on each line, and the Proxmox tools write a `use` line
+  with the destination before they connect. A use or a reveal that cannot be recorded is refused, and
+  an operation that is refused or fails is recorded as such. The
+  log is created with mode `0600`, and rotated at 10 MiB with five old files kept.
+- **Secrets are removed from what a Proxmox server answers** before it reaches a tool result or the
+  server log, and a Proxmox call ends after 30 seconds or 16 MiB. A login ticket is reused for up to
+  ten minutes, so the password is sent less often.
+- **A credential id matches a stored record or nothing**, and a record's values cannot add rows or
+  cells to the markdown the credentials tools return.
+- **A new `DATA_DIR` is created with mode `0700`**, and the server warns on standard error when the
+  credential key file is open to other accounts.
 - **The HTTP transport closes idle sessions and caps how many are open.** A session ended only when
   its client deleted it or the server stopped, so a client that went away left its session, and a
   server holding every plugin's registrations, in memory. A session unused for an hour is now closed,

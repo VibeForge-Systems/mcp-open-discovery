@@ -196,6 +196,8 @@ function resultText(result) {
 
 /** Run fn and return the requests it made. */
 async function recording(fn) {
+  // Every call here starts without a ticket, so a login that should not happen would show.
+  client.clearTicketCache();
   const start = requests.length;
   const value = await fn();
   return { value, made: requests.slice(start) };
