@@ -114,9 +114,8 @@ A stdio server is its own process. It shares no credentials, memory or installed
 HTTP service on the same host unless both use the same directories, as two servers started from one
 checkout with the defaults do. Two running servers on one `DATA_DIR` do not stay in step:
 memory-cmdb reads its database once, at its first use, so neither server sees what the other stores
-later, and each save one of them makes writes its own copy of every key it holds over the other's
-newer value ([What the server keeps](OPERATIONS.md#what-the-server-keeps) says when memory-cmdb
-saves). To work with the state of a server that is already running, connect to that server over
+later, and a merge starts from its own copy of that key and replaces the other's newer value ([What
+the server keeps](OPERATIONS.md#what-the-server-keeps) says when memory-cmdb saves). To work with the state of a server that is already running, connect to that server over
 HTTP.
 
 ## HTTP

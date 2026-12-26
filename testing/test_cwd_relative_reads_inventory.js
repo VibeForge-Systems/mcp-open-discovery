@@ -172,7 +172,7 @@ const CWD_ANCHOR_ALLOWLIST = [
     file: 'plugins/src/memory-cmdb/src/store.ts',
     pattern: "path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'))",
     kind: 'env-default',
-    why: 'migration source confinement base — the same DATA_DIR default, resolved',
+    why: 'directory of the one file the import reads — the same DATA_DIR default, resolved',
   },
 
   // --- cwd used for something other than filesystem access ---

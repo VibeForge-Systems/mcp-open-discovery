@@ -39,6 +39,10 @@ const SECURITY_RELEVANT = [
   'MCP_OD_FETCH_PUBLIC_ONLY',
   'MCP_OD_MAX_SCAN_ADDRESSES',
   'MCP_OD_NMAP_ALLOW_T5',
+  // How much a caller can store in the CMDB memory, which shares its disk with the credential store.
+  'MEMORY_MAX_VALUE_BYTES',
+  'MEMORY_MAX_ITEMS',
+  'MEMORY_MAX_TOTAL_BYTES',
   'REQUIRE_SIGNATURES',
   'MCP_ALLOW_RUNTIME_TRUST_ANCHOR',
   // The out-of-band trust anchor and the id it is trusted under. The id is what a signature must name,

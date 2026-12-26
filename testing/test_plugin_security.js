@@ -402,14 +402,14 @@ async function testMemoryCmdbRegexSafety() {
   // Over-length pattern rejected.
   assert.throws(() => store.queryMemory('x'.repeat(600)), /too long/i, 'over-length pattern rejected');
 
-  // Arbitrary-file-read confinement: an escaping migrate path is rejected.
+  // The import reads one fixed file, whatever it is given.
   assert.throws(
     () => store.migrateMemoryFromFilesystem('../../package.json'),
-    /within the data directory/i,
-    'migrate path escaping the data dir must be rejected',
+    /File not found: .*memory_data\.json$/,
+    'an argument must not choose the file',
   );
 
-  console.log('  ok memory-cmdb regex safety + confined migrate path');
+  console.log('  ok memory-cmdb regex safety + fixed import file');
 }
 
 function testCredentialsCrypto() {
