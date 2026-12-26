@@ -315,3 +315,19 @@ tools refuse input they used to ignore. A spec that no longer loads does not sto
 | run Zabbix queries that take longer than 45 seconds                                                | lower `limit` or narrow the filter. A call now ends then                                                                                        |
 | pass a Zabbix `limit` over 10,000, or not a whole number                                           | use 1 to 10,000                                                                                                                                 |
 | read `structuredContent` of a Zabbix list                                                          | expect a `query` next to `items`, with the hosts, window and limit used, and `limitReached`                                                     |
+
+## The CMDB memory
+
+memory-cmdb now limits what it stores. What the database holds already is kept and stays readable,
+whatever its size.
+
+| If you                                                                                | Then                                                                                                                                         |
+| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| store items over 256 KiB of JSON, more than 10,000 items, or more than 256 MiB in all | raise [`MEMORY_MAX_VALUE_BYTES`, `MEMORY_MAX_ITEMS` or `MEMORY_MAX_TOTAL_BYTES`](ENVIRONMENT_VARIABLES.md#credential--persistence-paths)     |
+| read more than 100 items with one `mcp_od_memory_query`                               | pass `limit`, up to 1,000, and repeat the call with `offset` set to `nextOffset` until the answer has none. `count` is still every match     |
+| pass `oldDataPath` to `mcp_od_memory_migrate_from_filesystem`                         | copy the file to `memory_data.json` in `DATA_DIR`, and pass nothing. One item that breaks a limit or is not an object stops the whole import |
+| read `savedCount` in the answer of set, merge or save                                 | expect the number of items this call wrote. In the answer of save, `count` is still every item                                               |
+| read `memory_audit` in the database                                                   | copy it before the upgrade if you want to keep it. The first use of memory-cmdb removes all but the newest 10,000 rows                       |
+| read the database from another account                                                | give that account's group read access to the database file. Access for all other accounts is removed                                         |
+| run two servers under different accounts on one database file                         | run them under the same account. Write access for the file's group is removed                                                                |
+| merge into an item that is over 256 KiB already                                       | raise `MEMORY_MAX_VALUE_BYTES`. Until then such an item can only stay as large as it is, or shrink                                           |

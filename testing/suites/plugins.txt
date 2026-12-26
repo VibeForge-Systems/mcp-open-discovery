@@ -44,3 +44,4 @@ test_net_utils_limits.js
 test_bounded_fetch.js
 test_openapi_bridge_hardening.js
 test_zabbix_limits_and_input.js
+test_memory_cmdb_store_limits.js

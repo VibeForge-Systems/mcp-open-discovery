@@ -97,7 +97,6 @@ function main() {
     // which is what makes the old success message a false guarantee rather than a wording nit.
     const canary = 'plaintext-canary-value-9f3a';
     store.setMemoryValue('claims-probe', { note: canary });
-    store.triggerSave();
 
     const dbFiles = fs.readdirSync(dir).filter((file) => file.includes('memory') || file.endsWith('.db'));
     assert.ok(dbFiles.length > 0, `expected a database file in ${dir}, saw: ${fs.readdirSync(dir).join(', ')}`);

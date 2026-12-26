@@ -34,11 +34,10 @@ All evidence is from the current tree.
 
 **Schema** (`plugins/src/memory-cmdb/src/store.ts`, `MemoryDB` constructor):
 
-| Table          | Columns that carry data                             | Content in practice                                                                       |
-| -------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| `memory_store` | `ci_key` (TEXT UNIQUE), `ci_data` (TEXT), `ci_type` | the CI object as `JSON.stringify` plaintext                                               |
-| `memory_audit` | `action`, `ci_key`, `details` (`type=<ciType>`)     | a plaintext log of every store and clear, **keyed by `ci_key`**                           |
-| `memory_keys`  | `key_data`                                          | dead schema: `storeMemoryKey` can write it but has no caller, and nothing reads the table |
+| Table          | Columns that carry data                             | Content in practice                                                           |
+| -------------- | --------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `memory_store` | `ci_key` (TEXT UNIQUE), `ci_data` (TEXT), `ci_type` | the CI object as `JSON.stringify` plaintext                                   |
+| `memory_audit` | `action`, `ci_key`, `details` (`type=<ciType>`)     | a plaintext log of the newest 10,000 stores and clears, **keyed by `ci_key`** |
 
 The database lives at `MEMORY_DB_PATH` or `<DATA_DIR>/mcp_memory.db`, in WAL mode, so recent
 plaintext also sits in the `-wal` sidecar file until a checkpoint, and any backup that copies the
@@ -111,15 +110,13 @@ What it is: encrypt the `ci_data` column with the canonical module
 Costs and non-costs, read from the code:
 
 - **Queryability: nothing breaks.** No SQL `WHERE` touches `ci_data`. `getMemoryData()` is
-  `SELECT * … ORDER BY updated_at DESC`, loaded once at initialisation, and `queryMemory()` and
-  `getMemoryValue()` run against the in-memory map. The only SQL reader of `ci_data` content is
+  `SELECT ci_key, ci_data … ORDER BY updated_at DESC`, loaded once at initialisation, and
+  `queryMemory()` and `getMemoryValue()` run against the in-memory map. The only SQL reader of `ci_data` content is
   `SUM(LENGTH(ci_data))` in `getStats()`, which would start reporting ciphertext size: a change in
   meaning, not a break.
-- **Migration: nearly free.** `triggerSave()` rewrites every row on every save, and auto-save runs
-  every 30 seconds by default. A read path that tells a `gcm:` prefix from raw JSON (`{`) makes the
-  first save re-encrypt the whole store, as the credential store migrates legacy CBC values on
-  write. The other side of that: every save pays the cipher for every CI, every 30 seconds. GCM
-  throughput makes this negligible at CMDB scale, but it is a standing cost, not a one-time one.
+- **Migration: one extra step.** A save writes only the items that changed, so the store needs one
+  pass at start that re-encrypts every row whose value is raw JSON (`{`) and has no `gcm:` prefix.
+  After that, a write pays the cipher for the item it changes, which is negligible.
 - **It protects the wrong bytes.** `ci_key` must stay plaintext, because it is the UNIQUE upsert key,
   and the documented key convention embeds the host identifier: `ci:host:<ip>`,
   `ci:proxmox-vm:<vmid>`, `ci:proxmox-network:<node>:<iface>`. `ci_type` and the whole
@@ -127,8 +124,7 @@ Costs and non-costs, read from the code:
   still yields the full inventory skeleton, every host, VM, interface and storage unit, typed and
   timestamped; only the attribute details are hidden.** Against the §2 threat model, Option B is a
   half-measure for this schema.
-- It also requires a real `rotate_key` (§4), dropping or repurposing the dead `memory_keys` table,
-  and everything §5 lists.
+- It also requires a real `rotate_key` (§4) and everything §5 lists.
 
 ### Option C: whole-file encryption (SQLCipher-class)
 
@@ -181,9 +177,7 @@ already gives this advice; Option D makes it the documented tier in
   audit the rotation. The claims test already demands it: its first branch fails as soon as cipher
   calls appear, and says "replace this branch with a real round-trip test: write a value, rotate the
   key, and assert the value still reads back".
-- **Never in the database.** A key stored in `memory_keys` would sit inside the file it protects.
-  That table should be dropped in any world where B or C ships, and under A or D it is harmless dead
-  weight.
+- **Never in the database.** A key stored in the database would sit inside the file it protects.
 
 ## 5. Impact if an encryption option is adopted
 

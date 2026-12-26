@@ -388,7 +388,10 @@ external binaries, it is the one control the server itself offers over whether a
 - **The sandbox child never receives the key**; see
   [Two limits of the shared sandbox](../SECURITY.md#two-limits-of-the-shared-sandbox).
 - **memory-cmdb stores its data as plaintext** in a SQLite database, in `DATA_DIR` by default, and
-  `mcp_od_memory_rotate_key` refuses rather than claim a rotation.
+  `mcp_od_memory_rotate_key` refuses rather than claim a rotation. The database is created with mode
+  `0600`, and one that other accounts could open is closed to them when memory-cmdb opens it. Its
+  group keeps read access and loses write access. [Three variables](ENVIRONMENT_VARIABLES.md#credential--persistence-paths)
+  limit how much a caller can store.
   [ADR-memory-cmdb-encryption.md](adr/ADR-memory-cmdb-encryption.md) weighs encrypting it.
 - **The plugin database** (`src/plugins/db/plugin-db.ts`), which holds the install records and the
   trust store, is an unencrypted SQLite file in `DATA_DIR` unless `PLUGIN_DB_PATH` moves it.

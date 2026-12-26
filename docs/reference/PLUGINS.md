@@ -61,7 +61,7 @@ CMDB / Configuration Item memory with SQLite persistence. NOT encrypted at rest:
 - **Declared permissions:** `fsRead`
 - **External binaries:** none
 - **Credential store:** not used
-- **Environment variables read:** `DATA_DIR`, `MEMORY_AUTO_SAVE`, `MEMORY_AUTO_SAVE_INTERVAL`, `MEMORY_DB_PATH`
+- **Environment variables read:** `DATA_DIR`, `MEMORY_AUTO_SAVE`, `MEMORY_AUTO_SAVE_INTERVAL`, `MEMORY_DB_PATH`, `MEMORY_MAX_ITEMS`, `MEMORY_MAX_TOTAL_BYTES`, `MEMORY_MAX_VALUE_BYTES`
 - **Host-provided packages:** `better-sqlite3` `^12.8.0`
 - **Tools (9):** [`mcp_od_memory_clear`](TOOLS.md#mcp_od_memory_clear), [`mcp_od_memory_get`](TOOLS.md#mcp_od_memory_get), [`mcp_od_memory_merge`](TOOLS.md#mcp_od_memory_merge), [`mcp_od_memory_migrate_from_filesystem`](TOOLS.md#mcp_od_memory_migrate_from_filesystem), [`mcp_od_memory_query`](TOOLS.md#mcp_od_memory_query), [`mcp_od_memory_rotate_key`](TOOLS.md#mcp_od_memory_rotate_key), [`mcp_od_memory_save`](TOOLS.md#mcp_od_memory_save), [`mcp_od_memory_set`](TOOLS.md#mcp_od_memory_set), [`mcp_od_memory_stats`](TOOLS.md#mcp_od_memory_stats)
 
