@@ -91,8 +91,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     They searched its first 254 addresses and did not say so.
   - `mcp_od_net_wget` returns at most 2 MiB and follows `max_redirect` exactly.
 
+- **openapi-bridge checks each spec, and the Zabbix tools refuse input they used to ignore.**
+  [Upgrading](docs/UPGRADING.md#the-openapi-bridge-and-the-zabbix-tools) lists what to check, and
+  [openapi-bridge specs](docs/ENVIRONMENT_VARIABLES.md#openapi-bridge-specs) the settings.
+  - A spec with `upstreamAuth` needs `baseUrl`, and `https` unless `allowHttp` is set. A credential
+    variable that is not set is an error.
+  - A path parameter with a slash is refused unless the spec sets `allowSlashInPathParams`, and an
+    empty one, `.` or `..` always is. A redirect is returned and not followed.
+  - A Zabbix host filter that matches nothing is an error in every tool, a time that cannot be read is
+    an error, and `limit` is a whole number from 1 to 10,000. `mcp_od_zabbix_get_metrics` refuses
+    `timeFrom` and `timeTill`, which it never applied.
+
 ### Security
 
+- **An OpenAPI document decides which tools exist, not where a credential goes.** The bridge sends a
+  credential only to the configured `baseUrl`, keeps every call on its operation's path, and does not
+  let an operation set the headers that carry credentials or run the connection. Generated tools
+  cannot take the names of the server's own tools.
+- **openapi-bridge and the Zabbix tools limit time and size.** A deadline covers the whole answer, and
+  the size of documents, answers and expanded schemas is limited. One spec that cannot be loaded no
+  longer affects the others.
+- **openapi-bridge can check the document it loads** against a `sha256`, and can fetch it with a
+  credential of its own, `specAuth`. The query of a document's address is not shown or logged.
+- **A path parameter cannot reach an operation that `include`, `exclude` or `tags` leaves out**, such
+  as `/users/admin` through `/users/{id}`.
+- **Zabbix sessions kept for reuse end after 30 minutes without use**, and at most 32 are kept.
 - **The programs that the nmap, snmp and net-utils tools run are held to limits.** Each gets a short
   list of environment variables instead of the server's, a deadline and at most 1 MiB of output, and
   ends when the client cancels the call. At most 32 run at once.
@@ -248,11 +271,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   request for node metrics. Leave `vmid` out to get node metrics.
 
 - **The nmap tools take several targets**, separated by commas or spaces, and IPv6 addresses.
+- **Zabbix results say what they are for**: the hosts, time window and limit used, and whether the
+  limit was reached.
+- **A Zabbix host that Zabbix has not checked has the availability `unknown`** (was `unavailable`). A
+  record without its id or state is an error, and a time that never came is `null`.
+- **`openapi_bridge_status` and `openapi_bridge_list_specs` show** each spec's base address, the specs
+  that did not load and the operations that got no tool, with the reasons.
 - **`mcp_od_net_wget` reports `final_url`, `redirects` and `truncated`**, and the nmap and SNMP tools
   say when a result was cut off.
 
 ### Fixed
 
+- **An expired Zabbix session is renewed.** The tools looked for the reason in the wrong part of
+  Zabbix's error, so calls failed until the server restarted.
+- **Proxmox tables keep one row per record** when a name or a setting contains a line break, and show
+  links and HTML in one as text. An answer that is not the list or object asked for is an error.
 - **SNMP lookups no longer hold up other sessions.** The check for the Net-SNMP programs and their
   container ran before every command and blocked the server while it ran. It now runs in the
   background, at most once a minute for each program, and `mcp_od_snmp_interface_discovery` and

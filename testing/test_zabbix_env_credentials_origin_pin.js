@@ -253,7 +253,7 @@ async function main() {
         const response = await handler({ baseUrl: `${pinned.url}/other-app` });
         assert.equal(response.isError, true, 'the call must fail');
         assert.equal(pinned.hits.length, 0, 'the other application must receive nothing');
-        assert.match(textOf(response), /different path or query/);
+        assert.match(textOf(response), /different path/);
         assertNoSecretIn(textOf(response));
       }),
     );
@@ -347,7 +347,7 @@ async function main() {
       withEnv({ ...envForPinned, ZABBIX_BASE_URL: 'https://z.example/zabbix' }, () => {
         assert.equal(resolveZabbixConfig({ baseUrl: 'https://z.example/zabbix/' }).password, ENV_PASSWORD);
         for (const baseUrl of ['https://z.example/other/path', 'https://z.example', 'https://z.example/zabbix/sub']) {
-          assert.throws(() => resolveZabbixConfig({ baseUrl }), /different path or query/, baseUrl);
+          assert.throws(() => resolveZabbixConfig({ baseUrl }), /different path/, baseUrl);
         }
         // With both credentials supplied by the caller, the path is the caller's business.
         assert.equal(
@@ -366,7 +366,11 @@ async function main() {
           'https://attacker.invalid?https://z.example',
           'https://attacker.invalid#https://z.example',
         ]) {
-          assert.throws(() => resolveZabbixConfig({ baseUrl }), /does not match/, `${baseUrl} must be refused`);
+          assert.throws(
+            () => resolveZabbixConfig({ baseUrl }),
+            /does not match|query or a fragment/,
+            `${baseUrl} must be refused`,
+          );
         }
       });
     });

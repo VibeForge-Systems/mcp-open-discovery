@@ -41,3 +41,6 @@ test_nmap_scan_limits.js
 test_snmp_input_and_limits.js
 test_snmp_docker_exec.js
 test_net_utils_limits.js
+test_bounded_fetch.js
+test_openapi_bridge_hardening.js
+test_zabbix_limits_and_input.js

@@ -24,33 +24,60 @@ function slug(path: string): string {
     .replace(/^_+|_+$/g, '');
 }
 
+/** Prefixes of the server's own tools, which a generated name must not look like. */
+const RESERVED_NAME = /^_*(mcp_od|openapi_bridge)(_|$)/;
+
+const MAX_DESCRIPTION = 4096;
+
+/** `name`, or the first free `name_1`, `name_2` and so on, cut so that the number fits under the cap. */
+function freeName(name: string, cap: number, used: Set<string>, nextIndex: Map<string, number>): string {
+  let candidate = name;
+  let index = nextIndex.get(name) ?? 1;
+  while (used.has(candidate)) {
+    const suffix = `_${index}`;
+    candidate = sanitize(name.slice(0, cap - suffix.length) + suffix, cap);
+    index += 1;
+  }
+  nextIndex.set(name, index);
+  return candidate;
+}
+
 /**
  * Register every operation of `loaded` as an MCP tool on `server`.
- * Returns the list of tool names actually registered (post-dedupe).
+ *
+ * `used` holds the names taken so far, over all specs, and gets the new ones. An operation that cannot
+ * become a tool is added to `loaded.skipped`. Returns the names actually registered.
  */
-export function registerSpecTools(server: McpServer, loaded: LoadedSpec, spec: SpecConfig): string[] {
+export function registerSpecTools(
+  server: McpServer,
+  loaded: LoadedSpec,
+  spec: SpecConfig,
+  used: Set<string>,
+): string[] {
   const cap = spec.nameCap ?? 64;
   const prefix = spec.toolPrefix ?? spec.apiId;
-  const used = new Set<string>();
+  const nextIndex = new Map<string, number>();
   const registered: string[] = [];
 
   for (const op of loaded.operations) {
+    const skip = (reason: string): void => {
+      loaded.skipped.push({ operation: `${op.method} ${op.path}`, reason });
+    };
     const opPart = op.operationId ?? `${op.method.toLowerCase()}_${slug(op.path)}`;
-    let name = sanitize(`${prefix}_${opPart}`, cap);
-
-    // Dedupe collisions by appending '_' + index (still respecting the cap).
-    if (used.has(name)) {
-      let index = 1;
-      let candidate = sanitize(`${name}_${index}`, cap);
-      while (used.has(candidate)) {
-        index += 1;
-        candidate = sanitize(`${name}_${index}`, cap);
-      }
-      name = candidate;
+    const wanted = sanitize(`${prefix}_${opPart}`, cap);
+    if (RESERVED_NAME.test(wanted)) {
+      skip(`its tool name, ${wanted}, is reserved for the server; set toolPrefix`);
+      continue;
     }
-    used.add(name);
+    const name = freeName(wanted, cap, used, nextIndex);
 
-    const inputSchema = buildInputShape(op);
+    let inputSchema: ReturnType<typeof buildInputShape>;
+    try {
+      inputSchema = buildInputShape(op);
+    } catch (error) {
+      skip(`its input cannot be described: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
     const description = buildDescription(op);
     const annotations = {
       readOnlyHint: op.method === 'GET',
@@ -59,9 +86,11 @@ export function registerSpecTools(server: McpServer, loaded: LoadedSpec, spec: S
       openWorldHint: true,
     };
 
-    const handler = async (args: Record<string, unknown>) => dispatchOperation(op, args ?? {}, spec, loaded.baseUrl);
+    const handler = async (args: Record<string, unknown>, extra?: { signal?: AbortSignal }) =>
+      dispatchOperation(op, args ?? {}, spec, loaded.baseUrl, extra?.signal);
 
     server.registerTool(name, { description, inputSchema, annotations }, handler as never);
+    used.add(name);
     registered.push(name);
   }
 
@@ -71,5 +100,6 @@ export function registerSpecTools(server: McpServer, loaded: LoadedSpec, spec: S
 /** Compose a human-facing description: "summary — description", falling back to "METHOD /path". */
 function buildDescription(op: ParsedOperation): string {
   const joined = [op.summary, op.description].filter(Boolean).join(' — ');
-  return joined || `${op.method} ${op.path}`;
+  const text = joined || `${op.method} ${op.path}`;
+  return text.length > MAX_DESCRIPTION ? `${text.slice(0, MAX_DESCRIPTION)}…` : text;
 }
