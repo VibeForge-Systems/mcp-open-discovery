@@ -55,7 +55,8 @@ export type ActivePluginRecord = Pick<PluginRecord, 'id' | 'name' | 'version' | 
 function ensureParentDirectory(filePath: string): void {
   const directory = path.dirname(filePath);
   if (!fs.existsSync(directory)) {
-    fs.mkdirSync(directory, { recursive: true });
+    // Private: with the defaults this is DATA_DIR, which also holds the credential store and its key.
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   }
 }
 

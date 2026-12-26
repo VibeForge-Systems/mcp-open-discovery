@@ -384,7 +384,7 @@ export const CHILD_RUNTIME_PACKAGES: readonly string[] = Object.freeze([
  * contribute nothing.
  */
 export const SHARED_TIER_PLUGIN_ENV_READS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  credentials: Object.freeze(['DATA_DIR', 'MCP_CREDS_KEY']),
+  credentials: Object.freeze(['DATA_DIR', 'MCP_CREDS_ALLOW_REVEAL', 'MCP_CREDS_KEY']),
   'openapi-bridge': Object.freeze(['OPENAPI_BRIDGE_CONFIG']),
   prompts: Object.freeze([]),
   proxmox: Object.freeze(['DATA_DIR', 'MCP_CREDS_KEY']),

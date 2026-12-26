@@ -31,9 +31,9 @@
  * compose `${VAR:-}` both mean "not set". Reading them as off would make an empty line DISABLE a
  * default-on protection, which is the fail-open this file exists to remove.
  *
- * `raw` is passed in rather than read as process.env[name], so each call site spells
- * `process.env.NAME` literally and a search for a variable's name finds where it is read. A
- * dynamic index is invisible to grep, including this repo's own test_env_docs_parity gate.
+ * `raw` is passed in rather than looked up here by `name`, so each call site spells the variable
+ * out and a search for its name finds where it is read. A dynamic index is invisible to grep,
+ * including this repo's own test_env_docs_parity gate.
  */
 
 const TRUTHY: ReadonlySet<string> = new Set(['1', 'true', 'yes', 'on']);
