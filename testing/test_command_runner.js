@@ -79,8 +79,9 @@ runChecks('test_command_runner', [
       const controller = new AbortController();
       const pidFile = path.join(require('node:os').tmpdir(), `od-runner-${process.pid}`);
       const fs = require('node:fs');
-      const script = `process.on('SIGTERM', () => {}); require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`;
-      const run = runner.runCommand(node, ['-e', script], { deadlineMs: 20_000, signal: controller.signal });
+      const script =
+        "process.on('SIGTERM', () => {}); require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000);";
+      const run = runner.runCommand(node, ['-e', script, pidFile], { deadlineMs: 20_000, signal: controller.signal });
       const outcome = assert.rejects(run, /cancelled/);
       while (!fs.existsSync(pidFile) || !fs.readFileSync(pidFile, 'utf8')) await sleep(20);
       const pid = Number(fs.readFileSync(pidFile, 'utf8'));
@@ -100,7 +101,7 @@ runChecks('test_command_runner', [
       const { spawnSync } = require('node:child_process');
       const script = `
         const fs = require('node:fs');
-        const { runCommand } = require(${JSON.stringify(path.join(REPO, 'plugins/src/nmap/dist/command.js'))});
+        const { runCommand } = require(process.argv[1]);
         const held = [];
         try { for (;;) held.push(fs.openSync('/dev/null', 'r')); } catch {}
         fs.closeSync(held.pop());
@@ -109,7 +110,15 @@ runChecks('test_command_runner', [
           const gate = globalThis[Symbol.for('mcp-open-discovery.external-commands.v1')];
           console.log(outcome, gate.running);
         });`;
-      const child = spawnSync('sh', ['-c', 'ulimit -n 64; exec "$0" -e "$1"', node, script], { encoding: 'utf8' });
+      const child = spawnSync('sh', ['-c', 'ulimit -n 64; exec "$NODE" -e "$SCRIPT" "$MODULE"'], {
+        encoding: 'utf8',
+        env: {
+          NODE: node,
+          SCRIPT: script,
+          MODULE: path.join(REPO, 'plugins/src/nmap/dist/command.js'),
+          PATH: process.env.PATH,
+        },
+      });
       assert.equal(child.stdout, 'EMFILE 0\n', child.stderr);
     },
   ],
