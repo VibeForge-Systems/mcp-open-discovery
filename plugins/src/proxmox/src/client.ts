@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import https from 'node:https';
 import { URL } from 'node:url';
 
 // This plugin used to carry its own copy of the credential crypto. It kept reading every stored
@@ -8,14 +6,26 @@ import { URL } from 'node:url';
 // 2-byte buffer and passed it as an IV — Node answered with Invalid initialization vector and
 // EVERY proxmox tool was dead for EVERY credential. One canonical implementation, vendored:
 // plugins/scripts/creds-crypto-canonical.ts.
-import { AUDIT_LOG_PATH, decrypt, ensureDataDir, readCredsStoreFile, withCredsLock } from './creds-crypto';
+import {
+  PROXMOX_PORT,
+  appendCredsAudit,
+  credsEntries,
+  decrypt,
+  ownCredsEntry,
+  readCredsStoreFile,
+  saysProxmox,
+  statedPort,
+  withCredsLock,
+} from './creds-crypto';
+import { CALL_DEADLINE_MS, sendRequest } from './http';
 import { assertApiPath } from './paths';
+import { MIN_LENGTH_IN_DATA, redactForError, redactInData } from './redact';
 import type {
   CredentialStore,
   ProxmoxApiEnvelope,
   ProxmoxCredentials,
   ProxmoxTicket,
-  RetrievedCredential,
+  StoredCredentialEntry,
 } from './types';
 
 // The canonical loader, shared with the credentials plugin. It refuses an unreadable store instead
@@ -25,106 +35,16 @@ function loadCredsStore(): CredentialStore {
   return readCredsStoreFile<CredentialStore>();
 }
 
-/**
- * Append one audit entry. Returns whether it was actually written.
- *
- * This used to be a bare `catch {}`, the same defect as in the credentials store: under a
- * read-only filesystem grant the operation succeeded and no audit line was written, with nothing
- * anywhere reporting it. It does not throw — an unwritable log must not take Proxmox discovery
- * offline — but it is no longer silent, and the boolean lets a caller fail closed if it is
- * handling something irreversible.
- */
-function auditLog(action: string, id: string, type: string): boolean {
-  try {
-    ensureDataDir();
-    const entry = {
-      timestamp: new Date().toISOString(),
-      action,
-      id,
-      type,
-      pid: process.pid,
-    };
-    fs.appendFileSync(AUDIT_LOG_PATH, `${JSON.stringify(entry)}\n`);
-    return true;
-  } catch (error) {
-    console.error(
-      `[proxmox] AUDIT WRITE FAILED for action='${action}' id='${id}': ` +
-        `${error instanceof Error ? error.message : String(error)}. ` +
-        `The audit log at ${AUDIT_LOG_PATH} is not recording.`,
-    );
-    return false;
-  }
+// The realm and the TLS switch are fields on the credential. They used to be read out of the
+// free-text notes here; the store loader now turns such a marker in an old record into the field
+// (adoptLegacyNotesMarkers in creds-crypto.ts), so that the credentials tools show the same setting
+// this plugin applies, and nothing written into the notes today changes either.
+export function getRealm(credential: Pick<StoredCredentialEntry, 'realm'>): string {
+  return credential.realm || 'pam';
 }
 
-// Under the store lock, so the store and the key it is decrypted with are read as one consistent
-// pair even while the credentials plugin is rotating the key in another process.
-function getCredential(id: string): RetrievedCredential {
-  return withCredsLock(() => getCredentialLocked(id));
-}
-
-function getCredentialLocked(id: string): RetrievedCredential {
-  const store = loadCredsStore();
-  const entry = store[id];
-  if (!entry) {
-    throw new Error(`Credential '${id}' not found.`);
-  }
-
-  auditLog('get', id, entry.type);
-  const credential: RetrievedCredential = {
-    ...entry,
-    id,
-  };
-
-  if (entry.password) {
-    credential.password = decrypt(entry.password);
-  }
-  if (entry.apiKey) {
-    credential.apiKey = decrypt(entry.apiKey);
-  }
-  if (entry.sshKey) {
-    credential.sshKey = decrypt(entry.sshKey);
-  }
-  if (entry.oauthToken) {
-    credential.oauthToken = decrypt(entry.oauthToken);
-  }
-  if (entry.certificate) {
-    credential.certificate = decrypt(entry.certificate);
-  }
-
-  return credential;
-}
-
-function listCredentials(): RetrievedCredential[] {
-  const store = withCredsLock(loadCredsStore);
-  return Object.entries(store).map(([id, entry]) => ({
-    ...entry,
-    id,
-  }));
-}
-
-// The realm and the TLS switch are REAL FIELDS on the credential now. They used to be magic
-// substrings inside the free-text notes field — undiscoverable, in no schema, and for verify_ssl
-// a typo silently meant the opposite of what the operator intended, i.e. VERIFY. The notes
-// parsing is kept as a fallback so credentials written before the fields existed keep working,
-// but an explicit field always wins.
-// EXPORTED FOR TEST, deliberately. The precedence rule here — explicit field beats notes
-// fallback beats default — is the whole point of promoting these out of free text, and a test
-// that cannot call it would be asserting on a reimplementation rather than on this code.
-export function getRealm(credential: RetrievedCredential): string {
-  if (credential.realm) {
-    return credential.realm;
-  }
-
-  const realmMatch = credential.notes?.match(/realm:([^,]+)/i);
-  return realmMatch?.[1]?.trim() || 'pam';
-}
-
-export function getVerifySsl(credential: RetrievedCredential): boolean {
-  if (typeof credential.verify_ssl === 'boolean') {
-    return credential.verify_ssl;
-  }
-
-  return !credential.notes?.toLowerCase().includes('verify_ssl:false');
+export function getVerifySsl(credential: Pick<StoredCredentialEntry, 'verify_ssl'>): boolean {
+  return credential.verify_ssl !== false;
 }
 
 /**
@@ -145,38 +65,166 @@ export function parseProxmoxTokenId(tokenId: string): { user: string; realm: str
   return { user: match[1] as string, realm: match[2] as string, name: match[3] as string };
 }
 
-function resolveProxmoxCredentials(credentialId: string): ProxmoxCredentials {
-  const credential = getCredential(credentialId);
+/** An id as a message quotes it. A caller can ask for an id of any length. */
+function shown(id: string): string {
+  return id.length > 128 ? `${id.slice(0, 128)}…` : id;
+}
+
+function parseUrl(value: string | undefined): URL | undefined {
+  try {
+    return value ? new URL(value) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether a record is for Proxmox: it names port 8006, or its id or notes say so. Any other secret
+ * was stored for something else, and must not be presented to whatever answers there.
+ */
+function isForProxmox(id: string, entry: StoredCredentialEntry): boolean {
+  const port = entry.url ? statedPort(entry.url) : Number(entry.customField2 || Number.NaN);
+  return port === PROXMOX_PORT || saysProxmox(id, entry.notes);
+}
+
+/** The host and port this credential is for. */
+function destinationOf(id: string, entry: StoredCredentialEntry): { hostname: string; port: number } {
+  if (!isForProxmox(id, entry)) {
+    throw new Error(
+      `Credential '${shown(id)}' does not say that it is for Proxmox. With mcp_od_credentials_update, name port ` +
+        `8006 in its url (https://hostname:8006). For Proxmox behind another port, name that port in the url and ` +
+        `put the word proxmox in the notes.`,
+    );
+  }
+  if (entry.url) {
+    const url = parseUrl(entry.url);
+    if (!url?.hostname) {
+      throw new Error(`Credential '${shown(id)}' has a url that names no host. Expected https://hostname:8006.`);
+    }
+    // Node connects to the bare address; only a URL writes an IPv6 address in brackets.
+    return { hostname: url.hostname.replace(/^\[(.*)\]$/, '$1'), port: statedPort(entry.url) ?? PROXMOX_PORT };
+  }
+
+  // Records from before the url field.
+  const hostname = entry.customField1?.trim();
+  if (!hostname) {
+    throw new Error(`Credential '${shown(id)}' is missing a Proxmox hostname or URL.`);
+  }
+  const port = entry.customField2 ? Number(entry.customField2) : PROXMOX_PORT;
+  if (!/^[A-Za-z0-9]([A-Za-z0-9.-]{0,252}[A-Za-z0-9])?$/.test(hostname)) {
+    throw new Error(`Credential '${shown(id)}' has a customField1 that is not a host name.`);
+  }
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Credential '${shown(id)}' has a customField2 that is not a port number.`);
+  }
+  return { hostname, port };
+}
+
+function originOf(credentials: { hostname: string; port: number }): string {
+  const host = credentials.hostname.includes(':') ? `[${credentials.hostname}]` : credentials.hostname;
+  return `https://${host}:${credentials.port}`;
+}
+
+/** A login ready to use, and what tells a cached ticket for it from one for anything else. */
+interface ResolvedLogin {
+  id: string;
+  fingerprint: string;
+  credentials: ProxmoxCredentials;
+}
+
+/**
+ * Read one credential for one call, and record that it is about to be used.
+ *
+ * Everything that needs no secret is checked first. Then the use is logged, with who asked and where
+ * the secret goes, and only then is the secret decrypted. A use that cannot be logged is refused:
+ * once the secret has left the server nothing can take it back.
+ *
+ * Under the store lock, so the store and the key it is decrypted with are read as one consistent
+ * pair even while the credentials plugin is rotating the key in another process.
+ */
+function resolveLogin(credsId: string | undefined, request: string, actor: string): ResolvedLogin {
+  return withCredsLock(() => {
+    let id = credsId;
+    let type = 'unknown';
+    let outcome = 'refused';
+    try {
+      const store = loadCredsStore();
+      if (!id) {
+        outcome = 'no-default';
+        id = resolveDefaultCredentialId(store);
+        outcome = 'refused';
+      }
+      const entry = ownCredsEntry(store, id);
+      if (!entry) {
+        outcome = 'not-found';
+        throw new Error(`Credential '${shown(id)}' not found.`);
+      }
+      type = entry.type;
+      return useEntry(id, entry, request, actor);
+    } catch (error) {
+      appendCredsAudit({ action: 'use', id: id || 'NONE', type, actor, plugin: 'proxmox', outcome, request });
+      throw error;
+    }
+  });
+}
+
+/** Record the use of this entry, and only then decrypt it. */
+function useEntry(id: string, entry: StoredCredentialEntry, request: string, actor: string): ResolvedLogin {
+  const result = describeLogin(id, entry);
+  const audited = appendCredsAudit({
+    action: 'use',
+    id,
+    type: entry.type,
+    actor,
+    plugin: 'proxmox',
+    destination: originOf(result),
+    verify_ssl: result.verify_ssl,
+    request,
+  });
+  if (!audited) {
+    throw new Error(
+      `Refusing to use credential '${shown(id)}': the audit log could not be written, and a secret must not ` +
+        `be sent anywhere unrecorded. Check write access to the data directory.`,
+    );
+  }
+
+  if (result.authMode === 'token') {
+    if (entry.apiKey) {
+      result.tokenSecret = decrypt(entry.apiKey);
+    }
+  } else if (entry.password) {
+    result.password = decrypt(entry.password);
+  }
+
+  return {
+    id,
+    fingerprint: JSON.stringify([
+      entry.createdAt,
+      entry.updatedAt,
+      originOf(result),
+      result.username,
+      result.realm,
+      result.verify_ssl,
+    ]),
+    credentials: result,
+  };
+}
+
+/** What a stored record says about the login, without its secret. Throws if it cannot be used. */
+function describeLogin(id: string, credential: StoredCredentialEntry): ProxmoxCredentials {
   // Two supported authentications, and they are different PROTOCOLS rather than different
   // strengths of the same one — see ProxmoxCredentials. Anything else is refused by name so the
   // operator learns which types are usable instead of only that theirs is not.
   if (credential.type !== 'password' && credential.type !== 'apiKey') {
     throw new Error(
-      `Credential '${credentialId}' has type '${credential.type}', which Proxmox cannot use. ` +
+      `Credential '${shown(id)}' has type '${credential.type}', which Proxmox cannot use. ` +
         `Use type 'password' for ticket authentication (username + password), or type 'apiKey' ` +
         `for an API token (username = USER@REALM!TOKENID, apiKey = the token secret).`,
     );
   }
 
-  let hostname: string | undefined;
-  let port = 8006;
-
-  if (credential.url) {
-    const url = new URL(credential.url);
-    hostname = url.hostname;
-    port = url.port ? Number.parseInt(url.port, 10) : 8006;
-  } else if (credential.customField1) {
-    hostname = credential.customField1;
-    port = credential.customField2 ? Number.parseInt(credential.customField2, 10) : 8006;
-  }
-
-  if (!hostname) {
-    throw new Error(`Credential '${credentialId}' is missing a Proxmox hostname or URL.`);
-  }
-
   const result: ProxmoxCredentials = {
-    hostname,
-    port,
+    ...destinationOf(id, credential),
     authMode: credential.type === 'apiKey' ? 'token' : 'ticket',
     realm: getRealm(credential),
     verify_ssl: getVerifySsl(credential),
@@ -189,53 +237,59 @@ function resolveProxmoxCredentials(credentialId: string): ProxmoxCredentials {
     // for tokens.
     if (!credential.username) {
       throw new Error(
-        `Credential '${credentialId}' is an apiKey credential with no username. For a Proxmox API ` +
+        `Credential '${shown(id)}' is an apiKey credential with no username. For a Proxmox API ` +
           `token the username must be the full token identifier, USER@REALM!TOKENID.`,
       );
     }
     if (!credential.apiKey) {
-      throw new Error(`Credential '${credentialId}' is an apiKey credential with no apiKey (the token secret).`);
+      throw new Error(`Credential '${shown(id)}' is an apiKey credential with no apiKey (the token secret).`);
     }
     // Validate the shape now rather than letting Proxmox answer 401 with an empty body.
     parseProxmoxTokenId(credential.username);
     result.tokenId = credential.username.trim();
-    result.tokenSecret = credential.apiKey;
     return result;
   }
 
   if (credential.username) {
     result.username = credential.username;
   }
-  if (credential.password) {
-    result.password = credential.password;
-  }
-
   return result;
 }
 
-function resolveDefaultCredentialId(): string {
-  const candidates = listCredentials().filter((credential) => {
-    // Both authentications are first-class now. Leaving apiKey out here would have made token
-    // credentials invisible to auto-discovery — usable only by explicitly naming them, which is
-    // the kind of half-support that looks like a bug to whoever hits it.
-    if (credential.type !== 'password' && credential.type !== 'apiKey') {
-      return false;
-    }
+/** How many ids an ambiguity error lists. */
+const MAX_LISTED_IDS = 20;
 
-    const matchesUrl = credential.url?.includes(':8006') ?? false;
-    const matchesNotes = credential.notes?.toLowerCase().includes('proxmox') ?? false;
-    const matchesId = credential.id.toLowerCase().includes('proxmox');
-    return matchesUrl || matchesNotes || matchesId;
-  });
+/**
+ * The credential to use when the caller names none: the only one that is for Proxmox.
+ *
+ * With more than one, picking any would let whoever adds a credential decide where the next call
+ * goes, so the caller has to choose.
+ */
+function resolveDefaultCredentialId(store: CredentialStore): string {
+  const candidates = credsEntries(store)
+    .filter(
+      ([id, entry]) =>
+        // Both authentications are first-class. Leaving apiKey out here would make token credentials
+        // usable only by naming them.
+        (entry.type === 'password' || entry.type === 'apiKey') && isForProxmox(id, entry),
+    )
+    .map(([id]) => id)
+    .sort();
 
-  const firstCandidate = candidates[0];
-  if (!firstCandidate) {
+  const [first] = candidates;
+  if (first === undefined) {
     throw new Error(
-      'No Proxmox credentials found. Use credentials_add with type="password" and url="https://hostname:8006".',
+      'No Proxmox credentials found. Use mcp_od_credentials_add with type="password" and url="https://hostname:8006".',
     );
   }
-
-  return firstCandidate.id;
+  if (candidates.length > 1) {
+    const listed = candidates.slice(0, MAX_LISTED_IDS).map((id) => JSON.stringify(shown(id)));
+    const more = candidates.length > MAX_LISTED_IDS ? `, and ${candidates.length - MAX_LISTED_IDS} more` : '';
+    throw new Error(
+      `${candidates.length} stored credentials are for Proxmox. Pass creds_id to choose one: ${listed.join(', ')}${more}.`,
+    );
+  }
+  return first;
 }
 
 // Proxmox answers a bad path with PLAIN TEXT, not JSON — a request to /nodes instead of
@@ -317,59 +371,141 @@ export function describeNonJsonResponse(
   );
 }
 
-async function fetchProxmoxTicket(credentials: ProxmoxCredentials): Promise<ProxmoxTicket> {
-  return new Promise((resolve, reject) => {
-    const username = `${credentials.username ?? ''}@${credentials.realm}`;
-    const password = credentials.password ?? '';
-    const postData = `username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
+/** The secrets a request for this login can carry, all of which must stay out of what comes back. */
+function secretsOf(credentials: ProxmoxCredentials, ticket: ProxmoxTicket | null): string[] {
+  return [credentials.password, credentials.tokenSecret, ticket?.ticket, ticket?.CSRFPreventionToken].filter(
+    (value): value is string => Boolean(value),
+  );
+}
 
-    const request = https.request(
-      {
-        hostname: credentials.hostname,
-        port: credentials.port,
-        path: '/api2/json/access/ticket',
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Content-Length': Buffer.byteLength(postData),
-        },
-        rejectUnauthorized: credentials.verify_ssl,
+/**
+ * The error JSON.parse gives for the body WITHOUT its secrets. Its message quotes the text around
+ * the bad character, so the error for the original body can hold part of a secret.
+ */
+function parseErrorFor(safeBody: string): Error {
+  try {
+    JSON.parse(safeBody);
+  } catch (error) {
+    return error as Error;
+  }
+  return new SyntaxError('could not be parsed');
+}
+
+function requestFailure(what: string, error: unknown, secrets: string[]): Error {
+  return new Error(`${what}: ${redactForError(error instanceof Error ? error.message : String(error), secrets)}`);
+}
+
+const TICKET_PATH = '/api2/json/access/ticket';
+
+async function fetchProxmoxTicket(credentials: ProxmoxCredentials, deadlineAt: number): Promise<ProxmoxTicket> {
+  const username = `${credentials.username ?? ''}@${credentials.realm}`;
+  const password = credentials.password ?? '';
+  const secrets = secretsOf(credentials, null);
+  const postData = `username=${encodeURIComponent(username)}&password=${encodeURIComponent(password)}`;
+
+  const reply = await sendRequest(
+    {
+      hostname: credentials.hostname,
+      port: credentials.port,
+      path: TICKET_PATH,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': Buffer.byteLength(postData),
       },
-      (response) => {
-        let body = '';
-        response.on('data', (chunk: Buffer) => {
-          body += chunk.toString();
-        });
-        response.on('end', () => {
-          try {
-            const payload = JSON.parse(body) as ProxmoxApiEnvelope<ProxmoxTicket>;
-            if (!payload.data?.ticket) {
-              reject(describeTicketRejection(username, response.statusCode, body));
-              return;
-            }
-
-            resolve(payload.data);
-          } catch (error) {
-            reject(
-              describeNonJsonResponse(
-                'Proxmox authentication',
-                '/api2/json/access/ticket',
-                response.statusCode,
-                body,
-                error,
-              ),
-            );
-          }
-        });
-      },
-    );
-
-    request.on('error', (error: Error) => {
-      reject(new Error(`Auth request failed: ${error.message}`));
-    });
-    request.write(postData);
-    request.end();
+      rejectUnauthorized: credentials.verify_ssl,
+    },
+    postData,
+    deadlineAt,
+  ).catch((error: unknown) => {
+    throw requestFailure('Auth request failed', error, secrets);
   });
+
+  let ticket: ProxmoxTicket | undefined;
+  try {
+    ticket = (JSON.parse(reply.body) as ProxmoxApiEnvelope<ProxmoxTicket> | null)?.data;
+  } catch {
+    const safeBody = redactForError(reply.body, secrets);
+    throw describeNonJsonResponse(
+      'Proxmox authentication',
+      TICKET_PATH,
+      reply.statusCode,
+      safeBody,
+      parseErrorFor(safeBody),
+    );
+  }
+  if (typeof ticket?.ticket !== 'string' || !ticket.ticket) {
+    throw describeTicketRejection(username, reply.statusCode, redactForError(reply.body, secrets));
+  }
+  if (!isHeaderToken(ticket.ticket)) {
+    throw new Error('Proxmox authentication returned a ticket that cannot be sent back in a header.');
+  }
+  // Proxmox asks for this one only with a request that changes something, and nothing here does.
+  const csrf = ticket.CSRFPreventionToken;
+  return { ticket: ticket.ticket, ...(isHeaderToken(csrf) ? { CSRFPreventionToken: csrf } : {}) };
+}
+
+/**
+ * The server chooses these values. They go into a header, and are searched for in every answer, so
+ * they have to be printable, and neither so short that they match everywhere nor any length at all.
+ */
+function isHeaderToken(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= MIN_LENGTH_IN_DATA && /^[\x21-\x7e]{1,8192}$/.test(value);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tickets are reused for a short while, so that the password is not sent with every call.
+// ---------------------------------------------------------------------------------------------
+
+/** Proxmox honours a ticket for two hours. */
+export const TICKET_REUSE_MS = 10 * 60 * 1000;
+
+interface CachedTicket {
+  fingerprint: string;
+  ticket: ProxmoxTicket;
+  expiresAt: number;
+}
+
+// One per credential id. The fingerprint changes with every update of the credential, and holds
+// nothing secret. The credential itself is read for every call, so a removed one is not found
+// whatever is cached here.
+const ticketCache = new Map<string, CachedTicket>();
+
+// Logins under way, so that calls made together log in once.
+const pendingLogins = new Map<string, Promise<ProxmoxTicket>>();
+
+/** Forget every ticket. For tests. */
+export function clearTicketCache(): void {
+  ticketCache.clear();
+  pendingLogins.clear();
+}
+
+function cachedTicket(login: ResolvedLogin): ProxmoxTicket | null {
+  const cached = ticketCache.get(login.id);
+  return cached && cached.fingerprint === login.fingerprint && cached.expiresAt > Date.now() ? cached.ticket : null;
+}
+
+function logIn(login: ResolvedLogin, deadlineAt: number): Promise<ProxmoxTicket> {
+  const key = JSON.stringify([login.id, login.fingerprint]);
+  const pending = pendingLogins.get(key);
+  if (pending) {
+    return pending;
+  }
+  const started = logInOnce(login, deadlineAt).finally(() => pendingLogins.delete(key));
+  pendingLogins.set(key, started);
+  return started;
+}
+
+async function logInOnce(login: ResolvedLogin, deadlineAt: number): Promise<ProxmoxTicket> {
+  const ticket = await fetchProxmoxTicket(login.credentials, deadlineAt);
+  const now = Date.now();
+  for (const [id, cached] of ticketCache) {
+    if (cached.expiresAt <= now) {
+      ticketCache.delete(id);
+    }
+  }
+  ticketCache.set(login.id, { fingerprint: login.fingerprint, ticket, expiresAt: now + TICKET_REUSE_MS });
+  return ticket;
 }
 
 /**
@@ -422,59 +558,76 @@ export function describeHttpFailure(path: string, statusCode: number, body: stri
   );
 }
 
-export async function proxmoxApiRequest<T>(endpoint: string, credsId?: string): Promise<T> {
-  // Checked first, so a refused endpoint costs no credential read, no login and no connection.
-  const checkedPath = assertApiPath(endpoint);
-  const credentialId = credsId || resolveDefaultCredentialId();
-  const credentials = resolveProxmoxCredentials(credentialId);
-  // Token auth needs no ticket at all — the credential authenticates every request by itself.
-  const ticket = credentials.authMode === 'token' ? null : await fetchProxmoxTicket(credentials);
+function dropTicket(login: ResolvedLogin, ticket: ProxmoxTicket): void {
+  if (ticketCache.get(login.id)?.ticket === ticket) {
+    ticketCache.delete(login.id);
+  }
+}
 
-  return new Promise((resolve, reject) => {
-    const url = new URL(checkedPath, `https://${credentials.hostname}:${credentials.port}`);
-    const request = https.request(
+/** `actor` is who asked, as actorFrom in caller.ts names them, for the audit log. */
+export async function proxmoxApiRequest<T>(endpoint: string, credsId?: string, actor = 'unknown'): Promise<T> {
+  // Checked first, so a refused endpoint costs no credential read, no login and no connection.
+  const path = assertApiPath(endpoint);
+  const login = resolveLogin(credsId, path, actor);
+  const { credentials } = login;
+  const deadlineAt = Date.now() + CALL_DEADLINE_MS;
+
+  const get = (ticket: ProxmoxTicket | null) =>
+    sendRequest(
       {
-        hostname: url.hostname,
-        port: url.port,
-        path: `${url.pathname}${url.search}`,
+        hostname: credentials.hostname,
+        port: credentials.port,
+        path,
         method: 'GET',
         headers: buildAuthHeaders(credentials, ticket),
         rejectUnauthorized: credentials.verify_ssl,
       },
-      (response) => {
-        let body = '';
-        response.on('data', (chunk: Buffer) => {
-          body += chunk.toString();
-        });
-        response.on('end', () => {
-          // STATUS FIRST. A failed request must never be resolved as data, whatever the body
-          // parses to — see describeHttpFailure.
-          const statusCode = response.statusCode ?? 0;
-          if (statusCode < 200 || statusCode >= 300) {
-            reject(describeHttpFailure(`${url.pathname}${url.search}`, statusCode, body, credentials.authMode));
-            return;
-          }
-
-          try {
-            const payload = JSON.parse(body) as ProxmoxApiEnvelope<T>;
-            if (payload.errors?.length) {
-              reject(new Error(`Proxmox API error: ${payload.errors.join(', ')}`));
-              return;
-            }
-
-            resolve((payload.data ?? payload) as T);
-          } catch (error) {
-            reject(
-              describeNonJsonResponse('Proxmox API', `${url.pathname}${url.search}`, response.statusCode, body, error),
-            );
-          }
-        });
-      },
-    );
-
-    request.on('error', (error: Error) => {
-      reject(new Error(`Proxmox API request failed: ${error.message}`));
+      '',
+      deadlineAt,
+    ).catch((error: unknown) => {
+      throw requestFailure('Proxmox API request failed', error, secretsOf(credentials, ticket));
     });
-    request.end();
-  });
+
+  // Token auth needs no ticket at all — the credential authenticates every request by itself.
+  const usesTicket = credentials.authMode === 'ticket';
+  const reused = usesTicket ? cachedTicket(login) : null;
+  let ticket = usesTicket ? (reused ?? (await logIn(login, deadlineAt))) : null;
+  let reply = await get(ticket);
+  if (reply.statusCode === 401 && reused) {
+    // A reused ticket can have been revoked since. A fresh one that is refused will not get better.
+    // Another call may have logged in again meanwhile, and its ticket is the one to try.
+    dropTicket(login, reused);
+    ticket = cachedTicket(login) ?? (await logIn(login, deadlineAt));
+    reply = await get(ticket);
+  }
+  if (reply.statusCode === 401 && ticket) {
+    dropTicket(login, ticket);
+  }
+
+  const secrets = secretsOf(credentials, ticket);
+
+  // STATUS FIRST. A failed request must never be resolved as data, whatever the body parses to —
+  // see describeHttpFailure.
+  const statusCode = reply.statusCode ?? 0;
+  if (statusCode < 200 || statusCode >= 300) {
+    throw describeHttpFailure(path, statusCode, redactForError(reply.body, secrets), credentials.authMode);
+  }
+
+  let payload: ProxmoxApiEnvelope<T>;
+  try {
+    payload = JSON.parse(reply.body) as ProxmoxApiEnvelope<T>;
+  } catch {
+    const safeBody = redactForError(reply.body, secrets);
+    throw describeNonJsonResponse('Proxmox API', path, reply.statusCode, safeBody, parseErrorFor(safeBody));
+  }
+  const errors = payload?.errors;
+  if (errors && (typeof errors !== 'object' || Object.keys(errors).length > 0)) {
+    const text = Array.isArray(errors)
+      ? errors.join(', ')
+      : typeof errors === 'string'
+        ? errors
+        : JSON.stringify(errors);
+    throw new Error(`Proxmox API error: ${redactForError(text, secrets).slice(0, 1000)}`);
+  }
+  return redactInData((payload?.data ?? payload) as T, secrets);
 }

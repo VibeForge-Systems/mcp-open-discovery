@@ -199,12 +199,13 @@ async function main() {
       seed(dir);
       const workers = 6;
       const rounds = 15;
+      const origin = 'https://shared.invalid';
       const sharedFields = ['username', 'url', 'notes', 'realm', 'password', 'apiKey'];
       const own = Array.from({ length: workers }, (_, i) => `own-${i}`);
       mustSucceed(
         runWorker(dir, 'seed', {
           credentials: [
-            { id: 'shared', type: 'password', password: 'synthetic-shared-initial' },
+            { id: 'shared', type: 'password', password: 'synthetic-shared-initial', url: origin },
             ...own.map((id) => ({ id, type: 'password', password: `synthetic-${id}` })),
           ],
         }),
@@ -215,6 +216,7 @@ async function main() {
         own.map((id, worker) => ({
           mode: 'updates',
           worker: `w${worker}`,
+          origin,
           rounds,
           // Each worker owns one field of the shared credential and one whole credential, so every
           // final value is known and any lost update shows up as a stale one.
@@ -228,7 +230,8 @@ async function main() {
       const last = rounds - 1;
       check(`${workers} processes x ${rounds} rounds updating one credential lose no field`, () => {
         sharedFields.forEach((field, worker) => {
-          assert.equal(view.shared[field], `w${worker}-${field}-${last}`, `shared.${field}`);
+          const value = `w${worker}-${field}-${last}`;
+          assert.equal(view.shared[field], field === 'url' ? `${origin}/${value}` : value, `shared.${field}`);
         });
       });
       check(`${workers} processes updating their own credentials in one store lose no update`, () => {

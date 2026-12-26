@@ -29,7 +29,10 @@ export const ProxmoxListAnnotations: ToolAnnotationHints = {
 };
 
 export const OptionalCredsShape = {
-  creds_id: z.string().optional(),
+  creds_id: z
+    .string()
+    .optional()
+    .describe('Id of the stored credential to use. Needed when more than one is for Proxmox'),
 } satisfies z.ZodRawShape;
 
 export const ListNodesInputShape = {
@@ -88,16 +91,14 @@ export interface StoredCredentialEntry {
   url?: string;
   notes?: string;
   // Kept in step with the credentials plugin's StoredCredentialEntry. These are the real fields
-  // that replaced the magic substrings this plugin used to grep out of `notes`; the notes
-  // fallback in client.ts stays for credentials written before they existed.
+  // that replaced the magic substrings this plugin used to grep out of `notes`; the store loader
+  // turns such a marker in an old record into the field.
   realm?: string;
   verify_ssl?: boolean;
   customField1?: string;
   customField2?: string;
-}
-
-export interface RetrievedCredential extends StoredCredentialEntry {
-  id: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export type CredentialStore = Record<string, StoredCredentialEntry>;
@@ -138,5 +139,5 @@ export interface ProxmoxTicket {
 
 export interface ProxmoxApiEnvelope<T> {
   data?: T;
-  errors?: string[];
+  errors?: unknown;
 }

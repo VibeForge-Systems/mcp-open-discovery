@@ -27,6 +27,15 @@ export const WriteAnnotations: ToolAnnotationHints = {
   openWorldHint: false,
 };
 
+// Changes nothing, and is still not read-only: clients run read-only tools without asking, and a
+// secret that reached a transcript cannot be taken back.
+export const RevealAnnotations: ToolAnnotationHints = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+};
+
 export const RemoveAnnotations: ToolAnnotationHints = {
   readOnlyHint: false,
   destructiveHint: true,
@@ -36,36 +45,65 @@ export const RemoveAnnotations: ToolAnnotationHints = {
 
 export const CredentialTypeSchema = z.enum(['password', 'apiKey', 'sshKey', 'oauth', 'certificate', 'custom']);
 
+/** Ids a new credential may have. Records from before this rule keep theirs. */
+export const CREDENTIAL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
+export const CREDENTIAL_ID_RULE =
+  '1 to 128 letters, digits, dots, underscores, colons, at signs and hyphens, starting with a letter or digit';
+
+/** Longest value of each field, in characters. Every write rewrites the whole store. */
+export const FIELD_LIMITS = {
+  username: 256,
+  password: 4096,
+  apiKey: 16_384,
+  sshKey: 32_768,
+  oauthToken: 16_384,
+  certificate: 65_536,
+  url: 2048,
+  notes: 4096,
+  realm: 64,
+} as const;
+
+/** How many credentials the store takes. */
+export const MAX_CREDENTIALS = 1000;
+
+const text = (field: keyof typeof FIELD_LIMITS) => z.string().max(FIELD_LIMITS[field]);
+
 // apiKey/sshKey/oauthToken/certificate were absent here while the store decrypted all four on
 // read, so no caller could ever populate them — and addCredential quietly wrote the URL into
 // apiKey instead, which is why a stored apiKey read back as https://host:port.
 export const AddCredentialInputShape = {
-  id: z.string().min(1).describe('Unique identifier for this credential'),
-  type: CredentialTypeSchema.describe('Credential type'),
-  username: z
+  id: z
     .string()
+    .regex(CREDENTIAL_ID_PATTERN, `id must be ${CREDENTIAL_ID_RULE}`)
+    .describe(`Unique identifier for this credential: ${CREDENTIAL_ID_RULE}`),
+  type: CredentialTypeSchema.describe('Credential type'),
+  username: text('username')
     .optional()
     .describe(
       'Username or account name. For an apiKey credential used against Proxmox this is the FULL ' +
         'token identifier as shown in the Proxmox UI, USER@REALM!TOKENID (e.g. root@pam!mcp-readonly).',
     ),
-  password: z.string().optional().describe('Password or secret value to encrypt'),
-  apiKey: z
-    .string()
+  password: text('password').optional().describe('Password or secret value to encrypt'),
+  apiKey: text('apiKey')
     .optional()
     .describe(
       'API key or token SECRET to encrypt. For a Proxmox API token this is the secret alone; its identifier goes in username.',
     ),
-  sshKey: z.string().optional().describe('SSH private key to encrypt'),
-  oauthToken: z.string().optional().describe('OAuth token to encrypt'),
-  certificate: z.string().optional().describe('Client certificate to encrypt'),
-  url: z.string().optional().describe('Service URL (https://hostname:port)'),
-  notes: z.string().optional().describe('Free-form notes'),
+  sshKey: text('sshKey').optional().describe('SSH private key to encrypt'),
+  oauthToken: text('oauthToken').optional().describe('OAuth token to encrypt'),
+  certificate: text('certificate').optional().describe('Client certificate to encrypt'),
+  url: text('url')
+    .optional()
+    .describe('Service URL, https://hostname:port. Must be https and must not contain a user name or password'),
+  notes: text('notes')
+    .optional()
+    .describe(
+      'Free-form notes, stored and shown in plain text. They set neither realm nor verify_ssl. The Proxmox tools recognise a credential by the word proxmox in its id or notes, or by port 8006 in its url; with that word, a url without a port means port 8006',
+    ),
   // These were previously magic substrings parsed out of `notes` (realm:xxx, verify_ssl:false).
   // Nothing declared them, nothing validated them, and a typo silently meant the opposite — for
   // verify_ssl, silently meaning VERIFY. A TLS switch is not free text.
-  realm: z
-    .string()
+  realm: text('realm')
     .optional()
     .describe(
       'Authentication realm for the target system (Proxmox: pam, pve, ...). Defaults to pam. ' +
@@ -84,30 +122,36 @@ export const AddCredentialInputShape = {
 // field is optional, and an omitted field is left ALONE rather than cleared.
 export const UpdateCredentialInputShape = {
   id: z.string().min(1).describe('Credential identifier to update'),
-  username: z.string().optional().describe('Username or account name'),
-  password: z.string().optional().describe('Replacement password or secret value'),
-  apiKey: z.string().optional().describe('Replacement API key or token'),
-  sshKey: z.string().optional().describe('Replacement SSH private key'),
-  oauthToken: z.string().optional().describe('Replacement OAuth token'),
-  certificate: z.string().optional().describe('Replacement client certificate'),
-  url: z.string().optional().describe('Service URL (https://hostname:port)'),
-  notes: z.string().optional().describe('Free-form notes'),
-  realm: z.string().optional().describe('Authentication realm for the target system'),
-  verify_ssl: z.boolean().optional().describe('Verify the TLS certificate of the target system'),
+  username: text('username').optional().describe('Username or account name'),
+  password: text('password').optional().describe('Replacement password or secret value. An empty string removes it'),
+  apiKey: text('apiKey').optional().describe('Replacement API key or token'),
+  sshKey: text('sshKey').optional().describe('Replacement SSH private key'),
+  oauthToken: text('oauthToken').optional().describe('Replacement OAuth token'),
+  certificate: text('certificate').optional().describe('Replacement client certificate'),
+  url: text('url')
+    .optional()
+    .describe(
+      'Service URL, https://hostname:port. A different scheme, host or port needs the stored secrets in the same call',
+    ),
+  notes: text('notes')
+    .optional()
+    .describe('Free-form notes, stored and shown in plain text. They set neither realm nor verify_ssl'),
+  realm: text('realm').optional().describe('Authentication realm for the target system'),
+  verify_ssl: z
+    .boolean()
+    .optional()
+    .describe(
+      'Verify the TLS certificate of the target system. Turning this off needs the stored secrets in the same call',
+    ),
 } satisfies z.ZodRawShape;
 
 export const GetCredentialInputShape = {
   id: z.string().min(1).describe('Credential identifier to retrieve'),
-  // Secrets are MASKED unless this is set. An MCP tool result is persisted into model context
-  // and the conversation transcript, so returning plaintext by default meant a single
-  // diagnostic call permanently materialised a secret somewhere it was never meant to live.
-  reveal: z
-    .boolean()
-    .default(false)
-    .describe(
-      'Return secret values in plaintext. Default false: secrets are masked. Setting this writes the decrypted secret into the conversation transcript — use only when the value itself is genuinely needed.',
-    ),
   response_format: ResponseFormatSchema,
+} satisfies z.ZodRawShape;
+
+export const RevealCredentialInputShape = {
+  id: z.string().min(1).describe('Credential identifier to reveal'),
 } satisfies z.ZodRawShape;
 
 export const ListCredentialsInputShape = {

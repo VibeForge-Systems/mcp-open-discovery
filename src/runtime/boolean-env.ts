@@ -93,6 +93,12 @@ export const BOOLEAN_ENV_FLAGS = {
     fallback: false,
     effect: 'relaxes-protection',
   },
+  // credentials: registers mcp_od_credentials_reveal, which returns stored secrets in plaintext.
+  MCP_CREDS_ALLOW_REVEAL: {
+    read: () => process.env.MCP_CREDS_ALLOW_REVEAL,
+    fallback: false,
+    effect: 'relaxes-protection',
+  },
   // memory-cmdb: periodic persistence of the CMDB store.
   MEMORY_AUTO_SAVE: { read: () => process.env.MEMORY_AUTO_SAVE, fallback: true, effect: 'operational' },
 

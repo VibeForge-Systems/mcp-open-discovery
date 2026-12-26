@@ -250,7 +250,13 @@ function testSecretsAreMaskedUnlessRevealed() {
       /super-secret-token/,
       'no part of the plaintext may appear anywhere in the default response',
     );
-    assert.match(masked.password, /^\*+abcd$/, 'the mask should keep the last 4 characters');
+    assert.doesNotMatch(JSON.stringify(masked), /abcd/, 'the mask must not show the last characters either');
+    store.addCredential({ id: 'other', type: 'password', password: 'x' });
+    assert.equal(
+      masked.password,
+      store.getCredential('other').password,
+      'the mask must be the same for every secret, so that it tells nothing about one, its length included',
+    );
 
     assert.equal(store.getCredential('m', true).password, secret, 'reveal=true must return the value');
 

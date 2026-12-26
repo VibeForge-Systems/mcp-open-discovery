@@ -16,13 +16,20 @@
 //      types, which is exactly why it survived the Proxmox 8 to 9 upgrade untouched. Rendering
 //      is the first field-level coupling in it, so a future rename must cost one cell, not the
 //      tool. Missing fields must never render as the text undefined, NaN, or throw.
-//   3. realm / verify_ssl precedence: explicit field beats notes fallback beats default. These
-//      were magic substrings in a free-text notes field, where a typo silently meant VERIFY.
+//   3. realm / verify_ssl precedence: explicit field beats a marker in an old record's notes beats
+//      the default. Only the loader of the store file reads such a marker.
 //   4. A non-JSON Proxmox response names the path, status and body instead of surfacing a bare
 //      Unexpected token o ... is not valid JSON.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+
+// The store loader reads DATA_DIR when it loads.
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'od-proxmox-rendering-'));
+process.env.DATA_DIR = dataDir;
+process.on('exit', () => fs.rmSync(dataDir, { recursive: true, force: true }));
 
 const DIST = path.join(__dirname, '..', 'plugins', 'src', 'proxmox', 'dist');
 const r = require(path.join(DIST, 'render.js'));
@@ -336,34 +343,46 @@ function testDegradesOnUnexpectedShapes() {
 // --- 3. realm / verify_ssl precedence ---------------------------------------------------------
 
 function testRealmAndVerifySslPrecedence() {
-  check('realm: explicit field wins over the notes fallback', () => {
-    assert.equal(client.getRealm({ realm: 'pve', notes: 'realm:pam' }), 'pve');
+  // The notes are read once, by the loader of the store file, for records from before the fields
+  // existed. What reaches the client is a field, so these go through the loader.
+  const storeFile = require(path.join(DIST, 'creds-crypto.js'));
+  const load = (entry) => {
+    fs.writeFileSync(path.join(dataDir, 'mcp_creds_store.json'), JSON.stringify({ legacy: entry }));
+    return storeFile.readCredsStoreFile().legacy;
+  };
+
+  check('realm: explicit field wins over the notes marker', () => {
+    assert.equal(client.getRealm(load({ realm: 'pve', notes: 'realm:pam' })), 'pve');
   });
-  check('realm: notes fallback still works for older credentials', () => {
-    assert.equal(client.getRealm({ notes: 'host box, realm:pve, whatever' }), 'pve');
+  check('realm: a notes marker still works for older credentials', () => {
+    assert.equal(client.getRealm(load({ notes: 'host box, realm:pve, whatever' })), 'pve');
   });
   check('realm: defaults to pam', () => {
-    assert.equal(client.getRealm({}), 'pam');
-    assert.equal(client.getRealm({ notes: 'no marker here' }), 'pam');
+    assert.equal(client.getRealm(load({})), 'pam');
+    assert.equal(client.getRealm(load({ notes: 'no marker here' })), 'pam');
   });
 
   check('verify_ssl: explicit false wins over notes', () => {
-    assert.equal(client.getVerifySsl({ verify_ssl: false, notes: '' }), false);
+    assert.equal(client.getVerifySsl(load({ verify_ssl: false, notes: '' })), false);
   });
   check('verify_ssl: explicit true wins over a notes opt-out', () => {
     assert.equal(
-      client.getVerifySsl({ verify_ssl: true, notes: 'verify_ssl:false' }),
+      client.getVerifySsl(load({ verify_ssl: true, notes: 'verify_ssl:false' })),
       true,
       'an explicit field must not be overridden by leftover free text',
     );
   });
-  check('verify_ssl: notes fallback still disables verification', () => {
-    assert.equal(client.getVerifySsl({ notes: 'lab box, verify_ssl:false' }), false);
+  check('verify_ssl: a notes marker still disables verification for older credentials', () => {
+    assert.equal(client.getVerifySsl(load({ notes: 'lab box, verify_ssl:false' })), false);
   });
   check('verify_ssl: defaults to VERIFY when nothing is set', () => {
-    assert.equal(client.getVerifySsl({}), true);
+    assert.equal(client.getVerifySsl(load({})), true);
     // The dangerous historical case: a typo in the free-text marker silently meant verify.
-    assert.equal(client.getVerifySsl({ notes: 'verify_sll:false' }), true);
+    assert.equal(client.getVerifySsl(load({ notes: 'verify_sll:false' })), true);
+  });
+  check('the client itself takes no setting from the notes', () => {
+    assert.equal(client.getRealm({ notes: 'realm:pve' }), 'pam');
+    assert.equal(client.getVerifySsl({ notes: 'verify_ssl:false' }), true);
   });
 }
 

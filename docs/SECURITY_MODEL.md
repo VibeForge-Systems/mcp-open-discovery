@@ -10,9 +10,8 @@ cost.
 
 ## Who can call tools
 
-The server authorizes no caller per tool. Every tool it serves, plugin installs and
-`mcp_od_credentials_get` with `reveal=true` among them, is open to every caller a transport
-accepts. Which transports run, and who can reach them, is the whole of the access control.
+The server authorizes no caller per tool. Every tool it serves, plugin installs and the use of
+stored credentials among them, is open to every caller a transport accepts. Which transports run, and who can reach them, is the whole of the access control.
 [What an unauthenticated caller sees](OPERATIONS.md#what-an-unauthenticated-caller-sees) lists the
 HTTP routes that answer without a token whatever the transport's settings.
 
@@ -343,10 +342,22 @@ external binaries, it is the one control the server itself offers
   protects a copy of the store that leaves without its key. It does not protect the store from
   anything that can read the data directory while the key file is there, or from code in the
   server process, which holds the key.
-- **A reveal is audited, without the caller.** `mcp_od_credentials_get` with `reveal=true` returns
-  the decrypted secret to any caller that can call tools. Each reveal is written to
-  `mcp_creds_audit.log` as `get-reveal`, with no caller identity, and a reveal whose audit line
-  cannot be written is refused (`getCredential` in `plugins/src/credentials/src/store.ts`).
+- **No tool returns a secret unless the operator allows it.** `mcp_od_credentials_get` masks every
+  secret. `mcp_od_credentials_reveal` returns them, to any caller that can call tools, and is
+  registered only with `MCP_CREDS_ALLOW_REVEAL` on.
+- **A secret stays with the destination it was stored for.** Changing the scheme, host or port a
+  credential is sent to, or turning `verify_ssl` off, needs every secret the record holds in the same
+  call. That includes notes that add the word `proxmox` where the `url` names no port, because a
+  Proxmox credential then uses port 8006. The Proxmox tools send a secret only to the host and port in the record, follow no redirect,
+  and do not choose between several Proxmox credentials. The rule covers what the tools do. Anyone
+  who can write to `DATA_DIR` can change a record's `url` directly.
+- **Every use is audited first.** A reveal is written to `mcp_creds_audit.log` as `get-reveal`, and
+  each Proxmox call as `use` with its destination, both with the caller's actor
+  ([the audit trail](#the-audit-trail)). One whose line cannot be written is refused.
+- **A Proxmox answer is redacted.** The password or token, the login ticket and their common
+  encodings are removed from errors and data (`plugins/src/proxmox/src/redact.ts`). This covers a
+  server or proxy that repeats a request. A server that sets out to disguise a secret it was sent can
+  still do so.
 - **The sandbox child never receives the key**; see
   [Two limits of the shared sandbox](../SECURITY.md#two-limits-of-the-shared-sandbox).
 - **memory-cmdb stores its data as plaintext** in a SQLite database, in `DATA_DIR` by default, and
@@ -388,5 +399,5 @@ change to the trust store, are recorded under the caller's actor.
 [Who an entry names](PLUGIN_OPERATIONS.md#auditing-installed-plugins) defines the actors. An actor
 is only as specific as the transport's identity: over stdio, over AMQP, and over HTTP with OAuth
 off, every caller is `unauthenticated`, so the record says what happened and not who did it. The
-credential store's own log names no caller at all, and a failure's `reason` carries the underlying
+credential store's own log uses the same actors, and a failure's `reason` carries the underlying
 error message ([Known limitations](../SECURITY.md#known-limitations)).
