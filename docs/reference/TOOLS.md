@@ -1680,9 +1680,9 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `host`: string, **required**; minLength `1`. Hostname or IP address to lookup
+- `host`: string, **required**. Hostname or IP address to lookup
 - `type`: string; default `"A"`, one of `"A"`, `"AAAA"`, `"MX"`, `"NS"`, `"TXT"`, `"CNAME"`, `"PTR"`, `"SOA"`. DNS record type
-- `server`: string. DNS server to query
+- `server`: string; maxLength `64`. DNS server to query: an IP address, with an optional port as 192.0.2.1:53
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -1695,7 +1695,6 @@ Parameters:
   "properties": {
     "host": {
       "type": "string",
-      "minLength": 1,
       "description": "Hostname or IP address to lookup"
     },
     "type": {
@@ -1705,8 +1704,9 @@ Parameters:
       "enum": ["A", "AAAA", "MX", "NS", "TXT", "CNAME", "PTR", "SOA"]
     },
     "server": {
-      "description": "DNS server to query",
-      "type": "string"
+      "description": "DNS server to query: an IP address, with an optional port as 192.0.2.1:53",
+      "type": "string",
+      "maxLength": 64
     },
     "response_format": {
       "default": "markdown",
@@ -1746,7 +1746,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `host`: string, **required**; minLength `1`. IP address or hostname to ping
+- `host`: string, **required**. IP address or hostname to ping
 - `count`: integer; default `4`, minimum `1`, maximum `10`. Number of ICMP requests (1-10)
 - `timeout`: integer; default `5`, minimum `1`, maximum `30`. Timeout per request in seconds (1-30)
 - `size`: integer; minimum `56`, maximum `1024`. Packet size in bytes (56-1024)
@@ -1762,7 +1762,6 @@ Parameters:
   "properties": {
     "host": {
       "type": "string",
-      "minLength": 1,
       "description": "IP address or hostname to ping"
     },
     "count": {
@@ -1881,7 +1880,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `host`: string, **required**; minLength `1`. Target hostname or IP address
+- `host`: string, **required**. Target hostname or IP address
 - `port`: integer, **required**; minimum `1`, maximum `65535`. Target port number
 - `timeout`: integer; default `10`, minimum `1`, maximum `60`. Connection timeout in seconds (1-60)
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
@@ -1896,7 +1895,6 @@ Parameters:
   "properties": {
     "host": {
       "type": "string",
-      "minLength": 1,
       "description": "Target hostname or IP address"
     },
     "port": {
@@ -1944,16 +1942,16 @@ Parameters:
 
 ### `mcp_od_net_wget`
 
-Download content from HTTP/HTTPS URLs. Use to test HTTP connectivity and retrieve web content.
+Fetch an HTTP/HTTPS URL from the server, up to 2 MiB of body. It reaches whatever the server can reach, private addresses included, unless the operator limits it to the public internet.
 
 Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: true`.
 
 Parameters:
 
-- `url`: string, **required**; format `uri`. HTTP/HTTPS URL to fetch
-- `timeout`: integer; default `30`, minimum `1`, maximum `300`. Request timeout in seconds (1-300)
-- `user_agent`: string. Custom User-Agent string
-- `max_redirect`: integer; default `5`, minimum `0`, maximum `10`. Maximum redirects to follow (0-10)
+- `url`: string, **required**; maxLength `8192`, format `uri`. HTTP/HTTPS URL to fetch
+- `timeout`: integer; default `30`, minimum `1`, maximum `300`. Time for the whole fetch, in seconds (1-300)
+- `user_agent`: string; maxLength `512`, pattern `^[\x20-\x7e]+$`. Custom User-Agent string
+- `max_redirect`: integer; default `5`, minimum `0`, maximum `10`. Maximum redirects to follow (0-10). At the limit, the redirect itself is returned.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -1966,23 +1964,26 @@ Parameters:
   "properties": {
     "url": {
       "type": "string",
+      "maxLength": 8192,
       "format": "uri",
       "description": "HTTP/HTTPS URL to fetch"
     },
     "timeout": {
       "default": 30,
-      "description": "Request timeout in seconds (1-300)",
+      "description": "Time for the whole fetch, in seconds (1-300)",
       "type": "integer",
       "minimum": 1,
       "maximum": 300
     },
     "user_agent": {
       "description": "Custom User-Agent string",
-      "type": "string"
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^[\\x20-\\x7e]+$"
     },
     "max_redirect": {
       "default": 5,
-      "description": "Maximum redirects to follow (0-10)",
+      "description": "Maximum redirects to follow (0-10). At the limit, the redirect itself is returned.",
       "type": "integer",
       "minimum": 0,
       "maximum": 10
@@ -2025,7 +2026,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `query`: string, **required**; minLength `1`. Domain name or IP address to lookup
+- `query`: string, **required**; minLength `1`, maxLength `253`. Domain name, IP address or block, or AS number to lookup
 - `server`: string. Specific WHOIS server to query
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -2040,7 +2041,8 @@ Parameters:
     "query": {
       "type": "string",
       "minLength": 1,
-      "description": "Domain name or IP address to lookup"
+      "maxLength": 253,
+      "description": "Domain name, IP address or block, or AS number to lookup"
     },
     "server": {
       "description": "Specific WHOIS server to query",
@@ -2090,9 +2092,9 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `target`: string, **required**. Target specification (hostname, IP, network, e.g., scanme.nmap.org, 192.168.1.0/24)
+- `target`: string, **required**; minLength `1`, maxLength `4096`. What to scan: an IP address, a CIDR block (192.168.1.0/24), an IPv4 range (192.168.1.10-20) or a hostname. Up to 32 of them, separated by commas or spaces. The server limits how many addresses one scan covers (4096 by default).
 - `privileged`: boolean. Run with --privileged: on the local segment, discover hosts by ARP, which finds hosts that firewall ports 80 and 443. Needs raw sockets (root or CAP\_NET\_RAW); without them the scan fails.
-- `timing_template`: number; minimum `0`, maximum `5`. Timing template (-T&lt;0-5&gt;)
+- `timing_template`: integer; minimum `0`, maximum `5`. Timing template (-T&lt;0-5&gt;). 5 is refused unless the server allows it.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -2105,15 +2107,17 @@ Parameters:
   "properties": {
     "target": {
       "type": "string",
-      "description": "Target specification (hostname, IP, network, e.g., scanme.nmap.org, 192.168.1.0/24)"
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "What to scan: an IP address, a CIDR block (192.168.1.0/24), an IPv4 range (192.168.1.10-20) or a hostname. Up to 32 of them, separated by commas or spaces. The server limits how many addresses one scan covers (4096 by default)."
     },
     "privileged": {
       "description": "Run with --privileged: on the local segment, discover hosts by ARP, which finds hosts that firewall ports 80 and 443. Needs raw sockets (root or CAP_NET_RAW); without them the scan fails.",
       "type": "boolean"
     },
     "timing_template": {
-      "description": "Timing template (-T<0-5>)",
-      "type": "number",
+      "description": "Timing template (-T<0-5>). 5 is refused unless the server allows it.",
+      "type": "integer",
       "minimum": 0,
       "maximum": 5
     },
@@ -2155,9 +2159,9 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `target`: string, **required**. Target specification
-- `ports`: string. Ports to scan (e.g., '80,443', '1-1024')
-- `timing_template`: number; minimum `0`, maximum `5`. Timing template (-T&lt;0-5&gt;)
+- `target`: string, **required**; minLength `1`, maxLength `4096`. What to scan: an IP address, a CIDR block (192.168.1.0/24), an IPv4 range (192.168.1.10-20) or a hostname. Up to 32 of them, separated by commas or spaces. The server limits how many addresses one scan covers (4096 by default).
+- `ports`: string; maxLength `1024`, pattern `^\d{1,5}(?:-\d{1,5})?(?:,\d{1,5}(?:-\d{1,5})?)*$`. Ports to scan, from 1 to 65535 (e.g., '80,443', '1-1024')
+- `timing_template`: integer; minimum `0`, maximum `5`. Timing template (-T&lt;0-5&gt;). 5 is refused unless the server allows it.
 - `reason`: boolean. Display the reason a port is in a particular state
 - `open_only`: boolean. Only show open ports
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
@@ -2172,15 +2176,19 @@ Parameters:
   "properties": {
     "target": {
       "type": "string",
-      "description": "Target specification"
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "What to scan: an IP address, a CIDR block (192.168.1.0/24), an IPv4 range (192.168.1.10-20) or a hostname. Up to 32 of them, separated by commas or spaces. The server limits how many addresses one scan covers (4096 by default)."
     },
     "ports": {
-      "description": "Ports to scan (e.g., '80,443', '1-1024')",
-      "type": "string"
+      "description": "Ports to scan, from 1 to 65535 (e.g., '80,443', '1-1024')",
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^\\d{1,5}(?:-\\d{1,5})?(?:,\\d{1,5}(?:-\\d{1,5})?)*$"
     },
     "timing_template": {
-      "description": "Timing template (-T<0-5>)",
-      "type": "number",
+      "description": "Timing template (-T<0-5>). 5 is refused unless the server allows it.",
+      "type": "integer",
       "minimum": 0,
       "maximum": 5
     },
@@ -2230,10 +2238,10 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `target`: string, **required**. Target specification
-- `ports`: string. Ports to scan (e.g., '80,443', '1-1024')
+- `target`: string, **required**; minLength `1`, maxLength `4096`. What to scan: an IP address, a CIDR block (192.168.1.0/24), an IPv4 range (192.168.1.10-20) or a hostname. Up to 32 of them, separated by commas or spaces. The server limits how many addresses one scan covers (4096 by default).
+- `ports`: string; maxLength `1024`, pattern `^\d{1,5}(?:-\d{1,5})?(?:,\d{1,5}(?:-\d{1,5})?)*$`. Ports to scan, from 1 to 65535 (e.g., '80,443', '1-1024')
 - `fast_scan`: boolean. Fast mode (-F): Scan fewer ports
-- `timing_template`: number; minimum `0`, maximum `5`. Timing template (-T&lt;0-5&gt;)
+- `timing_template`: integer; minimum `0`, maximum `5`. Timing template (-T&lt;0-5&gt;). 5 is refused unless the server allows it.
 - `reason`: boolean. Display the reason a port is in a particular state
 - `open_only`: boolean. Only show open ports
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
@@ -2248,19 +2256,23 @@ Parameters:
   "properties": {
     "target": {
       "type": "string",
-      "description": "Target specification"
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "What to scan: an IP address, a CIDR block (192.168.1.0/24), an IPv4 range (192.168.1.10-20) or a hostname. Up to 32 of them, separated by commas or spaces. The server limits how many addresses one scan covers (4096 by default)."
     },
     "ports": {
-      "description": "Ports to scan (e.g., '80,443', '1-1024')",
-      "type": "string"
+      "description": "Ports to scan, from 1 to 65535 (e.g., '80,443', '1-1024')",
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^\\d{1,5}(?:-\\d{1,5})?(?:,\\d{1,5}(?:-\\d{1,5})?)*$"
     },
     "fast_scan": {
       "description": "Fast mode (-F): Scan fewer ports",
       "type": "boolean"
     },
     "timing_template": {
-      "description": "Timing template (-T<0-5>)",
-      "type": "number",
+      "description": "Timing template (-T<0-5>). 5 is refused unless the server allows it.",
+      "type": "integer",
       "minimum": 0,
       "maximum": 5
     },
@@ -2310,10 +2322,10 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `target`: string, **required**. Target specification
-- `ports`: string. Ports to scan
-- `top_ports`: number. Scan the &lt;number&gt; most common UDP ports
-- `timing_template`: number; minimum `0`, maximum `5`. Timing template (-T&lt;0-5&gt;)
+- `target`: string, **required**; minLength `1`, maxLength `4096`. What to scan: an IP address, a CIDR block (192.168.1.0/24), an IPv4 range (192.168.1.10-20) or a hostname. Up to 32 of them, separated by commas or spaces. The server limits how many addresses one scan covers (4096 by default).
+- `ports`: string; maxLength `1024`, pattern `^\d{1,5}(?:-\d{1,5})?(?:,\d{1,5}(?:-\d{1,5})?)*$`. Ports to scan, from 1 to 65535 (e.g., '80,443', '1-1024')
+- `top_ports`: integer; minimum `1`, maximum `1000`. Scan the &lt;number&gt; most common UDP ports (1-1000)
+- `timing_template`: integer; minimum `0`, maximum `5`. Timing template (-T&lt;0-5&gt;). 5 is refused unless the server allows it.
 - `reason`: boolean. Display the reason a port is in a particular state
 - `open_only`: boolean. Only show open ports
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
@@ -2328,19 +2340,25 @@ Parameters:
   "properties": {
     "target": {
       "type": "string",
-      "description": "Target specification"
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "What to scan: an IP address, a CIDR block (192.168.1.0/24), an IPv4 range (192.168.1.10-20) or a hostname. Up to 32 of them, separated by commas or spaces. The server limits how many addresses one scan covers (4096 by default)."
     },
     "ports": {
-      "description": "Ports to scan",
-      "type": "string"
+      "description": "Ports to scan, from 1 to 65535 (e.g., '80,443', '1-1024')",
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^\\d{1,5}(?:-\\d{1,5})?(?:,\\d{1,5}(?:-\\d{1,5})?)*$"
     },
     "top_ports": {
-      "description": "Scan the <number> most common UDP ports",
-      "type": "number"
+      "description": "Scan the <number> most common UDP ports (1-1000)",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
     },
     "timing_template": {
-      "description": "Timing template (-T<0-5>)",
-      "type": "number",
+      "description": "Timing template (-T<0-5>). 5 is refused unless the server allows it.",
+      "type": "integer",
       "minimum": 0,
       "maximum": 5
     },
@@ -2390,12 +2408,12 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `target`: string, **required**. Target specification
-- `ports`: string. Ports to scan
-- `intensity`: number; minimum `0`, maximum `9`. Version scan intensity (0-9)
+- `target`: string, **required**; minLength `1`, maxLength `4096`. What to scan: an IP address, a CIDR block (192.168.1.0/24), an IPv4 range (192.168.1.10-20) or a hostname. Up to 32 of them, separated by commas or spaces. The server limits how many addresses one scan covers (4096 by default).
+- `ports`: string; maxLength `1024`, pattern `^\d{1,5}(?:-\d{1,5})?(?:,\d{1,5}(?:-\d{1,5})?)*$`. Ports to scan, from 1 to 65535 (e.g., '80,443', '1-1024')
+- `intensity`: integer; minimum `0`, maximum `9`. Version scan intensity (0-9)
 - `light_mode`: boolean. Enable light mode (--version-light)
 - `all_ports`: boolean. Try all probes (--version-all)
-- `timing_template`: number; minimum `0`, maximum `5`. Timing template (-T&lt;0-5&gt;)
+- `timing_template`: integer; minimum `0`, maximum `5`. Timing template (-T&lt;0-5&gt;). 5 is refused unless the server allows it.
 - `reason`: boolean. Display the reason a port is in a particular state
 - `open_only`: boolean. Only show open ports
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
@@ -2410,15 +2428,19 @@ Parameters:
   "properties": {
     "target": {
       "type": "string",
-      "description": "Target specification"
+      "minLength": 1,
+      "maxLength": 4096,
+      "description": "What to scan: an IP address, a CIDR block (192.168.1.0/24), an IPv4 range (192.168.1.10-20) or a hostname. Up to 32 of them, separated by commas or spaces. The server limits how many addresses one scan covers (4096 by default)."
     },
     "ports": {
-      "description": "Ports to scan",
-      "type": "string"
+      "description": "Ports to scan, from 1 to 65535 (e.g., '80,443', '1-1024')",
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^\\d{1,5}(?:-\\d{1,5})?(?:,\\d{1,5}(?:-\\d{1,5})?)*$"
     },
     "intensity": {
       "description": "Version scan intensity (0-9)",
-      "type": "number",
+      "type": "integer",
       "minimum": 0,
       "maximum": 9
     },
@@ -2431,8 +2453,8 @@ Parameters:
       "type": "boolean"
     },
     "timing_template": {
-      "description": "Timing template (-T<0-5>)",
-      "type": "number",
+      "description": "Timing template (-T<0-5>). 5 is refused unless the server allows it.",
+      "type": "integer",
       "minimum": 0,
       "maximum": 5
     },
@@ -3899,7 +3921,7 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: t
 
 Parameters:
 
-- `sessionId`: string, **required**. Session ID from mcp\_od\_snmp\_create\_session
+- `sessionId`: string, **required**; maxLength `64`. Session ID from mcp\_od\_snmp\_create\_session
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
 <details>
@@ -3911,6 +3933,7 @@ Parameters:
   "properties": {
     "sessionId": {
       "type": "string",
+      "maxLength": 64,
       "description": "Session ID from mcp_od_snmp_create_session"
     },
     "dry_run": {
@@ -3945,17 +3968,18 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: f
 
 Parameters:
 
-- `host`: string, **required**. Hostname or IP address of target device
-- `community`: string. SNMP community string
+- `host`: string, **required**; maxLength `255`. Hostname or IP address of target device
+- `community`: string; minLength `1`, maxLength `255`. SNMP community string
 - `version`: string; one of `"1"`, `"3"`, `"2c"`. SNMP version
-- `port`: number. SNMP port (default: 161)
-- `timeout`: number. Timeout in ms (default: 5000)
-- `retries`: number. Retry count (default: 1)
-- `user`: string. SNMPv3 username (v3 only)
+- `port`: integer; minimum `1`, maximum `65535`. SNMP port (default: 161)
+- `timeout`: integer; minimum `1000`, maximum `60000`. Time to wait for each answer, in ms (1000-60000, default: 5000)
+- `retries`: integer; minimum `0`, maximum `5`. Retry count (0-5, default: 1)
+- `user`: string; minLength `1`, maxLength `255`. SNMPv3 username (v3 only)
 - `authProtocol`: string; one of `"md5"`, `"sha"`, `"sha224"`, `"sha256"`, `"sha384"`, `"sha512"`.
-- `authKey`: string. SNMPv3 auth key (v3 only)
+- `authKey`: string; minLength `8`, maxLength `255`. SNMPv3 auth key, at least 8 characters (v3 only)
 - `privProtocol`: string; one of `"des"`, `"aes"`, `"aes128"`, `"aes192"`, `"aes256"`.
-- `privKey`: string. SNMPv3 privacy key (v3 only)
+- `privKey`: string; minLength `8`, maxLength `255`. SNMPv3 privacy key, at least 8 characters (v3 only)
+- `securityLevel`: string; one of `"noAuthNoPriv"`, `"authNoPriv"`, `"authPriv"`. SNMPv3 security level (v3 only). Unset, it is the highest level the given keys allow.
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
 <details>
@@ -3967,11 +3991,14 @@ Parameters:
   "properties": {
     "host": {
       "type": "string",
+      "maxLength": 255,
       "description": "Hostname or IP address of target device"
     },
     "community": {
       "description": "SNMP community string",
-      "type": "string"
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "version": {
       "description": "SNMP version",
@@ -3980,35 +4007,52 @@ Parameters:
     },
     "port": {
       "description": "SNMP port (default: 161)",
-      "type": "number"
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
     },
     "timeout": {
-      "description": "Timeout in ms (default: 5000)",
-      "type": "number"
+      "description": "Time to wait for each answer, in ms (1000-60000, default: 5000)",
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 60000
     },
     "retries": {
-      "description": "Retry count (default: 1)",
-      "type": "number"
+      "description": "Retry count (0-5, default: 1)",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5
     },
     "user": {
       "description": "SNMPv3 username (v3 only)",
-      "type": "string"
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "authProtocol": {
       "type": "string",
       "enum": ["md5", "sha", "sha224", "sha256", "sha384", "sha512"]
     },
     "authKey": {
-      "description": "SNMPv3 auth key (v3 only)",
-      "type": "string"
+      "description": "SNMPv3 auth key, at least 8 characters (v3 only)",
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 255
     },
     "privProtocol": {
       "type": "string",
       "enum": ["des", "aes", "aes128", "aes192", "aes256"]
     },
     "privKey": {
-      "description": "SNMPv3 privacy key (v3 only)",
-      "type": "string"
+      "description": "SNMPv3 privacy key, at least 8 characters (v3 only)",
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 255
+    },
+    "securityLevel": {
+      "description": "SNMPv3 security level (v3 only). Unset, it is the highest level the given keys allow.",
+      "type": "string",
+      "enum": ["noAuthNoPriv", "authNoPriv", "authPriv"]
     },
     "dry_run": {
       "description": "Extract discovery claims and return the preview, but stage nothing for assertion.",
@@ -4042,9 +4086,9 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `host`: string, **required**. Hostname or IP address of target device
-- `community`: string.
-- `version`: string; one of `"1"`, `"3"`, `"2c"`.
+- `host`: string, **required**; maxLength `255`. Hostname or IP address of target device
+- `community`: string; minLength `1`, maxLength `255`. SNMP community string
+- `version`: string; one of `"1"`, `"2c"`. SNMP version. For version 3, use mcp\_od\_snmp\_create\_session.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -4057,14 +4101,19 @@ Parameters:
   "properties": {
     "host": {
       "type": "string",
+      "maxLength": 255,
       "description": "Hostname or IP address of target device"
     },
     "community": {
-      "type": "string"
+      "description": "SNMP community string",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "version": {
+      "description": "SNMP version. For version 3, use mcp_od_snmp_create_session.",
       "type": "string",
-      "enum": ["1", "3", "2c"]
+      "enum": ["1", "2c"]
     },
     "response_format": {
       "default": "markdown",
@@ -4104,11 +4153,11 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `targetRange`: string, **required**. Network range in CIDR notation (e.g., 192.168.1.0/24)
-- `community`: string.
-- `version`: string; one of `"1"`, `"3"`, `"2c"`.
-- `port`: number.
-- `timeout`: number.
+- `targetRange`: string, **required**; maxLength `64`. IPv4 network in CIDR notation, /24 or smaller (e.g., 192.168.1.0/24)
+- `community`: string; minLength `1`, maxLength `255`. SNMP community string
+- `version`: string; one of `"1"`, `"2c"`. SNMP version. For version 3, use mcp\_od\_snmp\_create\_session.
+- `port`: integer; minimum `1`, maximum `65535`. SNMP port (default: 161)
+- `timeout`: integer; minimum `1000`, maximum `60000`. Time to wait for each answer, in ms (1000-60000, default: 5000)
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -4121,20 +4170,31 @@ Parameters:
   "properties": {
     "targetRange": {
       "type": "string",
-      "description": "Network range in CIDR notation (e.g., 192.168.1.0/24)"
+      "maxLength": 64,
+      "description": "IPv4 network in CIDR notation, /24 or smaller (e.g., 192.168.1.0/24)"
     },
     "community": {
-      "type": "string"
+      "description": "SNMP community string",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "version": {
+      "description": "SNMP version. For version 3, use mcp_od_snmp_create_session.",
       "type": "string",
-      "enum": ["1", "3", "2c"]
+      "enum": ["1", "2c"]
     },
     "port": {
-      "type": "number"
+      "description": "SNMP port (default: 161)",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
     },
     "timeout": {
-      "type": "number"
+      "description": "Time to wait for each answer, in ms (1000-60000, default: 5000)",
+      "type": "integer",
+      "minimum": 1000,
+      "maximum": 60000
     },
     "response_format": {
       "default": "markdown",
@@ -4174,8 +4234,8 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `sessionId`: string, **required**.
-- `oids`: array of string, **required**; maxItems `1000`. Array of OIDs to retrieve (at most 1000)
+- `sessionId`: string, **required**; maxLength `64`. Session ID from mcp\_od\_snmp\_create\_session
+- `oids`: array of string, **required**; minItems `1`, maxItems `100`, each item: maxLength `512`. Array of OIDs to retrieve (at most 100)
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -4187,15 +4247,19 @@ Parameters:
   "type": "object",
   "properties": {
     "sessionId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "description": "Session ID from mcp_od_snmp_create_session"
     },
     "oids": {
-      "maxItems": 1000,
+      "minItems": 1,
+      "maxItems": 100,
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "string",
+        "maxLength": 512
       },
-      "description": "Array of OIDs to retrieve (at most 1000)"
+      "description": "Array of OIDs to retrieve (at most 100)"
     },
     "response_format": {
       "default": "markdown",
@@ -4235,8 +4299,8 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `sessionId`: string, **required**.
-- `oids`: array of string, **required**; maxItems `1000`. Array of OIDs to retrieve (at most 1000)
+- `sessionId`: string, **required**; maxLength `64`. Session ID from mcp\_od\_snmp\_create\_session
+- `oids`: array of string, **required**; minItems `1`, maxItems `100`, each item: maxLength `512`. Array of OIDs to retrieve (at most 100)
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -4248,15 +4312,19 @@ Parameters:
   "type": "object",
   "properties": {
     "sessionId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "description": "Session ID from mcp_od_snmp_create_session"
     },
     "oids": {
-      "maxItems": 1000,
+      "minItems": 1,
+      "maxItems": 100,
       "type": "array",
       "items": {
-        "type": "string"
+        "type": "string",
+        "maxLength": 512
       },
-      "description": "Array of OIDs to retrieve (at most 1000)"
+      "description": "Array of OIDs to retrieve (at most 100)"
     },
     "response_format": {
       "default": "markdown",
@@ -4296,9 +4364,9 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `host`: string, **required**. Hostname or IP address of target device
-- `community`: string.
-- `version`: string; one of `"1"`, `"3"`, `"2c"`.
+- `host`: string, **required**; maxLength `255`. Hostname or IP address of target device
+- `community`: string; minLength `1`, maxLength `255`. SNMP community string
+- `version`: string; one of `"1"`, `"2c"`. SNMP version. For version 3, use mcp\_od\_snmp\_create\_session.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -4311,14 +4379,19 @@ Parameters:
   "properties": {
     "host": {
       "type": "string",
+      "maxLength": 255,
       "description": "Hostname or IP address of target device"
     },
     "community": {
-      "type": "string"
+      "description": "SNMP community string",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "version": {
+      "description": "SNMP version. For version 3, use mcp_od_snmp_create_session.",
       "type": "string",
-      "enum": ["1", "3", "2c"]
+      "enum": ["1", "2c"]
     },
     "response_format": {
       "default": "markdown",
@@ -4358,9 +4431,9 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `networkRange`: string, **required**. Network range in CIDR notation
-- `community`: string.
-- `version`: string; one of `"1"`, `"3"`, `"2c"`.
+- `networkRange`: string, **required**; maxLength `64`. IPv4 network in CIDR notation, /24 or smaller (e.g., 192.168.1.0/24)
+- `community`: string; minLength `1`, maxLength `255`. SNMP community string
+- `version`: string; one of `"1"`, `"2c"`. SNMP version. For version 3, use mcp\_od\_snmp\_create\_session.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -4373,14 +4446,19 @@ Parameters:
   "properties": {
     "networkRange": {
       "type": "string",
-      "description": "Network range in CIDR notation"
+      "maxLength": 64,
+      "description": "IPv4 network in CIDR notation, /24 or smaller (e.g., 192.168.1.0/24)"
     },
     "community": {
-      "type": "string"
+      "description": "SNMP community string",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "version": {
+      "description": "SNMP version. For version 3, use mcp_od_snmp_create_session.",
       "type": "string",
-      "enum": ["1", "3", "2c"]
+      "enum": ["1", "2c"]
     },
     "response_format": {
       "default": "markdown",
@@ -4420,9 +4498,9 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `host`: string, **required**. Hostname or IP address of target device
-- `community`: string.
-- `version`: string; one of `"1"`, `"3"`, `"2c"`.
+- `host`: string, **required**; maxLength `255`. Hostname or IP address of target device
+- `community`: string; minLength `1`, maxLength `255`. SNMP community string
+- `version`: string; one of `"1"`, `"2c"`. SNMP version. For version 3, use mcp\_od\_snmp\_create\_session.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -4435,14 +4513,19 @@ Parameters:
   "properties": {
     "host": {
       "type": "string",
+      "maxLength": 255,
       "description": "Hostname or IP address of target device"
     },
     "community": {
-      "type": "string"
+      "description": "SNMP community string",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "version": {
+      "description": "SNMP version. For version 3, use mcp_od_snmp_create_session.",
       "type": "string",
-      "enum": ["1", "3", "2c"]
+      "enum": ["1", "2c"]
     },
     "response_format": {
       "default": "markdown",
@@ -4482,9 +4565,9 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `host`: string, **required**. Hostname or IP address of target device
-- `community`: string.
-- `version`: string; one of `"1"`, `"3"`, `"2c"`.
+- `host`: string, **required**; maxLength `255`. Hostname or IP address of target device
+- `community`: string; minLength `1`, maxLength `255`. SNMP community string
+- `version`: string; one of `"1"`, `"2c"`. SNMP version. For version 3, use mcp\_od\_snmp\_create\_session.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -4497,14 +4580,19 @@ Parameters:
   "properties": {
     "host": {
       "type": "string",
+      "maxLength": 255,
       "description": "Hostname or IP address of target device"
     },
     "community": {
-      "type": "string"
+      "description": "SNMP community string",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     },
     "version": {
+      "description": "SNMP version. For version 3, use mcp_od_snmp_create_session.",
       "type": "string",
-      "enum": ["1", "3", "2c"]
+      "enum": ["1", "2c"]
     },
     "response_format": {
       "default": "markdown",
@@ -4544,8 +4632,8 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `sessionId`: string, **required**.
-- `oid`: string, **required**. Base OID
+- `sessionId`: string, **required**; maxLength `64`. Session ID from mcp\_od\_snmp\_create\_session
+- `oid`: string, **required**; maxLength `512`. Base OID
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -4557,10 +4645,13 @@ Parameters:
   "type": "object",
   "properties": {
     "sessionId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "description": "Session ID from mcp_od_snmp_create_session"
     },
     "oid": {
       "type": "string",
+      "maxLength": 512,
       "description": "Base OID"
     },
     "response_format": {
@@ -4601,8 +4692,8 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `sessionId`: string, **required**.
-- `oid`: string, **required**. Base OID
+- `sessionId`: string, **required**; maxLength `64`. Session ID from mcp\_od\_snmp\_create\_session
+- `oid`: string, **required**; maxLength `512`. Base OID
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -4614,10 +4705,13 @@ Parameters:
   "type": "object",
   "properties": {
     "sessionId": {
-      "type": "string"
+      "type": "string",
+      "maxLength": 64,
+      "description": "Session ID from mcp_od_snmp_create_session"
     },
     "oid": {
       "type": "string",
+      "maxLength": 512,
       "description": "Base OID"
     },
     "response_format": {

@@ -37,7 +37,9 @@ const toolDefinitions: ToolRegistration[] = [
   {
     name: 'mcp_od_net_wget',
     title: 'HTTP Fetch (wget)',
-    description: 'Download content from HTTP/HTTPS URLs. Use to test HTTP connectivity and retrieve web content.',
+    description:
+      'Fetch an HTTP/HTTPS URL from the server, up to 2 MiB of body. It reaches whatever the server can reach, ' +
+      'private addresses included, unless the operator limits it to the public internet.',
     inputSchema: WgetInputShape,
     handler: toolExecutors.wget,
     annotations: ToolAnnotations,

@@ -713,6 +713,18 @@ project is `COMPOSE_PROJECT_NAME`, or the name of the server's working directory
 names, or set `MCP_OD_SNMP_DOCKER_CONTAINER` to the name of a running container that has them, as
 the message says.
 
+### An `nmap`, `snmp` or `net-utils` tool refuses its input or stops early
+
+| The message says                                         | Cause and fix                                                                                                                                                                    |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `The targets cover … addresses and one scan may cover …` | The scan is larger than `MCP_OD_MAX_SCAN_ADDRESSES`. Split it, or raise the variable                                                                                             |
+| `8 scans are already running`                            | Wait for one to finish. A client that cancels its call ends the scan                                                                                                             |
+| `timing_template 5` and `MCP_OD_NMAP_ALLOW_T5`           | Use 4, or turn the variable on                                                                                                                                                   |
+| `has … hosts and one call covers at most 254`            | SNMP discovery takes a /24 or smaller. Make one call for each /24                                                                                                                |
+| `SNMPv3 …` when a session is created                     | The options do not fit together: a user is always needed, a key needs its protocol, and privacy needs authentication                                                             |
+| `Unknown object identifier` for a name                   | The MIB that defines the name is not installed where the command runs ([System tools](INSTALL.md#system-tools)). Use the numeric OID, or for `mcp_od_snmp_table` install the MIB |
+| `did not finish within … seconds`                        | The program was ended at its deadline. Ask for less, or raise the call's timeout where it has one                                                                                |
+
 ## Docker
 
 ### `docker compose ps` shows `mcp-server` as `unhealthy` or `Restarting`

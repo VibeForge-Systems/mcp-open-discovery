@@ -1,17 +1,59 @@
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
+import { CommandDeadlineError, mapPool, runCommand, stderrOf } from './command';
+import { unbracketHost, requireHost, hostKind } from './net-target';
 import { describePermissionDenial, getErrorMessage } from './shared';
 import type {
   CommandExecutionResult,
   InterfaceDetails,
+  SecurityLevel,
+  SnmpItems,
   SnmpResponseItem,
   SnmpSessionOptions,
   SnmpSessionRecord,
 } from './types';
+import { numericOid, parseVarbinds, presentOnly, requireOid, textOf } from './varbinds';
 
 const snmpSessions = new Map<string, SnmpSessionRecord>();
+
+/** Sessions hold secrets in memory, so the table is bounded and an unused session does not stay. */
+const MAX_SESSIONS = 256;
+const SESSION_IDLE_MS = 10 * 60 * 1000;
+
+/** Net-SNMP programs one discovery or topology call runs at the same moment. */
+const POOL_SIZE = 16;
+/** Hosts in a /24. A larger range is refused. */
+const MAX_DISCOVERY_HOSTS = 254;
+/** Interfaces or processes reported for one device. */
+const MAX_ROWS = 2000;
+/** For the rows of a tool that joins several answers into one result. */
+const MAX_RESULT_BYTES = 1024 * 1024;
+const MAX_TEXT_LENGTH = 1024;
+
+/** Added to the time Net-SNMP itself needs before it gives up. */
+const DEADLINE_MARGIN_MS = 2000;
+const WALK_DEADLINE_MS = 60_000;
+const MAX_DEADLINE_MS = 120_000;
+/** For a whole discovery or topology call. */
+const SWEEP_DEADLINE_MS = 600_000;
+const PROBE_DEADLINE_MS = 5000;
+/** How long the answer to "where do the programs run" holds. */
+const PLACEMENT_TTL_MS = 60_000;
+
+/** MIB settings an operator can use for names and tables. */
+const SNMP_ENV = ['MIBS', 'MIBDIRS'] as const;
+/** How the docker client finds its daemon. */
+const DOCKER_ENV = [
+  'DOCKER_HOST',
+  'DOCKER_CONTEXT',
+  'DOCKER_CONFIG',
+  'DOCKER_CERT_PATH',
+  'DOCKER_TLS_VERIFY',
+  'DOCKER_API_VERSION',
+  'XDG_RUNTIME_DIR',
+  'SSH_AUTH_SOCK',
+] as const;
 
 const SNMP_DOCKER_CONTAINER_ENV_KEYS = ['MCP_OD_SNMP_DOCKER_CONTAINER', 'SNMP_DOCKER_CONTAINER'] as const;
 const SNMP_DOCKER_SERVICE = process.env.MCP_OD_SNMP_DOCKER_SERVICE?.trim() || 'mcp-server';
@@ -240,16 +282,16 @@ function resolveComposeProjectName(): string {
   return cwdName.toLowerCase().replace(/[^a-z0-9_-]/g, '');
 }
 
-function commandExists(command: string): boolean {
+async function commandExists(command: string): Promise<boolean> {
   const locator = process.platform === 'win32' ? 'where' : 'which';
-  const result = spawnSync(locator, [command], {
-    stdio: 'ignore',
-  });
-
-  return result.status === 0;
+  try {
+    return (await runCommand(locator, [command], { deadlineMs: PROBE_DEADLINE_MS })).exitCode === 0;
+  } catch {
+    return false;
+  }
 }
 
-function resolveDockerContainerName(): string | null {
+async function resolveDockerContainerName(): Promise<string | null> {
   for (const envKey of SNMP_DOCKER_CONTAINER_ENV_KEYS) {
     const explicit = process.env[envKey]?.trim();
     if (explicit) {
@@ -257,37 +299,112 @@ function resolveDockerContainerName(): string | null {
     }
   }
 
-  const result = spawnSync(
-    'docker',
-    [
-      'ps',
-      '--filter',
-      `label=com.docker.compose.project=${resolveComposeProjectName()}`,
-      '--filter',
-      `label=com.docker.compose.service=${SNMP_DOCKER_SERVICE}`,
-      '--format',
-      '{{.Names}}',
-    ],
-    {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    },
-  );
-
-  if (result.status !== 0 || !result.stdout) {
+  try {
+    const result = await runCommand(
+      'docker',
+      [
+        'ps',
+        '--filter',
+        `label=com.docker.compose.project=${resolveComposeProjectName()}`,
+        '--filter',
+        `label=com.docker.compose.service=${SNMP_DOCKER_SERVICE}`,
+        '--format',
+        '{{.Names}}',
+      ],
+      { deadlineMs: PROBE_DEADLINE_MS, env: DOCKER_ENV },
+    );
+    if (result.exitCode !== 0) {
+      return null;
+    }
+    return (
+      result.stdout
+        .split(/\r?\n/)
+        .map((value) => value.trim())
+        .find(Boolean) ?? null
+    );
+  } catch {
     return null;
   }
+}
 
-  return (
-    result.stdout
-      .split(/\r?\n/)
-      .map((value) => value.trim())
-      .find(Boolean) ?? null
+interface Placement {
+  containerName: string | null;
+  onHost: boolean;
+}
+
+const placements = new Map<string, { expires: number; placement: Promise<Placement> }>();
+
+/**
+ * Where a program runs when the server is on a host: in a container, or beside the server.
+ *
+ * Asked once a minute per program and never on the event loop, and shared by the calls that ask
+ * meanwhile. It is not asked once for good, because a container can start after the server does.
+ */
+function placementOf(command: string): Promise<Placement> {
+  const known = placements.get(command);
+  if (known && known.expires > Date.now()) {
+    return known.placement;
+  }
+  const placement = Promise.all([resolveDockerContainerName(), commandExists(command)]).then(
+    ([containerName, onHost]) => ({ containerName, onHost }),
   );
+  const entry = { expires: Date.now() + PLACEMENT_TTL_MS, placement };
+  placements.set(command, entry);
+  void placement.then(({ containerName, onHost }) => {
+    // Nowhere to run it may be a lookup that failed, so ask again soon.
+    if (!containerName && !onHost) entry.expires = Date.now() + PROBE_DEADLINE_MS;
+  });
+  return placement;
 }
 
 function intToIp(value: number): string {
   return [(value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff].join('.');
+}
+
+function requireInteger(name: string, value: number, low: number, high: number): void {
+  if (!Number.isInteger(value) || value < low || value > high) {
+    throw new Error(`${name} must be a whole number from ${low} to ${high}`);
+  }
+}
+
+/** Refuses a set of options that would run with less protection than it reads as having. */
+function checkSessionOptions(options: SnmpSessionOptions): void {
+  if (unbracketHost(options.host) === null) {
+    requireHost(options.host);
+  }
+  requireInteger('port', options.port, 1, 65535);
+  requireInteger('timeout', options.timeout, 1000, 60_000);
+  requireInteger('retries', options.retries, 0, 5);
+
+  const { user, authProtocol, authKey, privProtocol, privKey, securityLevel } = options;
+  if (options.version !== '3') {
+    if (user || authProtocol || authKey || privProtocol || privKey || securityLevel) {
+      throw new Error(`user, keys and securityLevel need version 3, and this session is version ${options.version}`);
+    }
+    return;
+  }
+  if (!user) {
+    throw new Error('SNMPv3 needs a user');
+  }
+  if (Boolean(authProtocol) !== Boolean(authKey)) {
+    throw new Error('SNMPv3 authentication needs both authProtocol and authKey');
+  }
+  if (Boolean(privProtocol) !== Boolean(privKey)) {
+    throw new Error('SNMPv3 privacy needs both privProtocol and privKey');
+  }
+  if (privKey && !authKey) {
+    throw new Error('SNMPv3 privacy needs authentication too: give authProtocol and authKey');
+  }
+  if (securityLevel && securityLevel !== 'noAuthNoPriv' && !authKey) {
+    throw new Error(`securityLevel ${securityLevel} needs authProtocol and authKey`);
+  }
+  if (securityLevel === 'authPriv' && !privKey) {
+    throw new Error('securityLevel authPriv needs privProtocol and privKey');
+  }
+}
+
+function securityLevelOf(options: SnmpSessionOptions): SecurityLevel {
+  return options.securityLevel ?? (options.privKey ? 'authPriv' : options.authKey ? 'authNoPriv' : 'noAuthNoPriv');
 }
 
 function toSessionOptions(options: Partial<SnmpSessionOptions>): SnmpSessionOptions {
@@ -315,83 +432,104 @@ function toSessionOptions(options: Partial<SnmpSessionOptions>): SnmpSessionOpti
   if (options.privKey) {
     sessionOptions.privKey = options.privKey;
   }
+  if (options.securityLevel) {
+    sessionOptions.securityLevel = options.securityLevel;
+  }
 
+  checkSessionOptions(sessionOptions);
   return sessionOptions;
 }
 
-async function executeSnmpCommand(command: string, args: string[], timeout = 5000): Promise<CommandExecutionResult> {
-  return new Promise((resolve, reject) => {
-    const containerName = EXEC_DIRECTLY ? null : resolveDockerContainerName();
-    const canUseHostCommand = !EXEC_DIRECTLY && commandExists(command);
-    const processCommand = EXEC_DIRECTLY || (canUseHostCommand && !containerName) ? command : 'docker';
-    const processArgs =
-      EXEC_DIRECTLY || (canUseHostCommand && !containerName) ? args : ['exec', containerName ?? '', command, ...args];
+/** The device did not answer, or refused. Any other failure is this server's own. */
+class DeviceError extends Error {}
 
-    if (!EXEC_DIRECTLY && !containerName && !canUseHostCommand) {
-      reject(
-        new Error(
-          withDetectionContext(
-            `Unable to execute ${command}. Install Net-SNMP host binaries or start the Docker mcp-server container for project ${resolveComposeProjectName()}, or set MCP_OD_SNMP_DOCKER_CONTAINER explicitly.`,
-          ),
-        ),
-      );
-      return;
-    }
+/**
+ * Runs in the container ahead of the program. It reports its process id, which the program keeps,
+ * and drops the container's environment except for what Net-SNMP needs.
+ */
+const CONTAINER_START =
+  'echo "$$" >&2; exec env -i PATH="$PATH" ${HOME+"HOME=$HOME"} ${MIBS+"MIBS=$MIBS"} ${MIBDIRS+"MIBDIRS=$MIBDIRS"} "$@"';
+/** How `timeout` ends: 124 from coreutils, or the program's own end by SIGTERM or SIGKILL. */
+const TIMEOUT_EXIT_CODES = new Set([124, 137, 143]);
+/** docker's own failures, as opposed to the program's. */
+const DOCKER_FAILURE =
+  /^(?:Error response from daemon|Error: No such container|Cannot connect to the Docker daemon|OCI runtime)/m;
 
-    const child = spawn(processCommand, processArgs, {
-      stdio: 'pipe',
-      timeout,
-    }) as ChildProcessWithoutNullStreams;
-
-    let stdout = '';
-    let stderr = '';
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
-    });
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    child.on('close', (code: number | null) => {
-      if (code === 0) {
-        resolve({ output: stdout.trim() });
-        return;
-      }
-
-      reject(new Error(`Command failed with code ${code ?? 'unknown'}: ${stderr || stdout}`));
-    });
-    child.on('error', (error: Error) => {
-      reject(new Error(withDetectionContext(`Process error: ${error.message}`)));
-    });
-  });
+/** Stopping the docker client leaves the program running in the container, so it is ended there. */
+async function stopInContainer(containerName: string, stderr: string): Promise<void> {
+  const pid = /^(\d+)\r?\n/.exec(stderr)?.[1];
+  if (pid) {
+    await runCommand('docker', ['exec', containerName, 'kill', pid], {
+      deadlineMs: PROBE_DEADLINE_MS,
+      env: DOCKER_ENV,
+    }).catch(() => undefined);
+  }
 }
 
-function parseSnmpResponse(output: string): SnmpResponseItem[] {
-  const results: SnmpResponseItem[] = [];
-  for (const line of output.split('\n').filter((value) => value.trim())) {
-    const match = line.match(/^(.+?)\s*=\s*(.+?):\s*(.+)$/);
-    if (match) {
-      results.push({
-        oid: match[1]?.trim() ?? '',
-        type: match[2]?.trim() ?? 'STRING',
-        value: match[3]?.trim() ?? '',
-      });
-      continue;
-    }
+async function executeSnmpCommand(
+  command: string,
+  args: string[],
+  deadlineMs: number,
+  signal?: AbortSignal,
+): Promise<CommandExecutionResult> {
+  let program = command;
+  let programArgs = args;
+  let limit = deadlineMs;
+  let env: readonly string[] = SNMP_ENV;
+  let container: string | null = null;
 
-    if (line.includes('=')) {
-      const [oid, rest] = line.split('=', 2);
-      if (!oid) {
-        continue;
-      }
-      results.push({
-        oid: oid.trim(),
-        type: 'STRING',
-        value: rest?.trim() ?? '',
-      });
+  if (!EXEC_DIRECTLY) {
+    const { containerName, onHost } = await placementOf(command);
+    if (containerName) {
+      // A timer in the container ends the program even when this server is gone. The client gets a
+      // little longer, to report that.
+      container = containerName;
+      const seconds = String(Math.ceil(deadlineMs / 1000));
+      program = 'docker';
+      programArgs = ['exec', containerName, 'sh', '-c', CONTAINER_START, 'sh'];
+      programArgs.push('timeout', '-k', '2', seconds, command, ...args);
+      limit = deadlineMs + 5000;
+      env = DOCKER_ENV;
+    } else if (!onHost) {
+      throw new Error(
+        withDetectionContext(
+          `Unable to execute ${command}. Install Net-SNMP host binaries or start the Docker mcp-server container for project ${resolveComposeProjectName()}, or set MCP_OD_SNMP_DOCKER_CONTAINER explicitly.`,
+        ),
+      );
     }
   }
-  return results;
+
+  let result;
+  try {
+    result = await runCommand(program, programArgs, { deadlineMs: limit, signal, env });
+  } catch (error) {
+    if (container) {
+      await stopInContainer(container, stderrOf(error));
+    }
+    if (error instanceof CommandDeadlineError) {
+      throw new DeviceError(error.message, { cause: error });
+    }
+    if ((error as NodeJS.ErrnoException).syscall) {
+      throw new Error(withDetectionContext(`Process error: ${getErrorMessage(error)}`), { cause: error });
+    }
+    throw error;
+  }
+  if (container && result.truncated) {
+    await stopInContainer(container, result.stderr);
+  }
+  if (result.exitCode !== 0 && !result.truncated) {
+    const code = result.exitCode ?? 0;
+    if (container && TIMEOUT_EXIT_CODES.has(code)) {
+      throw new DeviceError(`${command} did not finish within ${Math.ceil(deadlineMs / 1000)} seconds`);
+    }
+    const stderr = container ? result.stderr.replace(/^\d+\r?\n/, '') : result.stderr;
+    const message = `Command failed with code ${result.exitCode ?? 'unknown'}: ${stderr || result.stdout}`;
+    if (container && (code >= 125 || DOCKER_FAILURE.test(stderr))) {
+      throw new Error(withDetectionContext(message));
+    }
+    throw new DeviceError(message);
+  }
+  return { output: result.stdout.trim(), truncated: result.truncated };
 }
 
 /**
@@ -403,9 +541,8 @@ function parseSnmpResponse(output: string): SnmpResponseItem[] {
  *    notPresent(6), lowerLayerDown(7) and unknown(4) are not "down" — a port with no transceiver
  *    fitted (notPresent) and a port an operator shut (down) are different facts, and this server
  *    feeds a CMDB that cannot recover the difference once we have flattened it.
- * 2. It also mislabels genuinely UP ports. buildSnmpArgs passes no -On/-Oe, so on any host with
- *    IF-MIB loaded net-snmp prints `INTEGER: up(1)` and parseSnmpResponse hands us the string
- *    'up(1)' — which is not '1', so a healthy interface was reported down.
+ * 2. It would also mislabel genuinely UP ports wherever a MIB is loaded: with IF-MIB
+ *    net-snmp prints `INTEGER: up(1)` and the parser hands us the string 'up(1)' — which is not '1', so a healthy interface was reported down.
  */
 const IF_ADMIN_STATUS_BY_CODE: Readonly<Record<string, string>> = {
   '1': 'up',
@@ -460,185 +597,358 @@ function decodeIfMibStatus(varbinds: SnmpResponseItem[], byCode: Readonly<Record
 
 function getSession(sessionId: string): SnmpSessionRecord {
   const session = snmpSessions.get(sessionId);
-  if (!session) {
+  if (!session || Date.now() - session.lastUsed > SESSION_IDLE_MS) {
+    snmpSessions.delete(sessionId);
     throw new Error(`SNMP session ${sessionId} not found`);
   }
   session.lastUsed = Date.now();
   return session;
 }
 
-function buildSnmpArgs(session: SnmpSessionRecord): string[] {
-  const args = [
-    '-v',
-    session.options.version,
-    '-c',
-    session.options.community,
-    '-t',
-    Math.floor(session.options.timeout / 1000).toString(),
-    '-r',
-    session.options.retries.toString(),
-  ];
+/**
+ * The transport is named, because Net-SNMP reads `tcp:161` as a transport and a port, and so would
+ * read a host called `tcp`.
+ */
+function agentAddress(options: SnmpSessionOptions): string {
+  const host = unbracketHost(options.host) ?? requireHost(options.host);
+  return hostKind(host) === 'ipv6' ? `udp6:[${host}]:${options.port}` : `udp:${host}:${options.port}`;
+}
 
-  if (session.options.version === '3') {
-    if (session.options.user) {
-      args.push('-u', session.options.user);
+/** Options, the end-of-options marker, the agent and the OIDs. `mibs` keeps the operator's MIB files. */
+function buildSnmpArgs(session: SnmpSessionRecord, oids: string[], mibs = false): string[] {
+  const { options } = session;
+  checkSessionOptions(options);
+  const args = ['-v', options.version];
+
+  if (options.version === '3') {
+    const level = securityLevelOf(options);
+    // Named every time: without it Net-SNMP takes the level from snmp.conf, or else sends the
+    // request with neither authentication nor privacy, whatever keys it was given.
+    args.push('-l', level, '-u', options.user ?? '');
+    if (level !== 'noAuthNoPriv') {
+      args.push('-a', (options.authProtocol ?? '').toUpperCase(), '-A', options.authKey ?? '');
     }
-    if (session.options.authProtocol) {
-      args.push('-a', session.options.authProtocol.toUpperCase());
+    if (level === 'authPriv') {
+      args.push('-x', (options.privProtocol ?? '').toUpperCase(), '-X', options.privKey ?? '');
     }
-    if (session.options.authKey) {
-      args.push('-A', session.options.authKey);
-    }
-    if (session.options.privProtocol) {
-      args.push('-x', session.options.privProtocol.toUpperCase());
-    }
-    if (session.options.privKey) {
-      args.push('-X', session.options.privKey);
-    }
+  } else {
+    args.push('-c', options.community);
   }
 
-  args.push(`${session.options.host}:${session.options.port}`);
+  args.push('-t', String(Math.floor(options.timeout / 1000)), '-r', String(options.retries));
+  if (!mibs) {
+    args.push('-m', '', '-On');
+  }
+  args.push('--', agentAddress(options), ...oids.map(requireOid));
   return args;
 }
 
+/**
+ * Longest a request can take before Net-SNMP gives up on it, with a ceiling no caller can raise.
+ * Version 3 first asks the agent for its engine id, and may have to match its clock.
+ */
+function requestDeadline(options: SnmpSessionOptions): number {
+  const exchanges = options.version === '3' ? 3 : 1;
+  return Math.min(exchanges * options.timeout * (options.retries + 1) + DEADLINE_MARGIN_MS, MAX_DEADLINE_MS);
+}
+
+/** A walk is many requests, so it gets a minute even when each of them is quick to time out. */
+function walkDeadline(options: SnmpSessionOptions): number {
+  return Math.max(requestDeadline(options), WALK_DEADLINE_MS);
+}
+
+/** Names become numeric OIDs through the MIB files of the machine that has the Net-SNMP programs. */
+async function toNumericOids(oids: string[], signal?: AbortSignal): Promise<string[]> {
+  const resolved = oids.map((oid) => numericOid(requireOid(oid)));
+  const names = oids.filter((_, index) => resolved[index] === null);
+  if (names.length === 0) {
+    return resolved.filter((oid) => oid !== null);
+  }
+  const { output } = await executeSnmpCommand('snmptranslate', ['-On', '-IR', '--', ...names], 10_000, signal);
+  const translated = output.split(/\r?\n/).filter((line) => line.trim());
+  if (translated.length !== names.length || translated.some((line) => numericOid(line) === null)) {
+    throw new Error(`Could not turn ${names.join(', ')} into numeric OIDs. Use numeric OIDs.`);
+  }
+  return resolved.map((oid) => oid ?? translated.shift() ?? '');
+}
+
 export function createSnmpSession(host: string, options: Partial<SnmpSessionOptions> = {}): { sessionId: string } {
+  const session = openSession(host, options);
+  dropIdleSessions();
+  if (snmpSessions.size >= MAX_SESSIONS) {
+    throw new Error(`${MAX_SESSIONS} SNMP sessions are open. Close one with mcp_od_snmp_close_session first.`);
+  }
   const sessionId = crypto.randomUUID();
-  const sessionOptions = toSessionOptions(options);
-  sessionOptions.host = host;
-  snmpSessions.set(sessionId, {
-    options: sessionOptions,
-    lastUsed: Date.now(),
-  });
+  snmpSessions.set(sessionId, session);
   return { sessionId };
+}
+
+/** A checked session that is not in the table, for one tool call. */
+function openSession(host: string, options: Partial<SnmpSessionOptions>): SnmpSessionRecord {
+  return { options: toSessionOptions({ ...options, host }), lastUsed: Date.now() };
 }
 
 export function closeSnmpSession(sessionId: string): boolean {
   return snmpSessions.delete(sessionId);
 }
 
-export async function snmpGet(sessionId: string, oids: string[]): Promise<SnmpResponseItem[]> {
-  const session = getSession(sessionId);
-  const output = await executeSnmpCommand(
-    'snmpget',
-    [...buildSnmpArgs(session), ...oids],
-    session.options.timeout + 1000,
-  );
-  return parseSnmpResponse(output.output);
+/** Forgets every session. Runs when the plugin is activated, so none outlives a deactivation. */
+export function clearSnmpSessions(): void {
+  snmpSessions.clear();
 }
 
-export async function snmpGetNext(sessionId: string, oids: string[]): Promise<SnmpResponseItem[]> {
+async function getValues(session: SnmpSessionRecord, oids: string[], signal?: AbortSignal): Promise<SnmpItems> {
+  const numeric = await toNumericOids(oids, signal);
+  const deadline = requestDeadline(session.options);
+  const { output, truncated } = await executeSnmpCommand('snmpget', buildSnmpArgs(session, numeric), deadline, signal);
+  return { items: parseVarbinds(output, numeric, truncated), truncated };
+}
+
+async function walkValues(session: SnmpSessionRecord, oid: string, signal?: AbortSignal): Promise<SnmpItems> {
+  const numeric = await toNumericOids([oid], signal);
+  const deadline = walkDeadline(session.options);
+  const { output, truncated } = await executeSnmpCommand('snmpwalk', buildSnmpArgs(session, numeric), deadline, signal);
+  return { items: parseVarbinds(output, numeric, truncated), truncated };
+}
+
+/** A walk without the line Net-SNMP prints for a table the device does not have. */
+async function walkPresent(session: SnmpSessionRecord, oid: string, signal?: AbortSignal): Promise<SnmpItems> {
+  const { items, truncated } = await walkValues(session, oid, signal);
+  return { items: presentOnly(items), truncated };
+}
+
+export async function snmpGet(sessionId: string, oids: string[], signal?: AbortSignal): Promise<SnmpItems> {
+  return getValues(getSession(sessionId), oids, signal);
+}
+
+export async function snmpGetNext(sessionId: string, oids: string[], signal?: AbortSignal): Promise<SnmpItems> {
   const session = getSession(sessionId);
-  const output = await executeSnmpCommand(
+  const numeric = await toNumericOids(oids, signal);
+  const deadline = requestDeadline(session.options);
+  const { output, truncated } = await executeSnmpCommand(
     'snmpgetnext',
-    [...buildSnmpArgs(session), ...oids],
-    session.options.timeout + 1000,
+    buildSnmpArgs(session, numeric),
+    deadline,
+    signal,
   );
-  return parseSnmpResponse(output.output);
+  return { items: parseVarbinds(output, null, truncated), truncated };
 }
 
-export async function snmpWalk(sessionId: string, oid: string): Promise<SnmpResponseItem[]> {
-  const session = getSession(sessionId);
-  const output = await executeSnmpCommand('snmpwalk', [...buildSnmpArgs(session), oid], session.options.timeout + 1000);
-  return parseSnmpResponse(output.output);
+export async function snmpWalk(sessionId: string, oid: string, signal?: AbortSignal): Promise<SnmpItems> {
+  return walkValues(getSession(sessionId), oid, signal);
 }
 
-export async function snmpTable(sessionId: string, oid: string): Promise<{ table: string[] }> {
+export async function snmpTable(
+  sessionId: string,
+  oid: string,
+  signal?: AbortSignal,
+): Promise<{ table: string[]; truncated?: true }> {
   const session = getSession(sessionId);
-  const output = await executeSnmpCommand(
+  // snmptable lays the columns out from the MIB, so this one command keeps the MIB files.
+  const { output, truncated } = await executeSnmpCommand(
     'snmptable',
-    [...buildSnmpArgs(session), oid],
-    session.options.timeout + 1000,
+    buildSnmpArgs(session, [oid], true),
+    walkDeadline(session.options),
+    signal,
   );
-  return { table: output.output.split('\n').filter((value) => value.trim()) };
+  const table = output.split('\n').filter((value) => value.trim());
+  return truncated ? { table, truncated } : { table };
+}
+
+/** The addresses to probe in an IPv4 CIDR range: network and broadcast are left out, except in /31 and /32. */
+export function discoveryAddresses(targetRange: string): string[] {
+  const match = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(targetRange);
+  const prefix = Number(match?.[2]);
+  if (!match?.[1] || hostKind(match[1]) !== 'ipv4' || prefix > 32) {
+    throw new Error('Invalid target range. Expected an IPv4 network such as 192.168.1.0/24');
+  }
+  const hostCount = prefix >= 31 ? 2 ** (32 - prefix) : 2 ** (32 - prefix) - 2;
+  if (hostCount > MAX_DISCOVERY_HOSTS) {
+    throw new Error(
+      `${targetRange} has ${hostCount} hosts and one call covers at most ${MAX_DISCOVERY_HOSTS}. Split it into /24 ranges.`,
+    );
+  }
+  const base = match[1].split('.').reduce((total, octet) => total * 256 + Number(octet), 0);
+  const network = base - (base % 2 ** (32 - prefix));
+  const first = prefix >= 31 ? network : network + 1;
+  return Array.from({ length: hostCount }, (_, index) => intToIp(first + index));
+}
+
+/** A failure that belongs to the whole call, as opposed to one device that did not answer. */
+function rethrowWhenStopped(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw new Error('The sweep was cancelled or passed its 10 minute limit, so it was stopped');
+  }
+}
+
+function sweepSignal(signal: AbortSignal | undefined): AbortSignal {
+  const deadline = AbortSignal.timeout(SWEEP_DEADLINE_MS);
+  return signal ? AbortSignal.any([signal, deadline]) : deadline;
 }
 
 export async function snmpDiscover(
   targetRange: string,
   options: Partial<SnmpSessionOptions> = {},
+  callSignal?: AbortSignal,
 ): Promise<Array<Record<string, string>>> {
-  const [baseIp, cidrValue] = targetRange.split('/');
-  if (!baseIp || !cidrValue) {
-    throw new Error('Invalid target range format. Expected: x.x.x.x/y');
-  }
+  const signal = sweepSignal(callSignal);
+  const addresses = discoveryAddresses(targetRange);
+  const probeOptions: Partial<SnmpSessionOptions> = {
+    ...options,
+    timeout: Math.max(1000, Math.floor((options.timeout ?? 5000) / 3)),
+    retries: 0,
+  };
+  // Once, before anything is sent: a mistake in the options is an error, not a range with no devices.
+  toSessionOptions({ ...probeOptions, host: addresses[0] ?? '' });
 
-  const cidr = Number.parseInt(cidrValue, 10);
-  if (Number.isNaN(cidr) || cidr < 0 || cidr > 32) {
-    throw new Error('Invalid CIDR value');
-  }
-
-  const octets = baseIp.split('.').map((part) => Number.parseInt(part, 10));
-  if (octets.length !== 4 || octets.some((part) => Number.isNaN(part) || part < 0 || part > 255)) {
-    throw new Error('Invalid target range IP address');
-  }
-
-  const baseAddress =
-    (((octets[0] ?? 0) << 24) | ((octets[1] ?? 0) << 16) | ((octets[2] ?? 0) << 8) | (octets[3] ?? 0)) >>> 0;
-  const mask = cidr === 0 ? 0 : (0xffffffff << (32 - cidr)) >>> 0;
-  const networkAddress = baseAddress & mask;
-  const hostCount = cidr >= 31 ? 0 : 2 ** (32 - cidr) - 2;
-  const maxHosts = Math.min(hostCount, 254);
-  const results: Array<Record<string, string>> = [];
-
-  const tasks = Array.from({ length: maxHosts }, async (_, index) => {
-    const ip = intToIp((networkAddress + index + 1) >>> 0);
-    const { sessionId } = createSnmpSession(ip, {
-      community: options.community ?? 'public',
-      version: options.version ?? '2c',
-      port: options.port ?? 161,
-      timeout: Math.floor((options.timeout ?? 5000) / 3),
-      retries: 0,
-    });
-
+  const found = await mapPool(addresses, POOL_SIZE, async (ip) => {
     try {
-      const result = await snmpGet(sessionId, ['1.3.6.1.2.1.1.1.0', '1.3.6.1.2.1.1.5.0']);
-      results.push({
+      const { items } = await getValues(
+        openSession(ip, probeOptions),
+        ['1.3.6.1.2.1.1.1.0', '1.3.6.1.2.1.1.5.0'],
+        signal,
+      );
+      return {
         ip,
-        sysName: result[1]?.value ?? 'Unknown',
-        sysDesc: result[0]?.value ?? 'Unknown',
-      });
-    } catch {
-    } finally {
-      closeSnmpSession(sessionId);
+        sysName: valueAt(items, '.1.3.6.1.2.1.1.5.0') ?? 'Unknown',
+        sysDesc: valueAt(items, '.1.3.6.1.2.1.1.1.0') ?? 'Unknown',
+      };
+    } catch (error) {
+      rethrowWhenStopped(signal);
+      // Only silence from the device means that no device is there.
+      if (!(error instanceof DeviceError)) throw error;
+      return null;
     }
   });
+  return found.filter((device) => device !== null);
+}
 
-  await Promise.all(tasks);
-  return results;
+/** One text value, or undefined when the device has none. Longer than any real one, it is cut off. */
+function valueAt(items: SnmpResponseItem[], oid: string): string | undefined {
+  const item = presentOnly(items).find((candidate) => candidate.oid === oid);
+  return item && textOf(item).slice(0, MAX_TEXT_LENGTH);
+}
+
+/** Counts out the size of a result, so many large answers cannot add up to one without limit. */
+class ResultBudget {
+  private left = MAX_RESULT_BYTES;
+
+  take(value: unknown): boolean {
+    const size = Buffer.byteLength(JSON.stringify(value));
+    if (size > this.left) {
+      this.left = 0;
+      return false;
+    }
+    this.left -= size;
+    return true;
+  }
+}
+
+/** The rows that fit in one result. */
+function fittingRows<T>(rows: T[], budget = new ResultBudget()): { rows: T[]; truncated: boolean } {
+  const cut = rows.slice(0, MAX_ROWS).findIndex((row) => !budget.take(row));
+  const kept = rows.slice(0, cut === -1 ? MAX_ROWS : cut);
+  return { rows: kept, truncated: kept.length < rows.length };
+}
+
+const IF_TABLE = '1.3.6.1.2.1.2.2.1';
+
+/**
+ * Chosen columns of ifTable, one walk each, keyed by interface index.
+ *
+ * One walk per column and not one request per interface: the device says how many interfaces it has,
+ * and must not thereby decide how many programs this server starts.
+ */
+async function readInterfaceColumns(
+  session: SnmpSessionRecord,
+  columns: readonly number[],
+  signal?: AbortSignal,
+): Promise<{
+  indexes: string[];
+  columns: Map<number, Map<string, SnmpResponseItem[]>>;
+  columnErrors: Record<string, string>;
+  truncated: boolean;
+}> {
+  const indexWalk = await walkPresent(session, `${IF_TABLE}.1`, signal);
+  const indexes = indexWalk.items.map((item) => item.value).filter((value) => /^\d{1,10}$/.test(value));
+  const columnErrors: Record<string, string> = {};
+  let columnsTruncated = false;
+  const read = await mapPool(columns, POOL_SIZE, async (column) => {
+    const byIndex = new Map<string, SnmpResponseItem[]>();
+    try {
+      const walk = await walkPresent(session, `${IF_TABLE}.${column}`, signal);
+      columnsTruncated ||= walk.truncated;
+      for (const item of walk.items) {
+        byIndex.set(item.oid.slice(item.oid.lastIndexOf('.') + 1), [item]);
+      }
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+      columnErrors[`${IF_TABLE}.${column}`] = getErrorMessage(error);
+    }
+    return [column, byIndex] as const;
+  });
+  return {
+    indexes: indexes.slice(0, MAX_ROWS),
+    columns: new Map(read),
+    columnErrors,
+    truncated: indexWalk.truncated || columnsTruncated || indexes.length > MAX_ROWS,
+  };
+}
+
+function firstText(items: SnmpResponseItem[] | undefined): string | undefined {
+  return items?.[0] && textOf(items[0]);
+}
+
+/** One request for one or more OIDs, for the tools that read fixed numeric OIDs. */
+async function readOne(session: SnmpSessionRecord, oids: string[], signal?: AbortSignal): Promise<SnmpResponseItem[]> {
+  return presentOnly((await getValues(session, oids, signal)).items);
+}
+
+/** What a reader has to know about a table that is not complete. */
+function sweepNotes(table: { columnErrors: Record<string, string>; truncated: boolean }): Record<string, unknown> {
+  return {
+    ...(Object.keys(table.columnErrors).length > 0 ? { columnErrors: table.columnErrors } : {}),
+    ...(table.truncated ? { truncated: true } : {}),
+  };
 }
 
 export async function snmpDeviceInventory(
   host: string,
   options: Partial<SnmpSessionOptions> = {},
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  const { sessionId } = createSnmpSession(host, options);
+  const session = openSession(host, options);
 
   try {
     const systemInfo = await Promise.all([
-      snmpGet(sessionId, ['1.3.6.1.2.1.1.1.0']),
-      snmpGet(sessionId, ['1.3.6.1.2.1.1.2.0']),
-      snmpGet(sessionId, ['1.3.6.1.2.1.1.3.0']),
-      snmpGet(sessionId, ['1.3.6.1.2.1.1.4.0']),
-      snmpGet(sessionId, ['1.3.6.1.2.1.1.5.0']),
-      snmpGet(sessionId, ['1.3.6.1.2.1.1.6.0']),
+      readOne(session, ['1.3.6.1.2.1.1.1.0'], signal),
+      readOne(session, ['1.3.6.1.2.1.1.2.0'], signal),
+      readOne(session, ['1.3.6.1.2.1.1.3.0'], signal),
+      readOne(session, ['1.3.6.1.2.1.1.4.0'], signal),
+      readOne(session, ['1.3.6.1.2.1.1.5.0'], signal),
+      readOne(session, ['1.3.6.1.2.1.1.6.0'], signal),
     ]);
 
     const inventory: Record<string, unknown> = {
       ip: host,
       system: {
-        description: systemInfo[0]?.[0]?.value,
+        description: firstText(systemInfo[0]),
         objectID: systemInfo[1]?.[0]?.value,
         uptime: systemInfo[2]?.[0]?.value,
-        contact: systemInfo[3]?.[0]?.value,
-        name: systemInfo[4]?.[0]?.value,
-        location: systemInfo[5]?.[0]?.value,
+        contact: firstText(systemInfo[3]),
+        name: firstText(systemInfo[4]),
+        location: firstText(systemInfo[5]),
       },
       interfaces: {},
     };
 
     try {
-      const interfaces = await snmpWalk(sessionId, '1.3.6.1.2.1.2.2.1');
+      const walk = await walkPresent(session, IF_TABLE, signal);
       const interfaceMap: Record<string, InterfaceDetails> = {};
-      for (const item of interfaces) {
+      let truncated = walk.truncated;
+      for (const item of walk.items) {
         const parts = item.oid.split('.');
         const interfaceIndex = parts[parts.length - 1];
         const interfaceMetric = parts[parts.length - 2];
@@ -646,9 +956,14 @@ export async function snmpDeviceInventory(
           continue;
         }
 
+        if (!interfaceMap[interfaceIndex] && Object.keys(interfaceMap).length >= MAX_ROWS) {
+          truncated = true;
+          continue;
+        }
+
         const details = interfaceMap[interfaceIndex] ?? {};
         if (interfaceMetric === '2') {
-          details.description = item.value;
+          details.description = textOf(item);
         } else if (interfaceMetric === '3') {
           details.type = item.value;
         } else if (interfaceMetric === '5') {
@@ -663,6 +978,9 @@ export async function snmpDeviceInventory(
         interfaceMap[interfaceIndex] = details;
       }
       inventory.interfaces = interfaceMap;
+      if (truncated) {
+        inventory.truncated = true;
+      }
     } catch (error) {
       inventory.interfaces = { error: error instanceof Error ? error.message : 'Failed to query interfaces' };
     }
@@ -670,76 +988,67 @@ export async function snmpDeviceInventory(
     return inventory;
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'Failed to inventory device' };
-  } finally {
-    closeSnmpSession(sessionId);
   }
 }
 
 export async function snmpInterfaceDiscovery(
   host: string,
   options: Partial<SnmpSessionOptions> = {},
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  const { sessionId } = createSnmpSession(host, options);
+  const session = openSession(host, options);
 
   try {
-    const interfaceIndexes = await snmpWalk(sessionId, '1.3.6.1.2.1.2.2.1.1');
+    const table = await readInterfaceColumns(session, [2, 3, 5, 6, 7, 8], signal);
     const interfaces: Array<Record<string, unknown>> = [];
 
-    for (const interfaceIndex of interfaceIndexes) {
-      const index = interfaceIndex.value;
-      try {
-        const [description, type, speed, mac, admin, oper] = await Promise.all([
-          snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.2.${index}`]),
-          snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.3.${index}`]),
-          snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.5.${index}`]),
-          snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.6.${index}`]),
-          snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.7.${index}`]),
-          snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.8.${index}`]),
-        ]);
-        const adminStatus = decodeIfMibStatus(admin, IF_ADMIN_STATUS_BY_CODE);
-        const operStatus = decodeIfMibStatus(oper, IF_OPER_STATUS_BY_CODE);
-        // null, not 'down', and not a missing key. null says "we asked and got nothing back",
-        // which is distinct from the device's own unknown(4) and distinct from a field this tool
-        // does not emit. statusUnavailable then NAMES the fields we failed to read, so a CMDB
-        // ingest can refuse or quarantine the record instead of quietly treating absent as down —
-        // the silent-omission variant of this bug is only marginally better than the false one.
-        const statusUnavailable: string[] = [];
-        if (adminStatus === undefined) {
-          statusUnavailable.push('adminStatus');
-        }
-        if (operStatus === undefined) {
-          statusUnavailable.push('operStatus');
-        }
+    for (const index of table.indexes) {
+      const [description = [], type = [], speed = [], mac = [], admin = [], oper = []] = [2, 3, 5, 6, 7, 8].map(
+        (column) => table.columns.get(column)?.get(index) ?? [],
+      );
+      const adminStatus = decodeIfMibStatus(admin, IF_ADMIN_STATUS_BY_CODE);
+      const operStatus = decodeIfMibStatus(oper, IF_OPER_STATUS_BY_CODE);
+      // null, not 'down', and not a missing key. null says "we asked and got nothing back",
+      // which is distinct from the device's own unknown(4) and distinct from a field this tool
+      // does not emit. statusUnavailable then NAMES the fields we failed to read, so a CMDB
+      // ingest can refuse or quarantine the record instead of quietly treating absent as down —
+      // the silent-omission variant of this bug is only marginally better than the false one.
+      const statusUnavailable: string[] = [];
+      if (adminStatus === undefined) {
+        statusUnavailable.push('adminStatus');
+      }
+      if (operStatus === undefined) {
+        statusUnavailable.push('operStatus');
+      }
 
-        const record: Record<string, unknown> = {
-          index,
-          name: description[0]?.value,
-          type: type[0]?.value,
-          speed: speed[0]?.value,
-          mac: mac[0]?.value,
-          adminStatus: adminStatus ?? null,
-          operStatus: operStatus ?? null,
-        };
-        if (statusUnavailable.length > 0) {
-          record.statusUnavailable = statusUnavailable;
-        }
-        interfaces.push(record);
-      } catch {}
+      const record: Record<string, unknown> = {
+        index,
+        name: firstText(description),
+        type: type[0]?.value,
+        speed: speed[0]?.value,
+        mac: mac[0]?.value,
+        adminStatus: adminStatus ?? null,
+        operStatus: operStatus ?? null,
+      };
+      if (statusUnavailable.length > 0) {
+        record.statusUnavailable = statusUnavailable;
+      }
+      interfaces.push(record);
     }
 
-    return { ip: host, interfaces };
+    const { rows, truncated } = fittingRows(interfaces);
+    return { ip: host, interfaces: rows, ...sweepNotes({ ...table, truncated: table.truncated || truncated }) };
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'Failed to discover interfaces' };
-  } finally {
-    closeSnmpSession(sessionId);
   }
 }
 
 export async function snmpSystemHealthCheck(
   host: string,
   options: Partial<SnmpSessionOptions> = {},
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  const { sessionId } = createSnmpSession(host, options);
+  const session = openSession(host, options);
 
   try {
     const healthData: Record<string, unknown> = {
@@ -750,50 +1059,45 @@ export async function snmpSystemHealthCheck(
 
     try {
       const systemInfo = await Promise.all([
-        snmpGet(sessionId, ['1.3.6.1.2.1.1.1.0']),
-        snmpGet(sessionId, ['1.3.6.1.2.1.1.3.0']),
-        snmpGet(sessionId, ['1.3.6.1.2.1.1.5.0']),
+        readOne(session, ['1.3.6.1.2.1.1.1.0'], signal),
+        readOne(session, ['1.3.6.1.2.1.1.3.0'], signal),
+        readOne(session, ['1.3.6.1.2.1.1.5.0'], signal),
       ]);
       healthData.system = {
-        description: systemInfo[0]?.[0]?.value,
+        description: firstText(systemInfo[0]),
         uptime: systemInfo[1]?.[0]?.value,
-        name: systemInfo[2]?.[0]?.value,
+        name: firstText(systemInfo[2]),
       };
     } catch (error) {
       healthData.system = { error: error instanceof Error ? error.message : 'Failed to query system health' };
     }
 
     try {
-      const interfaceIndexes = await snmpWalk(sessionId, '1.3.6.1.2.1.2.2.1.1');
+      const table = await readInterfaceColumns(session, [2, 8, 10, 16], signal);
       const interfaceList: Array<Record<string, unknown>> = [];
-      for (const interfaceIndex of interfaceIndexes) {
-        const index = interfaceIndex.value;
-        try {
-          const [name, status, inbound, outbound] = await Promise.all([
-            snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.2.${index}`]),
-            snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.8.${index}`]),
-            snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.10.${index}`]),
-            snmpGet(sessionId, [`1.3.6.1.2.1.2.2.1.16.${index}`]),
-          ]);
+      for (const index of table.indexes) {
+        const [name = [], status = [], inbound = [], outbound = []] = [2, 8, 10, 16].map(
+          (column) => table.columns.get(column)?.get(index) ?? [],
+        );
 
-          // Same absence-becomes-'down' defect as snmpInterfaceDiscovery above, same OID
-          // (ifOperStatus), same fix. Fixing only the discovery tool would leave the health tool
-          // manufacturing a down interface out of a missing varbind one function away.
-          const operStatus = decodeIfMibStatus(status, IF_OPER_STATUS_BY_CODE);
-          const healthRecord: Record<string, unknown> = {
-            index,
-            name: name[0]?.value,
-            status: operStatus ?? null,
-            inOctets: inbound[0]?.value,
-            outOctets: outbound[0]?.value,
-          };
-          if (operStatus === undefined) {
-            healthRecord.statusUnavailable = ['status'];
-          }
-          interfaceList.push(healthRecord);
-        } catch {}
+        // Same absence-becomes-'down' defect as snmpInterfaceDiscovery above, same OID
+        // (ifOperStatus), same fix. Fixing only the discovery tool would leave the health tool
+        // manufacturing a down interface out of a missing varbind one function away.
+        const operStatus = decodeIfMibStatus(status, IF_OPER_STATUS_BY_CODE);
+        const healthRecord: Record<string, unknown> = {
+          index,
+          name: firstText(name),
+          status: operStatus ?? null,
+          inOctets: inbound[0]?.value,
+          outOctets: outbound[0]?.value,
+        };
+        if (operStatus === undefined) {
+          healthRecord.statusUnavailable = ['status'];
+        }
+        interfaceList.push(healthRecord);
       }
-      healthData.interfaces = { list: interfaceList };
+      const { rows, truncated } = fittingRows(interfaceList);
+      healthData.interfaces = { list: rows, ...sweepNotes({ ...table, truncated: table.truncated || truncated }) };
     } catch (error) {
       healthData.interfaces = { error: error instanceof Error ? error.message : 'Failed to query interface health' };
     }
@@ -801,8 +1105,6 @@ export async function snmpSystemHealthCheck(
     return healthData;
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'Failed to query system health' };
-  } finally {
-    closeSnmpSession(sessionId);
   }
 }
 
@@ -832,8 +1134,9 @@ const SERVICE_DISCOVERY_NOT_COLLECTED: Record<string, string> = {
 export async function snmpServiceDiscovery(
   host: string,
   options: Partial<SnmpSessionOptions> = {},
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  const { sessionId } = createSnmpSession(host, options);
+  const session = openSession(host, options);
 
   try {
     const servicesData: Record<string, unknown> = {
@@ -843,7 +1146,7 @@ export async function snmpServiceDiscovery(
     };
 
     try {
-      const processes = await snmpWalk(sessionId, '1.3.6.1.2.1.25.4.2.1');
+      const { items: processes, truncated } = await walkPresent(session, '1.3.6.1.2.1.25.4.2.1', signal);
       const processEntries: Record<string, Record<string, string>> = {};
       for (const entry of processes) {
         const parts = entry.oid.split('.');
@@ -855,11 +1158,11 @@ export async function snmpServiceDiscovery(
 
         const processEntry = processEntries[index] ?? { index };
         if (type === '2') {
-          processEntry.name = entry.value;
+          processEntry.name = textOf(entry);
         } else if (type === '4') {
-          processEntry.path = entry.value;
+          processEntry.path = textOf(entry);
         } else if (type === '5') {
-          processEntry.parameters = entry.value;
+          processEntry.parameters = textOf(entry);
         } else if (type === '7') {
           processEntry.status = entry.value;
         }
@@ -873,12 +1176,15 @@ export async function snmpServiceDiscovery(
         '4': 'invalid',
       };
 
-      servicesData.services = Object.values(processEntries)
-        .filter((entry) => entry.name)
-        .map((entry) => ({
-          ...entry,
-          statusText: statusMap[entry.status ?? ''] ?? 'unknown',
-        }));
+      const named = Object.values(processEntries).filter((entry) => entry.name);
+      const fitting = fittingRows(named);
+      if (truncated || fitting.truncated) {
+        servicesData.truncated = true;
+      }
+      servicesData.services = fitting.rows.map((entry) => ({
+        ...entry,
+        statusText: statusMap[entry.status ?? ''] ?? 'unknown',
+      }));
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to discover services';
       servicesData.processError = message;
@@ -894,16 +1200,16 @@ export async function snmpServiceDiscovery(
     return servicesData;
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'Failed to discover services' };
-  } finally {
-    closeSnmpSession(sessionId);
   }
 }
 
 export async function snmpNetworkTopologyMapper(
   networkRange: string,
   options: Partial<SnmpSessionOptions> = {},
+  callSignal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  const devices = await snmpDiscover(networkRange, options);
+  const signal = sweepSignal(callSignal);
+  const devices = await snmpDiscover(networkRange, options, signal);
   if (!devices.length) {
     return { error: 'No SNMP-enabled devices found in network range' };
   }
@@ -921,22 +1227,16 @@ export async function snmpNetworkTopologyMapper(
         'not retrieved: this tool does not walk LLDP-MIB (1.0.8802.1.1.2), CDP (1.3.6.1.4.1.9.9.23), BRIDGE-MIB or ipNetToMediaTable, so adjacencies between these nodes are UNKNOWN, not absent',
     },
   };
-  const nodes: Array<Record<string, unknown>> = [];
-
-  for (const device of devices) {
-    const deviceIp = device.ip;
-    if (!deviceIp) {
-      continue;
-    }
-
-    const { sessionId } = createSnmpSession(deviceIp, options);
+  const budget = new ResultBudget();
+  topology.nodes = await mapPool(devices, POOL_SIZE, async ({ ip = '', sysName }) => {
     try {
-      const [systemName, systemDescription, systemLocation] = await Promise.all([
-        snmpGet(sessionId, ['1.3.6.1.2.1.1.5.0']),
-        snmpGet(sessionId, ['1.3.6.1.2.1.1.1.0']),
-        snmpGet(sessionId, ['1.3.6.1.2.1.1.6.0']),
-      ]);
-      const interfaceTable = await snmpWalk(sessionId, '1.3.6.1.2.1.2.2.1');
+      const session = openSession(ip, options);
+      const { items: system } = await getValues(
+        session,
+        ['1.3.6.1.2.1.1.5.0', '1.3.6.1.2.1.1.1.0', '1.3.6.1.2.1.1.6.0'],
+        signal,
+      );
+      const { items: interfaceTable, truncated } = await walkPresent(session, IF_TABLE, signal);
       const interfaces: Record<string, InterfaceDetails> = {};
       for (const entry of interfaceTable) {
         const parts = entry.oid.split('.');
@@ -948,7 +1248,7 @@ export async function snmpNetworkTopologyMapper(
 
         const details = interfaces[interfaceIndex] ?? { index: interfaceIndex };
         if (interfaceProperty === '2') {
-          details.name = entry.value;
+          details.name = textOf(entry);
         }
         if (interfaceProperty === '6') {
           details.mac = entry.value;
@@ -956,34 +1256,42 @@ export async function snmpNetworkTopologyMapper(
         interfaces[interfaceIndex] = details;
       }
 
-      nodes.push({
-        ip: deviceIp,
-        name: systemName[0]?.value,
-        description: systemDescription[0]?.value,
-        location: systemLocation[0]?.value,
-        interfaces: Object.values(interfaces).filter((entry) => entry.name),
-      });
-    } catch {
-    } finally {
-      closeSnmpSession(sessionId);
+      const { rows, truncated: cut } = fittingRows(
+        Object.values(interfaces).filter((entry) => entry.name),
+        budget,
+      );
+      return {
+        ip,
+        name: valueAt(system, '.1.3.6.1.2.1.1.5.0'),
+        description: valueAt(system, '.1.3.6.1.2.1.1.1.0'),
+        location: valueAt(system, '.1.3.6.1.2.1.1.6.0'),
+        interfaces: rows,
+        ...(truncated || cut ? { truncated: true } : {}),
+      };
+    } catch (error) {
+      rethrowWhenStopped(signal);
+      if (!(error instanceof DeviceError)) throw error;
+      // It answered a moment ago, so it is there; what is missing is said and not left out.
+      return {
+        ip,
+        name: sysName,
+        notCollected: { interfaces: `not retrieved: ${error.message.slice(0, MAX_TEXT_LENGTH)}` },
+      };
     }
-  }
+  });
 
-  topology.nodes = nodes;
   return topology;
 }
 
-const sessionCleanupTimer = setInterval(
-  () => {
-    const now = Date.now();
-    const expiryMs = 10 * 60 * 1000;
-    for (const [sessionId, session] of snmpSessions.entries()) {
-      if (now - session.lastUsed > expiryMs) {
-        snmpSessions.delete(sessionId);
-      }
+function dropIdleSessions(): void {
+  const now = Date.now();
+  for (const [sessionId, session] of snmpSessions.entries()) {
+    if (now - session.lastUsed > SESSION_IDLE_MS) {
+      snmpSessions.delete(sessionId);
     }
-  },
-  5 * 60 * 1000,
-);
+  }
+}
+
+const sessionCleanupTimer = setInterval(dropIdleSessions, 60 * 1000);
 
 sessionCleanupTimer.unref();
