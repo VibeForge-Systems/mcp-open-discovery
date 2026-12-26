@@ -36,7 +36,9 @@ fs.mkdirSync(process.env.DATA_DIR);
 const AdmZip = require('adm-zip');
 const { buildRawZip } = require('./helpers/raw-zip');
 const { distHashOf, openPackage, openSignablePackage, withSignature } = require(path.join(TOOL, 'lib', 'package.cjs'));
-const { builtinNames, createHost, loadProvider, planCommand } = require(path.join(TOOL, 'lib', 'provider.cjs'));
+const { builtinNames, createHost, loadProvider, planCommand, writeNew } = require(
+  path.join(TOOL, 'lib', 'provider.cjs'),
+);
 const pluginDb = require('../dist-ts/src/plugins/db/plugin-db.js');
 const { verifySignatures } = require('../dist-ts/src/plugins/integrity/signature-verifier.js');
 const { extractArchiveWithDistHash } = require('../dist-ts/src/plugins/integrity/hash-utils.js');
@@ -703,6 +705,24 @@ async function main() {
     assert.equal(fs.readFileSync(log, 'utf8'), 'true false true false ');
   });
 
+  await check('a write that fails leaves nothing behind, so the same command can run again', () => {
+    const target = fresh('zip');
+    const { writeFileSync } = fs;
+    fs.writeFileSync = (file, content, options) => {
+      writeFileSync(file, content.slice(0, 3), options);
+      throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    };
+    try {
+      assert.throws(() => writeNew(target, 'whole'), { code: 'ENOSPC' });
+    } finally {
+      fs.writeFileSync = writeFileSync;
+    }
+    assert.equal(fs.existsSync(target), false, 'half a file was left behind');
+    writeNew(target, 'whole');
+    assert.throws(() => writeNew(target, 'other'), /already exists/);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'whole', 'a file that was already there is kept');
+  });
+
   // --- signing somewhere else ---------------------------------------------------------------------
 
   await check('signing elsewhere: the exact text goes out, and the signature comes back in any encoding', () => {
@@ -722,7 +742,10 @@ async function main() {
       assert.equal(fs.readFileSync(target, 'utf8'), HASH, 'the text is the dist hash, with no line break');
       refused(first, /already exists/);
       const raw = crypto.sign(digestFor(algorithm), fs.readFileSync(target), privateKey);
-      const encodings = [raw, raw.toString('base64'), `${raw.toString('base64')}\n`, raw.toString('base64url')];
+      const base64 = raw.toString('base64');
+      const encodings = [raw, base64, `${base64}\n`, raw.toString('base64url')];
+      // As `openssl base64` and `base64` print it, and as either looks after a trip through Windows.
+      encodings.push(base64.replace(/.{64}/g, '$&\n'), base64.replace(/.{76}/g, '$&\r\n'));
       if (algorithm === 'ECDSA-P256-SHA256') {
         const plain = crypto.sign('sha256', Buffer.from(HASH), { key: privateKey, dsaEncoding: 'ieee-p1363' });
         encodings.push(plain, plain.toString('base64url'));

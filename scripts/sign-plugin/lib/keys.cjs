@@ -95,7 +95,8 @@ function ecdsaToDer(raw) {
  */
 function normaliseSignature(publicKey, payload, answer) {
   const readings = [answer];
-  const text = answer.toString('latin1').trim();
+  // Without the line breaks: `base64` and `openssl base64` wrap what they print.
+  const text = answer.toString('latin1').replace(/\s+/g, '');
   if (/^[A-Za-z0-9+/_-]+={0,2}$/.test(text)) readings.push(Buffer.from(text, 'base64'));
   if (publicKey.algorithm === 'ECDSA-P256-SHA256') {
     readings.push(...readings.filter((reading) => reading.length === 64).map(ecdsaToDer));

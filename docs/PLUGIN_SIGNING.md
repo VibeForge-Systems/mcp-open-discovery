@@ -54,13 +54,16 @@ store through the environment (`VIBEFORGE_PUBLIC_KEY_PEM`). The other two are ad
 `mcp_od_registry_add_signing_key`, which needs `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` on
 ([Installing A Plugin](PLUGIN_OPERATIONS.md#installing-a-plugin)).
 
-RSA-PSS and other curves are refused. The server also accepts RSA keys under 3072 bits; the tool does
-not sign with one.
+RSA-PSS and other curves are refused, and so is an RSA key whose public exponent is not 65537. The
+server also takes RSA keys from 2048 bits; the tool does not sign with one under 3072.
 
 ## Providers
 
 The provider runs your vendor's own command-line tool, under the sign-in that tool already has. The
 signing tool itself opens no network connection and reads no cloud credentials.
+
+That tool runs in a temporary folder, so give full paths in its settings: `AWS_CONFIG_FILE=aws.cfg` or
+a relative `VAULT_CACERT` is not found.
 
 **How far each has been tested.** Vault 1.21, OpenBao 2.5, key files, SoftHSM 2 through OpenSC 0.25,
 and Cosign 3.0 signed packages that the server accepted. AWS KMS signed with a real account, with

@@ -873,7 +873,7 @@ export function listTrustedKeyRecords(): TrustedSigningKey[] {
     .all() as TrustedSigningKey[];
 }
 
-/** Refuses a key that cannot verify signatures under the algorithm it is given; see signing-key.ts. */
+/** Refuses a key that does not go with the algorithm it is given, and a weak RSA key; see signing-key.ts. */
 export function insertTrustedKey(keyData: AddTrustedKeyInput): void {
   assertSigningKeyMatches(keyData.public_key_pem, keyData.algorithm);
   getDb()

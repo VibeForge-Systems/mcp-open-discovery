@@ -140,12 +140,23 @@ function createHost({ options, cwd }) {
   });
 }
 
-/** Never replaces a file. */
+/** Never replaces a file, and leaves none behind when the write fails partway, on a full disk say. */
 function writeNew(file, content) {
+  let handle;
   try {
-    fs.writeFileSync(file, content, { flag: 'wx' });
+    handle = fs.openSync(file, 'wx');
   } catch (error) {
     if (error.code === 'EEXIST') refuse(`${file} already exists. Choose another name or remove it first.`);
+    throw error;
+  }
+  try {
+    try {
+      fs.writeFileSync(handle, content);
+    } finally {
+      fs.closeSync(handle);
+    }
+  } catch (error) {
+    fs.rmSync(file, { force: true });
     throw error;
   }
 }
