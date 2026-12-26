@@ -74,11 +74,12 @@ sudo runuser -u mcpod -- env HOME=/var/lib/mcp-open-discovery npm rebuild better
 sudo systemctl restart mcp-open-discovery
 ```
 
-### `Error: dist directory missing for plugin credentials`
+### `dist directory missing for plugin <name>`
 
 **Cause.** The built-in plugins are not compiled. The `start`, `start:http`, `start:stdio` and
 `start:amqp` scripts compile only the runtime (`build:ts`), and each built-in needs its own `dist/`
-under `plugins/src/<name>/`. The message names the first plugin the server checked.
+under `plugins/src/<name>/`. The server logs one line for each plugin that has none, and exits when
+no plugin is left to serve.
 
 **Fix.** Run `npm run build` once after cloning and again after any change under `plugins/src/`
 ([From source](INSTALL.md#from-source)).
@@ -209,16 +210,15 @@ ss -ltnp 'sport = :6270'                # Linux
 lsof -nP -iTCP:6270 -sTCP:LISTEN        # macOS
 ```
 
-### After an upgrade, the server stops at startup with `Error: Tool <name> is already registered`
+### After an upgrade, a built-in is listed as `error` with `Tool <name> is already registered`
 
-**Cause.** The release changes the version of a built-in plugin, and the server starts on a plugin
-database that an earlier release wrote. The database still records the earlier version as active,
-so both versions activate and register the same tools. Every later start stops the same way, so
-under systemd or Docker the server restarts in a loop.
+**Cause.** The release changed the version of a built-in plugin, and the plugin database still has
+the earlier version as active. The earlier version's row keeps serving, with the code of the new
+release, and the new version's row cannot register the same tools.
 
-**Fix.** No upgrade step avoids it, and the maintainer tracks it. Stop the server, and restore the
-backup taken before the upgrade with the earlier release's tree
-([Before you upgrade](OPERATIONS.md#before-you-upgrade)).
+**Fix.** Nothing is missing from the tool list, so it can stay as it is. To serve under the new
+version, call `mcp_od_registry_deactivate` on the earlier version's id, then
+`mcp_od_registry_activate` on the new one. Tools that were switched off stay off.
 
 ## stdio clients
 
@@ -591,17 +591,14 @@ same client goes on listing the tools of a plugin that was turned off.
 **Fix.** Reconnect the client, or start a new conversation in it. A new connection reads the current
 list. `mcp_od_registry_list_plugins` shows whether the plugin is active on the server.
 
-### A client lists only `mcp_od_claims_pending` and `mcp_od_claims_assert`
+### Some plugins' tools are missing from the tool list
 
-**Cause.** No plugin is serving; the server registers those two tools itself. When a server that
-has started before starts again and a plugin fails to activate, it starts without that plugin. A
-tool list missing only some plugins has the same cause. Each such plugin is logged at `ERROR` with
-its id and an error code, and is listed in the `error` state
+**Cause.** When a plugin fails to activate, the server starts without it. Each such plugin is logged
+at `ERROR` with its id and an error code, and is listed in the `error` state
 ([When An Operation Fails](PLUGIN_OPERATIONS.md#when-an-operation-fails)); `/health` does not count
-it. Two causes are an `MCPOD_SANDBOX_TIER` value the server refuses
-([below](#name-is-not-a-shared-tier-plugin-mcpod_sandbox_tier-selects-a-subset-of-list)), which
-leaves every plugin out, and a sandbox child that cannot start
-([below](#the-shared-plugin-sandbox-child-could-not-start-so-the-server-cannot-come-up)), which
+it. A built-in that failed before it was first installed is in the log only. One cause is a sandbox
+child that cannot start
+([below](#the-shared-plugin-sandbox-child-could-not-start-so-the-plugins-it-runs-are-not-served)), which
 leaves out the plugins it would run.
 
 **Fix.** Read the `Plugin failed to activate at boot and is not served` lines in the log, correct
@@ -619,28 +616,25 @@ exit at `ERROR` on every stop, whether the signal is Ctrl-C's `SIGINT` or the `S
 systemd and Docker send.
 
 **Fix.** None, when `Received shutdown signal` comes first. Without that line, see
-[below](#the-shared-plugin-sandbox-child-could-not-start-so-the-server-cannot-come-up).
+[below](#the-shared-plugin-sandbox-child-could-not-start-so-the-plugins-it-runs-are-not-served).
 
-### `The 'shared' plugin sandbox child could not start, so the server cannot come up.`
+### `The 'shared' plugin sandbox child could not start, so the plugins it runs are not served.`
 
-The message goes on with `child entry:`, `underlying:` and `the child said:`, followed by the last
-lines the child wrote to its standard error.
+The `Plugin failed to activate at boot and is not served` line of each plugin the child would run
+carries the start of this message.
 
 **Cause.** The plugins that `MCPOD_SANDBOX_TIER` routes run in a separate Node.js process under
-Node's permission model. When that process cannot start, a server starting for the first time
-stops rather than run those plugins unconfined. The child's quoted lines name the cause, such as
+Node's permission model. When that process cannot start, the server starts without those plugins
+rather than run them unconfined ([above](#some-plugins-tools-are-missing-from-the-tool-list)). The
+child's own lines are logged as warnings prefixed `[shared]`, and name the cause, such as
 `Cannot find module` for an incomplete build, or `Access to this API has been restricted` for a
-grant that does not cover the deployment's layout. A server that has started before starts without
-those plugins instead
-([above](#a-client-lists-only-mcp_od_claims_pending-and-mcp_od_claims_assert)): the child's lines
-appear as warnings prefixed `[shared]`, followed by
+grant that does not cover the deployment's layout. They are followed by
 `Sandbox child exited; in-flight calls report an UNKNOWN outcome and are NOT retried` with no
 `Received shutdown signal` before it.
 
-**Fix.** For an incomplete build, run `npm run build`. `MCPOD_SANDBOX_TIER=off` starts the server
-with every plugin in the server process, which removes the boundary, so use it only to get running
-while the cause is fixed
-([Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier),
+**Fix.** For an incomplete build, run `npm run build`. `MCPOD_SANDBOX_TIER=off` runs every plugin in
+the server process, which removes the boundary, so use it only to get running while the cause is
+fixed ([Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier),
 [The tiers](PLUGIN_SANDBOXING.md#the-tiers--what-is-built-and-what-is-not)).
 
 ### `<name> is not a shared-tier plugin. MCPOD_SANDBOX_TIER selects a subset of: <list>.`
@@ -650,12 +644,20 @@ A plugin the shared tier refuses by name gets
 by the reason.
 
 **Cause.** `MCPOD_SANDBOX_TIER` names a plugin outside the shared tier, or one the tier cannot
-serve. A first start stops with `SandboxTierUnsupportedError` and this message. A later start does
-not log it, and serves no plugins
-([above](#a-client-lists-only-mcp_od_claims_pending-and-mcp_od_claims_assert)).
+serve. No plugin activates with such a value, so the server logs this message for each plugin and
+exits ([below](#no-plugin-is-active-n-plugins-failed-to-activate-at-boot)).
 
 **Fix.** Name only plugins the tier serves, or use one of its keywords
 ([Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier)), and restart.
+
+### `No plugin is active: <n> plugin(s) failed to activate at boot.`
+
+**Cause.** Every plugin failed, so the server had nothing to serve and refused to start. The cause
+is the deployment rather than one plugin: a build without the plugins, or an `MCPOD_SANDBOX_TIER`
+value the server refuses.
+
+**Fix.** Read the `Plugin failed to activate at boot and is not served` lines above it, correct the
+cause and restart.
 
 ### A tool fails with `ERR_ACCESS_DENIED`
 

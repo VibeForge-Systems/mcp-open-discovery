@@ -170,7 +170,7 @@ export class SandboxStartupError extends Error {
         : '    (the child wrote nothing to stderr before it went away)';
     super(
       [
-        `The '${sandbox}' plugin sandbox child could not start, so the server cannot come up.`,
+        `The '${sandbox}' plugin sandbox child could not start, so the plugins it runs are not served.`,
         `  child entry: ${childEntry}`,
         `  underlying:  ${underlying}`,
         '  the child said:',

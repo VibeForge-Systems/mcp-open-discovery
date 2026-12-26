@@ -7,8 +7,8 @@
 // built-in up by `name@version`. On a hit it refreshes the stored row from the manifest on disk;
 // on a miss it INSTALLS AND ACTIVATES a new row. So a built-in whose version changes between
 // releases misses on every upgraded server: the new `name@<new>` row is activated beside the still
-// active `name@<old>` row, both register the same tools, and boot fails with
-// `Tool ... is already registered`, on that boot and every boot after. A fresh install has no old
+// active `name@<old>` row, both register the same tools, and the new row fails on every boot with
+// `Tool ... is already registered`. It used to stop the boot. A fresh install has no old
 // row, which is why nothing else in the bar saw it.
 //
 // The convention that avoids it: a built-in keeps its version across releases and is refreshed in

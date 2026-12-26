@@ -185,10 +185,12 @@ Built-in plugins activate at boot, so on a deployment that routes any of them th
 during `createMcpServer()`. A child that
 cannot start fails with `SandboxStartupError` (`ERR_SANDBOX_STARTUP_FAILED`), which quotes the
 child's last stderr lines, names the entry point and names `MCPOD_SANDBOX_TIER=off` as the way to
-boot without the boundary. The supervisor attaches to stderr before `connect`, because
+serve the plugins without the boundary. The server starts without them, and its `ERROR` line and
+`last_error` carry the first 300 characters of the message. The supervisor attaches to stderr before
+`connect`, because
 `StdioClientTransport` creates its stderr stream in its constructor when `stderr: 'pipe'` is set.
 What an operator sees and does is in
-[Troubleshooting](TROUBLESHOOTING.md#the-shared-plugin-sandbox-child-could-not-start-so-the-server-cannot-come-up).
+[Troubleshooting](TROUBLESHOOTING.md#the-shared-plugin-sandbox-child-could-not-start-so-the-plugins-it-runs-are-not-served).
 
 ### 4.1a Which plugins route
 
