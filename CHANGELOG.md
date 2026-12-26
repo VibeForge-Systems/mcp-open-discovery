@@ -304,6 +304,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A server starts after a built-in plugin was updated to an installed release.** Boot activated the
+  built-in again beside the release that had replaced it, both registered the same names, and the
+  server stopped. A built-in now stays inactive once an installed release of the same name has
+  replaced it. To go back to the built-in, see
+  [Replacing a built-in](docs/PLUGIN_OPERATIONS.md#replacing-a-built-in).
+- **An update keeps switched-off capabilities off.** `mcp_od_registry_update` started the new version
+  with every tool, prompt and resource enabled. What `mcp_od_registry_disable_capability` switched off
+  on the version that served last now stays off on the new one, also when you activate the new version
+  yourself. `hot_swap_completed` in the audit log lists what is off under `keptDisabled`.
+- **A server stopped part way through a plugin update serves the old version again.** An installed
+  release was left `updating`, and no later boot activated it.
 - **An expired Zabbix session is renewed.** The tools looked for the reason in the wrong part of
   Zabbix's error, so calls failed until the server restarted.
 - **Proxmox tables keep one row per record** when a name or a setting contains a line break, and show

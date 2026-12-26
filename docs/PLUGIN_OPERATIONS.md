@@ -47,7 +47,9 @@ the publisher's key comes first.
 - **A directory** on this host is verified where it is and never copied. The plugin runs from that
   directory for as long as it is installed, so do not move or edit it.
 - **A built-in** loads from `<app>/plugins/src`. It is installed on the first boot and activated at
-  every boot. Built-ins carry no signature, so they always read as unsigned.
+  every boot, unless an installed release has replaced it
+  ([Replacing A Built-in](#replacing-a-built-in)). Built-ins carry no signature, so they always read
+  as unsigned.
 
 What a bundle must pass is under
 [What The Installer Refuses](PLUGIN_AUTHORING.md#what-the-installer-refuses), and the size limits
@@ -68,11 +70,11 @@ inactive for review unless `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is on. Activate i
 
 ## Stopping A Plugin
 
-| To                                        | Call                                                                     | What it does                                                                                                                                                                              |
-| ----------------------------------------- | ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| stop serving a plugin, and keep it        | `mcp_od_registry_deactivate` with `plugin_id`                            | Removes its tools, resources and prompts from every connected session at once. An installed plugin stays inactive across restarts; a built-in is activated again at the next boot.        |
-| stop serving one tool, prompt or resource | `mcp_od_registry_disable_capability` with `plugin_id`, `name` and `kind` | Persists across restarts, for built-ins too. [The per-capability gate](SECURITY_MODEL.md#the-per-capability-gate) states what it covers. `mcp_od_registry_enable_capability` reverses it. |
-| uninstall                                 | `mcp_od_store_remove` with `pluginId`                                    | Removes the plugin's database rows and `<PLUGINS_ROOT>/.installed/<id>`, and nothing else.                                                                                                |
+| To                                        | Call                                                                     | What it does                                                                                                                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| stop serving a plugin, and keep it        | `mcp_od_registry_deactivate` with `plugin_id`                            | Removes its tools, resources and prompts from every connected session at once. An installed plugin stays inactive across restarts; a built-in that no release has replaced is activated again at the next boot. |
+| stop serving one tool, prompt or resource | `mcp_od_registry_disable_capability` with `plugin_id`, `name` and `kind` | Persists across restarts, for built-ins too. [The per-capability gate](SECURITY_MODEL.md#the-per-capability-gate) states what it covers. `mcp_od_registry_enable_capability` reverses it.                       |
+| uninstall                                 | `mcp_od_store_remove` with `pluginId`                                    | Removes the plugin's database rows and `<PLUGINS_ROOT>/.installed/<id>`, and nothing else.                                                                                                                      |
 
 Built-ins cannot be uninstalled. `mcp_od_store_remove` on a built-in is refused
 (`Cannot uninstall built-in plugin: <id>`) before anything is withdrawn, so the built-in keeps
@@ -97,6 +99,11 @@ that is serving. The new release carries a version that is not installed yet: th
    extraction stops here and changes nothing.
 2. It withdraws the serving version.
 3. It activates the new version. The plugin's capabilities are absent only between steps 2 and 3.
+   Each tool, prompt and resource that was switched off with `mcp_od_registry_disable_capability` on
+   the old version is off on the new one too, matched by name, so one that the new version renamed is
+   served.
+   The same holds when you activate a newly installed version yourself: it starts with what was off on
+   the version that served last.
 4. It removes the superseded version's install directory, unless that version was installed from a
    directory. The superseded version's row stays, inactive, as a record.
 
@@ -107,6 +114,9 @@ old version keeps serving. In each of these cases, and when step 1 fails, the up
 error, and the old version's audit log records `hot_swap_failed` with the `stage` that failed:
 `install`, `review` or `activate`.
 
+If the server stops part way through an update, the next boot serves the old version again, unless the
+new one was already active.
+
 **To roll back**, update to the older release again. Activating the superseded id does not work,
 unless it was installed from a directory: its files are gone, so activation fails with
 `No plugin root available for <id>`. Its row still blocks a reinstall of the same id
@@ -114,6 +124,18 @@ unless it was installed from a directory: its files are gone, so activation fail
 
 1. `mcp_od_store_remove` with the superseded id, for example `example@1.0.0`.
 2. `mcp_od_registry_update` with `plugin_name` and the older release's `source`.
+
+### Replacing A Built-in
+
+`mcp_od_registry_update` also moves a built-in to an installed release of the same name. The
+built-in's row stays, inactive, and cannot be removed. Later boots leave the built-in off while a
+release of that name is active or failed to activate, and also after you deactivate the release, if it
+served after the built-in last did. A release that never served has replaced nothing.
+
+To go back to the built-in, deactivate the release and call `mcp_od_registry_activate` with the
+built-in's id, or remove every installed release of that name with `mcp_od_store_remove` and restart
+the server. The built-in returns with the capabilities that were switched off on it, not with those
+switched off later on the release.
 
 ## Auditing Installed Plugins
 

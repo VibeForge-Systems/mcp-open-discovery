@@ -11,6 +11,7 @@ import {
   getNonBuiltinDistHashes,
   getPlugin,
   getPromptCounts,
+  getReleaseReplacingBuiltin,
   refreshBuiltinRecord,
   setPluginLifecycleState,
 } from './db/plugin-db';
@@ -293,6 +294,15 @@ export function discoverBuiltinPluginRoots(root: string): string[] {
   return pluginRoots;
 }
 
+/** Which release a built-in is off for, so a built-in missing from the lists is explained in the log. */
+function logBuiltinKeptOff(pluginId: string, release: { id: string; lifecycle_state: string }): void {
+  logger.info('A built-in stays inactive because an installed release replaced it', {
+    pluginId,
+    replacedBy: release.id,
+    releaseState: release.lifecycle_state,
+  });
+}
+
 export async function bootstrapBuiltinPlugins(): Promise<void> {
   // Reclaim staging directories orphaned by a crash, BEFORE anything creates a new one.
   //
@@ -376,8 +386,17 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
     // fail loudly rather than be quietly skipped.
     const pluginId = buildPluginId(manifest);
     const existing = getPlugin(pluginId);
+    // An installed release of the same name registers the same names, so the built-in stays off while
+    // one has taken over from it (mcp_od_registry_update leaves exactly that). Activating both throws,
+    // and a throw from this loop stops the server from starting, on this boot and every boot after.
+    const replacedBy = getReleaseReplacingBuiltin(manifest.name);
 
     if (!existing) {
+      if (replacedBy) {
+        await install(pluginRoot, { actor: 'system', isBuiltin: true, autoActivate: false });
+        logBuiltinKeptOff(pluginId, replacedBy);
+        continue;
+      }
       await install(pluginRoot, { actor: 'system', isBuiltin: true, autoActivate: true });
       continue;
     }
@@ -404,13 +423,17 @@ export async function bootstrapBuiltinPlugins(): Promise<void> {
       });
     }
 
-    // NOT an 'error' row. server.ts runs initialize() first, and initialize() tries every 'error'
-    // row and records the ones that fail again as 'error'; a built-in in that state here has
-    // therefore already failed on this boot, against the same manifest and tree on disk. Trying it
-    // again would fail the same way, and a throw from this loop stops the server from starting: one
-    // failing built-in would take every other plugin with it, on this boot and every boot after.
-    // The next boot's initialize() tries it again.
+    // NOT an 'error' row. server.ts runs initialize() first. It passes over a built-in in 'error' that
+    // a release has replaced, and tries every other 'error' row and records the ones that fail again as
+    // 'error'. So a built-in in that state here is either replaced, or has already failed on this boot
+    // against the same manifest and tree on disk. Trying it again would fail the same way, and a throw
+    // from this loop stops the server from starting: one failing built-in would take every other plugin
+    // with it, on this boot and every boot after. The next boot's initialize() tries it again.
     if (existing.lifecycle_state !== 'active' && existing.lifecycle_state !== 'error') {
+      if (replacedBy) {
+        logBuiltinKeptOff(pluginId, replacedBy);
+        continue;
+      }
       await activate(pluginId, { actor: 'system_bootstrap' });
     }
   }
