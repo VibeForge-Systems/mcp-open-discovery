@@ -59,14 +59,7 @@ async function check(label, fn) {
 }
 
 function jsonRpcOk(result) {
-  return {
-    ok: true,
-    status: 200,
-    statusText: 'OK',
-    async json() {
-      return { jsonrpc: '2.0', result, id: 1 };
-    },
-  };
+  return Response.json({ jsonrpc: '2.0', result, id: 1 });
 }
 
 // getZabbixClient caches clients in a module-level Map keyed by baseUrl:username:password, and a

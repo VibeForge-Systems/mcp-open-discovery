@@ -44,12 +44,10 @@ function makeOp(overrides = {}) {
 
 /**
  * Install a fetch stub that records its calls and answers with a canned response.
- * Returns { calls } where each call is [url, init]. The response object implements
- * exactly what the dispatcher touches: ok, status, headers.forEach, text().
+ * Returns { calls } where each call is [url, init].
  */
 function stubFetch(body, init = {}) {
   const status = init.status ?? 200;
-  const ok = init.ok ?? (status >= 200 && status < 300);
   const headerEntries = init.headers ?? { 'content-type': 'application/json' };
   const calls = [];
   globalThis.fetch = async (url, requestInit) => {
@@ -57,18 +55,7 @@ function stubFetch(body, init = {}) {
     if (init.reject) {
       throw init.reject;
     }
-    return {
-      ok,
-      status,
-      headers: {
-        forEach(cb) {
-          for (const [key, value] of Object.entries(headerEntries)) {
-            cb(value, key);
-          }
-        },
-      },
-      text: async () => body,
-    };
+    return new Response(body, { status, headers: headerEntries });
   };
   return { calls };
 }
@@ -111,14 +98,14 @@ async function main() {
     assert.equal(calledUrl.includes('skip'), false, 'an undefined query arg must be omitted from the URL');
   });
 
-  await check('URL-encodes path param values', async () => {
+  await check('URL-encodes path param values, a slash too where the spec allows one', async () => {
     const { calls } = stubFetch('{}');
     const op = makeOp({
       path: '/pet/{name}',
       parameters: [{ name: 'name', location: 'path', required: true, schema: { type: 'string' } }],
     });
 
-    await dispatchOperation(op, { name: 'a b/c' }, baseSpec, BASE_URL);
+    await dispatchOperation(op, { name: 'a b/c' }, { ...baseSpec, allowSlashInPathParams: true }, BASE_URL);
 
     // An unencoded '/' in a path value would address a DIFFERENT resource.
     assert.equal(calls[0][0], 'https://api.example.invalid/v2/pet/a%20b%2Fc');

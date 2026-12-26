@@ -122,6 +122,9 @@ function objectToZod(schema: JsonSchema): z.ZodTypeAny {
   const required = new Set(schema.required ?? []);
   const shape: Record<string, z.ZodTypeAny> = {};
   for (const [key, propSchema] of Object.entries(properties)) {
+    if (key === '__proto__') {
+      continue; // Assigning it would set the shape's prototype.
+    }
     const mapped = jsonSchemaToZod(propSchema);
     shape[key] = required.has(key) ? mapped : mapped.optional();
   }

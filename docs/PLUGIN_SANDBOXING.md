@@ -340,7 +340,7 @@ per write path.
 host's environment ([how it is built](PLUGIN_SANDBOX_DESIGN.md#the-childs-environment-is-an-allowlist)).
 The allowlist is the names Node itself reads (`LANG`, `LC_ALL`, `NODE_TLS_REJECT_UNAUTHORIZED`,
 `TZ`), the names the routed plugins' bundles read, and the variables the operator's `upstreamAuth`
-entries name. `SANDBOX_ENV_WITHHELD` is then removed from the whole list: `MCP_CREDS_KEY` and
+and `specAuth` entries name. `SANDBOX_ENV_WITHHELD` is then removed from the whole list: `MCP_CREDS_KEY` and
 `NODE_OPTIONS`, below; `DATA_DIR` and `NODE_V8_COVERAGE`, which name paths the grant does not
 cover; `FORCE_COLOR`, since the child's stdout is a pipe; and `NODE_EXTRA_CA_CERTS`,
 `SSL_CERT_FILE` and `SSL_CERT_DIR` ([TLS trust](#tls-trust)). Underneath that, on every platform but

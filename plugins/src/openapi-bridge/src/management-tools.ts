@@ -9,6 +9,9 @@ import type { BridgeState } from './types';
 import { buildTextResponse, ResponseFormatSchema, type ResponseFormat } from './shared';
 import { MANAGEMENT_TOOL_NAMES, computeRegisteredTools, reconcileCapabilities } from './capabilities';
 
+/** How many operations without a tool the status text lists for each spec. The json format has all. */
+const MAX_LISTED = 20;
+
 const READ_ONLY = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -52,15 +55,27 @@ export function registerManagementTools(server: McpServer, getState: () => Bridg
         );
       }
       for (const s of state.specs) {
-        lines.push(`  - \`${s.apiId}\` — ${s.toolCount} tools (source: ${s.source}, loaded ${s.loadedAt})`);
+        lines.push(
+          `  - \`${s.apiId}\` — ${s.toolCount} tools (source: ${s.source}, calls go to ${s.baseUrl}, loaded ${s.loadedAt})`,
+        );
+        for (const { operation, reason } of s.skippedOperations.slice(0, MAX_LISTED)) {
+          lines.push(`    - no tool for ${operation}: ${reason}`);
+        }
+        if (s.skippedOperations.length > MAX_LISTED) {
+          lines.push(`    - and ${s.skippedOperations.length - MAX_LISTED} more operations without a tool`);
+        }
       }
-      if (state.specs.length === 0) {
+      for (const f of state.failedSpecs) {
+        lines.push(`  - \`${f.apiId}\` — **not loaded** (source: ${f.source}): ${f.reason}`);
+      }
+      if (state.specs.length === 0 && state.failedSpecs.length === 0) {
         lines.push(``, `_No specs configured. Set OPENAPI_BRIDGE_CONFIG to load one._`);
       }
 
       return buildTextResponse(
         {
           specs: state.specs,
+          failedSpecs: state.failedSpecs,
           managementTools: [...MANAGEMENT_TOOL_NAMES],
           registeredTools: registered,
           dynamicToolCount: dynamicCount,
@@ -83,11 +98,12 @@ export function registerManagementTools(server: McpServer, getState: () => Bridg
     },
     (async (args: { response_format: ResponseFormat }) => {
       const state = getState();
-      const text =
-        state.specs.length === 0
-          ? 'openapi-bridge: no specs loaded.'
-          : state.specs.map((s) => `- ${s.apiId} (${s.toolCount} tools, ${s.source})`).join('\n');
-      return buildTextResponse({ specs: state.specs }, text, args.response_format);
+      const lines = [
+        ...state.specs.map((s) => `- ${s.apiId} (${s.toolCount} tools, ${s.source})`),
+        ...state.failedSpecs.map((f) => `- ${f.apiId} (not loaded, ${f.source}): ${f.reason}`),
+      ];
+      const text = lines.length === 0 ? 'openapi-bridge: no specs loaded.' : lines.join('\n');
+      return buildTextResponse({ specs: state.specs, failedSpecs: state.failedSpecs }, text, args.response_format);
     }) as never,
   );
 }

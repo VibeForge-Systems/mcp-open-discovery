@@ -1,12 +1,13 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
-import { getZabbixClient, parseTimeString, resolveZabbixConfig } from './client';
+import { getZabbixClient, parseTime, resolveZabbixConfig, type ZabbixCall } from './client';
 import { extractHostDiscoveryClaims } from './claims';
 import { claimBatchMeta, claimBatchSummary } from './discovery-claims';
-import { buildErrorResponse, buildTextResponse, type ToolResponse } from './shared';
+import { buildErrorResponse, buildTextResponse, type ResponseFormat, type ToolResponse } from './shared';
 import {
   AlertsInputShape,
+  DEFAULT_LIMIT,
   EventsInputShape,
   HostDiscoverInputShape,
   InventoryInputShape,
@@ -70,13 +71,10 @@ function getPrimaryAgentInterface(host: UnknownRecord): UnknownRecord | undefine
   );
 }
 
-function getHostAvailability(host: UnknownRecord): 'available' | 'unavailable' {
-  const primaryInterface = getPrimaryAgentInterface(host);
-  if (primaryInterface) {
-    return asString(primaryInterface.available) === '1' ? 'available' : 'unavailable';
-  }
-
-  return asString(host.available) === '1' ? 'available' : 'unavailable';
+/** Zabbix reports 1 for available, 2 for unavailable, and 0 for a host it has not checked. */
+function getHostAvailability(host: UnknownRecord): 'available' | 'unavailable' | 'unknown' {
+  const raw = asString((getPrimaryAgentInterface(host) ?? host).available);
+  return raw === '1' ? 'available' : raw === '2' ? 'unavailable' : 'unknown';
 }
 
 function getHostAvailabilityError(host: UnknownRecord): string | null {
@@ -84,7 +82,83 @@ function getHostAvailabilityError(host: UnknownRecord): string | null {
   return asString(primaryInterface?.error) ?? asString(host.error) ?? null;
 }
 
-type ZabbixApiCaller = { apiRequest<T>(method: string, params?: UnknownRecord): Promise<T> };
+function openCall(args: UnknownRecord, extra?: { signal?: AbortSignal }): ZabbixCall {
+  return getZabbixClient(resolveZabbixConfig(args)).startCall(extra?.signal);
+}
+
+function limitOf(args: UnknownRecord): number {
+  return typeof args.limit === 'number' ? args.limit : DEFAULT_LIMIT;
+}
+
+function filterOf(value: unknown): string | undefined {
+  return typeof value === 'string' && value ? value : undefined;
+}
+
+/** The fields shown of each host, user or item that comes with another record. */
+function pick(value: unknown, fields: Record<string, string>): UnknownRecord[] {
+  return asArray(value).map((record) =>
+    Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, record[field]])),
+  );
+}
+
+const HOST_FIELDS = { hostId: 'hostid', hostname: 'host', displayName: 'name' };
+
+/**
+ * Resolves hostFilter to host IDs, or returns undefined when no filter was given.
+ *
+ * A filter that matches no host MUST fail. Dropping it would run the query with no host restriction,
+ * and the caller would get the whole estate's records as the answer about one host, with nothing in
+ * the result to tell. These answers feed a CMDB, where a confident wrong one is worse than an error.
+ *
+ * The valid names are NOT listed in the error: an estate can hold thousands of hosts, and an error
+ * message must not dump the inventory. The match is EXACT against the visible name, so a substring or
+ * a technical host name legitimately matches nothing, and the error says so.
+ */
+async function resolveHostIds(client: ZabbixCall, hostFilter: unknown, what: string): Promise<string[] | undefined> {
+  const name = filterOf(hostFilter);
+  if (!name) {
+    return undefined;
+  }
+  const hosts = await client.getRecords('host.get', { filter: { name }, output: ['hostid'] });
+  const hostIds = hosts.map((host) => asString(host.hostid)).filter((id): id is string => Boolean(id));
+  if (!hostIds.length) {
+    throw new Error(
+      `Host '${name}' not found in Zabbix: hostFilter is matched exactly against the host's visible name, and no host has it. Refusing to return ${what} for every host; omit hostFilter to ask for those.`,
+    );
+  }
+  return hostIds;
+}
+
+/** A record's time field. Zabbix uses 0 for something that has not happened. */
+function timeOf(value: unknown): string | null {
+  const text = asString(value);
+  return text && /^[1-9]\d{0,10}$/.test(text) ? isoTime(Number(text)) : null;
+}
+
+const isoTime = (seconds: number): string => new Date(seconds * 1000).toISOString();
+
+/**
+ * A result together with the query that was run, so a reader can tell what it is an answer to. The
+ * json format carries the query beside the items in structuredContent.
+ */
+function respond(
+  result: unknown[],
+  headline: string,
+  query: UnknownRecord & { limit: number },
+  format: ResponseFormat,
+): ToolResponse {
+  const ran = { ...query, limitReached: result.length >= query.limit };
+  const note = ran.limitReached ? '\nThe limit was reached, so there may be more.' : '';
+  const response: ToolResponse = buildTextResponse(
+    result,
+    `${headline}:\n\nQuery: ${JSON.stringify(ran)}${note}\n\n${JSON.stringify(result, null, 2)}`,
+    format,
+  );
+  if (response.structuredContent) {
+    response.structuredContent = { items: result, query: ran };
+  }
+  return response;
+}
 
 const MAX_SUGGESTED_GROUP_NAMES = 25;
 
@@ -100,9 +174,9 @@ const MAX_SUGGESTED_GROUP_NAMES = 25;
  * cannot be produced the caller must still receive the not-found error, which is the actual
  * answer to their question. A diagnostic must never be able to replace the diagnosis.
  */
-async function describeExistingGroups(client: ZabbixApiCaller): Promise<string> {
+async function describeExistingGroups(client: ZabbixCall): Promise<string> {
   try {
-    const groups = await client.apiRequest<UnknownRecord[]>('hostgroup.get', { output: ['name'] });
+    const groups = await client.getRecords('hostgroup.get', { output: ['name'] });
     const names = groups
       .map((group) => asString(group.name))
       .filter((name): name is string => Boolean(name))
@@ -124,17 +198,17 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Discover and retrieve hosts from Zabbix monitoring system.',
     inputSchema: HostDiscoverInputShape,
     annotations: ZabbixReadAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
         const config = resolveZabbixConfig(args);
-        const client = getZabbixClient(config);
+        const client = getZabbixClient(config).startCall(extra?.signal);
         const options: UnknownRecord = {
           output: ['hostid', 'host', 'name', 'status', 'available', 'error'],
           selectGroups: ['name'],
           selectTemplates: ['name'],
           selectInterfaces: ['type', 'ip', 'dns', 'port', 'available', 'error', 'main'],
           selectTags: ['tag', 'value'],
-          limit: typeof args.limit === 'number' ? args.limit : 100,
+          limit: limitOf(args),
         };
 
         // A filter the caller SUPPLIED must never be silently dropped.
@@ -150,7 +224,7 @@ const toolDefinitions: ToolRegistration[] = [
         // An ABSENT groupFilter is NOT an error: an unfiltered discovery is a legitimate request,
         // which is why the guard is on "supplied and did not resolve", not on "no group ids".
         if (typeof args.groupFilter === 'string' && args.groupFilter) {
-          const groups = await client.apiRequest<UnknownRecord[]>('hostgroup.get', {
+          const groups = await client.getRecords('hostgroup.get', {
             filter: { name: args.groupFilter },
             output: ['groupid'],
           });
@@ -177,7 +251,7 @@ const toolDefinitions: ToolRegistration[] = [
         if (typeof args.templateFilter === 'string' && args.templateFilter) {
           // `host` is a template's TECHNICAL name — the field template.get filters on. A
           // template's visible `name` can differ, hence the hint in the error below.
-          const templates = await client.apiRequest<UnknownRecord[]>('template.get', {
+          const templates = await client.getRecords('template.get', {
             filter: { host: args.templateFilter },
             output: ['templateid'],
           });
@@ -193,7 +267,7 @@ const toolDefinitions: ToolRegistration[] = [
           options.templateids = firstTemplateId;
         }
 
-        const hosts = await client.apiRequest<UnknownRecord[]>('host.get', options);
+        const hosts = await client.getRecords('host.get', options, ['hostid', 'host', 'status']);
         const result = hosts.map((host) => ({
           hostId: asString(host.hostid),
           hostname: asString(host.host),
@@ -217,20 +291,24 @@ const toolDefinitions: ToolRegistration[] = [
         }));
         // CLAIMS ARE EXTRACTED FROM THE RAW RECORDS, NOT FROM `result`.
         //
-        // `result` has already collapsed Zabbix's tri-state `available` into available-or-
-        // unavailable, so a host Zabbix has never checked reads as unavailable. Asserting that as
-        // a claim would publish a fact about the device manufactured out of our own missing data,
-        // at high confidence, into a ledger that keeps it. ./claims reads the raw value and emits
-        // no availability claim at all when Zabbix reported none.
+        // `result` is worded for a reader: it says unknown for a host that Zabbix has never checked.
+        // Asserting that as a claim would put our own missing data into a ledger that keeps it.
+        // ./claims reads the raw value and emits no availability claim at all when Zabbix reported
+        // none.
         const claimBatch = extractHostDiscoveryClaims({
           hosts,
           baseUrl: config.baseUrl,
           asserter: 'mcp-open-discovery/mcp_od_zabbix_host_discover',
           assertedAt: new Date().toISOString(),
         });
-        const response = buildTextResponse(
+        const response = respond(
           result,
-          `Successfully discovered ${result.length} hosts from Zabbix:\n\n${JSON.stringify(result, null, 2)}\n\n${claimBatchSummary(claimBatch)}.`,
+          `Successfully discovered ${result.length} hosts from Zabbix (${claimBatchSummary(claimBatch)})`,
+          {
+            group: filterOf(args.groupFilter) ?? 'all',
+            template: filterOf(args.templateFilter) ?? 'all',
+            limit: limitOf(args),
+          },
           response_format,
         );
         // The batch travels on the result _meta, which is a sibling of `content` and therefore
@@ -244,13 +322,19 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_zabbix_get_metrics',
-    description: 'Retrieve performance metrics and historical data from Zabbix.',
+    description: 'Retrieve the latest value of each metric of a host from Zabbix.',
     inputSchema: MetricsInputShape,
     annotations: ZabbixIdempotentReadAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
-        const client = getZabbixClient(resolveZabbixConfig(args));
-        const hosts = await client.apiRequest<UnknownRecord[]>('host.get', {
+        if (filterOf(args.timeFrom) || filterOf(args.timeTill)) {
+          // They used to be accepted and ignored, which passed the latest values off as history.
+          throw new Error(
+            'timeFrom and timeTill are not supported: this tool returns the latest value of each item. Leave them out.',
+          );
+        }
+        const client = openCall(args, extra);
+        const hosts = await client.getRecords('host.get', {
           filter: { host: args.hostName },
           output: ['hostid', 'host', 'name'],
         });
@@ -259,31 +343,37 @@ const toolDefinitions: ToolRegistration[] = [
         if (!host || !hostId) {
           throw new Error(`Host '${String(args.hostName)}' not found in Zabbix`);
         }
-        const items = await client.apiRequest<UnknownRecord[]>('item.get', {
-          hostids: hostId,
-          output: ['itemid', 'name', 'key_', 'type', 'units', 'lastvalue', 'lastclock'],
-          search: typeof args.itemFilter === 'string' && args.itemFilter ? { name: args.itemFilter } : undefined,
-          limit: typeof args.limit === 'number' ? args.limit : 100,
-          sortfield: 'name',
-        });
+        const items = await client.getRecords(
+          'item.get',
+          {
+            hostids: hostId,
+            output: ['itemid', 'name', 'key_', 'type', 'units', 'lastvalue', 'lastclock'],
+            search: typeof args.itemFilter === 'string' && args.itemFilter ? { name: args.itemFilter } : undefined,
+            limit: limitOf(args),
+            sortfield: 'name',
+          },
+          ['itemid'],
+        );
         const result = {
           host: {
             hostId,
             hostname: asString(host.host),
             displayName: asString(host.name),
           },
-          items: items.map((item) => {
-            const lastclock = asString(item.lastclock);
-            return {
-              itemId: asString(item.itemid),
-              name: asString(item.name),
-              key: asString(item.key_),
-              type: item.type,
-              units: item.units,
-              lastValue: item.lastvalue,
-              lastUpdate: lastclock ? new Date(Number.parseInt(lastclock, 10) * 1000).toISOString() : null,
-            };
-          }),
+          items: items.map((item) => ({
+            itemId: asString(item.itemid),
+            name: asString(item.name),
+            key: asString(item.key_),
+            type: item.type,
+            units: item.units,
+            lastValue: item.lastvalue,
+            lastUpdate: timeOf(item.lastclock),
+          })),
+          query: {
+            itemFilter: filterOf(args.itemFilter) ?? 'all',
+            limit: limitOf(args),
+            limitReached: items.length >= limitOf(args),
+          },
         };
         return buildTextResponse(
           result,
@@ -300,9 +390,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Retrieve alerts and notifications from Zabbix.',
     inputSchema: AlertsInputShape,
     annotations: ZabbixReadAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
-        const client = getZabbixClient(resolveZabbixConfig(args));
+        const client = openCall(args, extra);
         // OPEN QUESTION, deliberately not changed here: Zabbix's `filter` matches column names
         // (`actionid`/`eventid`, singular) whereas `actionids`/`eventids` are top-level alert.get
         // parameters, and Zabbix drops unrecognised filter keys silently — so these two may never
@@ -337,61 +427,39 @@ const toolDefinitions: ToolRegistration[] = [
           selectHosts: ['host', 'name'],
           selectUsers: ['userid', 'name'],
           filter,
-          limit: typeof args.limit === 'number' ? args.limit : 100,
+          limit: limitOf(args),
           sortfield: 'clock',
           sortorder: 'DESC',
         };
-        // hostFilter has been advertised in AlertsInputShape since this tool was written and was
-        // never read here: alert.get ran unscoped, so "alerts for host X" returned the most
-        // recent alerts for the ENTIRE estate under the heading "Retrieved N alerts from Zabbix"
-        // — success, no warning, no isError. Resolving the host and scoping the query is the
-        // missing half of the feature; failing when it does not resolve is the other half, and
-        // they have to land together. Adding the lookup with a silent-drop else would only move
-        // the defect: the tool would still answer a different question than the one asked.
-        if (typeof args.hostFilter === 'string' && args.hostFilter) {
-          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', {
-            filter: { name: args.hostFilter },
-            output: ['hostid'],
-          });
-          const hostIds = hosts
-            .map((host) => asString(host.hostid))
-            .filter((hostId): hostId is string => Boolean(hostId));
-          if (!hostIds.length) {
-            // Mirrors get_metrics' "not found in Zabbix". The thrown Error is routed by the catch
-            // below into buildErrorResponse, which sets isError — the caller sees a failure, not
-            // an unfiltered estate dump they have no way to recognise as wrong.
-            //
-            // The offending value is named; valid hostnames are deliberately NOT enumerated. The
-            // only source of candidates would be a second, unbounded host.get, and these errors
-            // land in CMDB logs, so a suggestion list would both cost an estate-wide query and
-            // spill the inventory into them.
-            throw new Error(
-              `Host '${String(args.hostFilter)}' not found in Zabbix: hostFilter matched no host, so no alerts were retrieved. Check the host name, or omit hostFilter to search all hosts.`,
-            );
-          }
+        const hostIds = await resolveHostIds(client, args.hostFilter, 'alerts');
+        if (hostIds) {
           options.hostids = hostIds;
         }
-        const alerts = await client.apiRequest<UnknownRecord[]>('alert.get', options);
+        const alerts = await client.getRecords('alert.get', options, ['alertid']);
         const statusNames = ['Not sent', 'Sent', 'Failed'];
         const alertTypeNames = ['Message', 'Command'];
         const result = alerts.map((alert) => ({
           alertId: asString(alert.alertid),
           actionId: asString(alert.actionid),
           eventId: asString(alert.eventid),
-          timestamp: asString(alert.clock)
-            ? new Date(Number.parseInt(asString(alert.clock) ?? '0', 10) * 1000).toISOString()
-            : null,
+          timestamp: timeOf(alert.clock),
           recipient: asString(alert.sendto),
           subject: asString(alert.subject),
           message: asString(alert.message),
           status: statusNames[Number.parseInt(asString(alert.status) ?? '-1', 10)] ?? 'Unknown',
           type: alertTypeNames[Number.parseInt(asString(alert.alerttype) ?? '-1', 10)] ?? 'Unknown',
-          hosts: asArray(alert.hosts),
-          users: asArray(alert.users),
+          hosts: pick(alert.hosts, { host: 'host', name: 'name' }),
+          users: pick(alert.users, { userid: 'userid', name: 'name' }),
         }));
-        return buildTextResponse(
+        return respond(
           result,
-          `Retrieved ${result.length} alerts from Zabbix:\n\n${JSON.stringify(result, null, 2)}`,
+          `Retrieved ${result.length} alerts from Zabbix`,
+          {
+            hosts: filterOf(args.hostFilter) ?? 'all',
+            actionIds: args.actionIds ?? 'all',
+            eventIds: args.eventIds ?? 'all',
+            limit: limitOf(args),
+          },
           response_format,
         );
       } catch (error) {
@@ -404,13 +472,13 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Retrieve detailed inventory information for hosts from Zabbix.',
     inputSchema: InventoryInputShape,
     annotations: ZabbixIdempotentReadAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
-        const client = getZabbixClient(resolveZabbixConfig(args));
+        const client = openCall(args, extra);
         const options: UnknownRecord = {
           output: ['hostid', 'host', 'name', 'inventory_mode'],
           selectInventory: 'extend',
-          limit: typeof args.limit === 'number' ? args.limit : 100,
+          limit: limitOf(args),
         };
         if (typeof args.hostFilter === 'string' && args.hostFilter) {
           options.search = { name: args.hostFilter };
@@ -419,7 +487,7 @@ const toolDefinitions: ToolRegistration[] = [
           const modeMap: Record<string, number> = { disabled: -1, manual: 0, automatic: 1 };
           options.filter = { inventory_mode: modeMap[args.inventoryMode] };
         }
-        const hosts = await client.apiRequest<UnknownRecord[]>('host.get', options);
+        const hosts = await client.getRecords('host.get', options, ['hostid', 'host', 'inventory_mode']);
         const result = hosts.map((host) => ({
           hostId: asString(host.hostid),
           hostname: asString(host.host),
@@ -432,9 +500,14 @@ const toolDefinitions: ToolRegistration[] = [
                 : 'automatic',
           inventory: host.inventory ?? {},
         }));
-        return buildTextResponse(
+        return respond(
           result,
-          `Host inventory data (${result.length} hosts):\n\n${JSON.stringify(result, null, 2)}`,
+          `Host inventory data (${result.length} hosts)`,
+          {
+            hosts: filterOf(args.hostFilter) ?? 'all',
+            inventoryMode: filterOf(args.inventoryMode) ?? 'all',
+            limit: limitOf(args),
+          },
           response_format,
         );
       } catch (error) {
@@ -447,47 +520,18 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Retrieve current active problems from Zabbix.',
     inputSchema: ProblemsInputShape,
     annotations: ZabbixReadAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
-        const client = getZabbixClient(resolveZabbixConfig(args));
+        const client = openCall(args, extra);
         const options: UnknownRecord = {
           output: ['eventid', 'objectid', 'clock', 'name', 'severity', 'acknowledged'],
           selectHosts: ['hostid', 'host', 'name'],
           selectAcknowledges: ['clock', 'message', 'userid'],
-          limit: typeof args.limit === 'number' ? args.limit : 100,
+          limit: limitOf(args),
         };
-        if (typeof args.hostFilter === 'string' && args.hostFilter) {
-          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', {
-            filter: { name: args.hostFilter },
-            output: ['hostid'],
-          });
-          // An unresolvable filter MUST fail. Previously this was `if (hosts.length)` with no else,
-          // so a hostFilter that matched nothing left options.hostids unset and problem.get below
-          // ran with NO host restriction: the caller asked "problems on host X" and got every
-          // active problem in the estate, formatted as `Active problems (N problems):` with
-          // resultType 'complete' and no isError. Nothing in the payload recorded that a filter had
-          // been requested and discarded, so the wrong answer was undetectable downstream — and
-          // this server feeds a CMDB, where a confident wrong answer is worse than an error.
-          //
-          // Failing on [] is safe: apiRequest/post throw on HTTP failure, on a JSON-RPC `error`
-          // member and on a missing `result`, so an empty array means "the lookup succeeded and
-          // matched no host", never "the lookup failed".
-          //
-          // Thrown rather than early-returned so the handler's own catch renders it through
-          // buildErrorResponse (isError: true, structuredContent.error), matching what
-          // mcp_od_zabbix_get_metrics already does for an unknown hostName.
-          //
-          // The valid host names are deliberately NOT enumerated: unlike hostgroup.get, host.get
-          // over an estate can be thousands of rows, and an error message must not dump inventory.
-          // Naming the value and the field it was matched against is the cheap, sufficient error —
-          // note the match is EXACT against the host's visible name, so a substring or a technical
-          // host name legitimately matches nothing and the caller needs to be told which it was.
-          if (!hosts.length) {
-            throw new Error(
-              `No Zabbix host matches hostFilter '${String(args.hostFilter)}' (matched exactly against the host's visible name). Refusing to return problems for every host.`,
-            );
-          }
-          options.hostids = hosts.map((host) => host.hostid);
+        const hostIds = await resolveHostIds(client, args.hostFilter, 'problems');
+        if (hostIds) {
+          options.hostids = hostIds;
         }
         if (typeof args.severityFilter === 'string') {
           options.severities = [severityMap[args.severityFilter]];
@@ -498,33 +542,32 @@ const toolDefinitions: ToolRegistration[] = [
         if (args.recent === true) {
           options.time_from = Math.floor((Date.now() - 86400000) / 1000);
         }
-        const problems = await client.apiRequest<UnknownRecord[]>('problem.get', options);
+        const problems = await client.getRecords('problem.get', options, ['eventid']);
         const severityNames = ['Not classified', 'Information', 'Warning', 'Average', 'High', 'Disaster'];
         const result = problems.map((problem) => ({
           eventId: asString(problem.eventid),
           triggerId: asString(problem.objectid),
-          timestamp: asString(problem.clock)
-            ? new Date(Number.parseInt(asString(problem.clock) ?? '0', 10) * 1000).toISOString()
-            : null,
+          timestamp: timeOf(problem.clock),
           name: asString(problem.name),
-          severity: severityNames[Number.parseInt(asString(problem.severity) ?? '0', 10)] ?? 'Unknown',
+          severity: severityNames[Number.parseInt(asString(problem.severity) ?? '-1', 10)] ?? 'Unknown',
           acknowledged: asBooleanString(problem.acknowledged),
-          hosts: asArray(problem.hosts).map((host) => ({
-            hostId: host.hostid,
-            hostname: host.host,
-            displayName: host.name,
-          })),
+          hosts: pick(problem.hosts, HOST_FIELDS),
           acknowledges: asArray(problem.acknowledges).map((ack) => ({
-            timestamp: asString(ack.clock)
-              ? new Date(Number.parseInt(asString(ack.clock) ?? '0', 10) * 1000).toISOString()
-              : null,
+            timestamp: timeOf(ack.clock),
             message: ack.message,
             userId: ack.userid,
           })),
         }));
-        return buildTextResponse(
+        return respond(
           result,
-          `Active problems (${result.length} problems):\n\n${JSON.stringify(result, null, 2)}`,
+          `Active problems (${result.length} problems)`,
+          {
+            hosts: filterOf(args.hostFilter) ?? 'all',
+            severity: args.severityFilter ?? 'all',
+            acknowledged: args.acknowledged ?? 'all',
+            timeFrom: typeof options.time_from === 'number' ? isoTime(options.time_from) : 'any',
+            limit: limitOf(args),
+          },
           response_format,
         );
       } catch (error) {
@@ -537,32 +580,30 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Retrieve historical events from Zabbix for audit and analysis.',
     inputSchema: EventsInputShape,
     annotations: ZabbixReadAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
-        const client = getZabbixClient(resolveZabbixConfig(args));
+        const timeFrom = parseTime(asString(args.timeFrom), 'timeFrom');
+        const timeTill = parseTime(asString(args.timeTill), 'timeTill');
+        if (timeFrom !== undefined && timeTill !== undefined && timeFrom > timeTill) {
+          throw new Error('timeFrom is later than timeTill, so no event can match.');
+        }
+        const client = openCall(args, extra);
         const options: UnknownRecord = {
           output: ['eventid', 'source', 'object', 'objectid', 'clock', 'value', 'acknowledged', 'name'],
           selectHosts: ['hostid', 'host', 'name'],
           selectRelatedObject: ['triggerid', 'description', 'priority'],
           sortfield: 'clock',
           sortorder: 'DESC',
-          limit: typeof args.limit === 'number' ? args.limit : 100,
+          limit: limitOf(args),
         };
-        if (typeof args.hostFilter === 'string' && args.hostFilter) {
-          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', {
-            filter: { name: args.hostFilter },
-            output: ['hostid'],
-          });
-          if (hosts.length) {
-            options.hostids = hosts.map((host) => host.hostid);
-          }
+        const hostIds = await resolveHostIds(client, args.hostFilter, 'events');
+        if (hostIds) {
+          options.hostids = hostIds;
         }
         if (typeof args.eventType === 'string') {
           const sourceMap: Record<string, number> = { trigger: 0, discovery: 1, autoregistration: 2, internal: 3 };
           options.source = sourceMap[args.eventType];
         }
-        const timeFrom = parseTimeString(typeof args.timeFrom === 'string' ? args.timeFrom : undefined);
-        const timeTill = parseTimeString(typeof args.timeTill === 'string' ? args.timeTill : undefined);
         if (typeof timeFrom === 'number') {
           options.time_from = timeFrom;
         }
@@ -572,7 +613,7 @@ const toolDefinitions: ToolRegistration[] = [
         if (typeof args.acknowledged === 'boolean') {
           options.acknowledged = args.acknowledged;
         }
-        const events = await client.apiRequest<UnknownRecord[]>('event.get', options);
+        const events = await client.getRecords('event.get', options, ['eventid', 'value']);
         const sources = ['Trigger', 'Discovery', 'Auto registration', 'Internal'];
         const objectTypes = [
           'Trigger',
@@ -584,25 +625,27 @@ const toolDefinitions: ToolRegistration[] = [
         ];
         const result = events.map((event) => ({
           eventId: asString(event.eventid),
-          source: sources[Number.parseInt(asString(event.source) ?? '0', 10)] ?? 'Unknown',
-          objectType: objectTypes[Number.parseInt(asString(event.object) ?? '0', 10)] ?? 'Unknown',
+          source: sources[Number.parseInt(asString(event.source) ?? '-1', 10)] ?? 'Unknown',
+          objectType: objectTypes[Number.parseInt(asString(event.object) ?? '-1', 10)] ?? 'Unknown',
           objectId: asString(event.objectid),
-          timestamp: asString(event.clock)
-            ? new Date(Number.parseInt(asString(event.clock) ?? '0', 10) * 1000).toISOString()
-            : null,
+          timestamp: timeOf(event.clock),
           value: asString(event.value) === '1' ? 'PROBLEM' : 'OK',
           acknowledged: asBooleanString(event.acknowledged),
           name: asString(event.name),
-          hosts: asArray(event.hosts).map((host) => ({
-            hostId: host.hostid,
-            hostname: host.host,
-            displayName: host.name,
-          })),
+          hosts: pick(event.hosts, HOST_FIELDS),
           relatedObject: event.relatedObject ?? null,
         }));
-        return buildTextResponse(
+        return respond(
           result,
-          `Historical events (${result.length} events):\n\n${JSON.stringify(result, null, 2)}`,
+          `Historical events (${result.length} events)`,
+          {
+            hosts: filterOf(args.hostFilter) ?? 'all',
+            eventType: args.eventType ?? 'all',
+            acknowledged: args.acknowledged ?? 'all',
+            timeFrom: timeFrom === undefined ? 'any' : isoTime(timeFrom),
+            timeTill: timeTill === undefined ? 'any' : isoTime(timeTill),
+            limit: limitOf(args),
+          },
           response_format,
         );
       } catch (error) {
@@ -615,9 +658,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Retrieve and manage trigger configurations from Zabbix.',
     inputSchema: TriggersInputShape,
     annotations: ZabbixIdempotentReadAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
-        const client = getZabbixClient(resolveZabbixConfig(args));
+        const client = openCall(args, extra);
         const options: UnknownRecord = {
           output: ['triggerid', 'description', 'expression', 'status', 'priority', 'lastchange', 'value', 'error'],
           selectHosts: ['hostid', 'host', 'name'],
@@ -625,16 +668,11 @@ const toolDefinitions: ToolRegistration[] = [
           expandExpression: true,
           sortfield: 'priority',
           sortorder: 'DESC',
-          limit: typeof args.limit === 'number' ? args.limit : 100,
+          limit: limitOf(args),
         };
-        if (typeof args.hostFilter === 'string' && args.hostFilter) {
-          const hosts = await client.apiRequest<UnknownRecord[]>('host.get', {
-            filter: { name: args.hostFilter },
-            output: ['hostid'],
-          });
-          if (hosts.length) {
-            options.hostids = hosts.map((host) => host.hostid);
-          }
+        const hostIds = await resolveHostIds(client, args.hostFilter, 'triggers');
+        if (hostIds) {
+          options.hostids = hostIds;
         }
         const filter: UnknownRecord = {};
         if (typeof args.statusFilter === 'string') {
@@ -652,29 +690,31 @@ const toolDefinitions: ToolRegistration[] = [
         if (typeof args.templated === 'boolean') {
           options.templated = args.templated;
         }
-        const triggers = await client.apiRequest<UnknownRecord[]>('trigger.get', options);
+        const triggers = await client.getRecords('trigger.get', options, ['triggerid', 'status', 'value']);
         const severityNames = ['Not classified', 'Information', 'Warning', 'Average', 'High', 'Disaster'];
         const result = triggers.map((trigger) => ({
           triggerId: asString(trigger.triggerid),
           description: asString(trigger.description),
           expression: asString(trigger.expression),
           status: asString(trigger.status) === '0' ? 'enabled' : 'disabled',
-          severity: severityNames[Number.parseInt(asString(trigger.priority) ?? '0', 10)] ?? 'Unknown',
-          lastChange: asString(trigger.lastchange)
-            ? new Date(Number.parseInt(asString(trigger.lastchange) ?? '0', 10) * 1000).toISOString()
-            : null,
+          severity: severityNames[Number.parseInt(asString(trigger.priority) ?? '-1', 10)] ?? 'Unknown',
+          lastChange: timeOf(trigger.lastchange),
           value: asString(trigger.value) === '1' ? 'PROBLEM' : 'OK',
           error: asString(trigger.error) ?? null,
-          hosts: asArray(trigger.hosts).map((host) => ({
-            hostId: host.hostid,
-            hostname: host.host,
-            displayName: host.name,
-          })),
-          items: asArray(trigger.items).map((item) => ({ itemId: item.itemid, name: item.name, key: item.key_ })),
+          hosts: pick(trigger.hosts, HOST_FIELDS),
+          items: pick(trigger.items, { itemId: 'itemid', name: 'name', key: 'key_' }),
         }));
-        return buildTextResponse(
+        return respond(
           result,
-          `Zabbix triggers (${result.length} triggers):\n\n${JSON.stringify(result, null, 2)}`,
+          `Zabbix triggers (${result.length} triggers)`,
+          {
+            hosts: filterOf(args.hostFilter) ?? 'all',
+            status: args.statusFilter ?? 'all',
+            severity: args.severityFilter ?? 'all',
+            activeOnly: args.activeOnly === true,
+            templated: args.templated ?? 'all',
+            limit: limitOf(args),
+          },
           response_format,
         );
       } catch (error) {

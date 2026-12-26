@@ -325,6 +325,30 @@ function testDegradesOnUnexpectedShapes() {
     });
   }
 
+  check('a line break in a name or a setting cannot add a row', () => {
+    const forged = 'x\n| 999 | forged | running |\r\u2028# heading';
+    const outputs = [
+      r.renderNodes([{ node: forged }]),
+      r.renderGuestList([{ vmid: 1, name: forged }], 'n', 'VM'),
+      r.renderGuestConfig({ name: forged, [forged]: 'v', 'a`b': 'v' }, 'n', '1', 'VM'),
+      r.renderClusterResources([{ type: forged }]),
+      r.renderNodeStatus({ pveversion: forged }, 'n'),
+    ];
+    for (const out of outputs) {
+      assert.doesNotMatch(out, /^\| 999|^# heading|[\r\u2028]/m, out);
+    }
+  });
+
+  check('a value cannot become a link, an image or HTML', () => {
+    const out = r.renderNodes([{ node: '![x](https://x.invalid/) <img src=x>' }]);
+    assert.ok(out.includes('!\\[x](https://x.invalid/) \\<img src=x>'), out);
+  });
+
+  check('a cell is cut to a readable length, and a row that is not an object is left out', () => {
+    assert.ok(r.renderNodes([{ node: 'n'.repeat(5000) }]).length < 1000);
+    assert.match(r.renderNodes([null, 'text', { node: 'real' }]), /\(1, 0 online\)[^]*real/);
+  });
+
   check('a value containing a pipe cannot break the table', () => {
     const out = r.renderNodes([{ node: 'a|b', status: 'online' }]);
     assert.match(out, /a\\\|b/, 'pipes in values must be escaped');
