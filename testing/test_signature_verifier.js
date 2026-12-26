@@ -181,6 +181,19 @@ function testKeyMatchesAlgorithm() {
   assert.throws(() => assertSigningKeyMatches(p384, 'ECDSA-P256-SHA256'), /type ec, which does not go with/);
   const pss = pubPem(pair('rsa-pss', { modulusLength: 2048 }).publicKey);
   assert.throws(() => assertSigningKeyMatches(pss, 'RSA-SHA256'), /rsa-pss/);
+  const short = pubPem(pair('rsa', { modulusLength: 1024 }).publicKey);
+  assert.throws(() => assertSigningKeyMatches(short, 'RSA-SHA256'), /1024 bits/);
+  const { n } = keys['RSA-SHA256'].publicKey.export({ format: 'jwk' });
+  const withExponent = (e) => crypto.createPublicKey({ key: { kty: 'RSA', n, e }, format: 'jwk' });
+  for (const e of ['AQ', 'Aw']) {
+    assert.throws(() => assertSigningKeyMatches(pubPem(withExponent(e)), 'RSA-SHA256'), /usual public exponent/);
+  }
+  // Why: with an exponent of 1 a "signature" is only the padded hash, which needs no private key.
+  const info = Buffer.from('3031300d060960864801650304020105000420', 'hex');
+  const digest = crypto.createHash('sha256').update(DIST_HASH).digest();
+  const padding = Buffer.alloc(256 - 3 - info.length - digest.length, 0xff);
+  const forged = Buffer.concat([Buffer.from([0, 1]), padding, Buffer.from([0]), info, digest]).toString('base64');
+  assert.equal(verifySignature(DIST_HASH, forged, pubPem(withExponent('AQ')), 'RSA-SHA256'), true);
   assert.throws(() => assertSigningKeyMatches('not a key', 'Ed25519'), /not a readable public key/);
   // Reading this one's details aborts Node 22, so a server that did would be stopped by one call.
   const noPoint = '-----BEGIN PUBLIC KEY-----\nMBkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDAgAA\n-----END PUBLIC KEY-----\n';

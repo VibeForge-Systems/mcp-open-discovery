@@ -2,6 +2,11 @@ import crypto from 'crypto';
 
 import type { SigningAlgorithm } from '../../types';
 
+/** Shorter RSA keys are no longer safe to trust. */
+const MIN_RSA_BITS = 2048;
+/** The exponent practically every RSA key has. With an exponent of 1, anyone can make a signature. */
+const RSA_EXPONENT = 65537n;
+
 /** How a P-256 key starts in its usual form: the curve by name, then an uncompressed point. */
 const P256_SPKI_START = Buffer.from('3059301306072a8648ce3d020106082a8648ce3d03010703420004', 'hex');
 
@@ -19,6 +24,17 @@ function isP256(key: crypto.KeyObject): boolean {
   }
 }
 
+/** Two rules any ordinary key meets. They catch a damaged or careless key, not one built to look sound. */
+function assertRsaIsSound(key: crypto.KeyObject): void {
+  const { modulusLength = 0, publicExponent = 0n } = key.asymmetricKeyDetails ?? {};
+  if (modulusLength < MIN_RSA_BITS) {
+    throw new Error(`This RSA key has ${modulusLength} bits. Add one with ${MIN_RSA_BITS} bits or more.`);
+  }
+  if (publicExponent !== RSA_EXPONENT) {
+    throw new Error(`This RSA key does not have the usual public exponent, ${RSA_EXPONENT}. Add one that does.`);
+  }
+}
+
 /**
  * The kind of key that goes with each algorithm.
  *
@@ -33,7 +49,7 @@ const KEY_FOR: Record<SigningAlgorithm, (key: crypto.KeyObject) => boolean> = {
 };
 
 /**
- * Refuse text that is not a public key, and a key of another kind than its algorithm names.
+ * Refuse text that is not a public key, a key of another kind than its algorithm names, and a weak RSA key.
  *
  * Checked when the key is ADDED because nothing later can repair it: a stored id is never replaced, and
  * a revoked one cannot be added again. A damaged PEM would otherwise be stored without a word, fail every
@@ -60,4 +76,5 @@ export function assertSigningKeyMatches(publicKeyPem: string, algorithm: Signing
         'an Ed25519 key, RSA-SHA256 an RSA key, and ECDSA-P256-SHA256 a P-256 key with an uncompressed point.',
     );
   }
+  if (key.asymmetricKeyType === 'rsa') assertRsaIsSound(key);
 }

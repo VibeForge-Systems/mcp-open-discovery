@@ -253,8 +253,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Ed25519 key, `RSA-SHA256` an RSA key, `ECDSA-P256-SHA256` a P-256 key. Before, any text was stored, and
   because an id is never replaced, a mistake used that id up. **An algorithm that does not match the key used
   to work and no longer does.** `Ed25519` is the default, so an RSA key now needs `RSA-SHA256` named, and a
-  P-256 key (with an uncompressed point, as tools write it) `ECDSA-P256-SHA256`. Other curves, RSA-PSS and DSA keys can no longer be added. Keys already in
-  the trust store are not touched and go on verifying.
+  P-256 key (with an uncompressed point, as tools write it) `ECDSA-P256-SHA256`. Other curves, RSA-PSS
+  and DSA keys can no longer be added, and neither can an RSA key under 2048 bits or with a public
+  exponent other than 65537. Keys already in the trust store are not touched and go on verifying.
 - **A request that carries the id of a session that has ended is answered `404`** with JSON-RPC error
   `-32001`, `Session not found`, as the MCP specification requires, so the client knows to initialize
   again. A session ends when it is deleted, unused for the idle timeout, or the server restarts.

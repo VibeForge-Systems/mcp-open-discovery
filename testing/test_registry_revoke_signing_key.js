@@ -178,8 +178,6 @@ function signedBy(privateKey, keyId) {
     assert.equal(added.get('key-b').structuredContent.key_type, 'enterprise');
   });
 
-  // The control for this refusal is the setup above: the same call succeeded nine times with the
-  // opt-in on, so a refusal here is the gate and not a broken add.
   await check('a key that does not fit its algorithm is refused, and its id stays free', async () => {
     setOptIn('true');
     const pair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
@@ -197,6 +195,8 @@ function signedBy(privateKey, keyId) {
     assert.equal(pluginDb.getTrustedKeyRecord('key-p256').algorithm, 'ECDSA-P256-SHA256');
   });
 
+  // The control for this refusal is the setup above: the same call succeeded nine times with the
+  // opt-in on, so a refusal here is the gate and not a broken add.
   await check("with the opt-in at 'false', add_signing_key is refused and stores nothing", async () => {
     setOptIn('false');
     const x = keypair();
