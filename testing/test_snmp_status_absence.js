@@ -29,11 +29,10 @@ const DOC_MAC = '00:00:5e:00:53:01'; // RFC 7042 documentation MAC range.
 
 const IF_INDEX_WALK_OID = '1.3.6.1.2.1.2.2.1.1';
 
-// Synthetic snmpget stdout, keyed by the OID the tool asks for. A key that is absent from this map
-// stands for "the agent returned nothing at all": the stub emits empty stdout and exits 0, which
-// is absence case (1). Note snmpwalk/snmpget are given NUMERIC OIDs by the tool, so both the bare
-// `INTEGER: 1` form and the MIB-resolved `INTEGER: up(1)` form are represented — real deployments
-// produce either depending on whether IF-MIB is installed on the polling host.
+// Synthetic Net-SNMP stdout, one line per OID. A walk returns every line under the OID it asks for.
+// A key that is absent from this map stands for "the agent returned nothing at all for this row",
+// which is absence case (1). Both the bare `INTEGER: 1` form and the MIB-resolved `INTEGER: up(1)`
+// form are represented, so the decoder is held to both.
 const SNMP_STDOUT = {
   // ifIndex walk: five interfaces.
   [IF_INDEX_WALK_OID]: [
@@ -55,12 +54,12 @@ const SNMP_STDOUT = {
   // --- if 2: ABSENCE. admin => empty stdout (no key below). oper => noSuchInstance prose. ------
   '1.3.6.1.2.1.2.2.1.2.2': '.1.3.6.1.2.1.2.2.1.2.2 = STRING: if-b',
   // 1.3.6.1.2.1.2.2.1.7.2 deliberately absent -> stub emits '' and exits 0.
-  '1.3.6.1.2.1.2.2.1.8.2': 'IF-MIB::ifOperStatus.2 = No Such Instance currently exists at this OID',
+  '1.3.6.1.2.1.2.2.1.8.2': '.1.3.6.1.2.1.2.2.1.8.2 = No Such Instance currently exists at this OID',
 
   // --- if 3: MIB-resolved textual forms. admin up(1), oper dormant(5). -------------------------
-  '1.3.6.1.2.1.2.2.1.2.3': 'IF-MIB::ifDescr.3 = STRING: if-c',
-  '1.3.6.1.2.1.2.2.1.7.3': 'IF-MIB::ifAdminStatus.3 = INTEGER: up(1)',
-  '1.3.6.1.2.1.2.2.1.8.3': 'IF-MIB::ifOperStatus.3 = INTEGER: dormant(5)',
+  '1.3.6.1.2.1.2.2.1.2.3': '.1.3.6.1.2.1.2.2.1.2.3 = STRING: if-c',
+  '1.3.6.1.2.1.2.2.1.7.3': '.1.3.6.1.2.1.2.2.1.7.3 = INTEGER: up(1)',
+  '1.3.6.1.2.1.2.2.1.8.3': '.1.3.6.1.2.1.2.2.1.8.3 = INTEGER: dormant(5)',
 
   // --- if 4: bare enumeration codes outside {1,2}. admin down(2), oper notPresent(6). ----------
   '1.3.6.1.2.1.2.2.1.2.4': '.1.3.6.1.2.1.2.2.1.2.4 = STRING: if-d',
@@ -70,7 +69,7 @@ const SNMP_STDOUT = {
   // --- if 5: admin testing(3), oper lowerLayerDown(7). -----------------------------------------
   '1.3.6.1.2.1.2.2.1.2.5': '.1.3.6.1.2.1.2.2.1.2.5 = STRING: if-e',
   '1.3.6.1.2.1.2.2.1.7.5': '.1.3.6.1.2.1.2.2.1.7.5 = INTEGER: 3',
-  '1.3.6.1.2.1.2.2.1.8.5': 'IF-MIB::ifOperStatus.5 = INTEGER: lowerLayerDown(7)',
+  '1.3.6.1.2.1.2.2.1.8.5': '.1.3.6.1.2.1.2.2.1.8.5 = INTEGER: lowerLayerDown(7)',
 
   // Octet counters used only by the system-health tool.
   '1.3.6.1.2.1.2.2.1.10.1': '.1.3.6.1.2.1.2.2.1.10.1 = Counter32: 1234',
@@ -92,18 +91,23 @@ function installChildProcessStub() {
   // takes the host-binary path) and `docker ps` (must find nothing so it does not shell into a
   // container). Both are answered here so the test never touches docker or the real filesystem.
   childProcess.spawnSync = (command) => {
-    if (command === 'docker') {
-      return { status: 1, stdout: '', stderr: '' };
-    }
-    return { status: 0, stdout: '', stderr: '' }; // which/where snmpget|snmpwalk -> found
+    throw new Error(`${command} was run synchronously, which blocks every other session`);
   };
 
   childProcess.spawn = (command, args) => {
-    spawnCalls.push({ command, args });
-    const oid = args[args.length - 1];
+    const probe = command === 'which' || command === 'docker';
+    if (!probe) {
+      spawnCalls.push({ command, args });
+    }
+    const oid = args[args.length - 1].replace(/^\./, '');
     // Unknown OID -> empty stdout with exit code 0. That is the real net-snmp behaviour this bug
     // hides behind: success, no data.
-    const stdout = Object.prototype.hasOwnProperty.call(SNMP_STDOUT, oid) ? SNMP_STDOUT[oid] : '';
+    const stdout = probe
+      ? ''
+      : Object.keys(SNMP_STDOUT)
+          .filter((key) => key === oid || key.startsWith(`${oid}.`))
+          .map((key) => SNMP_STDOUT[key])
+          .join('\n');
 
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -112,7 +116,7 @@ function installChildProcessStub() {
       if (stdout) {
         child.stdout.emit('data', Buffer.from(`${stdout}\n`));
       }
-      child.emit('close', 0);
+      child.emit('close', command === 'docker' ? 1 : 0);
     });
     return child;
   };

@@ -76,9 +76,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     holds at most 1,000 credentials.
   - `realm:` and `verify_ssl:false` in a credential's notes are no longer settings. In a record
     written before this release they become the `realm` and `verify_ssl` fields.
+- **The nmap, snmp and net-utils tools check their input and limit what one call can do.**
+  [Upgrading](docs/UPGRADING.md#the-network-tools) lists what to check.
+  - A host, scan target, port list, interface name or OID that is not in its own format is refused.
+    Characters used to be removed from it, which could turn it into another target.
+  - One nmap call covers at most 4,096 addresses (`MCP_OD_MAX_SCAN_ADDRESSES`), at most 8 scans run at
+    once, and `timing_template` 5 needs `MCP_OD_NMAP_ALLOW_T5`.
+  - SNMP results carry numeric OIDs and values whatever MIBs are installed, except in
+    `mcp_od_snmp_table`, whose columns come from the MIB. Text has no quotes around it. Requests still
+    take names.
+  - SNMPv3 options that do not fit together are refused, and `securityLevel` sets the level. SNMP
+    timeouts are 1 to 60 seconds, retries 0 to 5, and one call takes at most 100 OIDs.
+  - `mcp_od_snmp_discover` and `mcp_od_snmp_network_topology` refuse a range larger than a /24.
+    They searched its first 254 addresses and did not say so.
+  - `mcp_od_net_wget` returns at most 2 MiB and follows `max_redirect` exactly.
 
 ### Security
 
+- **The programs that the nmap, snmp and net-utils tools run are held to limits.** Each gets a short
+  list of environment variables instead of the server's, a deadline and at most 1 MiB of output, and
+  ends when the client cancels the call. At most 32 run at once.
+  [The limits on external programs](docs/SECURITY_MODEL.md#the-limits-on-external-programs) has the
+  rules.
+- **SNMPv3 sessions always state their security level**, so a session with keys is authenticated, and
+  encrypted when it has a privacy key. SNMP requests always use UDP.
+- **Text that an SNMP device returns stays one value.** A line break in it no longer starts another
+  result.
+- **SNMP sessions expire** after 10 minutes without use, and at most 256 are open.
+- **`MCP_OD_FETCH_PUBLIC_ONLY` limits `mcp_od_net_wget` to the public internet.** It is off by default.
 - **Every use of a stored credential is recorded with its caller and destination.** The credential
   audit log names the caller and the plugin on each line, and the Proxmox tools write a `use` line
   with the destination before they connect. A use or a reveal that cannot be recorded is refused, and
@@ -222,8 +247,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is sent. On `mcp_od_proxmox_get_metrics`, an empty `vmid` is now refused instead of being read as a
   request for node metrics. Leave `vmid` out to get node metrics.
 
+- **The nmap tools take several targets**, separated by commas or spaces, and IPv6 addresses.
+- **`mcp_od_net_wget` reports `final_url`, `redirects` and `truncated`**, and the nmap and SNMP tools
+  say when a result was cut off.
+
 ### Fixed
 
+- **SNMP lookups no longer hold up other sessions.** The check for the Net-SNMP programs and their
+  container ran before every command and blocked the server while it ran. It now runs in the
+  background, at most once a minute for each program, and `mcp_od_snmp_interface_discovery` and
+  `mcp_od_snmp_system_health` read a device in a few walks instead of several requests per interface.
+- **SNMP tools no longer report what they could not read as a finding.** A table that a device does not
+  have gives no rows, where its error text was read as an interface or a process. A discovery that
+  fails on the server itself, for one because `snmpget` is missing, is an error and not an empty
+  network. A device that answers a topology scan only in part stays in it, with what is missing named.
+- **nmap reports the targets it skipped**, such as a name that does not resolve, as `warnings`.
 - **The AMQP transport moves to `@vibeforge-systems/amqp-mcp-transport` 1.5.0 (from 1.4.0).** Two
   of its fixes are on the server side:
   - **`/health` reports the reconnect loop truthfully.** `amqp.recovery.state` reads `waiting` while

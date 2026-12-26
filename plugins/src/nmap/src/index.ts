@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
+import { signalFrom } from './command';
 import { buildErrorResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
   PingScanInputShape,
@@ -29,9 +30,9 @@ const toolDefinitions: ToolRegistration[] = [
       'on the local segment.',
     inputSchema: PingScanInputShape,
     annotations: ScanAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
-        const result = await runPingScan(args);
+        const result = await runPingScan(args, signalFrom(extra));
         return buildTextResponse(result, result.output, response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Nmap ping scan failed');
@@ -43,9 +44,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Nmap TCP SYN Scan (-sS): Stealthy scan for open TCP ports. Requires root/administrator privileges.',
     inputSchema: TcpSynScanInputShape,
     annotations: ScanAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
-        const result = await runTcpSynScan(args);
+        const result = await runTcpSynScan(args, signalFrom(extra));
         return buildTextResponse(result, result.output, response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Nmap TCP SYN scan failed');
@@ -57,9 +58,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Nmap TCP Connect Scan (-sT): Scans for open TCP ports using the connect() system call.',
     inputSchema: TcpConnectScanInputShape,
     annotations: ScanAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
-        const result = await runTcpConnectScan(args);
+        const result = await runTcpConnectScan(args, signalFrom(extra));
         return buildTextResponse(result, result.output, response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Nmap TCP connect scan failed');
@@ -71,9 +72,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Nmap UDP Scan (-sU): Scans for open UDP ports. Requires root/administrator privileges.',
     inputSchema: UdpScanInputShape,
     annotations: ScanAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
-        const result = await runUdpScan(args);
+        const result = await runUdpScan(args, signalFrom(extra));
         return buildTextResponse(result, result.output, response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Nmap UDP scan failed');
@@ -85,9 +86,9 @@ const toolDefinitions: ToolRegistration[] = [
     description: 'Nmap Version Detection (-sV): Probes open ports to determine service/version info.',
     inputSchema: VersionScanInputShape,
     annotations: ScanAnnotations,
-    handler: async ({ response_format, ...args }) => {
+    handler: async ({ response_format, ...args }, extra) => {
       try {
-        const result = await runVersionScan(args);
+        const result = await runVersionScan(args, signalFrom(extra));
         return buildTextResponse(result, result.output, response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Nmap version scan failed');
