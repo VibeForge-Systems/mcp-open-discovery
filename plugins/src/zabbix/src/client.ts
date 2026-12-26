@@ -1,5 +1,3 @@
-import { createHmac, randomBytes } from 'node:crypto';
-
 import { boundedFetch, trimTrailingSlashes } from './bounded-fetch';
 import type { JsonRpcRequest, ZabbixClientConfig } from './types';
 
@@ -288,46 +286,41 @@ export function resolveZabbixConfig(args: UnknownRecord): ZabbixClientConfig {
 
 const MAX_CLIENTS = 32;
 const CLIENT_IDLE_MS = 30 * 60_000;
-/** Known only to this process, so a cache key says nothing about the password in it. */
-const CACHE_KEY_SECRET = randomBytes(32);
+
+interface KeptClient extends ZabbixClientConfig {
+  client: ZabbixApiClient;
+  usedAt: number;
+}
 
 /** Clients with their sessions, least recently used first. */
-const clients = new Map<string, { client: ZabbixApiClient; usedAt: number }>();
+let clients: KeptClient[] = [];
 let sweeper: NodeJS.Timeout | undefined;
 
-export function getZabbixClient(config: ZabbixClientConfig): ZabbixApiClient {
-  // JSON-encoded so that no choice of field values can make two configs share a key.
-  const key = createHmac('sha256', CACHE_KEY_SECRET)
-    .update(JSON.stringify([endpointFor(config.baseUrl), config.username, config.password]))
-    .digest('hex');
-  const now = Date.now();
-  const known = clients.get(key);
-  const client = known && now - known.usedAt < CLIENT_IDLE_MS ? known.client : new ZabbixApiClient(config);
-  clients.delete(key);
-  dropClients(MAX_CLIENTS - 1);
-  clients.set(key, { client, usedAt: now });
-  sweeper ??= setInterval(() => dropClients(MAX_CLIENTS), 60_000).unref();
+export function getZabbixClient({ baseUrl, username, password }: ZabbixClientConfig): ZabbixApiClient {
+  dropIdleClients();
+  const endpoint = normalisedBaseUrl(baseUrl, 'base URL');
+  const known = clients.find(
+    (kept) => kept.baseUrl === endpoint && kept.username === username && kept.password === password,
+  );
+  const client = known?.client ?? new ZabbixApiClient({ baseUrl, username, password });
+  clients = clients.filter((kept) => kept !== known).slice(-(MAX_CLIENTS - 1));
+  clients.push({ client, baseUrl: endpoint, username, password, usedAt: Date.now() });
+  sweeper ??= setInterval(dropIdleClients, 60_000).unref();
   return client;
 }
 
-/** Drops the clients that were idle too long, and the least recently used ones over `most`. */
-function dropClients(most: number): void {
+function dropIdleClients(): void {
   const now = Date.now();
-  for (const [key, { usedAt }] of clients) {
-    if (now - usedAt < CLIENT_IDLE_MS && clients.size <= most) {
-      break;
-    }
-    clients.delete(key);
-  }
-  if (!clients.size) {
+  clients = clients.filter(({ usedAt }) => now - usedAt < CLIENT_IDLE_MS);
+  if (!clients.length) {
     clearInterval(sweeper);
     sweeper = undefined;
   }
 }
 
-/** The keys of the clients kept, least recently used first. For tests. */
-export function cachedClientKeys(): string[] {
-  return [...clients.keys()];
+/** For tests. */
+export function keptClientCount(): number {
+  return clients.length;
 }
 
 const UNIT_SECONDS: Record<string, number> = { h: 3600, d: 86400, w: 604800, m: 2592000, y: 31536000 };

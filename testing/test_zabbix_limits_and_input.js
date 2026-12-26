@@ -278,7 +278,7 @@ runChecks('test_zabbix_limits_and_input', [
     },
   ],
   [
-    'the client cache is bounded, expires, and holds no password in its keys',
+    'the client cache is bounded, expires, and never mixes two logins',
     () => {
       const realNow = Date.now;
       try {
@@ -288,12 +288,14 @@ runChecks('test_zabbix_limits_and_input', [
           get(`p${index}`);
           assert.equal(get('p-first'), first, 'a client in use is kept');
         }
-        assert.ok(client.cachedClientKeys().length <= 32);
-        assert.ok(client.cachedClientKeys().every((key) => /^[0-9a-f]{64}$/.test(key)));
+        assert.ok(client.keptClientCount() <= 32);
+        assert.notEqual(get('p99'), first);
+        const other = client.getZabbixClient({ baseUrl: 'https://z.example', username: 'v', password: 'p-first' });
+        assert.notEqual(other, first);
         const later = realNow() + 31 * 60_000;
         Date.now = () => later;
         assert.notEqual(get('p-first'), first);
-        assert.equal(client.cachedClientKeys().length, 1);
+        assert.equal(client.keptClientCount(), 1);
       } finally {
         Date.now = realNow;
       }
