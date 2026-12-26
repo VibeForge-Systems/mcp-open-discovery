@@ -1193,13 +1193,12 @@ Parameters:
 
 ### `mcp_od_memory_migrate_from_filesystem`
 
-Import filesystem memory data into SQLite.
+Import the older memory\_data.json from the data directory into SQLite. It reads that file only, and replaces items with the same key.
 
 Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: false`.
 
 Parameters:
 
-- `oldDataPath`: string. Optional path to filesystem memory data JSON
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
 <details>
@@ -1209,10 +1208,6 @@ Parameters:
 {
   "type": "object",
   "properties": {
-    "oldDataPath": {
-      "description": "Optional path to filesystem memory data JSON",
-      "type": "string"
-    },
     "dry_run": {
       "description": "Extract discovery claims and return the preview, but stage nothing for assertion.",
       "type": "boolean"
@@ -1230,7 +1225,8 @@ Parameters:
       "maxLength": 128
     }
   },
-  "$schema": "http://json-schema.org/draft-07/schema#"
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false
 }
 ```
 
@@ -1238,13 +1234,15 @@ Parameters:
 
 ### `mcp_od_memory_query`
 
-Query CMDB memory for CIs matching a pattern.
+Query CMDB memory for CIs matching a pattern. Returns one page: count is every match, and nextOffset, when present, is the offset of the next page.
 
 Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
 
 Parameters:
 
 - `pattern`: string; maxLength `512`. Optional wildcard pattern such as ci:host:\*
+- `limit`: integer; default `100`, minimum `1`, maximum `1000`. Most items to return. An answer also ends at about 1 MiB of stored data
+- `offset`: integer; default `0`, minimum `0`, maximum `9007199254740991`. Matches to skip: the nextOffset of the previous answer
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -1259,6 +1257,20 @@ Parameters:
       "description": "Optional wildcard pattern such as ci:host:*",
       "type": "string",
       "maxLength": 512
+    },
+    "limit": {
+      "default": 100,
+      "description": "Most items to return. An answer also ends at about 1 MiB of stored data",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1000
+    },
+    "offset": {
+      "default": 0,
+      "description": "Matches to skip: the nextOffset of the previous answer",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
     },
     "response_format": {
       "default": "markdown",
@@ -1297,7 +1309,6 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: f
 
 Parameters:
 
-- `newKey`: string. Optional new key value; generated automatically when omitted
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
 <details>
@@ -1307,10 +1318,6 @@ Parameters:
 {
   "type": "object",
   "properties": {
-    "newKey": {
-      "description": "Optional new key value; generated automatically when omitted",
-      "type": "string"
-    },
     "dry_run": {
       "description": "Extract discovery claims and return the preview, but stage nothing for assertion.",
       "type": "boolean"
@@ -1336,7 +1343,7 @@ Parameters:
 
 ### `mcp_od_memory_save`
 
-Manually save all CMDB data to SQLite.
+Write what is not in SQLite yet. Each set and merge is written at once, so this only matters after a write that failed.
 
 Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: false`.
 

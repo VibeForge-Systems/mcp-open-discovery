@@ -102,8 +102,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     an error, and `limit` is a whole number from 1 to 10,000. `mcp_od_zabbix_get_metrics` refuses
     `timeFrom` and `timeTill`, which it never applied.
 
+- **memory-cmdb limits what it stores, answers a query in pages, and imports one file only.**
+  [Upgrading](docs/UPGRADING.md#the-cmdb-memory) lists what to check.
+  - New limits, each with a variable: 256 KiB for one item (`MEMORY_MAX_VALUE_BYTES`), 10,000 items
+    (`MEMORY_MAX_ITEMS`) and 256 MiB in all (`MEMORY_MAX_TOTAL_BYTES`). What is stored already stays
+    readable.
+  - `mcp_od_memory_query` returns up to 100 items, or `limit`, at most 1,000, and ends an answer at
+    about 1 MiB. `count` is still every match, and `nextOffset` is the `offset` of the next page.
+  - `mcp_od_memory_migrate_from_filesystem` takes no `oldDataPath`. It reads
+    `DATA_DIR/memory_data.json`, and imports all of it or nothing.
+  - `mcp_od_memory_rotate_key`, which only refuses, takes no `newKey`, and its unused table is
+    removed from the database.
+  - The keys `__proto__`, `constructor` and `prototype` are refused, and so is a value nested more
+    than 100 levels deep or a pattern that would take too much work over the stored keys.
+  - Answers hold compact JSON, without indentation.
+
 ### Security
 
+- **memory-cmdb writes only the item that changed.** Every write and every automatic save used to
+  rewrite all items and add an audit row for each. Now a save with nothing to write does nothing, and
+  two servers on one database no longer put back each other's older values of keys they did not change.
+  A write that the database refuses is an error, stays in memory, and is tried again by the next save.
+- **`memory_audit` keeps its newest 10,000 rows.** The first use after the upgrade removes older
+  rows and gives the space back to the disk.
+- **The memory-cmdb database is created with mode `0600`**, and an older one is closed to other
+  accounts and to writes by its group. Group read is left in place.
 - **An OpenAPI document decides which tools exist, not where a credential goes.** The bridge sends a
   credential only to the configured `baseUrl`, keeps every call on its operation's path, and does not
   let an operation set the headers that carry credentials or run the connection. Generated tools
@@ -257,9 +280,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   SDK's validation error in place of the tool's own message.
 - **`mcp_od_memory_set` and `mcp_od_memory_merge` refuse a key longer than 1,024 characters**, which
   bounds what one key can add to a query. The input schema declares the limit, so the refusal is an
-  input-validation error. A longer key already in the database, or imported with
-  `mcp_od_memory_migrate_from_filesystem`, still loads and stays readable and queryable; set and
-  merge refuse it.
+  input-validation error. A longer key already in the database still loads and stays readable and
+  queryable; set, merge and the import refuse it.
 - **A plugin tool's `inputSchema` may be a `z.object(...)`, zod 3 or zod 4.** The loader adds the
   discovery-claims flag fields through the schema's own `.extend()`, which keeps a `.strict()` object
   strict and a zod 4 refinement running. Before, the fields were spread into it, so a zod 4 object
@@ -289,6 +311,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A server starts after a built-in plugin was updated to an installed release.** Boot activated the
+  built-in again beside the release that had replaced it, both registered the same names, and the
+  server stopped. A built-in now stays inactive once an installed release of the same name has
+  replaced it. To go back to the built-in, see
+  [Replacing a built-in](docs/PLUGIN_OPERATIONS.md#replacing-a-built-in).
+- **An update keeps switched-off capabilities off.** `mcp_od_registry_update` started the new version
+  with every tool, prompt and resource enabled. What `mcp_od_registry_disable_capability` switched off
+  on the version that served last now stays off on the new one, also when you activate the new version
+  yourself. `hot_swap_completed` in the audit log lists what is off under `keptDisabled`.
+- **A server stopped part way through a plugin update serves the old version again.** An installed
+  release was left `updating`, and no later boot activated it.
 - **An expired Zabbix session is renewed.** The tools looked for the reason in the wrong part of
   Zabbix's error, so calls failed until the server restarted.
 - **Proxmox tables keep one row per record** when a name or a setting contains a line break, and show

@@ -25,6 +25,7 @@
 //      literal piece but do not match must each return within QUERY_BUDGET_MS, which a matcher whose
 //      cost is not bounded by the input lengths exceeds. The child is killed after CHILD_TIMEOUT_MS,
 //      so a matcher that does not return fails this suite instead of hanging the merge bar.
+//   6. The work bound: 10,000 of the longest keys under a pattern with 255 wildcards is refused.
 //
 // Line terminators and non-ASCII code units are written as escapes, so none of them is invisible
 // in this source.
@@ -34,6 +35,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const Database = require('better-sqlite3');
 
 const REPO = path.resolve(__dirname, '..');
 const DIST = path.join(REPO, 'plugins', 'src', 'memory-cmdb', 'dist');
@@ -62,16 +64,15 @@ function referenceSelect(pattern, keys) {
 }
 
 function selected(store, pattern) {
-  return Object.keys(store.queryMemory(pattern).matches).sort();
+  return Object.keys(store.queryMemory(pattern, 1000).matches).sort();
 }
 
-// Load a corpus in one write: migrate reads a JSON file from the data directory.
-function loadCorpus(store, dataDir, keys) {
+function loadCorpus(store, keys) {
   store.clearMemory();
-  const corpus = Object.fromEntries(keys.map((key, index) => [key, { index }]));
-  fs.writeFileSync(path.join(dataDir, 'corpus.json'), JSON.stringify(corpus));
-  const result = store.migrateMemoryFromFilesystem('corpus.json');
-  assert.equal(result.migratedCount, Object.keys(corpus).length);
+  // Straight into the store's memory: a write refuses some of these keys, and the matcher must not.
+  const { cis } = globalThis.__MCP_OD_MEMORY_CMDB__;
+  keys.forEach((key, index) => cis.set(key, { value: { index }, bytes: 1 }));
+  assert.equal(store.queryMemory().count, keys.length);
 }
 
 const FIXED_KEYS = [
@@ -140,8 +141,8 @@ const NAMED_CASES = [
   ['no key matches', 'zzz', []],
 ];
 
-function checkNamedCases(store, dataDir) {
-  loadCorpus(store, dataDir, FIXED_KEYS);
+function checkNamedCases(store) {
+  loadCorpus(store, FIXED_KEYS);
 
   for (const [name, pattern, expected] of NAMED_CASES) {
     const want = [...expected].sort();
@@ -212,11 +213,11 @@ function randomString(random, maxLength, starWeight) {
   return text;
 }
 
-function checkDifferential(store, dataDir) {
+function checkDifferential(store) {
   const SEED = 0x51ed;
   const random = seededRandom(SEED);
   const keys = [...new Set(Array.from({ length: 200 }, () => randomString(random, 12, 0.05)))];
-  loadCorpus(store, dataDir, keys);
+  loadCorpus(store, keys);
 
   const PATTERNS = 3000;
   let selections = 0;
@@ -236,8 +237,8 @@ function checkDifferential(store, dataDir) {
   console.log(`  ok ${PATTERNS} random patterns over ${keys.length} random keys select what the old matcher selected`);
 }
 
-function checkPatternBound(store, dataDir) {
-  loadCorpus(store, dataDir, FIXED_KEYS);
+function checkPatternBound(store) {
+  loadCorpus(store, FIXED_KEYS);
   assert.throws(() => store.queryMemory('x'.repeat(513)), /pattern too long \(max 512 chars\)/);
   assert.equal(store.queryMemory('*'.repeat(512)).count, FIXED_KEYS.length);
   assert.equal(store.queryMemory('a*'.repeat(256)).count, 0);
@@ -271,14 +272,31 @@ function checkKeyBound(store, dataDir) {
   }
   assert.equal(GetMemoryInputShape.key.safeParse('k'.repeat(5000)).success, true, 'reads are not bounded');
 
-  // A key written before the bound existed, or imported by migrate, stays readable and matchable.
+  // A key written before the bound existed stays readable and matchable.
   const legacy = 'ci:legacy:' + 'x'.repeat(5000);
-  loadCorpus(store, dataDir, [legacy, 'ci:host:1']);
+  loadCorpus(store, ['ci:host:1']);
+  const db = new Database(path.join(dataDir, 'mcp_memory.db'));
+  db.prepare('INSERT INTO memory_store (ci_key, ci_data) VALUES (?, ?)').run(legacy, '{"index":0}');
+  db.close();
+  delete globalThis.__MCP_OD_MEMORY_CMDB__; // the next call reads the database, as a new process would
   assert.deepEqual(store.getMemoryValue(legacy).value, { index: 0 });
   assert.deepEqual(selected(store, 'ci:legacy:*x'), [legacy]);
   assert.throws(() => store.mergeMemoryValue(legacy, { n: 1 }), /key too long/);
 
   console.log('  ok set and merge accept a 1,024-character key and refuse 1,025; a longer stored key still reads');
+}
+
+// The most keys, each as long as allowed, under the most expensive pattern: refused in bounded time.
+function checkWorkBound(store) {
+  const keys = Array.from({ length: 10000 }, (_, i) => 'a'.repeat(1018) + 'b' + String(i).padStart(5, '0'));
+  loadCorpus(store, keys);
+  const started = Date.now();
+  assert.throws(() => store.queryMemory('b*' + 'a*'.repeat(254) + 'a', 1), /too much work/);
+  const ms = Date.now() - started;
+  assert.ok(ms < 5000, `the refusal took ${ms} ms`);
+  assert.equal(store.queryMemory('a*b*9', 1).count > 0, true, 'an ordinary pattern still answers');
+  store.clearMemory();
+  console.log(`  ok a query over 10,000 longest keys stops at its work limit: ${ms} ms`);
 }
 
 // Runs each timing case in a fresh store and prints one JSON line per case as it finishes.
@@ -395,10 +413,11 @@ function main() {
 
   try {
     const store = require(STORE);
-    check('named cases', () => checkNamedCases(store, dir));
-    check('differential', () => checkDifferential(store, dir));
-    check('pattern bound', () => checkPatternBound(store, dir));
+    check('named cases', () => checkNamedCases(store));
+    check('differential', () => checkDifferential(store));
+    check('pattern bound', () => checkPatternBound(store));
     check('key bound', () => checkKeyBound(store, dir));
+    check('work bound', () => checkWorkBound(store));
     check('timing', () => checkTiming());
     if (failures.length > 0) {
       console.log(`FAIL test_memory_cmdb_query_matcher (${failures.join(', ')})`);

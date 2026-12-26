@@ -26,14 +26,15 @@ import type {
 import {
   auditLog,
   deleteExtractionRecords,
+  copyDisabledCapabilities,
   deletePlugin,
   getAllExtractionPaths,
-  getActivePlugins,
   getAllPlugins,
   getCurrentExtraction,
+  getCapabilityStates,
   getDisabledCapabilities,
+  getLastServedPlugin,
   getPlugin,
-  getPluginByName,
   insertPlugin,
   reconcilePluginCapabilities,
   saveExtractionRecord,
@@ -1342,7 +1343,11 @@ async function performInstall(
 
   if (autoActivate) {
     try {
+      takeOverDisabledCapabilities(id, manifest.name);
       await activate(id, { actor: options.actor });
+      // The row was written 'active', so activate() did not record when. Which version of a name
+      // served last decides what boot activates (getReleaseReplacingBuiltin).
+      setPluginLifecycleState(id, 'active');
     } catch (error) {
       // The row was written 'active' above, so activate() took its already-active branch, and that
       // branch has no state of its own to undo: activatePluginCapabilities has already removed
@@ -1786,6 +1791,14 @@ export async function reconcileAfterSandboxRestart(result: SandboxRestartResult)
 // pair does not become circular.
 setSandboxRestartReconciler(reconcileAfterSandboxRestart);
 
+/** A version that has never run starts with the capabilities switched off that were off on the one that served. */
+function takeOverDisabledCapabilities(pluginIdValue: string, name: string): void {
+  const served = getLastServedPlugin(name, pluginIdValue);
+  if (served && served.lifecycle_state !== 'installed') {
+    copyDisabledCapabilities(served.id, pluginIdValue);
+  }
+}
+
 async function activateInner(
   pluginIdValue: string,
   options: PluginActivateOptions = {},
@@ -1812,6 +1825,12 @@ async function activateInner(
       ...capabilityCounts(captured, manifest),
       alreadyActive: true,
     };
+  }
+
+  // Here and not in update(), because an operator can also activate a new version by hand: after a
+  // review, or after a plain install.
+  if (plugin.lifecycle_state === 'installed') {
+    takeOverDisabledCapabilities(pluginIdValue, plugin.name);
   }
 
   let captured: CapturedRegistrations | undefined;
@@ -2010,16 +2029,20 @@ async function updateInner(
 ): Promise<PluginHotSwapResult> {
   // The version being replaced is the one SERVING, not merely the newest row of the name. A version
   // left installed for review is newer and serves nothing; treating it as the previous version would
-  // leave the serving one registered for the new one to collide with.
-  const servingId = getActivePlugins().find((row) => row.name === pluginName)?.id;
-  const previous = (servingId ? getPlugin(servingId) : undefined) ?? getPluginByName(pluginName);
+  // leave the serving one registered for the new one to collide with. When none is serving, it is the
+  // one that served last.
+  const previous = getLastServedPlugin(pluginName);
   if (!previous) {
     throw new Error(`Plugin not found: ${pluginName}`);
   }
   const actor = options.actor ?? 'system';
   const previousState = previous.lifecycle_state;
 
-  setPluginLifecycleState(previous.id, 'updating');
+  // Only a version that is serving. If this process dies, the next boot activates an 'updating' row,
+  // and one the operator had turned off must stay off.
+  if (previousState === 'active') {
+    setPluginLifecycleState(previous.id, 'updating');
+  }
   auditLog(previous.id, previous.name, previous.version, 'hot_swap_started', actor);
 
   // INSTALL, THEN WITHDRAW THE OLD VERSION, THEN ACTIVATE THE NEW ONE, on every tier. The order is
@@ -2070,7 +2093,16 @@ async function updateInner(
   }
 
   await deactivateInner(previous.id, options);
+  // Until the new version is active, the old one is still what a boot after a crash has to serve.
+  if (previousState === 'active') {
+    setPluginLifecycleState(previous.id, 'updating');
+  }
+  const copied = getDisabledCapabilities(previous.id);
   try {
+    // What the operator switched off on the old version stays off on the new one. Copied after the
+    // withdrawal, so a switch changed while the new version was downloading counts, and before the
+    // activation, which reads these rows.
+    copyDisabledCapabilities(previous.id, current.id);
     await activate(current.id, options);
   } catch (error) {
     // PUT BACK WHAT WAS SERVING, THEN REMOVE WHAT FAILED. activatePluginCapabilities has already
@@ -2114,6 +2146,30 @@ async function updateInner(
     );
   }
 
+  if (previousState === 'active') {
+    setPluginLifecycleState(previous.id, 'inactive');
+  }
+  // A capability switched off on the old version WHILE the new one was activating missed the copy.
+  // setCapabilityEnabled takes no lifecycle claim, so that switching something off never waits for a
+  // download.
+  const switchedOffSince = getDisabledCapabilities(previous.id);
+  const nowServed = new Set(
+    getCapabilityStates([current.id])
+      .filter((row) => row.enabled)
+      .map((row) => `${row.kind}:${row.name}`),
+  );
+  for (const [kind, names, before] of [
+    ['tool', switchedOffSince.tools, copied.tools],
+    ['resource', switchedOffSince.resources, copied.resources],
+    ['prompt', switchedOffSince.prompts, copied.prompts],
+  ] as Array<[PluginCapabilityKind, string[], string[]]>) {
+    for (const name of names) {
+      if (!before.includes(name) && nowServed.has(`${kind}:${name}`)) {
+        await setCapabilityEnabled(current.id, kind, name, false, options);
+      }
+    }
+  }
+
   // GIVE THE SUPERSEDED VERSION'S BYTES BACK. Every update used to leak exactly one extraction
   // directory: update() installs the new version under its own id (`name@version`, so a new
   // version is always a new directory) and DEACTIVATES the old one rather than uninstalling it, so
@@ -2148,6 +2204,8 @@ async function updateInner(
 
   auditLog(current.id, current.name, current.version, 'hot_swap_completed', options.actor ?? 'system', {
     previousVersion: previous.id,
+    // Read after the activation, so it names only what the new version has.
+    keptDisabled: getDisabledCapabilities(current.id),
     // Outcome only, never the path: this column is returned verbatim by mcp_od_registry_audit_log.
     supersededExtractionReclaimed: supersededReclaimed,
   });

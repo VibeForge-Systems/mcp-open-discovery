@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { ZodRawShape } from 'zod';
+import type { ZodObject, ZodRawShape } from 'zod';
 
-import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
+import { buildDualResponse, buildErrorResponse, type ResponseFormat, type ToolResponse } from './shared';
 import {
   ClearAnnotations,
   ClearMemoryInputShape,
@@ -12,7 +12,7 @@ import {
   SaveMemoryInputShape,
   SetMemoryInputShape,
   StatsMemoryInputShape,
-  MigrateFilesystemInputShape,
+  MigrateFilesystemInputSchema,
   WriteAnnotations,
   MergeMemoryInputShape,
 } from './types';
@@ -31,10 +31,23 @@ import {
 type ToolRegistration = {
   name: string;
   description: string;
-  inputSchema: ZodRawShape;
+  inputSchema: ZodRawShape | ZodObject;
   handler: (...args: any[]) => Promise<ToolResponse>;
   annotations: Record<string, unknown>;
 };
+
+// Compact JSON. Indentation grows with depth, and can make a value many times its stored size.
+function buildJsonResponse<T>(data: T): ToolResponse {
+  return buildDualResponse(data, JSON.stringify(data));
+}
+
+function buildTextResponse<T>(data: T, markdown: () => string, format: ResponseFormat): ToolResponse {
+  if (format === 'json') {
+    return buildJsonResponse(data);
+  }
+  const { structuredContent: _structured, ...text } = buildDualResponse(data, markdown());
+  return text;
+}
 
 const toolDefinitions: ToolRegistration[] = [
   {
@@ -45,9 +58,10 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ response_format, key }) => {
       try {
         const result = getMemoryValue(key);
-        const markdown = result.value
-          ? `## CI: ${result.key}\n\n\`\`\`json\n${JSON.stringify(result.value, null, 2)}\n\`\`\``
-          : `No CI found for key: ${result.key}`;
+        const markdown = (): string =>
+          result.value !== null
+            ? `## CI: ${result.key}\n\n\`\`\`json\n${JSON.stringify(result.value)}\n\`\`\``
+            : `No CI found for key: ${result.key}`;
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Failed to get memory value');
@@ -82,13 +96,22 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_memory_query',
-    description: 'Query CMDB memory for CIs matching a pattern.',
+    description:
+      'Query CMDB memory for CIs matching a pattern. Returns one page: count is every match, and nextOffset, when present, is the offset of the next page.',
     inputSchema: QueryMemoryInputShape,
     annotations: ReadOnlyAnnotations,
-    handler: async ({ pattern, response_format }) => {
+    handler: async ({ pattern, limit, offset, response_format }) => {
       try {
-        const result = queryMemory(pattern);
-        const markdown = `## Matching CIs (${result.count})\n\n\`\`\`json\n${JSON.stringify(result.matches, null, 2)}\n\`\`\``;
+        const result = queryMemory(pattern, limit, offset);
+        const lines = Object.entries(result.matches).map(([key, value]) => JSON.stringify({ [key]: value }));
+        const shown =
+          result.returned === result.count
+            ? ''
+            : `Showing ${result.returned} from offset ${result.offset}.` +
+              (result.nextOffset === undefined ? '' : ` Pass offset ${result.nextOffset} for more.`) +
+              '\n\n';
+        const markdown = (): string =>
+          `## Matching CIs (${result.count})\n\n${shown}\`\`\`json\n${lines.join('\n')}\n\`\`\``;
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Failed to query memory');
@@ -116,7 +139,8 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ response_format }) => {
       try {
         const result = getMemoryStats();
-        const markdown = `## Memory Statistics\n\n| Metric | Value |\n|---|---|\n| In-Memory CIs | ${result.inMemoryCIs} |\n| SQLite CIs | ${result.sqliteCIs} |\n| Total Size | ${result.totalSizeBytes} bytes |\n| Audit Entries | ${result.auditEntries} |\n| Oldest CI | ${result.oldestCI || 'N/A'} |\n| Newest CI | ${result.newestCI || 'N/A'} |\n| Auto-Save | ${result.autoSave.enabled} (${result.autoSave.intervalMs}ms) |`;
+        const markdown = (): string =>
+          `## Memory Statistics\n\n| Metric | Value |\n|---|---|\n| In-Memory CIs | ${result.inMemoryCIs} |\n| SQLite CIs | ${result.sqliteCIs} |\n| Not Yet Saved | ${result.unsavedCIs} |\n| Total Size | ${result.totalSizeBytes} bytes |\n| Audit Entries | ${result.auditEntries} |\n| Oldest CI | ${result.oldestCI || 'N/A'} |\n| Newest CI | ${result.newestCI || 'N/A'} |\n| Auto-Save | ${result.autoSave.enabled} (${result.autoSave.intervalMs}ms) |`;
         return buildTextResponse(result, markdown, response_format);
       } catch (error) {
         return buildErrorResponse(error, 'Failed to get memory stats');
@@ -129,9 +153,9 @@ const toolDefinitions: ToolRegistration[] = [
       'Not supported: memory-cmdb stores data as plaintext and has no encryption key to rotate. This tool reports that plainly rather than claiming a rotation it never performed. Use the credentials plugin for anything secret.',
     inputSchema: RotateKeyInputShape,
     annotations: WriteAnnotations,
-    handler: async ({ newKey }) => {
+    handler: async () => {
       try {
-        return buildJsonResponse(rotateMemoryKey(newKey));
+        return buildJsonResponse(rotateMemoryKey());
       } catch (error) {
         return buildErrorResponse(error, 'Failed to rotate memory key');
       }
@@ -139,7 +163,8 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_memory_save',
-    description: 'Manually save all CMDB data to SQLite.',
+    description:
+      'Write what is not in SQLite yet. Each set and merge is written at once, so this only matters after a write that failed.',
     inputSchema: SaveMemoryInputShape,
     annotations: WriteAnnotations,
     handler: async () => {
@@ -152,12 +177,13 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_memory_migrate_from_filesystem',
-    description: 'Import filesystem memory data into SQLite.',
-    inputSchema: MigrateFilesystemInputShape,
+    description:
+      'Import the older memory_data.json from the data directory into SQLite. It reads that file only, and replaces items with the same key.',
+    inputSchema: MigrateFilesystemInputSchema,
     annotations: WriteAnnotations,
-    handler: async ({ oldDataPath }) => {
+    handler: async () => {
       try {
-        return buildJsonResponse(migrateMemoryFromFilesystem(oldDataPath));
+        return buildJsonResponse(migrateMemoryFromFilesystem());
       } catch (error) {
         return buildErrorResponse(error, 'Failed to migrate memory from filesystem');
       }
