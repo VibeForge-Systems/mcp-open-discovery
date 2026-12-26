@@ -3266,7 +3266,7 @@ Parameters:
 
 - `key_id`: string, **required**; minLength `1`, maxLength `200`, pattern `^\P{Cc}*$`. Unique identifier for this key
 - `public_key_pem`: string, **required**. PEM-encoded public key
-- `algorithm`: string; default `"Ed25519"`, one of `"Ed25519"`, `"RSA-SHA256"`. Key algorithm
+- `algorithm`: string; default `"Ed25519"`, one of `"Ed25519"`, `"RSA-SHA256"`, `"ECDSA-P256-SHA256"`. What the key signs with. The key has to be of that kind, or it is refused
 - `owner`: string, **required**. Organization or team that owns this key
 - `enterprise_id`: string. Enterprise identifier
 - `key_type`: string; default `"enterprise"`, one of `"vibeforge"`, `"enterprise"`. A label, copied to an installed plugin's signer\_type; it grants no extra trust. 'vibeforge' for the marketplace publishing key, 'enterprise' for an organisation's own
@@ -3292,9 +3292,9 @@ Parameters:
     },
     "algorithm": {
       "default": "Ed25519",
-      "description": "Key algorithm",
+      "description": "What the key signs with. The key has to be of that kind, or it is refused",
       "type": "string",
-      "enum": ["Ed25519", "RSA-SHA256"]
+      "enum": ["Ed25519", "RSA-SHA256", "ECDSA-P256-SHA256"]
     },
     "owner": {
       "type": "string",

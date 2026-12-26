@@ -24,6 +24,7 @@
 // a noisy guard gets switched off, which is worse than no guard.
 
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -316,12 +317,15 @@ function main() {
 
   check('listTrustedKeyRecords is RANKED: active keys first, then oldest-added, and is NOT alphabetical', () => {
     withDb((db) => {
+      // One key for every row: the ordering reads the dates, and the store refuses what is not a key.
+      const { publicKey } = crypto.generateKeyPairSync('ed25519');
+      const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' });
       const key = (id, addedAt) =>
         db.insertTrustedKey({
           id,
           key_type: 'enterprise',
           algorithm: 'Ed25519',
-          public_key_pem: 'unused by the ordering',
+          public_key_pem: publicKeyPem,
           owner: null,
           enterprise_id: null,
           added_at: addedAt,

@@ -18,6 +18,7 @@
 
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
@@ -184,12 +185,16 @@ function callTool(port, name, args, bearer) {
   });
 }
 
+function publicKeyPem() {
+  return crypto.generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'pem' });
+}
+
 function trustKey(id) {
   pluginDb.insertTrustedKey({
     id,
     key_type: 'enterprise',
     algorithm: 'Ed25519',
-    public_key_pem: 'PEM',
+    public_key_pem: publicKeyPem(),
     owner: null,
     enterprise_id: null,
     added_at: new Date().toISOString(),
@@ -279,7 +284,7 @@ async function testOverHttp(stubPort) {
     await callTool(
       secured.port,
       'mcp_od_registry_add_signing_key',
-      { key_id: 'added-over-mcp', key_type: 'enterprise', owner: 'ops', public_key_pem: 'PEM' },
+      { key_id: 'added-over-mcp', key_type: 'enterprise', owner: 'ops', public_key_pem: publicKeyPem() },
       BEARER,
     );
     await check('a key added over MCP records the caller as added_by (was the constant "operator")', () => {

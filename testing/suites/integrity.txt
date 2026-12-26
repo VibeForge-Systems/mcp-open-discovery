@@ -44,3 +44,4 @@ test_host_dependencies.js
 test_dist_hash_v2_parity.js
 test_install_modes.js
 test_builtin_lifecycle_guards.js
+test_sign_plugin_tool.js

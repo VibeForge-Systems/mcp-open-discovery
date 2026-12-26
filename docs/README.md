@@ -71,6 +71,9 @@ built-in plugin and what it does.
   `createPlugin` entry point, tool input schemas, where the plugin runs and its crash contract,
   packaging and bundle layout, what the installer refuses, signing a bundle, the policy flags that
   matter, and what the manifest `permissions` block means.
+- [Signing a plugin](PLUGIN_SIGNING.md): signing a packaged plugin with a key in a cloud key service,
+  Vault, OpenBao, an HSM or a protected file, or with a signature made elsewhere: which keys work, the
+  settings for each, proving you hold a key, and adding a provider of your own.
 - [Plugin manifest schema](mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json): the JSON
   Schema for a plugin's `mcp-plugin.json` (manifest v2).
 - [Plugin manifest reference](reference/PLUGIN_MANIFEST.md): every manifest field with its type,

@@ -18,6 +18,7 @@ import type {
   TrustedKeySummary,
 } from '../../types';
 import { appPath, resolveDataDir } from '../../runtime/app-root';
+import { assertSigningKeyMatches } from '../integrity/signing-key';
 
 const DATA_DIR = resolveDataDir();
 const DB_PATH = process.env.PLUGIN_DB_PATH || path.join(DATA_DIR, 'plugin_store.db');
@@ -784,7 +785,9 @@ export function listTrustedKeyRecords(): TrustedSigningKey[] {
     .all() as TrustedSigningKey[];
 }
 
+/** Refuses a key that cannot verify signatures under the algorithm it is given; see signing-key.ts. */
 export function insertTrustedKey(keyData: AddTrustedKeyInput): void {
+  assertSigningKeyMatches(keyData.public_key_pem, keyData.algorithm);
   getDb()
     .prepare(
       `

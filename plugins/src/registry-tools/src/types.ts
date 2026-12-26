@@ -120,7 +120,10 @@ const TrustedKeyIdSchema = z
 export const SigningKeyInputShape = {
   key_id: TrustedKeyIdSchema.describe('Unique identifier for this key'),
   public_key_pem: z.string().describe('PEM-encoded public key'),
-  algorithm: z.enum(['Ed25519', 'RSA-SHA256']).default('Ed25519').describe('Key algorithm'),
+  algorithm: z
+    .enum(['Ed25519', 'RSA-SHA256', 'ECDSA-P256-SHA256'])
+    .default('Ed25519')
+    .describe('What the key signs with. The key has to be of that kind, or it is refused'),
   owner: z.string().describe('Organization or team that owns this key'),
   enterprise_id: z.string().optional().describe('Enterprise identifier'),
   // Recorded as given. This used to be hardcoded to 'enterprise' whatever the source published, so
