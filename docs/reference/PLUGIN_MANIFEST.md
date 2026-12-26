@@ -498,7 +498,7 @@ Fields:
 
 Fields:
 
-- `alg`: string, **required**; minLength `2`, maxLength `40`. Informational. The server does not read it: it verifies with the algorithm recorded for the trusted signing key that keyId names, Ed25519 or RSA-SHA256.
+- `alg`: string, **required**; minLength `2`, maxLength `40`. Informational. The server does not read it: it verifies with the algorithm recorded for the trusted signing key that keyId names: Ed25519, RSA-SHA256 or ECDSA-P256-SHA256.
 - `signature`: string, **required**; minLength `16`. The signature, base64-encoded.
 - `keyId`: string; maxLength `200`. Id of the trusted signing key to verify this signature with. The schema lets it be omitted, but the server passes over a signature that has no keyId, and over one whose keyId names no active trusted key.
 - `ts`: string; format `date-time`. Informational. The server does not read it.

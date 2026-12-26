@@ -136,7 +136,13 @@ function insert(id, pair, extra = {}) {
   insert('key-rsa', wide, { key_type: 'vibeforge', enterprise_id: 'ent-7' });
   // Written as an out-of-band row could be: nothing on the insert path bounds owner or added_by.
   insert('key-hostile', hostile, { owner: 'evil\u001b[2J\u001b]0;pwned\u0007', added_by: 'seed\r\noperator' });
-  insert('key-broken', { alg: 'Ed25519', pem: 'not a pem at all' });
+  // Only a row stored before insertTrustedKey checked the key can look like this, so it is written the way
+  // such a row exists: straight into the table.
+  insert('key-broken', live);
+  pluginDb
+    .getDb()
+    .prepare('UPDATE trusted_signing_keys SET public_key_pem = ? WHERE id = ?')
+    .run('not a pem at all', 'key-broken');
   pluginDb.revokeTrustedKey('key-old', 'rotated to key-live', 'oauth:alice');
   // A reason from before reasons were bounded: normalizeRevokeReason would refuse this one today.
   pluginDb

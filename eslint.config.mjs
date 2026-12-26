@@ -83,6 +83,25 @@ export default tseslint.config(
     },
   },
   {
+    // The signing tool and its providers: plain CommonJS that Node runs as it is, with no build step.
+    files: ['scripts/sign-plugin/**/*.cjs'],
+    languageOptions: {
+      sourceType: 'commonjs',
+      globals: {
+        require: 'readonly',
+        module: 'writable',
+        process: 'readonly',
+        __dirname: 'readonly',
+        Buffer: 'readonly',
+        SharedArrayBuffer: 'readonly',
+        Atomics: 'readonly',
+      },
+    },
+    rules: {
+      '@typescript-eslint/no-require-imports': 'off',
+    },
+  },
+  {
     // Test files are plain CommonJS node scripts: require() is correct and node globals apply.
     files: ['testing/**/*.js'],
     languageOptions: {

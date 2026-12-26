@@ -41,7 +41,7 @@
           "type": "string",
           "minLength": 2,
           "maxLength": 40,
-          "description": "Informational. The server does not read it: it verifies with the algorithm recorded for the trusted signing key that keyId names, Ed25519 or RSA-SHA256."
+          "description": "Informational. The server does not read it: it verifies with the algorithm recorded for the trusted signing key that keyId names: Ed25519, RSA-SHA256 or ECDSA-P256-SHA256."
         },
         "signature": { "type": "string", "minLength": 16, "description": "The signature, base64-encoded." },
         "keyId": {
