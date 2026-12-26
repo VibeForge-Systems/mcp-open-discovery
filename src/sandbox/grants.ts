@@ -796,20 +796,18 @@ function addRuntimePackages(into: Set<string>, nodeModulesDir: string, packages:
  *
  * THE ENVIRONMENT'S ANSWER TO `deriveRequiredFsReads`, and it exists for the identical reason. A
  * spec's `upstreamAuth` names a variable rather than carrying the secret, and http-dispatcher.ts
- * reads that name off `process.env` on EVERY dispatched call (`:51`, `:54`, `:57`, `:58`). So which
+ * reads that name off `process.env`, through authHeader, on EVERY dispatched call. So which
  * variables openapi-bridge needs is a property of the OPERATOR'S CONFIG, not of its code, and a
  * static allowlist would be wrong in both directions at once — blind to the name this deployment
  * uses, and carrying names no deployment uses.
  *
- * THE FAILURE THIS PREVENTS IS THE QUIET ONE. `process.env[auth.tokenEnvVar] ?? ''` does not throw
- * on a missing variable: it sends `Authorization: Bearer ` and the upstream answers 401. That is a
- * refusal at first call, hours after a healthy boot, blamed on the upstream — which is exactly the
- * shape the CHILD_RUNTIME_PACKAGES header calls the standing risk of any narrowing.
+ * WITHOUT THIS THE SPEC DOES NOT LOAD. The plugin refuses a spec whose variable is missing, so a name
+ * left out here would read, in the child's log, as the operator having forgotten to set it.
  */
 export function deriveUpstreamAuthEnvVars(config: BridgeConfig): string[] {
   const names = new Set<string>();
-  for (const spec of config.specs) {
-    const auth = spec.upstreamAuth;
+  // `specAuth` is the same shape, read when the spec document itself is fetched.
+  for (const auth of config.specs.flatMap((spec) => [spec.upstreamAuth, spec.specAuth])) {
     if (!auth) {
       continue;
     }

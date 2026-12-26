@@ -17,21 +17,32 @@ export interface SpecConfig {
   url?: string;
   /** ...or read it from this local file path (JSON only in Phase 1). */
   file?: string;
-  /** Override the upstream base URL (else derived from servers[0].url or the spec URL origin). */
+  /**
+   * The upstream base URL. Required with upstreamAuth; else derived from servers[0].url or the spec URL
+   * origin.
+   */
   baseUrl?: string;
   /** Overrides apiId for tool-name prefixing. */
   toolPrefix?: string;
-  /** Upstream request timeout in ms (default 30000). */
+  /** Upstream request timeout in ms, the answer's body included (default 30000, at most 600000). */
   requestTimeout?: number;
   /** Per-spec upstream auth injected on every dispatched call. */
   upstreamAuth?: UpstreamAuth;
+  /** Authentication for fetching the spec itself from `url`. */
+  specAuth?: UpstreamAuth;
+  /** Allow http, other than to this host itself, although the spec has a credential. */
+  allowHttp?: boolean;
+  /** The SHA-256 the document must have, in hexadecimal. */
+  sha256?: string;
+  /** Allow a slash in a path parameter, sent as %2F, for an API whose ids contain one. */
+  allowSlashInPathParams?: boolean;
   /** Only expose these operationIds. */
   include?: string[];
   /** Skip these operationIds. */
   exclude?: string[];
   /** Only expose operations carrying at least one of these tags. */
   tags?: string[];
-  /** Tool-name length cap (compatibility target, not an SDK limit). Default 64. */
+  /** Tool-name length cap (compatibility target, not an SDK limit). 16 to 128, default 64. */
   nameCap?: number;
 }
 
@@ -60,6 +71,8 @@ export interface ParsedOperation {
   summary?: string;
   description?: string;
   parameters: OpenApiParameter[];
+  /** Path templates of the operations with this method that include, exclude and tags leave out. */
+  hiddenPaths?: string[];
   /** application/json request body schema (Phase 1 only supports application/json). */
   requestBodySchema?: JsonSchema;
   requestBodyRequired?: boolean;
@@ -69,6 +82,14 @@ export interface LoadedSpec {
   apiId: string;
   baseUrl: string;
   operations: ParsedOperation[];
+  /** Operations that get no tool, and why. */
+  skipped: SkippedOperation[];
+}
+
+export interface SkippedOperation {
+  /** The method and path, such as GET /pets. */
+  operation: string;
+  reason: string;
 }
 
 /** Minimal JSON Schema subset the translator understands (OpenAPI 3.0/3.1). */
@@ -94,9 +115,21 @@ export interface SpecState {
   /** The registered tool names for this spec (post sanitize/dedupe), used for capability reconciliation. */
   toolNames: string[];
   loadedAt: string;
+  /** The file, or the URL without its query. */
   source: string;
+  /** Where the tools send their requests. */
+  baseUrl: string;
+  skippedOperations: SkippedOperation[];
+}
+
+/** A configured spec that has no tools, and why. */
+export interface FailedSpec {
+  apiId: string;
+  source: string;
+  reason: string;
 }
 
 export interface BridgeState {
   specs: SpecState[];
+  failedSpecs: FailedSpec[];
 }

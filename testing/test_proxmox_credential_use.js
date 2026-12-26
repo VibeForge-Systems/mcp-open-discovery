@@ -228,6 +228,20 @@ async function testDestinations() {
     await succeeds();
     await refused('broken', /not found/);
   });
+
+  await check('an answer that is JSON but not a Proxmox answer is an error', async () => {
+    store({ a: TOKEN_RECORD });
+    for (const body of ['text', 7, null, [], {}, { message: 'x' }]) {
+      onGet = (_request, response) => json(response, 200, body);
+      await refused('a', /JSON that is not a Proxmox answer/);
+    }
+    for (const data of ['text', 7, { a: 1 }]) {
+      onGet = (_request, response) => json(response, 200, { data });
+      await refused('a', /something other than the list/);
+    }
+    onGet = (_request, response) => json(response, 200, { data: null });
+    await succeeds('a');
+  });
 }
 
 // --- 2. The audit log ------------------------------------------------------------------------------------
@@ -375,7 +389,7 @@ async function testEchoes() {
       store(records);
       onGet = (request, response) => {
         response.writeHead(status);
-        response.end(escaped({ data: { headers: request.headers, [request.headers.cookie ?? 'x']: 1 } }));
+        response.end(escaped({ data: [{ headers: request.headers, [request.headers.cookie ?? 'x']: 1 }] }));
       };
       for (const id of Object.keys(records)) {
         const { text } = await listNodes(id);

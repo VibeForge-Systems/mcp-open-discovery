@@ -100,12 +100,7 @@ function installFetchStub() {
     const payload = JSON.parse(init.body);
     calls.push({ method: payload.method, params: payload.params });
 
-    const reply = (result) => ({
-      ok: true,
-      status: 200,
-      statusText: 'OK',
-      json: async () => ({ jsonrpc: '2.0', id: payload.id, result }),
-    });
+    const reply = (result) => Response.json({ jsonrpc: '2.0', id: payload.id, result });
 
     switch (payload.method) {
       case 'user.login':

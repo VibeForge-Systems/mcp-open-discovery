@@ -620,7 +620,11 @@ export async function proxmoxApiRequest<T>(endpoint: string, credsId?: string, a
     const safeBody = redactForError(reply.body, secrets);
     throw describeNonJsonResponse('Proxmox API', path, reply.statusCode, safeBody, parseErrorFor(safeBody));
   }
-  const errors = payload?.errors;
+  if (typeof payload !== 'object' || payload === null || !('data' in payload || 'errors' in payload)) {
+    const quoted = redactForError(reply.body, secrets).slice(0, 200);
+    throw new Error(`Proxmox API ${path} answered with JSON that is not a Proxmox answer: ${quoted}`);
+  }
+  const errors = payload.errors;
   if (errors && (typeof errors !== 'object' || Object.keys(errors).length > 0)) {
     const text = Array.isArray(errors)
       ? errors.join(', ')
@@ -629,5 +633,5 @@ export async function proxmoxApiRequest<T>(endpoint: string, credsId?: string, a
         : JSON.stringify(errors);
     throw new Error(`Proxmox API error: ${redactForError(text, secrets).slice(0, 1000)}`);
   }
-  return redactInData((payload?.data ?? payload) as T, secrets);
+  return redactInData((payload.data ?? null) as T, secrets);
 }

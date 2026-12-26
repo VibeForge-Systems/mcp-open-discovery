@@ -183,12 +183,7 @@ async function main() {
         const calls = [];
         globalThis.fetch = async (url, init) => {
           calls.push([url, init]);
-          return {
-            ok: true,
-            status: 200,
-            headers: { forEach() {} },
-            text: async () => '{}',
-          };
+          return new Response('{}');
         };
         try {
           await show.handler({ petId: 'p 1' });
