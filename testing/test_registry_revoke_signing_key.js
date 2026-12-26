@@ -180,6 +180,23 @@ function signedBy(privateKey, keyId) {
 
   // The control for this refusal is the setup above: the same call succeeded nine times with the
   // opt-in on, so a refusal here is the gate and not a broken add.
+  await check('a key that does not fit its algorithm is refused, and its id stays free', async () => {
+    setOptIn('true');
+    const pair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const args = {
+      key_id: 'key-p256',
+      public_key_pem: pair.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      owner: 'fixture',
+    };
+    const wrong = await call('mcp_od_registry_add_signing_key', { ...args, algorithm: 'Ed25519' });
+    assert.ok(isError(wrong), 'a P-256 key was stored as Ed25519');
+    assert.match(textOf(wrong), /does not go with Ed25519/);
+    assert.equal(pluginDb.getTrustedKeyRecord('key-p256'), undefined);
+    const right = await call('mcp_od_registry_add_signing_key', { ...args, algorithm: 'ECDSA-P256-SHA256' });
+    assert.ok(!isError(right), textOf(right));
+    assert.equal(pluginDb.getTrustedKeyRecord('key-p256').algorithm, 'ECDSA-P256-SHA256');
+  });
+
   await check("with the opt-in at 'false', add_signing_key is refused and stores nothing", async () => {
     setOptIn('false');
     const x = keypair();

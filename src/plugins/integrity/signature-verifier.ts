@@ -23,10 +23,9 @@ export function verifySignature(
     return crypto.verify(null, payload, publicKeyPem, signatureBuffer);
   }
 
-  const verifier = crypto.createVerify('RSA-SHA256');
-  verifier.update(payload);
-  verifier.end();
-  return verifier.verify(publicKeyPem, signatureBuffer);
+  // SHA-256 for both of the others. The key decides the rest: PKCS#1 v1.5 for RSA, and a DER-encoded
+  // signature for ECDSA P-256.
+  return crypto.verify('sha256', payload, publicKeyPem, signatureBuffer);
 }
 
 /**

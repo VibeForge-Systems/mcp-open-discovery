@@ -148,6 +148,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Adding a trusted signing key checks the key.** `mcp_od_registry_add_signing_key` refuses a PEM that
+  does not parse, a private key, and a key of another kind than its algorithm names: `Ed25519` takes an
+  Ed25519 key, `RSA-SHA256` an RSA key, `ECDSA-P256-SHA256` a P-256 key. Before, any text was stored, and
+  because an id is never replaced, a mistake used that id up. **An algorithm that does not match the key used
+  to work and no longer does.** `Ed25519` is the default, so an RSA key now needs `RSA-SHA256` named, and a
+  P-256 key (with an uncompressed point, as tools write it) `ECDSA-P256-SHA256`. Other curves, RSA-PSS and DSA keys can no longer be added. Keys already in
+  the trust store are not touched and go on verifying.
 - **A request that carries the id of a session that has ended is answered `404`** with JSON-RPC error
   `-32001`, `Session not found`, as the MCP specification requires, so the client knows to initialize
   again. A session ends when it is deleted, unused for the idle timeout, or the server restarts.
@@ -281,6 +288,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A tool to sign a packaged plugin with a key you already hold.** `scripts/sign-plugin/` signs with
+  AWS KMS, Google Cloud KMS, Azure Key Vault, HashiCorp Vault, OpenBao, a PKCS#11 device or a
+  passphrase-protected key file, or takes a signature made elsewhere, with Cosign say. It works out the
+  hash from the package, checks every signature as the server does before it writes one, and needs only
+  Node.js. Each key service is one file with a small contract, so adding one, or keeping a private one,
+  touches nothing else. The three cloud services have not been tried with a real account yet.
+  [Signing A Plugin](docs/PLUGIN_SIGNING.md) is the guide.
+- **ECDSA P-256 is a supported kind of signing key,** added as `ECDSA-P256-SHA256`. The server already
+  verified such a signature when its key was added as `RSA-SHA256`; now it has a name, and tests.
 - **`mcp_od_nmap_ping_scan` takes `privileged` and `timing_template`.** Without privileges, `nmap -sn`
   probes TCP ports 80 and 443 only, so a host that firewalls both is reported down. With
   `privileged: true` the scan runs with `--privileged` and finds hosts on the local segment by ARP.

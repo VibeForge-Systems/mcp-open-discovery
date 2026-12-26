@@ -536,30 +536,33 @@ keep the plugin's directory and archive out of any commit to this repository.
 
 ### Signing A Bundle
 
-The repository has no signing command. A signature is an entry in the manifest's `signatures`
-array, and the server reads two of its fields (`verifySignatures` in
-`src/plugins/integrity/signature-verifier.ts`):
+`scripts/sign-plugin/` signs a packaged archive with a key in AWS KMS, Google Cloud KMS, Azure Key
+Vault, HashiCorp Vault, OpenBao, a PKCS#11 device or a protected file, or with a signature made
+elsewhere. [Signing A Plugin](PLUGIN_SIGNING.md) is its guide. What follows is what it does, for
+anyone doing it another way.
+
+A signature is an entry in the manifest's `signatures` array, and the server reads two of its fields
+(`verifySignatures` in `src/plugins/integrity/signature-verifier.ts`):
 
 - `keyId`, the id the operator trusts the key under. A signature whose `keyId` names no active key
   in the trust store does not verify, even when the key itself is trusted under another id.
 - `signature`, the base64-encoded signature of the UTF-8 bytes of the manifest's `dist.hash`
   string, `mcpod-dist-v2:` tag included, verified with the algorithm the trust store records for
-  that key: Ed25519 or RSA-SHA256. `alg` is informational.
+  that key: Ed25519, RSA-SHA256 (PKCS#1 v1.5, not RSA-PSS) or ECDSA-P256-SHA256 (DER-encoded).
+  `alg` is informational.
 
 A signature over a retired `sha256:` value verifies nothing, because the server refuses that value
 before it consults any key. To re-sign a release built with older tooling, rebuild it with the
 current packager and sign the new value.
 
-Sign the manifest inside the packaged archive, which is the one the server reads. An Ed25519 key
-pair can come from OpenSSL: `openssl genpkey -algorithm ed25519 -out publisher.key` writes the
-private key, and `openssl pkey -in publisher.key -pubout -out publisher.pub` the public key to give
-operators. With Node.js and that key:
+Sign the manifest inside the packaged archive, which is the one the server reads. With Node.js and an
+Ed25519 private key:
 
 ```js
 const crypto = require('node:crypto');
 
-// manifest: mcp-plugin.json from the packaged archive, parsed. privateKeyPem: the publisher's key.
-const signature = crypto.sign(null, Buffer.from(manifest.dist.hash, 'utf8'), privateKeyPem).toString('base64');
+// manifest: mcp-plugin.json from the packaged archive, parsed. privateKey: the publisher's key.
+const signature = crypto.sign(null, Buffer.from(manifest.dist.hash, 'utf8'), privateKey).toString('base64');
 manifest.signatures = [{ alg: 'Ed25519', keyId: 'example-publisher-1', signature }];
 ```
 
@@ -581,9 +584,10 @@ is enough.
 Publish the public key as PEM, with the key id you sign under. The operator adds the key to the
 server's trust store as [Installing A Plugin](PLUGIN_OPERATIONS.md#installing-a-plugin) describes.
 The variables that seed the trust store at startup take an Ed25519 key only, and
-`mcp_od_registry_add_signing_key` takes Ed25519 or RSA-SHA256 on a server whose operator set
-`MCP_ALLOW_RUNTIME_TRUST_ANCHOR`
-([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)). The operator
+`mcp_od_registry_add_signing_key` takes Ed25519, RSA-SHA256 or ECDSA-P256-SHA256 on a server whose
+operator set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`
+([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)). It refuses a key
+that is not of the kind it is added as. The operator
 then installs the archive from a path on the server's host or from an HTTP(S) URL.
 [When an install needs a signature](SECURITY_MODEL.md#when-an-install-needs-a-signature) sets out
 the installs that are accepted without one.

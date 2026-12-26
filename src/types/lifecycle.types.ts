@@ -5,7 +5,7 @@ export type PluginLifecycleState = 'installed' | 'active' | 'inactive' | 'error'
 export type PluginSourceType = 'marketplace' | 'local';
 export type SignerType = 'vibeforge' | 'enterprise' | 'local' | null;
 export type TrustedKeyType = 'vibeforge' | 'enterprise';
-export type SigningAlgorithm = 'Ed25519' | 'RSA-SHA256';
+export type SigningAlgorithm = 'Ed25519' | 'RSA-SHA256' | 'ECDSA-P256-SHA256';
 
 export interface PluginRecord {
   id: string;
