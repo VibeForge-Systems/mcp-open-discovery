@@ -154,16 +154,18 @@ export function getPluginDb(): {
     // "still trusted", for the same reason signature_verified fails closed above.
     getSignerKeyStatus(keyId: string): SignerKeyStatus {
       if (typeof module.getTrustedKeyRecord !== 'function') {
-        return { state: 'unknown', revokedAt: null };
+        return { state: 'unknown', revokedAt: null, covers: null };
       }
       const record = module.getTrustedKeyRecord(keyId);
       if (!record) {
-        return { state: 'absent', revokedAt: null };
+        return { state: 'absent', revokedAt: null, covers: null };
       }
+      const covers =
+        record.signature_covers === 'manifest' || record.signature_covers === 'dist' ? record.signature_covers : null;
       if (normalizeBoolean(record.is_active)) {
-        return { state: 'active', revokedAt: null };
+        return { state: 'active', revokedAt: null, covers };
       }
-      return { state: 'revoked', revokedAt: typeof record.revoked_at === 'string' ? record.revoked_at : null };
+      return { state: 'revoked', revokedAt: typeof record.revoked_at === 'string' ? record.revoked_at : null, covers };
     },
   };
 }

@@ -198,8 +198,10 @@ in-process plugin, escape fixtures succeed
 
 ### What a signature covers
 
-A signature is over the exact UTF-8 bytes of the manifest's `dist.hash` string and nothing else
-(`verifySignature` in `src/plugins/integrity/signature-verifier.ts`). That string is an
+A signature by a key an operator added is over the exact UTF-8 bytes of the manifest's `dist.hash`
+string and nothing else (`verifySignature` in `src/plugins/integrity/signature-verifier.ts`). A
+signature by [a key the server ships with](#the-keys-the-server-ships-with) covers the whole manifest
+as well. The rest of this section is about the first kind. The `dist.hash` string is an
 `mcpod-dist-v2` value: the SHA-256 of a canonical list of every regular file under the bundle's
 `dist/`, each with its own SHA-256, its size and its path, one line per file in byte order of path
 ([How `dist.hash` is computed](PLUGIN_AUTHORING.md#how-disthash-is-computed)). The list cannot be
@@ -255,9 +257,10 @@ plugins is not affected; their source is in this repository.
 ### The trust store is a boundary
 
 The trust store is the table of trusted signing keys in the plugin database
-(`getTrustedSigningKey` in `src/plugins/db/plugin-db.ts`). `verifySignatures` accepts a signature
-only under a key that is present and active there, so a store with no active key refuses every
-install that needs a signature, and whoever can add a key decides what installs.
+(`getTrustedSigningKey` in `src/plugins/db/plugin-db.ts`). `verifySignatures` accepts a signature only
+under a key that is present and active there or is
+[shipped with the server](#the-keys-the-server-ships-with). With neither, every install that needs a
+signature is refused, and whoever can add a key decides what installs.
 
 - `mcp_od_registry_add_signing_key` and `mcp_od_registry_revoke_signing_key` are always listed and
   refuse to act unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` is on. Leave it off and provision keys out
@@ -266,6 +269,32 @@ install that needs a signature, and whoever can add a key decides what installs.
   `mcp_od_registry_list_signing_keys` shows every key the store holds, revoked ones included.
 - Write access to the plugin database file is the same power as adding a key, and every plugin in
   the server process has it.
+
+### The keys the server ships with
+
+A new server can install VibeForge's own plugins without being told whose key to trust, because their
+public key is part of the server (`src/plugins/integrity/shipped-signing-keys.ts`). That key signs
+those plugins and nothing else. It is not the key the marketplace signs every approved release with,
+which vouches for other authors' work and stays the operator's decision.
+
+- **It covers the whole manifest.** The signed value is `mcpod-manifest-v1:` and the SHA-256 of the
+  manifest without its `signatures`, written as canonical JSON (RFC 8785;
+  `src/plugins/integrity/manifest-hash.ts`). `dist.hash` is a field of the manifest, so the code is
+  covered too. Changing the name, the version, the entry, a permission or a byte under `dist/` breaks
+  the signature. A signature by this key over the `dist.hash` string alone is refused.
+- **The rule goes with the key, not with the bundle.** A bundle cannot ask for the weaker check, and
+  adding the same key by hand under another id does not change what it has to sign.
+- **`PLUGIN_TRUST_SHIPPED_KEYS=false` turns it off.** The server then trusts only the keys its operator
+  added.
+- **Revoking it lasts.** It is revoked like any other key
+  ([Withdrawing Trust In A Key](PLUGIN_OPERATIONS.md#withdrawing-trust-in-a-key)), and neither a
+  restart nor an upgrade that still ships it brings it back.
+- **It is not stored.** The database holds a shipped key only once it is revoked, so a key that a later
+  release drops is no longer trusted there.
+
+A bundle needs one valid signature. On a server that also trusts a key covering the code alone, a
+plugin signed by both is accepted on either signature, so for that plugin the second key still vouches
+only for the code.
 
 ### Before the signature is checked
 

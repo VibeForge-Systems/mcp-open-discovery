@@ -11,9 +11,9 @@
     "fsRead": true
   },
   "dist": {
-    "hash": "mcpod-dist-v2:83b401166cb5c04629c9d6090dd0f3ad0f7e92f4709983213dc6b209ba692b32",
+    "hash": "mcpod-dist-v2:4e68033573ca35277bc7fff8d0a83a6984eead5c938a974aa06437f99f2e2994",
     "fileCount": 30,
-    "totalBytes": 169725
+    "totalBytes": 170332
   },
   "capabilities": {
     "tools": [

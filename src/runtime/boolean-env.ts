@@ -82,6 +82,13 @@ export const BOOLEAN_ENV_FLAGS = {
     effect: 'relaxes-protection',
   },
   PLUGIN_ALLOW_NATIVE: { read: () => process.env.PLUGIN_ALLOW_NATIVE, fallback: false, effect: 'relaxes-protection' },
+  // Trust the keys this build ships with (src/plugins/integrity/shipped-signing-keys.ts). On, a plugin
+  // they signed installs with no key added first; off, the server trusts only what the operator added.
+  PLUGIN_TRUST_SHIPPED_KEYS: {
+    read: () => process.env.PLUGIN_TRUST_SHIPPED_KEYS,
+    fallback: true,
+    effect: 'relaxes-protection',
+  },
   // An operator assertion that lets a `sandbox-required` plugin load. It creates no sandbox, so
   // turning it on can only widen what loads.
   SANDBOX_AVAILABLE: { read: () => process.env.SANDBOX_AVAILABLE, fallback: false, effect: 'relaxes-protection' },

@@ -175,6 +175,11 @@ export interface TrustedKeyListing {
   revoked_at: string | null;
   revoked_by: string | null;
   revoke_reason: string | null;
+  /**
+   * What a signature by this key covers: `dist`, the plugin's code alone, or `manifest`, the whole
+   * manifest and the code. Null when the host does not say.
+   */
+  signature_covers: 'dist' | 'manifest' | null;
   /** sha256 over the SubjectPublicKeyInfo DER; null when the stored PEM does not parse. */
   fingerprint: string | null;
 }

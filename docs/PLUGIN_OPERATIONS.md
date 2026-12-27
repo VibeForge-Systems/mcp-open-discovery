@@ -13,7 +13,9 @@ signature that verifies against the server's own trust store, apart from the exc
 [When an install needs a signature](SECURITY_MODEL.md#when-an-install-needs-a-signature) lists, so
 the publisher's key comes first.
 
-1. **Trust the publisher's key.** Set `VIBEFORGE_PUBLIC_KEY_PEM` and `VIBEFORGE_PUBLIC_KEY_ID` to
+1. **Trust the publisher's key.** VibeForge's own plugins need nothing here: the server ships with
+   the key that signs them ([The keys the server ships with](SECURITY_MODEL.md#the-keys-the-server-ships-with)).
+   For any other publisher, set `VIBEFORGE_PUBLIC_KEY_PEM` and `VIBEFORGE_PUBLIC_KEY_ID` to
    the publisher's public key and the id it signs under
    ([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)), and
    restart the server. `mcp_od_registry_list_signing_keys` then lists that id as `active`, with the
@@ -189,8 +191,12 @@ claims contradict the database, and `mcp_od_store_security_report` counts it und
 as `claimed*` fields beside the database verdict. Treat a contradicting one as a sign the bundle was
 altered to look signed.
 
-Built-ins read as unsigned on every server, and on a server whose trust store holds no key every
-plugin does. That is the expected answer, not a fault.
+Built-ins read as unsigned on every server. That is the expected answer, not a fault.
+
+`signerKey.covers`, beside a signer's state, says what that key's signature vouches for: `dist`, the
+plugin's code alone, or `manifest`, the whole manifest and the code
+([What a signature covers](SECURITY_MODEL.md#what-a-signature-covers)).
+`mcp_od_registry_list_signing_keys` shows the same for each key, as `signature_covers`.
 
 ## Withdrawing Trust In A Key
 
@@ -202,7 +208,9 @@ over MCP, on a server that set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`.
 A key is revoked by id. If the same public key is trusted under another id, signatures naming that
 id still verify, so revoke every id it is held under. A revoked id stays revoked across restarts,
 the one seeded from `VIBEFORGE_PUBLIC_KEY_ID` included, because the server never overwrites an id
-already in the trust store.
+already in the trust store. The same holds for a key the server ships with, which stays revoked
+through an upgrade as well. To trust none of those without revoking them one by one, set
+`PLUGIN_TRUST_SHIPPED_KEYS=false`.
 
 Revocation decides what verifies from then on. Signatures are checked at install, so a plugin
 already installed under the key stays installed and keeps activating at boot.

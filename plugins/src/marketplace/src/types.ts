@@ -137,6 +137,11 @@ export type SignerKeyState = 'active' | 'revoked' | 'absent' | 'unknown';
 export interface SignerKeyStatus {
   state: SignerKeyState;
   revokedAt: string | null;
+  /**
+   * What that key's signature covers: `dist`, the code alone, or `manifest`, the whole manifest and the
+   * code. Null when the host has no such key or does not say.
+   */
+  covers: 'dist' | 'manifest' | null;
 }
 
 export interface PluginInstallResult {

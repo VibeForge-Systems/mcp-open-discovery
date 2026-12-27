@@ -331,3 +331,15 @@ whatever its size.
 | read the database from another account                                                | give that account's group read access to the database file. Access for all other accounts is removed                                         |
 | run two servers under different accounts on one database file                         | run them under the same account. Write access for the file's group is removed                                                                |
 | merge into an item that is over 256 KiB already                                       | raise `MEMORY_MAX_VALUE_BYTES`. Until then such an item can only stay as large as it is, or shrink                                           |
+
+## The key the server ships with
+
+The server now trusts one kind of key without being told to: the one that signs VibeForge's own plugins
+([The keys the server ships with](SECURITY_MODEL.md#the-keys-the-server-ships-with)). The upgrade
+installs nothing by itself, and every key you added keeps working as it did.
+
+| If you                                                    | Then                                                                                                                 |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| want the server to trust only keys you added              | set `PLUGIN_TRUST_SHIPPED_KEYS=false` before the first start of the new version                                      |
+| compare the output of `mcp_od_registry_list_signing_keys` | expect one more key, added by `shipped with the server`, and a new field on each key, `signature_covers`             |
+| go back to an older version                               | expect it to trust only the keys in its database. If you revoked the shipped key, its row is there and stays revoked |

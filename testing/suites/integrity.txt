@@ -35,6 +35,7 @@ test_registry_revoke_signing_key.js
 test_registry_list_signing_keys.js
 test_audit_actor_identity.js
 test_trusted_key_seed.js
+test_shipped_signing_keys.js
 test_builtin_row_refresh.js
 test_builtin_upgrade_boot.js
 test_builtin_replaced_by_release.js

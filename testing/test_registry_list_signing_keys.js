@@ -32,6 +32,8 @@ const DIST_HASH = 'mcpod-dist-v2:' + 'd'.repeat(64);
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-list-keys-'));
 process.env.DATA_DIR = dataDir;
 process.env.PLUGIN_DB_PATH = path.join(dataDir, 'plugin_store.db');
+// The rows an operator wrote are the subject here; the keys the server ships with get a check of their own.
+process.env.PLUGIN_TRUST_SHIPPED_KEYS = 'false';
 delete process.env.MCP_ALLOW_RUNTIME_TRUST_ANCHOR;
 delete process.env.VIBEFORGE_PUBLIC_KEY_PEM;
 
@@ -280,6 +282,31 @@ function insert(id, pair, extra = {}) {
       assert.doesNotMatch(output, /BEGIN PUBLIC KEY/);
       assert.ok(!output.includes(live.pem.split('\n')[1]), 'a line of the PEM body is in the output');
     }
+  });
+
+  await check('a key the server ships with is listed first, and each key says what its signature covers', async () => {
+    const shippedModule = require('../dist-ts/src/plugins/integrity/shipped-signing-keys');
+    const saved = shippedModule.SHIPPED_SIGNING_KEYS;
+    const pair = ed25519();
+    shippedModule.SHIPPED_SIGNING_KEYS = [
+      { id: 'key-shipped', owner: 'suite', public_key_pem: pair.pem, shipped_since: '2026-01-02' },
+    ];
+    delete process.env.PLUGIN_TRUST_SHIPPED_KEYS;
+    try {
+      const { keys: withShipped } = await listJson(true);
+      assert.deepEqual(
+        [withShipped[0].key_id, withShipped[0].signature_covers, withShipped[0].fingerprint],
+        ['key-shipped', 'manifest', fingerprintByHand(pair.pem)],
+      );
+      assert.ok(withShipped.slice(1).every((key) => key.signature_covers === 'dist'));
+      const markdown = await listMarkdown(true);
+      assert.match(markdown, /"key-shipped".*\n.*\n {2}- its signature covers the whole manifest and the code/);
+      assert.match(markdown, /"key-live".*\n.*\n {2}- its signature covers the plugin's code only/);
+    } finally {
+      shippedModule.SHIPPED_SIGNING_KEYS = saved;
+      process.env.PLUGIN_TRUST_SHIPPED_KEYS = 'false';
+    }
+    assert.deepEqual((await listJson(true)).keys.map((key) => key.key_id).sort(), rowIds, 'the opt-out still lists it');
   });
 
   await check('with no active key left, the listing warns that every non-builtin install will be refused', async () => {

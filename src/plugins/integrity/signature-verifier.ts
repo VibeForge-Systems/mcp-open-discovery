@@ -3,20 +3,25 @@ import crypto from 'crypto';
 import type { PluginManifestV2, SignatureVerificationResult, SigningAlgorithm } from '../../types';
 import { getTrustedSigningKey } from '../db/plugin-db';
 import { isDistTreeError, parseDistHash } from './dist-hash-v2';
+import { manifestHash } from './manifest-hash';
 
 /**
- * The payload is the UTF-8 bytes of the dist.hash string, exactly as the manifest spells it, and
- * nothing else. The mcpod-dist-v2 tag is inside those bytes, so no signature made over a retired
- * v1 string can verify a v2 one. Widening the payload to cover more of the manifest is a separate
- * decision; it is deliberately not made here.
+ * The payload is the UTF-8 bytes of one tagged hash string and nothing else. WHICH string is decided
+ * by the key, never by the bundle (verifySignatures below):
+ *
+ *   dist      the dist.hash string, exactly as the manifest spells it. Every key an operator adds.
+ *   manifest  the manifest hash (manifest-hash.ts). The keys the server ships with.
+ *
+ * Each tag is inside the signed bytes, so a signature made over a retired v1 string cannot verify a
+ * v2 one, and a signature of one kind cannot verify as the other.
  */
 export function verifySignature(
-  distHash: string,
+  signedText: string,
   signature: string,
   publicKeyPem: string,
   algorithm: SigningAlgorithm,
 ): boolean {
-  const payload = Buffer.from(distHash, 'utf8');
+  const payload = Buffer.from(signedText, 'utf8');
   const signatureBuffer = Buffer.from(signature, 'base64');
 
   if (algorithm === 'Ed25519') {
@@ -58,6 +63,10 @@ export function verifySignatures(manifest: PluginManifestV2): SignatureVerificat
   // OD held the right key under 'vibeforge-primary-v1'. The first thing to check is the id.
   const rejected: string[] = [];
   const signatures = manifest.signatures ?? [];
+  // A signature over the code alone holds, and is reported only if none over the whole manifest does:
+  // what is recorded as the signer should be the key that vouches for the most.
+  let codeOnly: SignatureVerificationResult | null = null;
+  let unusable: SignatureVerificationResult | null = null;
   for (const signature of signatures) {
     if (!signature.keyId) {
       rejected.push('a signature with no keyId');
@@ -70,19 +79,43 @@ export function verifySignatures(manifest: PluginManifestV2): SignatureVerificat
       continue;
     }
 
+    if (key.signature_covers === 'manifest') {
+      try {
+        if (verifySignature(manifestHash(manifest), signature.signature, key.public_key_pem, key.algorithm)) {
+          return { verified: true, keyId: key.id, keyType: key.key_type };
+        }
+        rejected.push(`${describeKeyId(signature.keyId)}: trusted, but the signature does not match this manifest`);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'the check failed';
+        rejected.push(`${describeKeyId(signature.keyId)}: trusted, but the manifest cannot be checked (${reason})`);
+      }
+      continue;
+    }
+    if (codeOnly) {
+      continue;
+    }
+
     try {
       if (verifySignature(distHash, signature.signature, key.public_key_pem, key.algorithm)) {
-        return { verified: true, keyId: key.id, keyType: key.key_type };
+        codeOnly = { verified: true, keyId: key.id, keyType: key.key_type };
+        continue;
       }
       rejected.push(`${describeKeyId(signature.keyId)}: trusted, but the signature does not match dist.hash`);
     } catch (error) {
-      return {
+      // Kept, not returned: a stored key that cannot be used must not stop another signature on the same
+      // bundle from verifying.
+      unusable ??= {
         verified: false,
         keyId: key.id,
         keyType: key.key_type,
         error: error instanceof Error ? error.message : 'Signature verification failed',
       };
     }
+  }
+
+  const settled = codeOnly ?? unusable;
+  if (settled) {
+    return settled;
   }
 
   // The schema caps signatures at 16, but this runs on whatever the manifest holds, so the message

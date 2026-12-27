@@ -119,6 +119,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **A new server can install VibeForge's own plugins without being told whose key to trust.** The
+  server ships with the public key that signs them and no one else's work. A signature by that key
+  covers the whole manifest, name, version, entry and permissions included, as well as the code, and a
+  signature by it over the code alone is refused. `PLUGIN_TRUST_SHIPPED_KEYS=false` turns it off, and
+  revoking the key lasts through restarts and upgrades. Keys an operator added work as before
+  ([The keys the server ships with](docs/SECURITY_MODEL.md#the-keys-the-server-ships-with)).
+- **The key listing says what each key's signature covers**, as `signature_covers`, and
+  `mcp_od_store_verify` says it for a plugin's signer, as `signerKey.covers`.
+- **A stored key that no longer parses does not hide a valid signature by another key.** The check used
+  to stop at the first one it could not use.
 - **memory-cmdb writes only the item that changed.** Every write and every automatic save used to
   rewrite all items and add an audit row for each. Now a save with nothing to write does nothing, and
   two servers on one database no longer put back each other's older values of keys they did not change.

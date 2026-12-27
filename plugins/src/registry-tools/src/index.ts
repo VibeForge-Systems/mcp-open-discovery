@@ -231,9 +231,16 @@ function toKeyListing(row: Record<string, unknown>): TrustedKeyListing {
     revoked_at: nullableString(row.revoked_at),
     revoked_by: nullableString(row.revoked_by),
     revoke_reason: nullableString(row.revoke_reason),
+    signature_covers:
+      row.signature_covers === 'manifest' || row.signature_covers === 'dist' ? row.signature_covers : null,
     fingerprint: spkiFingerprint(row.public_key_pem),
   };
 }
+
+const COVERAGE_TEXT = {
+  dist: "the plugin's code only: not its name, version or permissions",
+  manifest: 'the whole manifest and the code',
+} as const;
 
 /**
  * Every stored string goes through JSON.stringify. Rows written by the tools are bounded and free of
@@ -246,6 +253,7 @@ function renderKeyListing(key: TrustedKeyListing): string {
     `- **${q(key.key_id)}** ${key.state} · ${q(key.key_type)} · ${q(key.algorithm)} · owner ${q(key.owner)}` +
       (key.enterprise_id === null ? '' : ` · enterprise ${q(key.enterprise_id)}`),
     `  - fingerprint: ${key.fingerprint ?? 'none: the stored public key does not parse, so no signature verifies against it'}`,
+    ...(key.signature_covers === null ? [] : [`  - its signature covers ${COVERAGE_TEXT[key.signature_covers]}`]),
     `  - added ${q(key.added_at)} by ${q(key.added_by)}`,
   ];
   if (key.state === 'revoked') {
@@ -412,7 +420,8 @@ const toolDefinitions: ToolRegistration[] = [
     name: 'mcp_od_registry_list_signing_keys',
     description:
       'List the signing keys this server trusts for plugin signature verification, and the ones it ' +
-      'has stopped trusting: who added each key, and when, by whom and why a key was revoked. ' +
+      'has stopped trusting: who added each key, what its signature covers, and when, by whom and why a ' +
+      'key was revoked. Keys the server ships with are listed too, unless PLUGIN_TRUST_SHIPPED_KEYS=false. ' +
       "Each key's fingerprint is sha256 over its SPKI DER, comparable with " +
       '`openssl pkey -pubin -outform DER | sha256sum`. Read-only; not gated by ' +
       'MCP_ALLOW_RUNTIME_TRUST_ANCHOR, because it changes nothing.',
@@ -495,8 +504,8 @@ const toolDefinitions: ToolRegistration[] = [
       'The same public key trusted under another id still verifies, so revoke every id it is held under. ' +
       'Does NOT uninstall or deactivate plugins already installed under the key — assess those separately. ' +
       'Cannot be undone over MCP: nothing reinstates a revoked key, and re-adding the same id is refused. ' +
-      'That includes vibeforge-primary-v1, which a restart does not restore either, because the startup ' +
-      'seed skips an id that already exists. ' +
+      'That includes vibeforge-primary-v1 and the keys the server ships with, which neither a restart nor ' +
+      'an upgrade restores. ' +
       'A trust-anchor operation, disabled unless the operator sets MCP_ALLOW_RUNTIME_TRUST_ANCHOR=true, ' +
       'because a caller who can revoke the marketplace key can refuse every marketplace install.',
     inputSchema: RevokeSigningKeyInputShape,
