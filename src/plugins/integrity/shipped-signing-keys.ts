@@ -29,7 +29,16 @@ export interface ShippedSigningKey {
   readonly shipped_since: string;
 }
 
-export const SHIPPED_SIGNING_KEYS: readonly ShippedSigningKey[] = [];
+export const SHIPPED_SIGNING_KEYS: readonly ShippedSigningKey[] = [
+  // SHA-256 of the key's SPKI bytes: 822540d7ae6365475be2d68b424e15329e58d013ee837ad7b47b2c1fd159e51c
+  {
+    id: 'vibeforge-plugins-2026-12',
+    owner: 'VibeForge Systems',
+    public_key_pem:
+      '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAAnXvDRXl/7SAkyt78sXUz2dkY6nHA7JNr8xyjYxtNuI=\n-----END PUBLIC KEY-----\n',
+    shipped_since: '2026-12-27',
+  },
+];
 
 /** The key's SPKI bytes, or null when the text is not a public key. */
 function spki(publicKeyPem: string): Buffer | null {
