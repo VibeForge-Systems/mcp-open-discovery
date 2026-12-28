@@ -383,7 +383,7 @@ How the plugin treats packages from outside its bundle. Absent means 'bundled-on
 - **Required:** no
 - **Constraints:** maxItems `16`
 
-Signatures of the dist.hash value. Install accepts the bundle as signed when one of them verifies against an active trusted signing key (verifySignatures in src/plugins/integrity/signature-verifier.ts). The 'When an install needs a signature' section of docs/SECURITY\_MODEL.md sets out when an install requires a verified signature.
+Signatures of the dist.hash value, or, by a key the server ships with, of the whole manifest without this field. Install accepts the bundle as signed when one of them verifies against an active trusted signing key (verifySignatures in src/plugins/integrity/signature-verifier.ts). The 'When an install needs a signature' section of docs/SECURITY\_MODEL.md sets out when an install requires a verified signature.
 
 ### `sbom`
 

@@ -168,7 +168,10 @@ function discoverOrderedQueries() {
 
 function withDb(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-ordering-'));
-  const saved = { DATA_DIR: process.env.DATA_DIR, PLUGIN_DB_PATH: process.env.PLUGIN_DB_PATH };
+  const { DATA_DIR, PLUGIN_DB_PATH, PLUGIN_TRUST_SHIPPED_KEYS } = process.env;
+  const saved = { DATA_DIR, PLUGIN_DB_PATH, PLUGIN_TRUST_SHIPPED_KEYS };
+  // The clauses order rows; a key the server ships with is not one, and is listed ahead of them.
+  process.env.PLUGIN_TRUST_SHIPPED_KEYS = 'false';
   process.env.DATA_DIR = dir;
   process.env.PLUGIN_DB_PATH = path.join(dir, 'plugin_store.db');
   const purge = () => {

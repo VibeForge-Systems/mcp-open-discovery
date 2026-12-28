@@ -1,0 +1,97 @@
+{
+  "about": "The mcpod-manifest-v1 hash: the text a manifest is turned into, and its SHA-256. The marketplace and MCP Open Discovery each keep this file and test their own code against it; the two copies are the same. `manifest` is the file as text, so what a parser does to it is tested too.",
+  "vectors": [
+    {
+      "name": "minimal",
+      "why": "Keys are sorted at every level and there is no white space.",
+      "manifest": "{\"name\":\"net-utils\",\"version\":\"1.1.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "canonical": "{\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"entry\":\"dist/index.js\",\"name\":\"net-utils\",\"version\":\"1.1.0\"}",
+      "hash": "mcpod-manifest-v1:6ec14d880635b18d57d3488453e7c4edb0ea42a7c233c479985e715e40dd4bca"
+    },
+    {
+      "name": "signatures-left-out",
+      "why": "Only the top-level signatures field is left out, so adding a signature changes nothing.",
+      "manifest": "{\"signatures\":[{\"alg\":\"Ed25519\",\"signature\":\"AAAAAAAAAAAAAAAAAAAA\",\"keyId\":\"k\"}],\"name\":\"net-utils\",\"version\":\"1.1.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "canonical": "{\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"entry\":\"dist/index.js\",\"name\":\"net-utils\",\"version\":\"1.1.0\"}",
+      "hash": "mcpod-manifest-v1:6ec14d880635b18d57d3488453e7c4edb0ea42a7c233c479985e715e40dd4bca"
+    },
+    {
+      "name": "nested-signatures-kept",
+      "why": "A field of the same name anywhere else is covered.",
+      "manifest": "{\"name\":\"a\",\"version\":\"1.0.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"x\":{\"signatures\":[1]}}",
+      "canonical": "{\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"entry\":\"dist/index.js\",\"name\":\"a\",\"version\":\"1.0.0\",\"x\":{\"signatures\":[1]}}",
+      "hash": "mcpod-manifest-v1:4cc44e05097379d52a80f324152e743a0fa66aac027e939755d155d50837f31b"
+    },
+    {
+      "name": "permissions-and-order",
+      "why": "Objects are sorted, arrays keep their order.",
+      "manifest": "{\"permissions\":{\"network\":true,\"fsRead\":false,\"exec\":false},\"capabilities\":{\"tools\":[\"b\",\"a\"]},\"name\":\"a\",\"version\":\"1.0.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "canonical": "{\"capabilities\":{\"tools\":[\"b\",\"a\"]},\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"entry\":\"dist/index.js\",\"name\":\"a\",\"permissions\":{\"exec\":false,\"fsRead\":false,\"network\":true},\"version\":\"1.0.0\"}",
+      "hash": "mcpod-manifest-v1:e0d4d8813430d7714bc6bc727cdf99ddfcccad0bfc319cb0a7f3b4799ebaa78f"
+    },
+    {
+      "name": "numbers-and-literals",
+      "why": "Numbers are written the ECMAScript way, whatever the file wrote.",
+      "manifest": "{\"name\":\"a\",\"version\":\"1.0.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"n\":[1.0,-0,1e21,1E-7,0.1,null,true]}",
+      "canonical": "{\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"entry\":\"dist/index.js\",\"n\":[1,0,1e+21,1e-7,0.1,null,true],\"name\":\"a\",\"version\":\"1.0.0\"}",
+      "hash": "mcpod-manifest-v1:6cf88f7011d23f59ae83a10d448bc23ccdeb57b95a0f3f0641818cdda60cc206"
+    },
+    {
+      "name": "strings",
+      "why": "Only what JSON must escape is escaped; everything else is UTF-8.",
+      "manifest": "{\"name\":\"a\",\"version\":\"1.0.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"d\":\"\\u00e9\\n\\t\\\"\\\\\\/\\u2028\\u0007\\ud83d\\ude00\"}",
+      "canonical": "{\"d\":\"\u00e9\\n\\t\\\"\\\\/\u2028\\u0007\ud83d\ude00\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"entry\":\"dist/index.js\",\"name\":\"a\",\"version\":\"1.0.0\"}",
+      "hash": "mcpod-manifest-v1:006f1c3218af24c04f2b400feaf3f9027e963d8e1fed8aba45425988908dab7b"
+    },
+    {
+      "name": "lone-surrogate",
+      "why": "Half a character has no UTF-8 form, so it stays escaped rather than becoming a replacement character.",
+      "manifest": "{\"name\":\"a\",\"version\":\"1.0.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"d\":\"\\ud800\"}",
+      "canonical": "{\"d\":\"\\ud800\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"entry\":\"dist/index.js\",\"name\":\"a\",\"version\":\"1.0.0\"}",
+      "hash": "mcpod-manifest-v1:96c0a3b3abf99896e1f605a910b33eda0867cd2f1214ce686a060b9afd74c0af"
+    },
+    {
+      "name": "keys-by-utf16",
+      "why": "Keys sort by UTF-16 code unit: U+1F600 comes before U+E000.",
+      "manifest": "{\"\\ue000\":1,\"\\ud83d\\ude00\":2,\"name\":\"a\",\"version\":\"1.0.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "canonical": "{\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"entry\":\"dist/index.js\",\"name\":\"a\",\"version\":\"1.0.0\",\"\ud83d\ude00\":2,\"\ue000\":1}",
+      "hash": "mcpod-manifest-v1:d8da295d6742b74668b1d448bc7b19e2e97533915ffb0e8f30d6120fd707b321"
+    },
+    {
+      "name": "integer-like-keys",
+      "why": "As text, 10 sorts before 9; JavaScript would list 9 first.",
+      "manifest": "{\"10\":\"b\",\"9\":\"a\",\"name\":\"a\",\"version\":\"1.0.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "canonical": "{\"10\":\"b\",\"9\":\"a\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"entry\":\"dist/index.js\",\"name\":\"a\",\"version\":\"1.0.0\"}",
+      "hash": "mcpod-manifest-v1:c0c20838e455f3aa0924db0aa993eff59923382951ff75189ce2b22e032f103a"
+    },
+    {
+      "name": "proto-key",
+      "why": "A key called __proto__ is a key like any other.",
+      "manifest": "{\"__proto__\":{\"a\":1},\"name\":\"a\",\"version\":\"1.0.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "canonical": "{\"__proto__\":{\"a\":1},\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"entry\":\"dist/index.js\",\"name\":\"a\",\"version\":\"1.0.0\"}",
+      "hash": "mcpod-manifest-v1:1cd920a6a20da37a8f5254bbdfa0d08fffadf895aea7a69854bbf0bd977c9c6e"
+    }
+  ],
+  "refused": [
+    {
+      "name": "infinite-number",
+      "why": "1e999 is read as Infinity, which JSON would print as null.",
+      "manifest": "{\"name\":\"a\",\"version\":\"1.0.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"mcpod-dist-v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"n\":1e999}"
+    },
+    {
+      "name": "retired-dist-hash",
+      "why": "The code hash inside must be a current one.",
+      "manifest": "{\"name\":\"a\",\"version\":\"1.0.0\",\"entry\":\"dist/index.js\",\"dist\":{\"hash\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}"
+    },
+    {
+      "name": "no-dist-hash",
+      "why": "A signature that covers no code is worth nothing.",
+      "manifest": "{\"name\":\"a\",\"version\":\"1.0.0\",\"entry\":\"dist/index.js\"}"
+    },
+    {
+      "name": "not-an-object",
+      "why": "A manifest is an object.",
+      "manifest": "[]"
+    }
+  ]
+}

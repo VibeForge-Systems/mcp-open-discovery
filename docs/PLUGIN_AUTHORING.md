@@ -549,7 +549,9 @@ A signature is an entry in the manifest's `signatures` array, and the server rea
 - `signature`, the base64-encoded signature of the UTF-8 bytes of the manifest's `dist.hash`
   string, `mcpod-dist-v2:` tag included, verified with the algorithm the trust store records for
   that key: Ed25519, RSA-SHA256 (PKCS#1 v1.5, not RSA-PSS) or ECDSA-P256-SHA256 (DER-encoded).
-  `alg` is informational.
+  `alg` is informational. The keys the server ships with sign another value, the hash of the whole
+  manifest ([The keys the server ships with](SECURITY_MODEL.md#the-keys-the-server-ships-with)); they
+  sign VibeForge's own plugins only.
 
 A signature over a retired `sha256:` value verifies nothing, because the server refuses that value
 before it consults any key. To re-sign a release built with older tooling, rebuild it with the

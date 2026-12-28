@@ -15,9 +15,18 @@ import type {
   PluginSourceType,
   SignerType,
   TrustedSigningKey,
+  TrustedSigningKeyRow,
   TrustedKeySummary,
 } from '../../types';
 import { appPath, resolveDataDir } from '../../runtime/app-root';
+import { booleanEnv } from '../../runtime/boolean-env';
+import {
+  findShippedSigningKey,
+  isSamePublicKey,
+  SHIPPED_SIGNING_KEYS,
+  signatureCoverageOf,
+  type ShippedSigningKey,
+} from '../integrity/shipped-signing-keys';
 import { assertSigningKeyMatches } from '../integrity/signing-key';
 
 const DATA_DIR = resolveDataDir();
@@ -94,6 +103,9 @@ const DEFAULT_VIBEFORGE_KEY_ID = 'vibeforge-primary-v1';
  * the next start. It does not throw either — this runs inside getDb(), and one bad trust anchor must
  * not take the whole plugin subsystem down with it.
  *
+ * The id of a key this server ships with is refused for any other key: a row under it would stand in
+ * for the shipped one (signingKeyRecord), and VibeForge's own plugins would stop verifying.
+ *
  * An existing id is left alone whatever the PEM now says. Rotation is a NEW id: the old row stays
  * trusted until it is revoked (scripts/revoke-signing-key.js), which is the overlap a rotation needs.
  */
@@ -118,6 +130,7 @@ function seedBuiltinSigningKeys(database: Database.Database): void {
     if (keyType !== 'ed25519') {
       problem = `it is a ${keyType ?? 'unknown'} key, and this anchor is recorded as Ed25519`;
     }
+    problem ??= shippedIdProblem(keyId, publicKeyPem);
   } catch (error) {
     problem = error instanceof Error ? error.message : String(error);
   }
@@ -754,15 +767,67 @@ export function getBundleBlob(pluginId: string): Buffer | null {
   return row?.bundle_blob ?? null;
 }
 
+/** A row as callers see it. What its signature covers is read from the key, never stored beside it. */
+function withCoverage(row: TrustedSigningKeyRow): TrustedSigningKey {
+  return { ...row, signature_covers: signatureCoverageOf(row.public_key_pem) };
+}
+
+/** A key this build ships with, in the shape of a row nobody wrote. */
+function shippedKeyRow(key: ShippedSigningKey): TrustedSigningKeyRow {
+  return {
+    id: key.id,
+    key_type: 'vibeforge',
+    algorithm: 'Ed25519',
+    public_key_pem: key.public_key_pem,
+    owner: key.owner,
+    enterprise_id: null,
+    added_at: `${key.shipped_since}T00:00:00.000Z`,
+    added_by: 'shipped with the server',
+    is_active: 1,
+    revoked_at: null,
+    revoke_reason: null,
+    revoked_by: null,
+  };
+}
+
+/** The shipped keys this process trusts: none of them under PLUGIN_TRUST_SHIPPED_KEYS=false. Read at each use. */
+function shippedKeysInForce(): readonly ShippedSigningKey[] {
+  return booleanEnv('PLUGIN_TRUST_SHIPPED_KEYS') ? SHIPPED_SIGNING_KEYS : [];
+}
+
+/** Why this key may not be stored under this id, or null. Only the shipped keys reserve their ids. */
+function shippedIdProblem(keyId: string, publicKeyPem: string): string | null {
+  const shipped = findShippedSigningKey(keyId);
+  if (!shipped || isSamePublicKey(shipped.public_key_pem, publicKeyPem)) {
+    return null;
+  }
+  return `${JSON.stringify(keyId)} is the id of a key this server ships with, and this is another key`;
+}
+
+/**
+ * One key by id, revoked or not. A ROW COMES FIRST: it is something an operator did here, and the
+ * revocation of a shipped key is exactly that. Only an id with no row falls through to the keys the
+ * server ships with.
+ */
+function signingKeyRecord(keyId: string): TrustedSigningKey | undefined {
+  const row = getDb().prepare('SELECT * FROM trusted_signing_keys WHERE id = ?').get(keyId) as
+    TrustedSigningKeyRow | undefined;
+  if (row) {
+    return withCoverage(row);
+  }
+  const shipped = shippedKeysInForce().find((key) => key.id === keyId);
+  return shipped && withCoverage(shippedKeyRow(shipped));
+}
+
 export function getTrustedSigningKey(keyId: string): TrustedSigningKey | undefined {
-  return getDb().prepare('SELECT * FROM trusted_signing_keys WHERE id = ? AND is_active = 1').get(keyId) as
-    TrustedSigningKey | undefined;
+  const record = signingKeyRecord(keyId);
+  return record?.is_active ? record : undefined;
 }
 
 export function getAllTrustedKeys(): TrustedKeySummary[] {
-  return getDb()
-    .prepare('SELECT id, key_type, algorithm, owner, enterprise_id FROM trusted_signing_keys WHERE is_active = 1')
-    .all() as TrustedKeySummary[];
+  return listTrustedKeyRecords()
+    .filter((key) => key.is_active)
+    .map(({ id, key_type, algorithm, owner, enterprise_id }) => ({ id, key_type, algorithm, owner, enterprise_id }));
 }
 
 /**
@@ -831,20 +896,31 @@ export function normalizeRevokedBy(revokedBy: string): string {
 /**
  * `revokedBy` defaults to 'unknown' so a caller built before the column existed still revokes;
  * both revocation paths in this tree pass one.
+ *
+ * A key the server ships with has no row until now, so revoking it writes one, already revoked. That
+ * row is what keeps it revoked through a restart and through an upgrade that still ships the key.
  */
 export function revokeTrustedKey(keyId: string, reason: string, revokedBy = 'unknown'): boolean {
   const revokeReason = normalizeRevokeReason(reason);
   const revoker = normalizeRevokedBy(revokedBy);
-  const result = getDb()
-    .prepare(
-      `
-      UPDATE trusted_signing_keys
-      SET is_active = 0, revoked_at = @revoked_at, revoke_reason = @revoke_reason, revoked_by = @revoked_by
-      WHERE id = @id AND is_active = 1
-      `,
-    )
-    .run({ id: keyId, revoked_at: new Date().toISOString(), revoke_reason: revokeReason, revoked_by: revoker });
-  return result.changes > 0;
+  const database = getDb();
+  const shipped = shippedKeysInForce().find((key) => key.id === keyId);
+  const transaction = database.transaction((): number => {
+    if (shipped) {
+      insertKeyRow(database, 'INSERT OR IGNORE', shippedKeyRow(shipped));
+    }
+    return database
+      .prepare(
+        `
+        UPDATE trusted_signing_keys
+        SET is_active = 0, revoked_at = @revoked_at, revoke_reason = @revoke_reason, revoked_by = @revoked_by
+        WHERE id = @id AND is_active = 1
+        `,
+      )
+      .run({ id: keyId, revoked_at: new Date().toISOString(), revoke_reason: revokeReason, revoked_by: revoker })
+      .changes;
+  });
+  return transaction() > 0;
 }
 
 /**
@@ -857,34 +933,57 @@ export function revokeTrustedKey(keyId: string, reason: string, revokedBy = 'unk
  * functions means the verification path cannot accidentally acquire the permissive one.
  */
 export function getTrustedKeyRecord(keyId: string): TrustedSigningKey | undefined {
-  return getDb().prepare('SELECT * FROM trusted_signing_keys WHERE id = ?').get(keyId) as TrustedSigningKey | undefined;
+  return signingKeyRecord(keyId);
 }
 
 /**
- * Every row in the trust store, revoked ones included: the permissive read of getTrustedKeyRecord,
+ * Every key in the trust store, revoked ones included, and the ones the server ships with: the permissive read of getTrustedKeyRecord,
  * for a whole-store listing. getAllTrustedKeys answers "what verifies now" and drops revoked rows;
  * an operator asking what happened to the old key needs exactly those.
  *
- * Active keys first, because they decide what installs, then in the order they were added.
+ * The keys the server ships with first: they were there before anything was added, and one that has no
+ * row has not been revoked. Then active keys, because they decide what installs, in the order they
+ * were added.
  */
 export function listTrustedKeyRecords(): TrustedSigningKey[] {
-  return getDb()
+  const rows = getDb()
     .prepare('SELECT * FROM trusted_signing_keys ORDER BY is_active DESC, added_at ASC, id ASC')
-    .all() as TrustedSigningKey[];
+    .all() as TrustedSigningKeyRow[];
+  const stored = new Set(rows.map((row) => row.id));
+  const shipped = shippedKeysInForce()
+    .filter((key) => !stored.has(key.id))
+    .map(shippedKeyRow);
+  return [...shipped, ...rows].map(withCoverage);
 }
 
-/** Refuses a key that does not go with the algorithm it is given, and a weak RSA key; see signing-key.ts. */
-export function insertTrustedKey(keyData: AddTrustedKeyInput): void {
-  assertSigningKeyMatches(keyData.public_key_pem, keyData.algorithm);
-  getDb()
+type KeyRowInput = Pick<
+  TrustedSigningKeyRow,
+  'id' | 'key_type' | 'algorithm' | 'public_key_pem' | 'added_at' | 'added_by'
+> & { owner?: string | null; enterprise_id?: string | null };
+
+function insertKeyRow(database: Database.Database, verb: 'INSERT' | 'INSERT OR IGNORE', key: KeyRowInput): void {
+  database
     .prepare(
       `
-      INSERT INTO trusted_signing_keys
+      ${verb} INTO trusted_signing_keys
         (id, key_type, algorithm, public_key_pem, owner, enterprise_id, added_at, added_by, is_active)
       VALUES (@id, @key_type, @algorithm, @public_key_pem, @owner, @enterprise_id, @added_at, @added_by, 1)
       `,
     )
-    .run(keyData);
+    .run(key);
+}
+
+/**
+ * Refuses a key that does not go with the algorithm it is given, a weak RSA key (see signing-key.ts),
+ * and another key under the id of one the server ships with.
+ */
+export function insertTrustedKey(keyData: AddTrustedKeyInput): void {
+  assertSigningKeyMatches(keyData.public_key_pem, keyData.algorithm);
+  const problem = shippedIdProblem(keyData.id, keyData.public_key_pem);
+  if (problem) {
+    throw new Error(`${problem}. Nothing was added.`);
+  }
+  insertKeyRow(getDb(), 'INSERT', keyData);
 }
 
 /**

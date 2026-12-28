@@ -26,8 +26,9 @@ it runs anything.
   plugin's tools arrive on that connection. You do not need one server entry per capability in every
   client you use.
 - **Signed before it runs.** By default, OD refuses a third-party package whose `dist/` signature
-  does not verify against a key in its own trust store. A new server trusts no key, so nothing from
-  outside loads until you decide whose key to trust.
+  does not verify against a key in its own trust store. A new server trusts one kind of key only, the
+  one that signs VibeForge's own plugins, so nothing by anyone else loads until you decide whose key
+  to trust.
 - **One memory.** What an agent records with the `memory-cmdb` tools goes into a CMDB-shaped store that
   survives restarts, and every client of the same server reads it
   ([Where server state lives](docs/CLIENTS.md#where-server-state-lives)). The probe tools store
@@ -178,7 +179,9 @@ listings:
 1. **Point the server at it.** Set `MARKETPLACE_URL`, and `MARKETPLACE_TOKEN` if the marketplace asks
    for one ([Plugin Database And Marketplace](docs/ENVIRONMENT_VARIABLES.md#plugin-database-and-marketplace)
    gives the exact shape).
-2. **Trust its signing key.** Get the marketplace's signing key, and the key id its signatures name,
+2. **Trust its signing key.** VibeForge's own plugins need no step here
+   ([The keys the server ships with](docs/SECURITY_MODEL.md#the-keys-the-server-ships-with)). For
+   everything else, get the marketplace's signing key, and the key id its signatures name,
    from the marketplace's operator. Trust that key under exactly that id, as
    [Installing A Plugin](docs/PLUGIN_OPERATIONS.md#installing-a-plugin) describes.
 3. **Install.** `mcp_od_registry_list_available` lists the catalogue as your server sees it, and
@@ -237,8 +240,8 @@ the server's own trust store.
   without `REQUIRE_SIGNATURES` or its alias `PLUGIN_REQUIRE_SIGNED`
   ([Plugin policy and packaging](docs/ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)). Such an
   install is left inactive for review, unless `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is also set.
-- **No trusted key seeded, and no opt-out set.** The server refuses every third-party install
-  outright.
+- **No key added, and no opt-out set.** The server installs VibeForge's own plugins and refuses every
+  other one outright. `PLUGIN_TRUST_SHIPPED_KEYS=false` makes it refuse those too.
 - **Built-in plugins.** They are exempt, because they are compiled from source in this repository.
 - **The install tools.** Anyone who can call `mcp_od_registry_install` or `mcp_od_store_install` can
   install any bundle a trusted key signed

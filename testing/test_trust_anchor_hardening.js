@@ -227,7 +227,7 @@ async function main() {
 
   await check('CONTROL: while its key is trusted, a signed plugin verifies with no issues', async () => {
     const data = await verify(signed);
-    assert.deepEqual(data.signature.signerKey, { state: 'active', revokedAt: null });
+    assert.deepEqual(data.signature.signerKey, { state: 'active', revokedAt: null, covers: 'dist' });
     assert.deepEqual(data.issues, []);
     assert.equal((await report()).summary.pluginsWithUntrustedSigner, 0);
   });

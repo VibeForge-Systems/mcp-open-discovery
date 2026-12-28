@@ -31,8 +31,8 @@
   "dependencies": [],
   "dependenciesPolicy": "bundled-only",
   "dist": {
-    "hash": "mcpod-dist-v2:ce0f1fc549157271abd487fac49526607001bd1184ab8e677c3b6b811a469623",
+    "hash": "mcpod-dist-v2:413feb74f93f893dd32628ebde75f7b71ba1f9efa8ce2ae2b05c2de3693b6cc0",
     "fileCount": 18,
-    "totalBytes": 92073
+    "totalBytes": 93169
   }
 }

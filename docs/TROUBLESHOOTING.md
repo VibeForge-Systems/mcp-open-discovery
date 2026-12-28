@@ -556,9 +556,13 @@ gives the shape of `MARKETPLACE_URL`.
 ### `Signature verification failed for plugin <id>: No valid signature found against trusted keys (<detail>)`
 
 **Cause.** Every install other than a built-in must carry a signature by a key in the server's trust
-store. The bundle is unsigned, or its signer's key is not trusted by this server.
+store. The bundle is unsigned, or its signer's key is not trusted by this server. `<detail>` gives the
+reason for each signature. `does not match dist.hash` and `does not match this manifest` mean the key is
+trusted and the bundle is not what it signed.
 
-**Fix.** Install a release signed by a publisher this server trusts. A publisher's key is provisioned
+**Fix.** Install a release signed by a publisher this server trusts. For one of VibeForge's own plugins,
+check that `PLUGIN_TRUST_SHIPPED_KEYS` is not off and that the key was not revoked
+(`mcp_od_registry_list_signing_keys`). Any other publisher's key is provisioned
 with `VIBEFORGE_PUBLIC_KEY_PEM` and `VIBEFORGE_PUBLIC_KEY_ID`
 ([Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)). The one
 exception for unsigned URL installs is under

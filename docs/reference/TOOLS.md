@@ -3755,7 +3755,7 @@ Parameters:
 
 ### `mcp_od_registry_list_signing_keys`
 
-List the signing keys this server trusts for plugin signature verification, and the ones it has stopped trusting: who added each key, and when, by whom and why a key was revoked. Each key's fingerprint is sha256 over its SPKI DER, comparable with \`openssl pkey -pubin -outform DER \| sha256sum\`. Read-only; not gated by MCP\_ALLOW\_RUNTIME\_TRUST\_ANCHOR, because it changes nothing.
+List the signing keys this server trusts for plugin signature verification, and the ones it has stopped trusting: who added each key, what its signature covers, and when, by whom and why a key was revoked. Keys the server ships with are listed too, unless PLUGIN\_TRUST\_SHIPPED\_KEYS=false. Each key's fingerprint is sha256 over its SPKI DER, comparable with \`openssl pkey -pubin -outform DER \| sha256sum\`. Read-only; not gated by MCP\_ALLOW\_RUNTIME\_TRUST\_ANCHOR, because it changes nothing.
 
 Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
 
@@ -3808,7 +3808,7 @@ Parameters:
 
 ### `mcp_od_registry_revoke_signing_key`
 
-Withdraw trust from a signing key id: signatures naming that id stop verifying for every future install. The same public key trusted under another id still verifies, so revoke every id it is held under. Does NOT uninstall or deactivate plugins already installed under the key — assess those separately. Cannot be undone over MCP: nothing reinstates a revoked key, and re-adding the same id is refused. That includes vibeforge-primary-v1, which a restart does not restore either, because the startup seed skips an id that already exists. A trust-anchor operation, disabled unless the operator sets MCP\_ALLOW\_RUNTIME\_TRUST\_ANCHOR=true, because a caller who can revoke the marketplace key can refuse every marketplace install.
+Withdraw trust from a signing key id: signatures naming that id stop verifying for every future install. The same public key trusted under another id still verifies, so revoke every id it is held under. Does NOT uninstall or deactivate plugins already installed under the key — assess those separately. Cannot be undone over MCP: nothing reinstates a revoked key, and re-adding the same id is refused. That includes vibeforge-primary-v1 and the keys the server ships with, which neither a restart nor an upgrade restores. A trust-anchor operation, disabled unless the operator sets MCP\_ALLOW\_RUNTIME\_TRUST\_ANCHOR=true, because a caller who can revoke the marketplace key can refuse every marketplace install.
 
 Annotations: `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: true`, `openWorldHint: false`.
 
