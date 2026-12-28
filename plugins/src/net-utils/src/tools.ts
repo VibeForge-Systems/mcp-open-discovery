@@ -98,7 +98,7 @@ function buildNetstatCommand(input: NetstatInput): { command: string; args: stri
   return { command: 'netstat', args };
 }
 
-function buildRouteCommand(input: RouteInput): { command: string; args: string[] } {
+async function buildRouteCommand(input: RouteInput): Promise<{ command: string; args: string[] }> {
   if (process.platform === 'win32') {
     if (input.destination) {
       return { command: 'tracert', args: ['-d', requireHost(input.destination, 'destination')] };
@@ -107,7 +107,14 @@ function buildRouteCommand(input: RouteInput): { command: string; args: string[]
   }
 
   if (input.destination) {
-    return { command: 'route', args: ['get', requireHost(input.destination, 'destination')] };
+    const destination = requireHost(input.destination, 'destination');
+    if (process.platform !== 'linux') {
+      return { command: 'route', args: ['get', destination] };
+    }
+    // The Linux route program lists the table only. ip answers for one address, and takes no names.
+    const [host = '', zone] = destination.split('%');
+    const address = net.isIP(host) ? host : (await dns.lookup(host)).address;
+    return { command: 'ip', args: ['route', 'get', address, ...(zone ? ['oif', zone] : [])] };
   }
 
   return { command: 'route', args: input.numeric ? ['-n'] : [] };
@@ -345,8 +352,8 @@ export const toolExecutors = {
     );
   },
   tcp_connect: executeTcpConnect,
-  route: (input: RouteInput, extra?: unknown) => {
-    const command = buildRouteCommand(input);
+  route: async (input: RouteInput, extra?: unknown) => {
+    const command = await buildRouteCommand(input);
     return executeCommandTool(
       'Routing Table',
       input.response_format,

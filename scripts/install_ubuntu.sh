@@ -80,8 +80,9 @@ APT_PACKAGES=(
 	nmap libcap2-bin
 	snmp
 	# arp/ifconfig/netstat/route come from net-tools, which is not installed by
-	# default on modern Ubuntu; four net-utils tools depend on them.
-	whois iputils-ping net-tools
+	# default on modern Ubuntu; four net-utils tools depend on them. ip, for the
+	# route to one host, comes from iproute2, which a minimal install can lack.
+	whois iputils-ping net-tools iproute2
 )
 
 step() { echo -e "\n${CYAN}==> $*${NC}"; }
