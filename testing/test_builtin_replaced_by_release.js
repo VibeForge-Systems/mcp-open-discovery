@@ -9,6 +9,9 @@
 //   2. A capability switched off on the old version must be off on the new one, for every session,
 //      before and after a restart.
 //   3. A server killed part way through an update serves, at the next boot, what it served before.
+//   4. mcp_od_registry_install with auto_activate, and mcp_od_registry_activate, replace a built-in
+//      that is serving, as an update does. Both used to fail with "Tool <name> is already
+//      registered" and leave the release installed, which an update then refused as well.
 //
 // Driven through the compiled host (dist-ts/) on a real sqlite database and real MCP clients. A
 // "boot" is a fresh copy of the host modules over the same data directory. The release is the
@@ -328,11 +331,11 @@ const DECLARED = {
 };
 const ALL_OFF = { tools: ['gate_probe_tool'], resources: ['gate_probe_resource'], prompts: ['gate_probe_prompt'] };
 
-function probe(dir, version, { entry = ENTRY, capabilities = DECLARED, signed = true } = {}) {
+function probe(dir, version, { name = 'gate-probe', entry = ENTRY, capabilities = DECLARED, signed = true } = {}) {
   const hash = distHashV2.distHashOfFiles([{ rel: 'index.js', content: entry }]);
   const manifest = {
     manifestVersion: '2',
-    name: 'gate-probe',
+    name,
     version,
     entry: 'dist/index.js',
     dist: { hash },
@@ -483,6 +486,198 @@ module.exports.createPlugin = async (server) => {
   });
 }
 
+/** A net-utils release that registers two of the built-in's tools, after running `first`. */
+const takeover = (dir, version, first, options = {}) =>
+  probe(dir, version, {
+    name: 'net-utils',
+    capabilities: { tools: [TOOL, SIBLING] },
+    entry: `module.exports.createPlugin = async (server) => {
+  server.registerTool('${TOOL}', { description: 'Probe.' }, async () => ({ content: [{ type: 'text', text: '${version}' }] }));
+  ${first}
+  server.registerTool('${SIBLING}', { description: 'Probe.' }, async () => ({ content: [{ type: 'text', text: '${version}' }] }));
+};
+`,
+    ...options,
+  });
+
+const lastEntry = (h, id, event) => h.db.getAuditLog(id, 50).find((row) => row.event === event);
+
+async function installCases() {
+  for (const [how, bringIn] of [
+    ['an install that activates', (h, file) => h.manager.install(file, { actor: 'suite', autoActivate: true })],
+    [
+      'an install and then an activation',
+      async (h, file) => {
+        const { pluginId } = await h.manager.install(file, { actor: 'suite' });
+        assert.deepEqual([h.state(BUILTIN), h.state(pluginId)], ['active', 'installed'], 'after the install alone');
+        return h.manager.activate(pluginId, { actor: 'suite' });
+      },
+    ],
+  ]) {
+    await withStore(async (dir) => {
+      const h = await boot();
+      const before = await h.session();
+      const names = await listed(before);
+      await h.manager.setCapabilityEnabled(BUILTIN, 'tool', TOOL, false, { actor: 'suite' });
+
+      await check(`${how} replaces a built-in that is serving`, async () => {
+        const result = await bringIn(h, release(dir, '1.1.0'));
+        assert.equal(result.pluginId, RELEASE);
+        assert.equal(result.replacedVersion, BUILTIN);
+        assert.deepEqual([h.state(BUILTIN), h.state(RELEASE)], ['inactive', 'active']);
+        assert.notEqual(h.db.getPlugin(RELEASE).last_activated, null);
+        const withoutTool = names.filter((name) => name !== TOOL).sort();
+        assert.deepEqual((await listed(before)).sort(), withoutTool, 'on the session that was connected');
+        assert.deepEqual((await listed(await h.session())).sort(), withoutTool, 'on a new session');
+      });
+      await check(`${how} keeps a switched-off tool off, and is audited like an update`, async () => {
+        await assertGate(before, 'after the release took over');
+        assert.ok(lastEntry(h, BUILTIN, 'hot_swap_started'));
+        const detail = JSON.parse(lastEntry(h, RELEASE, 'hot_swap_completed').detail);
+        assert.equal(detail.previousVersion, BUILTIN);
+        assert.deepEqual(detail.keptDisabled.tools, [TOOL]);
+      });
+      await check(`${how} holds after a restart`, async () => {
+        const next = await boot();
+        assert.deepEqual(next.result.failed, []);
+        assert.deepEqual([next.state(BUILTIN), next.state(RELEASE)], ['inactive', 'active']);
+        await assertGate(await next.session(), 'after the restart');
+      });
+    });
+  }
+
+  await withStore(async (dir) => {
+    const h = await boot();
+    const client = await h.session();
+    const names = (await listed(client)).sort();
+    const broken = takeover(dir, '3.0.0', "throw new Error('refuses to start');");
+
+    await check('a release that does not start leaves the built-in serving, and stays installed', async () => {
+      const says =
+        /refuses to start\. net-utils@1\.0\.0 is active again, and net-utils@3\.0\.0 is installed but not active/;
+      await assert.rejects(h.manager.install(broken, { actor: 'suite', autoActivate: true }), says);
+      await assert.rejects(h.manager.activate('net-utils@3.0.0', { actor: 'suite' }), says);
+      assert.deepEqual([h.state(BUILTIN), h.state('net-utils@3.0.0')], ['active', 'installed']);
+      assert.deepEqual((await listed(client)).sort(), names);
+      assert.equal(JSON.parse(lastEntry(h, BUILTIN, 'hot_swap_failed').detail).newVersionRemoved, false);
+      const next = await boot();
+      assert.deepEqual([next.state(BUILTIN), next.state('net-utils@3.0.0')], ['active', 'installed']);
+    });
+  });
+
+  await withStore(async (dir) => {
+    const h = await boot();
+    const gate = {};
+    gate.reached = new Promise((resolve) => (gate.arrive = resolve));
+    gate.open = new Promise((resolve) => (gate.release = resolve));
+    globalThis.__takeover = gate;
+
+    await check('a server stopped while a release takes over serves the built-in at the next boot', async () => {
+      const file = takeover(dir, '3.1.0', 'globalThis.__takeover.arrive(); await globalThis.__takeover.open;');
+      const installing = h.manager.install(file, { actor: 'suite', autoActivate: true });
+      await gate.reached;
+      const meanwhile = [h.state(BUILTIN), h.state('net-utils@3.1.0')];
+      gate.release();
+      await installing;
+      assert.deepEqual(meanwhile, ['updating', 'installed']);
+      h.db.setPluginLifecycleState(BUILTIN, meanwhile[0]);
+      h.db.setPluginLifecycleState('net-utils@3.1.0', meanwhile[1]);
+      const next = await boot();
+      assert.deepEqual(next.result.failed, []);
+      assert.deepEqual([next.state(BUILTIN), next.state('net-utils@3.1.0')], ['active', 'installed']);
+    });
+  });
+
+  await withStore(async (dir) => {
+    const h = await boot();
+    await h.manager.install(release(dir, '1.1.0'), { actor: 'suite', autoActivate: true });
+    const next = release(dir, '1.2.0');
+
+    await check('an install does not replace a release that is serving, and writes nothing', async () => {
+      await assert.rejects(
+        h.manager.install(next, { actor: 'suite', autoActivate: true }),
+        /net-utils@1\.1\.0 is active, and an install does not replace it.*mcp_od_registry_update/,
+      );
+      assert.equal(h.state('net-utils@1.2.0'), undefined);
+      assert.ok(!fs.existsSync(path.join(dir, 'plugins', '.installed', 'net-utils@1.2.0')));
+      assert.equal(h.state(RELEASE), 'active');
+    });
+    await check('the update that refusal names works with the same source', async () => {
+      const result = await h.manager.update('net-utils', next, { actor: 'suite' });
+      assert.deepEqual(result, { hotSwapped: true, previousVersion: RELEASE, newVersion: 'net-utils@1.2.0' });
+      assert.equal(h.state('net-utils@1.2.0'), 'active');
+    });
+    await check('activating a release does not replace another release that is serving', async () => {
+      await h.manager.install(release(dir, '1.5.0'), { actor: 'suite' });
+      await assert.rejects(h.manager.activate('net-utils@1.5.0', { actor: 'suite' }), /already registered/);
+      assert.deepEqual([h.state('net-utils@1.2.0'), h.state('net-utils@1.5.0')], ['active', 'installed']);
+      await h.manager.uninstall('net-utils@1.5.0', { actor: 'suite' });
+    });
+    await check('two installs of one plugin at once leave one version serving', async () => {
+      await h.manager.uninstall('net-utils@1.2.0', { actor: 'suite' });
+      await h.manager.activate(BUILTIN, { actor: 'suite' });
+      const outcomes = await Promise.allSettled(
+        ['1.3.0', '1.4.0'].map((version) =>
+          h.manager.install(release(dir, version), { actor: 'suite', autoActivate: true }),
+        ),
+      );
+      assert.deepEqual(outcomes.map((outcome) => outcome.status).sort(), ['fulfilled', 'rejected']);
+      const refused = outcomes.find((outcome) => outcome.status === 'rejected');
+      assert.match(refused.reason.message, /is active, and an install does not replace it/);
+      const states = ['1.3.0', '1.4.0'].map((version) => h.state(`net-utils@${version}`));
+      assert.deepEqual(states.sort(), ['active', undefined], 'the refused one leaves nothing behind');
+    });
+  });
+
+  await withStore(async (dir) => {
+    const h = await boot();
+    await h.manager.install(release(dir, '1.1.0'), { actor: 'suite', autoActivate: true });
+    await h.manager.setCapabilityEnabled(RELEASE, 'tool', SIBLING, false);
+    await h.manager.deactivate(RELEASE);
+    await h.manager.activate(BUILTIN);
+
+    await check('activating a release again replaces the built-in, with its own switches', async () => {
+      await h.manager.setCapabilityEnabled(BUILTIN, 'tool', TOOL, false);
+      const result = await h.manager.activate(RELEASE);
+      assert.equal(result.replacedVersion, BUILTIN);
+      assert.deepEqual(h.db.getDisabledCapabilities(RELEASE).tools, [SIBLING]);
+      assert.deepEqual([h.state(BUILTIN), h.state(RELEASE)], ['inactive', 'active']);
+    });
+    await check('activating a built-in beside a serving release is still refused', async () => {
+      await assert.rejects(h.manager.activate(BUILTIN), /already registered/);
+      assert.deepEqual([h.state(BUILTIN), h.state(RELEASE)], ['inactive', 'active']);
+    });
+    await check('a restart does not bring back a release in error over the built-in that serves', async () => {
+      await h.manager.deactivate(RELEASE);
+      await h.manager.activate(BUILTIN);
+      h.db.setPluginLifecycleState(RELEASE, 'error', 'SUITE: failed earlier');
+      const next = await boot();
+      assert.deepEqual([next.state(BUILTIN), next.state(RELEASE)], ['active', 'error']);
+    });
+  });
+
+  await withStore(async (dir) => {
+    const h = await boot();
+    const body = fs.readFileSync(takeover(dir, '4.0.0', '', { signed: false }));
+    const web = http.createServer((_req, res) => res.writeHead(200, { 'content-type': 'application/zip' }).end(body));
+    await new Promise((resolve) => web.listen(0, '127.0.0.1', resolve));
+    process.env.PLUGIN_ALLOW_UNSIGNED_NETWORK = 'true';
+    try {
+      await check('a release waiting for review replaces the built-in only when it is activated', async () => {
+        const url = `http://127.0.0.1:${web.address().port}/release.zip`;
+        const result = await h.manager.install(url, { actor: 'suite', autoActivate: true });
+        assert.equal(result.replacedVersion, undefined);
+        assert.deepEqual([h.state(BUILTIN), h.state('net-utils@4.0.0')], ['active', 'installed']);
+        await h.manager.activate('net-utils@4.0.0');
+        assert.deepEqual([h.state(BUILTIN), h.state('net-utils@4.0.0')], ['inactive', 'active']);
+      });
+    } finally {
+      delete process.env.PLUGIN_ALLOW_UNSIGNED_NETWORK;
+      web.close();
+    }
+  });
+}
+
 async function main() {
   // An update that never settles empties the event loop, which would otherwise end this with 0.
   process.exitCode = 1;
@@ -492,6 +687,7 @@ async function main() {
   delete process.env.PLUGIN_ALLOW_NETWORK_AUTOACTIVATE;
   await gateCases();
   await builtinCases();
+  await installCases();
   if (failures) {
     console.error(`\n${failures} check(s) failed`);
     process.exit(1);

@@ -40,6 +40,11 @@ the publisher's key comes first.
    without automatic activation is not served until `mcp_od_registry_activate` is called with its
    `plugin_id`, `<name>@<version>`.
 
+When a built-in of the same name is serving, activating the release replaces it
+([Replacing A Built-in](#replacing-a-built-in)). When another installed release of that name is
+serving, an install that asks for activation is refused before anything is written: use
+[`mcp_od_registry_update`](#updating-and-rolling-back).
+
 ## Where An Installed Plugin Lives
 
 - **An archive**, from a URL or a `.zip` path on this host, is unpacked in the staging directory
@@ -129,8 +134,15 @@ unless it was installed from a directory: its files are gone, so activation fail
 
 ### Replacing A Built-in
 
-`mcp_od_registry_update` also moves a built-in to an installed release of the same name. The
-built-in's row stays, inactive, and cannot be removed. Later boots leave the built-in off while a
+A release replaces a built-in of the same name that is serving when you install it with
+`auto_activate` (`autoLoad` in `mcp_od_store_install`), when you activate it with
+`mcp_od_registry_activate`, and when you pass it to `mcp_od_registry_update`. The first two return
+the built-in's id as `replacedVersion`. All three withdraw the built-in, then activate the release.
+If the release does not activate, the built-in is activated again: an update then removes the
+release, and the other two leave it installed. A release listed as `error` does not replace a
+built-in that is serving. Deactivate the built-in first.
+
+The built-in's row stays, inactive, and cannot be removed. Later boots leave the built-in off while a
 release of that name is active or failed to activate, and also after you deactivate the release, if it
 served after the built-in last did. A release that never served has replaced nothing.
 
@@ -233,7 +245,8 @@ revoked key, when, by whom and why.
   and fails at once if another operation holds it: another install of the same id, an uninstall or
   update removing that directory, a second server sharing `PLUGINS_ROOT`, or a booting server's
   sweep. Retry when that operation finishes. Within one server, activate, deactivate, update and
-  uninstall of the same plugin queue behind each other instead of failing.
+  uninstall of the same plugin, and an install that activates, queue behind each other instead of
+  failing.
 - **A claim left by a process that died.** It is broken as soon as its process is gone, when both
   ran on the same host. After a container restart the host name changes and the old process cannot
   be checked, so the claim is honoured for up to 15 minutes, and a claim file still being written is

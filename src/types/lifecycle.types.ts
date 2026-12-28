@@ -65,6 +65,8 @@ export interface PluginInstallResult {
   signatureVerified: boolean;
   payloadChecksumVerified?: boolean;
   payloadSignatureVerified?: boolean;
+  /** The built-in this release took over from, when the install activated it and one was serving. */
+  replacedVersion?: string | undefined;
 }
 
 export interface PluginActivateResult {
@@ -74,6 +76,8 @@ export interface PluginActivateResult {
   resourceCount?: number | undefined;
   promptCount?: number | undefined;
   alreadyActive?: boolean | undefined;
+  /** The built-in this release took over from, when one was serving. */
+  replacedVersion?: string | undefined;
 }
 
 /**
