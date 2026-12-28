@@ -11,7 +11,7 @@ There are 11 built-in plugins. [The tool reference](TOOLS.md) describes every to
 | [`credentials`](#credentials)       | `1.0.0` | host process           | 6     | 0       | none                                                                                           |
 | [`marketplace`](#marketplace)       | `1.0.0` | host process           | 9     | 0       | none                                                                                           |
 | [`memory-cmdb`](#memory-cmdb)       | `1.0.0` | host process           | 9     | 0       | none                                                                                           |
-| [`net-utils`](#net-utils)           | `1.0.0` | host process           | 9     | 0       | `arp`, `ifconfig`, `ipconfig`, `netstat`, `ping`, `route`, `tracert`, `whois`                  |
+| [`net-utils`](#net-utils)           | `1.0.0` | host process           | 9     | 0       | `arp`, `ifconfig`, `ip`, `ipconfig`, `netstat`, `ping`, `route`, `tracert`, `whois`            |
 | [`nmap`](#nmap)                     | `1.0.0` | host process           | 5     | 0       | `nmap`                                                                                         |
 | [`openapi-bridge`](#openapi-bridge) | `0.1.0` | sandbox child          | 2     | 0       | none                                                                                           |
 | [`prompts`](#prompts)               | `1.0.0` | sandbox child          | 0     | 6       | none                                                                                           |
@@ -72,7 +72,7 @@ Core network discovery and diagnostic tools
 - **Version:** `1.0.0`
 - **Runs in:** the host process; it cannot be routed to the sandbox child
 - **Declared permissions:** `network`, `exec`
-- **External binaries:** `arp`, `ifconfig`, `ipconfig`, `netstat`, `ping`, `route`, `tracert`, `whois`
+- **External binaries:** `arp`, `ifconfig`, `ip`, `ipconfig`, `netstat`, `ping`, `route`, `tracert`, `whois`
 - **Credential store:** not used
 - **Environment variables read:** `MCP_OD_FETCH_PUBLIC_ONLY`, _also names computed at run time_
 - **Tools (9):** [`mcp_od_net_arp`](TOOLS.md#mcp_od_net_arp), [`mcp_od_net_ifconfig`](TOOLS.md#mcp_od_net_ifconfig), [`mcp_od_net_netstat`](TOOLS.md#mcp_od_net_netstat), [`mcp_od_net_nslookup`](TOOLS.md#mcp_od_net_nslookup), [`mcp_od_net_ping`](TOOLS.md#mcp_od_net_ping), [`mcp_od_net_route`](TOOLS.md#mcp_od_net_route), [`mcp_od_net_telnet`](TOOLS.md#mcp_od_net_telnet), [`mcp_od_net_wget`](TOOLS.md#mcp_od_net_wget), [`mcp_od_net_whois`](TOOLS.md#mcp_od_net_whois)

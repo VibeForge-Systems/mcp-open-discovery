@@ -322,6 +322,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`mcp_od_net_route` with a `destination` works on Linux.** It returned a usage error. It now shows
+  the route to that host, with the program `ip`: `iproute2` on Ubuntu, which the installer now
+  installs, and part of the Docker image's base.
 - **One failing built-in plugin no longer stops the server.** A built-in that failed on a first start,
   or after it was turned off, ended the start. The server now logs it at `ERROR`, lists it as `error`
   and starts with the others. When no plugin at all activates, the server refuses to start, where one

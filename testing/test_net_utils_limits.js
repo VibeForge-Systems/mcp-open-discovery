@@ -24,7 +24,7 @@ const ENCODED = {
 
 async function main() {
   const echo = (args) => print(`ran ${args.join(' ')}`);
-  const programs = installFakePrograms({ ping: echo, whois: echo, arp: echo, ifconfig: echo, route: echo });
+  const programs = installFakePrograms({ ping: echo, whois: echo, arp: echo, ifconfig: echo, route: echo, ip: echo });
   const seen = [];
   const server = http.createServer((request, response) => {
     seen.push(request.url);
@@ -110,6 +110,26 @@ async function main() {
         assert.deepEqual(await ran('arp', { host: '192.0.2.1' }), ['-a', '--', '192.0.2.1']);
         assert.deepEqual(await ran('whois', { query: '64496' }), ['--', '64496']);
         assert.deepEqual(await ran('ifconfig', { interface: 'br-lan' }), ['br-lan']);
+      },
+    ],
+    [
+      'a route lookup asks for one address, over the interface a zone names',
+      async () => {
+        // Elsewhere the route program, or tracert, takes the destination itself.
+        if (process.platform !== 'linux') return;
+        const ran = async (input) => {
+          programs.reset();
+          assert.equal((await call('route', input)).refused, undefined);
+          return programs.calls().map(({ name, args }) => [name, ...args]);
+        };
+        assert.deepEqual(await ran({ destination: '192.0.2.1' }), [['ip', 'route', 'get', '192.0.2.1']]);
+        assert.deepEqual(await ran({ destination: 'fe80::1%eth0' }), [
+          ['ip', 'route', 'get', 'fe80::1', 'oif', 'eth0'],
+        ]);
+        // ip takes no names, so the tool looks the address up.
+        const [[, , , address]] = await ran({ destination: 'localhost' });
+        assert.ok(['127.0.0.1', '::1'].includes(address), address);
+        assert.deepEqual(await ran({}), [['route', '-n']]);
       },
     ],
     [

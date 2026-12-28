@@ -128,8 +128,8 @@ results back. There is no separate API to learn.
 Ask an agent to sweep `192.0.2.0/24`, and it comes back with hosts, ports and services rather than a
 wall of stdout.
 
-The `nmap`, `snmp` and `net-utils` tools run system binaries (`nmap`, Net-SNMP, `whois`, `ping` and
-`net-tools`). [Requirements](docs/INSTALL.md#requirements) says which install paths provide them.
+The `nmap`, `snmp` and `net-utils` tools run system binaries (`nmap`, Net-SNMP, `whois`, `ping`,
+`net-tools` and `ip`). [Requirements](docs/INSTALL.md#requirements) says which install paths provide them.
 
 [The tool reference](docs/reference/TOOLS.md) lists every tool with its description and input
 schema, and [the plugin reference](docs/reference/PLUGINS.md) says where each plugin runs, which

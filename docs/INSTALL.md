@@ -43,11 +43,11 @@ Docker image always compiles the addon (`npm_config_build_from_source=true` in `
 Three built-in plugins run system binaries. The server starts without them, and a tool whose binary
 is missing fails when it is called.
 
-| Plugin      | Runs                                                               | Ubuntu packages                      |
-| ----------- | ------------------------------------------------------------------ | ------------------------------------ |
-| `nmap`      | `nmap`                                                             | `nmap`                               |
-| `snmp`      | `snmpget`, `snmpgetnext`, `snmpwalk`, `snmptable`, `snmptranslate` | `snmp`                               |
-| `net-utils` | `ping`, `whois`, `arp`, `ifconfig`, `netstat`, `route`             | `iputils-ping`, `whois`, `net-tools` |
+| Plugin      | Runs                                                               | Ubuntu packages                                  |
+| ----------- | ------------------------------------------------------------------ | ------------------------------------------------ |
+| `nmap`      | `nmap`                                                             | `nmap`                                           |
+| `snmp`      | `snmpget`, `snmpgetnext`, `snmpwalk`, `snmptable`, `snmptranslate` | `snmp`                                           |
+| `net-utils` | `ping`, `whois`, `arp`, `ifconfig`, `netstat`, `route`, `ip`       | `iputils-ping`, `whois`, `net-tools`, `iproute2` |
 
 The Ubuntu installer installs these packages. The Docker image adds `nmap` and `net-snmp-tools` to
 its Alpine base, which already provides the `net-utils` binaries.
@@ -453,7 +453,7 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
 
 - **Packages** from the Ubuntu archive: `ca-certificates`, `curl`, `wget`, `git`, `rsync`,
   `openssl`, `nodejs`, `npm`, `build-essential`, `python3`, `nmap`, `libcap2-bin`, `snmp`, `whois`,
-  `iputils-ping` and `net-tools`. The installer stops if that `nodejs` is outside the `engines.node`
+  `iputils-ping`, `net-tools` and `iproute2`. The installer stops if that `nodejs` is outside the `engines.node`
   range in `package.json`.
 - **System tools**: the file capabilities on `/usr/bin/nmap` and the five MIB files, as under
   [System tools](#system-tools). It replaces `/etc/snmp/snmp.conf` with the single line `mibs +ALL`.
