@@ -39,8 +39,9 @@ Options for both:
   --realm NAME           (default: mcp-open-discovery)
   --client-id ID         The MCP server's own client (default: mcp-open-discovery)
   --dcr-trusted-hosts H,H
-                         Hosts whose redirect URIs may register clients. provision leaves the
-                         registration policies alone without it.
+                         Hosts whose redirect URIs may register clients. Without it, provision
+                         leaves the registration policies alone, and verify tries a host the realm
+                         trusts already.
 
 provision:
   --audience URL         The server's public URL, for the audience mapper. Without it the mapper is
@@ -255,6 +256,14 @@ async function setAudience(api, scopeId, audience) {
   ok(`audience mapper emits aud=${audience}`);
 }
 
+/** The policies Keycloak applies to a registration that comes without credentials. */
+async function anonymousPolicies(api) {
+  const realm = await api.get('');
+  const type = 'org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy';
+  const policies = await api.get(`/components?parent=${encodeURIComponent(realm.id)}&type=${type}`);
+  return policies.filter((policy) => policy.subType === 'anonymous');
+}
+
 /**
  * Let MCP clients register themselves, when their redirect URIs are on a trusted host. The sending
  * host is not matched, because clients register from cloud addresses nobody can list. The Allowed
@@ -262,11 +271,7 @@ async function setAudience(api, scopeId, audience) {
  * clients do. Neither policy decides access: the role does.
  */
 async function openRegistration(api, trustedHosts) {
-  const realm = await api.get('');
-  const type = 'org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy';
-  const policies = (await api.get(`/components?parent=${encodeURIComponent(realm.id)}&type=${type}`)).filter(
-    (policy) => policy.subType === 'anonymous',
-  );
+  const policies = await anonymousPolicies(api);
   const trusted = policies.find((policy) => policy.providerId === 'trusted-hosts');
   if (!trusted) throw new Error('the realm has no Trusted Hosts registration policy; restore it first');
   trusted.config = {
@@ -393,7 +398,11 @@ async function presentToMcp(options, token) {
 
 async function verify(options) {
   const api = await connect(options);
-  const [host] = options.trustedHosts ?? ['claude.ai'];
+  // A redirect URI on a host the realm does not trust is refused before the gate is reached, and that
+  // refusal says nothing about what a client on a trusted host gets. So ask the realm.
+  const policy = (await anonymousPolicies(api)).find((entry) => entry.providerId === 'trusted-hosts');
+  const trusted = (policy?.config?.['trusted-hosts'] ?? []).filter(Boolean);
+  const [host] = options.trustedHosts ?? [...trusted, 'claude.ai'];
 
   if (options.mcpUrl) {
     // Without these two, a refusal below would prove nothing: a server that refuses everybody, or
@@ -414,6 +423,7 @@ async function verify(options) {
   }
 
   // Both ways a client can ask: inheriting the realm's default scopes, and naming the scope.
+  let registered = 0;
   for (const scope of [null, MCP_SCOPES.join(' ')]) {
     const response = await request(
       `${options.keycloakUrl}/realms/${encodeURIComponent(options.realm)}/clients-registrations/openid-connect`,
@@ -434,6 +444,7 @@ async function verify(options) {
     }
     if (!response.ok) throw new Error(`client registration returned HTTP ${response.status}`);
     const outsider = await response.json();
+    registered += 1;
     try {
       const token = await clientCredentialsToken(options, outsider.client_id, outsider.client_secret, scope);
       if (!token) continue;
@@ -453,6 +464,14 @@ async function verify(options) {
       const left = await findClient(api, outsider.client_id);
       if (left) await api.call('DELETE', `/clients/${left.id}`);
     }
+  }
+  if (!registered) {
+    if (policy && !trusted.length) {
+      ok('the realm trusts no host, so nobody can register a client without credentials');
+      return EXIT.ok;
+    }
+    warn(`the realm refused to register a client with a redirect URI on ${host}, so its access could not be tried`);
+    return EXIT.inconclusive;
   }
   ok(`a client registered without credentials gets no access${options.mcpUrl ? ' to /mcp' : ''}`);
   return EXIT.ok;

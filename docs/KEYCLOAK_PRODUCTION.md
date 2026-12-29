@@ -418,14 +418,15 @@ client is set up by hand, and leave it empty where clients such as Claude regist
 `node scripts/keycloak-realm.js verify` registers a client the way an unapproved caller would, asks
 for a token, presents it to `/mcp` when `--mcp-url` is given, and deletes the client again. It first
 checks that `/mcp` refuses a request without a token and accepts the shipped client, since otherwise
-a refusal would show nothing. The installer runs it at the end of every `--with-oauth` run.
+a refusal would show nothing. The client's redirect URI is on a host the realm trusts, unless
+`--dcr-trusted-hosts` names another. The installer runs it at the end of every `--with-oauth` run.
 
-| Exit code | Meaning                                               | What the installer does         |
-| --------- | ----------------------------------------------------- | ------------------------------- |
-| `0`       | the unapproved client gets no access                  | finishes                        |
-| `1`       | it does get access                                    | stops the server and fails      |
-| `2`       | it could not tell, for the reason printed             | warns, and leaves the server on |
-| `64`      | an option or a required environment variable is wrong | warns, and leaves the server on |
+| Exit code | Meaning                                                                 | What the installer does         |
+| --------- | ----------------------------------------------------------------------- | ------------------------------- |
+| `0`       | the unapproved client gets no access, or the realm lets nobody register | finishes                        |
+| `1`       | it does get access                                                      | stops the server and fails      |
+| `2`       | it could not tell, for the reason printed                               | warns, and leaves the server on |
+| `64`      | an option or a required environment variable is wrong                   | warns, and leaves the server on |
 
 ### Realm default client scopes
 

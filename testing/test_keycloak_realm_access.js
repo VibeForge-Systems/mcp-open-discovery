@@ -14,7 +14,8 @@
 //   4. a second run does not give back access that was taken away;
 //   5. registration is opened only after the gate: a run that fails first leaves it as it was;
 //   6. a role that everyone holds is refused;
-//   7. verify says "could not tell" when a refusal would prove nothing;
+//   7. verify says "could not tell" when a refusal would prove nothing, and registers on a host the
+//      realm trusts, whichever that is;
 //   8. secrets are not taken from the command line, and the check leaves no client behind;
 //   9. the installer runs both, and acts on what verify says.
 
@@ -59,6 +60,7 @@ function openRealm() {
       { id: 'p3', subType: 'authenticated', providerId: 'allowed-client-templates', config: {} },
     ],
     fail: null, // (method, path) => boolean
+    full: false, // the Max Clients policy refuses every registration
     mcp: 'oauth', // or 'open' (no token needed) or 'closed' (refuses every token)
     writes: [],
   };
@@ -91,6 +93,8 @@ function handle(realm, method, url, headers, body) {
     return [200, { access_token: `x.${claims}.x` }];
   }
   if (url.pathname === `/realms/${REALM}/clients-registrations/openid-connect`) {
+    const trusted = realm.policies.find((policy) => policy.id === 'p1').config['trusted-hosts'];
+    if (realm.full || !trusted.includes(new URL(json().redirect_uris[0]).hostname)) return [403, {}];
     const n = realm.clients.length;
     realm.users.push({ id: `sa-${n}`, username: `sa-${n}`, roles: ['default-roles'], serviceAccount: true });
     const client = {
@@ -297,6 +301,19 @@ async function main() {
     realm.mcp = 'open';
     assert.equal((await verify()).code, 2, 'a server that asks for no token');
     assert.equal((await run('verify', [], { KEYCLOAK_ADMIN_PASSWORD: 'wrong' })).code, 2);
+  });
+
+  await check('verify does not take a refused registration for a gate that works', async () => {
+    const other = await run('verify', ['--dcr-trusted-hosts', 'elsewhere.example']);
+    assert.equal(other.code, 2, 'the realm does not trust that host, and is open');
+    assert.match(other.err, /could not be tried/);
+    realm.full = true;
+    assert.equal((await verify()).code, 2, 'a stranger could register once there is room');
+    realm.full = false;
+    realm.policies[0].config['trusted-hosts'] = [];
+    const closed = await verify();
+    assert.equal(closed.code, 0, 'nobody can register at all');
+    assert.match(closed.err, /trusts no host/);
   });
 
   await check('the check leaves no client behind, and secrets come from the environment only', async () => {
