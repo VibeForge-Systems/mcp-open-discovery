@@ -343,3 +343,45 @@ installs nothing by itself, and every key you added keeps working as it did.
 | want the server to trust only keys you added              | set `PLUGIN_TRUST_SHIPPED_KEYS=false` before the first start of the new version                                      |
 | compare the output of `mcp_od_registry_list_signing_keys` | expect one more key, added by `shipped with the server`, and a new field on each key, `signature_covers`             |
 | go back to an older version                               | expect it to trust only the keys in its database. If you revoked the shipped key, its row is there and stays revoked |
+
+## The `mcp-access` role
+
+A Keycloak realm set up by this project now issues the `mcp:` scopes, and the audience that comes with
+them, only to users and service accounts that hold the realm role `mcp-access`
+([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)). A new release of the server does not
+change a realm that exists, so every host installed with `--with-oauth`, and every Compose stack whose
+realm was provisioned by hand, has to run this once. Do it as soon as you can, before the rest of the
+upgrade if need be: the script needs only Node.js and works with any earlier server.
+
+1. From a checkout of this release, on an installer host as root, provision the realm:
+
+   ```bash
+   export KEYCLOAK_ADMIN_PASSWORD="$(sed -n 's/^KEYCLOAK_ADMIN_PASSWORD=//p' /etc/mcp-open-discovery/keycloak-admin.env)"
+   node scripts/keycloak-realm.js provision
+   ```
+
+   Under Compose alone, read the password from `docker/.env`. Without further options this changes
+   neither the audience mapper nor which hosts may register clients. A realm that still has the old
+   name needs `--realm mcp-open-discovery-3 --client-id mcp-open-discovery-3` on this command and the
+   next. Re-running the installer with the
+   flags you installed with does the same, and step 3.
+
+2. Read what it reports. `mcpuser` and the `mcp-open-discovery` client get the role; **everyone else is
+   without access from now on**. Give it to the people and services on the list that need it, with
+   `--grant-user NAME` and `--grant-client ID`. A client made by hand, such as one for ServiceNow, is
+   among them. Delete clients nobody recognises.
+
+3. Check the result. It has to exit `0`:
+
+   ```bash
+   OAUTH_CLIENT_SECRET="$(sed -n 's/^MCP_OAUTH_CLIENT_SECRET=//p' /etc/mcp-open-discovery/keycloak-admin.env)" \
+     node scripts/keycloak-realm.js verify --mcp-url http://127.0.0.1:6270/mcp
+   ```
+
+4. **Tokens issued before step 1 keep working until they expire**, and restarting the server does not
+   end them. That is the realm's access token lifespan, five minutes unless you raised it. To end them
+   at once, stop the server for that long, or set the realm's not-before time to now, which
+   ends every session and token in the realm, and then restart the server.
+
+Users who were given the role sign in again, or let their client refresh its token, to get a token
+that carries the scopes.

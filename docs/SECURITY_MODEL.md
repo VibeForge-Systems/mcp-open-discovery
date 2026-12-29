@@ -28,8 +28,9 @@ With OAuth on, `/mcp` requires a bearer token that carries `mcp:read`
 one scope reaches every tool. While `OAUTH_AUDIENCE` is unset the token's audience is not checked,
 so a token the same authorization server minted for another resource is accepted.
 [What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)
-lists every check and what turns it on, and [Trusted Hosts](KEYCLOAK_PRODUCTION.md#trusted-hosts)
-says which clients the installer's realm lets register for such a token. Never set
+lists every check and what turns it on. In the installer's realm MCP clients register themselves, and
+a token carries `mcp:read` only when the user or service account behind it holds the `mcp-access` role
+([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)). Never set
 `OAUTH_ALLOW_DEV_TOKENS` on a server anything
 else can reach: [HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth) says what it accepts
 and defines the other variables.

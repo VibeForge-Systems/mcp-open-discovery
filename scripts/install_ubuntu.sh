@@ -113,7 +113,8 @@ usage() {
 	echo "  --ref REF          Branch or tag to check out (default: ${REPO_REF})"
 	echo "  --port N           HTTP listen port (default: ${HTTP_PORT})"
 	echo "  --bind ADDR        HTTP bind address (default: ${HTTP_BIND})"
-	echo "  --with-oauth       Install Keycloak (Docker) and enforce OAuth on /mcp"
+	echo "  --with-oauth       Install Keycloak (Docker) and enforce OAuth on /mcp."
+	echo "                     Users and services need the realm role mcp-access."
 	echo "  --with-tunnel      Install cloudflared for outbound-only exposure"
 	echo "  --public-url URL   Public URL clients reach; sets OAUTH_RESOURCE_SERVER_URI"
 	echo "  --docker-subnet-prefix P"
@@ -122,7 +123,8 @@ usage() {
 	echo "  --node-env ENV     production enforces HTTPS on OAuth endpoints. Defaults to"
 	echo "                     production when --public-url is set, development otherwise."
 	echo "  --dcr-trusted-hosts H,H"
-	echo "                     Hosts whose redirect URIs may register OAuth clients"
+	echo "                     Hosts whose redirect URIs may register OAuth clients."
+	echo "                     Registering gives no access by itself"
 	echo "                     (default: ${DCR_TRUSTED_HOSTS}). Add localhost for Claude Code."
 	echo "  --keycloak-public-url URL"
 	echo "                     Public URL for Keycloak, when clients must reach it to"
@@ -675,150 +677,28 @@ if [[ "$WITH_OAUTH" == true ]]; then
 
 	# --- Provision the realm for MCP client onboarding -----------------------
 	#
-	# Applied here via the admin API rather than in keycloak-realm.json because
+	# Applied through the admin API rather than in keycloak-realm.json because
 	# --import-realm is a no-op once the realm exists: a JSON-only change would
-	# fix fresh installs and leave every existing one to be fixed by hand. All
-	# three steps below are idempotent.
-	kc_admin_token() {
-		curl -fsS -X POST "http://127.0.0.1:${KEYCLOAK_PORT}/realms/master/protocol/openid-connect/token" \
-			-d grant_type=password -d client_id=admin-cli -d username=admin \
-			-d password="$keycloak_admin_password" 2>/dev/null \
-			| python3 -c 'import json,sys; print(json.load(sys.stdin)["access_token"])' 2>/dev/null
-	}
+	# fix fresh installs and leave every existing one to be fixed by hand.
+	#
+	# This run's own copy first: APP_DIR belongs to the service account.
+	realm_script="${SCRIPT_DIR}/keycloak-realm.js"
+	[[ -f "$realm_script" ]] || realm_script="${APP_DIR}/scripts/keycloak-realm.js"
+	[[ -f "$realm_script" ]] || die "missing ${realm_script} (is the checkout complete?)"
+	realm_args=(--keycloak-url "http://127.0.0.1:${KEYCLOAK_PORT}" --realm "$KEYCLOAK_REALM"
+		--client-id "$OAUTH_CLIENT_ID" --dcr-trusted-hosts "$DCR_TRUSTED_HOSTS")
+	audience_args=()
+	[[ -z "$PUBLIC_URL" ]] || audience_args=(--audience "$PUBLIC_URL")
 
-	kc_tok="$(kc_admin_token || true)"
-	if [[ -z "$kc_tok" ]]; then
-		warn "could not obtain a Keycloak admin token; skipping realm provisioning."
-		warn "MCP clients using dynamic registration may fail to connect."
+	# A failure does not stop the install here: the check after the service has
+	# started decides whether the result is safe.
+	verified_audience=""
+	if realm_output="$(KEYCLOAK_ADMIN_PASSWORD="$keycloak_admin_password" \
+		node "$realm_script" provision "${realm_args[@]}" "${audience_args[@]}")"; then
+		verified_audience="$(sed -n 's/^audience=//p' <<<"$realm_output")"
 	else
-		kc_api="http://127.0.0.1:${KEYCLOAK_PORT}/admin/realms/${KEYCLOAK_REALM}"
-		kc_realm_id="$(curl -fsS "http://127.0.0.1:${KEYCLOAK_PORT}/admin/realms/${KEYCLOAK_REALM}" \
-			-H "Authorization: Bearer $kc_tok" 2>/dev/null \
-			| python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' 2>/dev/null || true)"
-
-		# 1. Realm default client scopes. A dynamically registered client inherits
-		#    these, so without the mcp: scopes here the authorization request is
-		#    rejected with invalid_scope. The standard OIDC scopes are included
-		#    too: assigning only the mcp: ones leaves DCR clients without the
-		#    claims that profile/email/roles provide.
-		for scope_name in mcp:read mcp:tools mcp:resources profile email roles web-origins acr; do
-			scope_id="$(curl -fsS "${kc_api}/client-scopes" -H "Authorization: Bearer $kc_tok" 2>/dev/null \
-				| python3 -c "
-import json,sys
-for s in json.load(sys.stdin):
-    if s['name'] == '${scope_name}':
-        print(s['id']); break" 2>/dev/null || true)"
-			[[ -n "$scope_id" ]] || continue
-			curl -fsS -o /dev/null -X PUT "${kc_api}/default-default-client-scopes/${scope_id}" \
-				-H "Authorization: Bearer $kc_tok" 2>/dev/null || true
-		done
-		ok "realm default client scopes include the mcp: scopes"
-
-		# 1b. Audience mapper. Keycloak does NOT put the resource server's URI in `aud` on its
-		#     own — by default an access token's audience is `account`. Without this mapper the
-		#     server cannot validate audience at all, which MCP has required since 2025-06-18
-		#     (a server MUST verify a token was issued for IT, not merely that it is valid).
-		#
-		#     Attached to the mcp:read client scope rather than to one client, because Claude
-		#     registers dynamically: a mapper on a specific client would not reach DCR clients,
-		#     and mcp:read is already a realm default scope every such client inherits.
-		mcp_read_id="$(curl -fsS "${kc_api}/client-scopes" -H "Authorization: Bearer $kc_tok" 2>/dev/null \
-			| python3 -c "
-import json,sys
-for s in json.load(sys.stdin):
-    if s['name'] == 'mcp:read':
-        print(s['id']); break" 2>/dev/null || true)"
-		if [[ -n "$mcp_read_id" ]]; then
-			# Idempotent: the installer is run repeatedly, so a second run must not stack duplicates.
-			existing_mapper="$(curl -fsS "${kc_api}/client-scopes/${mcp_read_id}/protocol-mappers/models" \
-				-H "Authorization: Bearer $kc_tok" 2>/dev/null \
-				| python3 -c "
-import json,sys
-for m in json.load(sys.stdin):
-    if m.get('name') == 'mcp-audience':
-        print(m['id']); break" 2>/dev/null || true)"
-			[[ -z "$existing_mapper" ]] || curl -fsS -o /dev/null -X DELETE \
-				"${kc_api}/client-scopes/${mcp_read_id}/protocol-mappers/models/${existing_mapper}" \
-				-H "Authorization: Bearer $kc_tok" 2>/dev/null || true
-
-			# Built with printf, NOT a nested python heredoc inside $(...). The heredoc version
-			# was mangled by the surrounding quoting and POSTed a malformed body; because the
-			# call ended in `|| true` the failure was invisible and only the read-back below
-			# revealed it, as `<none>`. PUBLIC_URL is a plain URL, so %s needs no escaping.
-			mapper_json="$(printf '{"name":"mcp-audience","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper","config":{"included.custom.audience":"%s","access.token.claim":"true","id.token.claim":"false","introspection.token.claim":"true"}}' "${PUBLIC_URL}")"
-			mapper_code="$(curl -s -o /dev/null -w '%{http_code}' -X POST \
-				"${kc_api}/client-scopes/${mcp_read_id}/protocol-mappers/models" \
-				-H "Authorization: Bearer $kc_tok" -H 'Content-Type: application/json' \
-				-d "$mapper_json" 2>/dev/null || echo 000)"
-			# Report the status rather than discarding it. A swallowed create is exactly how this
-			# went unnoticed the first time.
-			[[ "$mapper_code" == "201" || "$mapper_code" == "204" ]] \
-				|| warn "audience mapper POST returned HTTP ${mapper_code}"
-
-			# READ IT BACK. This installer has no business reporting a mapper it did not verify —
-			# a claimed audience that Keycloak is not actually emitting would make OAUTH_AUDIENCE
-			# reject every token, and the operator would be debugging the server instead of this.
-			verified_audience="$(curl -fsS "${kc_api}/client-scopes/${mcp_read_id}/protocol-mappers/models" \
-				-H "Authorization: Bearer $kc_tok" 2>/dev/null \
-				| python3 -c "
-import json,sys
-for m in json.load(sys.stdin):
-    if m.get('name') == 'mcp-audience':
-        print(m.get('config', {}).get('included.custom.audience', '')); break" 2>/dev/null || true)"
-			if [[ "$verified_audience" == "${PUBLIC_URL}" ]]; then
-				ok "audience mapper emits aud=${PUBLIC_URL} (verified by read-back)"
-			else
-				warn "audience mapper NOT confirmed (read back: '${verified_audience:-<none>}'). Leave OAUTH_AUDIENCE unset until this is resolved, or every token will be rejected."
-			fi
-		else
-			warn "mcp:read client scope not found; skipped the audience mapper"
-		fi
-
-		# 2. Client registration policies. Trusted Hosts is scoped to the MCP
-		#    client's domain: host-sending-registration-request-must-match is
-		#    false because clients register from cloud IPs that cannot be
-		#    allowlisted, while client-uris-must-match keeps registration
-		#    restricted to clients whose redirect URIs live on that domain.
-		#
-		#    allowed-client-templates ("Allowed Client Scopes") is removed: it
-		#    rejects any registration that names a scope explicitly, regardless
-		#    of what its allowlist contains, which blocks every spec-compliant
-		#    MCP client. Trusted Hosts remains the boundary.
-		policies="$(curl -fsS "${kc_api}/components?parent=${kc_realm_id}&type=org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy" \
-			-H "Authorization: Bearer $kc_tok" 2>/dev/null || true)"
-
-		trusted_id="$(python3 -c "
-import json,sys
-for c in json.loads(sys.argv[1]):
-    if c.get('subType') == 'anonymous' and c['providerId'] == 'trusted-hosts':
-        print(c['id']); break" "$policies" 2>/dev/null || true)"
-		if [[ -n "$trusted_id" ]]; then
-			python3 -c "
-import json,sys
-c = json.loads(sys.argv[1])
-c['config']['trusted-hosts'] = '${DCR_TRUSTED_HOSTS}'.split(',')
-c['config']['host-sending-registration-request-must-match'] = ['false']
-c['config']['client-uris-must-match'] = ['true']
-print(json.dumps(c))" \
-				"$(curl -fsS "${kc_api}/components/${trusted_id}" -H "Authorization: Bearer $kc_tok" 2>/dev/null)" \
-				> /tmp/kc-trusted-hosts.json 2>/dev/null \
-			&& curl -fsS -o /dev/null -X PUT "${kc_api}/components/${trusted_id}" \
-				-H "Authorization: Bearer $kc_tok" -H 'Content-Type: application/json' \
-				-d @/tmp/kc-trusted-hosts.json 2>/dev/null \
-			&& ok "client registration restricted to redirect URIs on: ${DCR_TRUSTED_HOSTS}"
-			rm -f /tmp/kc-trusted-hosts.json
-		fi
-
-		scopes_policy_id="$(python3 -c "
-import json,sys
-for c in json.loads(sys.argv[1]):
-    if c.get('subType') == 'anonymous' and c['providerId'] == 'allowed-client-templates':
-        print(c['id']); break" "$policies" 2>/dev/null || true)"
-		if [[ -n "$scopes_policy_id" ]]; then
-			curl -fsS -o /dev/null -X DELETE "${kc_api}/components/${scopes_policy_id}" \
-				-H "Authorization: Bearer $kc_tok" 2>/dev/null \
-				&& info "removed the Allowed Client Scopes registration policy"
-		fi
+		warn "realm provisioning did not finish. MCP clients may fail to connect, and"
+		warn "OAUTH_AUDIENCE is left unset if ${ENV_FILE} does not set it already."
 	fi
 
 	if [[ -n "$KEYCLOAK_PUBLIC_URL" ]]; then
@@ -1292,6 +1172,25 @@ if [[ "$START_SERVICE" == true ]]; then
 		echo -e "${RED}    ✗ ${health_url} did not respond within 30s${NC}" >&2
 		echo -e "${GRAY}      journalctl -u ${SERVICE_NAME} -n 50 --no-pager${NC}" >&2
 		exit 1
+	fi
+fi
+
+if [[ "$WITH_OAUTH" == true ]]; then
+	step "Checking who can get in"
+
+	# Registers a client the way a stranger would, and tries to use it. Without a
+	# running service it can still read what Keycloak puts in the token.
+	mcp_args=()
+	[[ "$START_SERVICE" != true ]] || mcp_args=(--mcp-url "http://127.0.0.1:${HTTP_PORT}/mcp")
+	access_status=0
+	KEYCLOAK_ADMIN_PASSWORD="$keycloak_admin_password" OAUTH_CLIENT_SECRET="$oauth_client_secret" \
+		node "$realm_script" verify "${realm_args[@]}" "${mcp_args[@]}" || access_status=$?
+	if [[ "$access_status" -eq 1 ]]; then
+		[[ "$START_SERVICE" != true ]] || systemctl disable --now "$SERVICE_NAME"
+		die "a client registered without credentials can use this server, so ${SERVICE_NAME} was left stopped"
+	elif [[ "$access_status" -ne 0 ]]; then
+		warn "could not check whether an unapproved client is refused. Do not publish this"
+		warn "server until this passes: node ${realm_script} verify"
 	fi
 fi
 

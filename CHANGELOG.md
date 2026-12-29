@@ -119,6 +119,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Access to `/mcp` through the Keycloak realm is a role.** The realm issues the `mcp:` scopes, and the
+  audience that comes with them, only to users and service accounts that hold the new realm role
+  `mcp-access`. MCP clients still register themselves. **An existing realm has to be updated once, and
+  users other than `mcpuser` and services with their own client then need the role**:
+  [The `mcp-access` role](docs/UPGRADING.md#the-mcp-access-role) is the procedure.
+  - `scripts/keycloak-realm.js` provisions the realm, for the installer and for Compose, and its
+    `verify` command checks that a client nobody approved gets no access. The installer runs it at the
+    end of a `--with-oauth` run, and stops the server when the check fails.
+  - `OAUTH_ALLOWED_CLIENT_IDS` optionally limits the server to tokens issued to the clients it lists.
+  - The Keycloak admin password is no longer passed on a command line while the installer runs.
+  - An installer run without `--public-url` leaves the realm's audience mapper as it is. It used to
+    delete it.
 - **A new server can install VibeForge's own plugins without being told whose key to trust.** The
   server ships with the public key that signs them and no one else's work. A signature by that key
   covers the whole manifest, name, version, entry and permissions included, as well as the code, and a

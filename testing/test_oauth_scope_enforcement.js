@@ -10,6 +10,7 @@
 //   (b) an unknown token introspects inactive -> 401 invalid_token;
 //   (c) a malformed-format token is rejected BEFORE introspection -> 401 invalid_token;
 //   (d) a well-formed token that introspects active but WITHOUT 'mcp:read' -> 403 insufficient_scope.
+//   (e) with OAUTH_ALLOWED_CLIENT_IDS set, a token issued to an unlisted client, or naming none -> 401.
 // The middleware mounts requiredScope='mcp:read' (streamable-http-transport registerTool mount).
 
 const http = require('http');
@@ -22,6 +23,7 @@ const {
 const {
   createOauthMiddlewareFactory,
   createProtectedResourceMetadataHandler,
+  parseAllowedClientIds,
 } = require('../dist-ts/src/runtime/oauth.js');
 const { boundPort, listenEphemeral } = require('./helpers/ephemeral');
 
@@ -33,6 +35,8 @@ let httpPort = 0;
 const KNOWN_TOKEN = 'known_read_token_abcdefghij_0123456789'; // introspects active + mcp:read
 const NOSCOPE_TOKEN = 'active_noscope_token_abcdefghij_012345'; // introspects active but wrong scope
 const UNKNOWN_TOKEN = 'unknown_token_abcdefghij_0123456789ABC'; // introspects inactive
+const LISTED_CLIENT_TOKEN = 'listed_client_token_abcdefghij_0123456';
+const UNLISTED_CLIENT_TOKEN = 'unlisted_client_token_abcdefghij_01234';
 const MALFORMED_TOKEN = 'bad token! has spaces & bangs $$$$$$$$$$$'; // fails token-format regex
 
 function makeConfig(introspectPort) {
@@ -76,7 +80,10 @@ async function startIntrospectionStub() {
       const params = new URLSearchParams(body);
       const token = params.get('token');
       res.setHeader('Content-Type', 'application/json');
-      if (token === KNOWN_TOKEN) {
+      if (token === LISTED_CLIENT_TOKEN || token === UNLISTED_CLIENT_TOKEN) {
+        const client_id = token === LISTED_CLIENT_TOKEN ? 'listed-client' : 'someone-else';
+        res.end(JSON.stringify({ active: true, sub: 'user-1', scope: 'mcp:read', client_id }));
+      } else if (token === KNOWN_TOKEN) {
         res.end(JSON.stringify({ active: true, sub: 'user-1', scope: 'mcp:read mcp:tools' }));
       } else if (token === NOSCOPE_TOKEN) {
         res.end(JSON.stringify({ active: true, sub: 'user-2', scope: 'some:other-scope' }));
@@ -158,7 +165,28 @@ async function main() {
       `Wrong-scope 403 must be insufficient_scope, got: ${noScope.body}`,
     );
 
-    console.log('PASS test_oauth_scope_enforcement (mcp:read passes, inactive=401, malformed=401, wrong-scope=403)');
+    // (e) The client allowlist. The middleware reads the config per request, so it is set in place.
+    config.oauth.allowedClientIds = parseAllowedClientIds(' other-client , listed-client ');
+    const listed = await request('POST', '/mcp', { Authorization: `Bearer ${LISTED_CLIENT_TOKEN}` });
+    assert.strictEqual(listed.status, good.status, `A listed client must get in, got ${listed.status}: ${listed.body}`);
+    const unlisted = await request('POST', '/mcp', { Authorization: `Bearer ${UNLISTED_CLIENT_TOKEN}` });
+    assert.strictEqual(unlisted.status, 401, `An unlisted client must 401, got ${unlisted.status}`);
+    assert.match(unlisted.body, /Token client not accepted/);
+    const nameless = await request('POST', '/mcp', { Authorization: `Bearer ${KNOWN_TOKEN}` });
+    assert.strictEqual(nameless.status, 401, `A token naming no client must 401, got ${nameless.status}`);
+    config.oauth.allowedClientIds = parseAllowedClientIds('');
+    const any = await request('POST', '/mcp', { Authorization: `Bearer ${UNLISTED_CLIENT_TOKEN}` });
+    assert.strictEqual(any.status, good.status, 'With no list, any client gets in');
+    assert.strictEqual(parseAllowedClientIds(undefined), null);
+    assert.throws(
+      () => parseAllowedClientIds(' , '),
+      /names no client/,
+      'a list that names nobody is not "any client"',
+    );
+
+    console.log(
+      'PASS test_oauth_scope_enforcement (mcp:read passes, inactive=401, malformed=401, wrong-scope=403, unlisted client=401)',
+    );
   } finally {
     await stopConfiguredTransports(managed);
     await new Promise((resolve) => introspectionStub.server.close(() => resolve()));

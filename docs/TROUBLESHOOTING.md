@@ -440,11 +440,26 @@ The log names both values:
 
 **Cause.** The token's `aud` does not include `OAUTH_AUDIENCE`. When every token is refused this way,
 the authorization server is not putting that value in `aud`: with Keycloak, the audience mapper is
-missing or names another URL.
+missing or names another URL. When only some users or clients are refused, they lack the
+`mcp-access` role: the audience comes with `mcp:read`, which Keycloak issues to holders of that role.
 
-**Fix.** Make the mapper and `OAUTH_AUDIENCE` name the same URL, and restart
+**Fix.** For one user or client, give it the role
+([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)) and request a new token. For all of them,
+make the mapper and `OAUTH_AUDIENCE` name the same URL, and restart
 ([Changing a public URL or the authorization server](OAUTH_DEPLOYMENT.md#changing-a-public-url-or-the-authorization-server)).
 Unsetting `OAUTH_AUDIENCE` turns the audience check off.
+
+### `401` `Token client not accepted`
+
+The log names the client:
+`Rejecting a token issued to a client that is not in OAUTH_ALLOWED_CLIENT_IDS {"received":"<client_id>"}`.
+
+**Cause.** `OAUTH_ALLOWED_CLIENT_IDS` is set and does not name the client the token was issued to.
+`<none>` means the introspection response carried no `client_id`.
+
+**Fix.** Add the client's id to the list and restart. Clients that register themselves, such as
+Claude, get a new id each time; to admit them, leave the variable empty and rely on the
+`mcp-access` role ([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)).
 
 ### `403` `Invalid Host: <hostname>` or `Invalid Origin: <origin>`
 
@@ -466,9 +481,10 @@ Ubuntu installer writes the host list for a loopback `--bind` with `--public-url
 
 The `WWW-Authenticate` header carries `error="insufficient_scope"` and the advertised scopes.
 
-**Cause.** The token does not carry `mcp:read`, the one scope the server checks.
+**Cause.** The token does not carry `mcp:read`, the one scope the server checks. In the shipped realm
+that usually means the user or service account lacks the `mcp-access` role.
 
-**Fix.** Request a token with `mcp:read` ([Getting a token](OAUTH_DEPLOYMENT.md#getting-a-token)).
+**Fix.** Give it the role ([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)), then request a token with `mcp:read` ([Getting a token](OAUTH_DEPLOYMENT.md#getting-a-token)).
 For clients that register themselves, the realm side is under
 [Realm default client scopes](KEYCLOAK_PRODUCTION.md#realm-default-client-scopes).
 
