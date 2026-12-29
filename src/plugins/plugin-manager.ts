@@ -1208,6 +1208,12 @@ export async function install(source: string, options: PluginInstallOptions = {}
     if (options.isBuiltin) {
       assertBuiltinInstallSource(source, artifact.manifest);
     }
+    // An install that also activates decides by which version of the name is serving, so no other
+    // operation on that name may change it before the activation. Taken after the download, so
+    // nothing waits for that.
+    if (options.autoActivate && !options.isBuiltin) {
+      return await withPluginLifecycleClaim(artifact.manifest.name, () => performInstall(artifact, options));
+    }
     return await performInstall(artifact, options);
   } finally {
     // Release the staging directory on EVERY path — success, refusal, or throw. Placed here, at
@@ -1286,6 +1292,18 @@ async function performInstall(
   // capabilities nothing had registered.
   const autoActivate = Boolean(options.autoActivate) && !awaitsNetworkReview(isNetwork, signatureStatus.verified);
 
+  // A server holds each name once, so a second version of a plugin cannot start beside the one that
+  // is serving. activate() replaces a built-in. A release the operator installed is replaced by
+  // update() only, and is refused here, before anything is written: installing first and failing to
+  // activate would leave this id installed, and update() then refuses the same source.
+  const serving = autoActivate && !options.isBuiltin ? getServingVersion(manifest.name) : undefined;
+  if (serving && !serving.is_builtin) {
+    throw new Error(
+      `${serving.id} is active, and an install does not replace it. To move to ${id}, call ` +
+        `mcp_od_registry_update with plugin_name "${manifest.name}" and the same source.`,
+    );
+  }
+
   // Belt and braces. assertValidPluginIdentity in local-import already makes an escaping id
   // unreachable, but this is the sink, and a future change to how the id is built must not be
   // able to silently reopen the hole. Asserted HERE — before ensureDirectory and before
@@ -1327,7 +1345,9 @@ async function performInstall(
       signature_verified: signatureStatus.verified ? 1 : 0,
       signer_key_id: signatureStatus.keyId,
       signer_type: signatureStatus.keyType,
-      lifecycle_state: autoActivate ? 'active' : 'installed',
+      // 'installed' while the built-in it replaces is still serving: two 'active' rows of one name
+      // is what a boot after a crash could not start.
+      lifecycle_state: autoActivate && !serving ? 'active' : 'installed',
       is_builtin: options.isBuiltin ? 1 : 0,
       installed_at: new Date().toISOString(),
       installed_by: options.actor ?? 'system',
@@ -1343,10 +1363,11 @@ async function performInstall(
     }
   });
 
+  let replacedVersion: string | undefined;
   if (autoActivate) {
     try {
       takeOverDisabledCapabilities(id, manifest.name);
-      await activate(id, { actor: options.actor });
+      ({ replacedVersion } = await activate(id, { actor: options.actor }));
       // The row was written 'active', so activate() did not record when. Which version of a name
       // served last decides what boot activates (getReleaseReplacingBuiltin).
       setPluginLifecycleState(id, 'active');
@@ -1371,6 +1392,7 @@ async function performInstall(
     signatureVerified: signatureStatus.verified,
     payloadChecksumVerified: artifact.payloadChecksumVerified,
     payloadSignatureVerified: artifact.payloadSignatureVerified,
+    ...(replacedVersion ? { replacedVersion } : {}),
   };
 }
 
@@ -1593,10 +1615,46 @@ function capabilityCounts(
   };
 }
 
+/** The version of this name that is serving, if one is. */
+function getServingVersion(name: string): PluginRecord | undefined {
+  const last = getLastServedPlugin(name);
+  return last?.lifecycle_state === 'active' ? last : undefined;
+}
+
+/**
+ * The built-in an activation of this release has to replace, if there is one.
+ *
+ * Only for a release in 'installed' or 'inactive', which is what an operator activates. Boot goes
+ * through activate() too, with rows in 'active', 'updating' and 'error'. A release in 'error' beside
+ * a serving built-in is one the operator turned away from, and a restart must not bring it back.
+ */
+function getBuiltinToReplace(release: PluginRecord): PluginRecord | undefined {
+  if (release.is_builtin || !['installed', 'inactive'].includes(release.lifecycle_state)) {
+    return undefined;
+  }
+  const serving = getServingVersion(release.name);
+  return serving?.is_builtin ? serving : undefined;
+}
+
+/** Activate one version. A built-in of the same name that is serving is replaced by it. */
 export async function activate(
   pluginIdValue: string,
   options: PluginActivateOptions = {},
 ): Promise<PluginActivateResult> {
+  return withPluginLifecycleClaim(lifecycleClaimKey(pluginIdValue), async () => {
+    const plugin = getPlugin(pluginIdValue);
+    const builtin = plugin ? getBuiltinToReplace(plugin) : undefined;
+    if (!plugin || !builtin) {
+      return activateInner(pluginIdValue, options);
+    }
+    auditLog(builtin.id, builtin.name, builtin.version, 'hot_swap_started', options.actor ?? 'system');
+    const activated = await swapVersions(builtin, plugin, options, 'keep');
+    return { ...activated, replacedVersion: builtin.id };
+  });
+}
+
+/** Activate one version and replace nothing: what swapVersions() does with either of its two. */
+function activateVersion(pluginIdValue: string, options: PluginActivateOptions): Promise<PluginActivateResult> {
   return withPluginLifecycleClaim(lifecycleClaimKey(pluginIdValue), () => activateInner(pluginIdValue, options));
 }
 
@@ -2133,18 +2191,46 @@ async function updateInner(
     );
   }
 
+  await swapVersions(previous, current, options, 'remove');
+  return {
+    hotSwapped: true,
+    previousVersion: previous.id,
+    newVersion: current.id,
+  };
+}
+
+/**
+ * Withdraw one version of a plugin and activate another that is installed, or put the first one back.
+ * The caller holds the lifecycle claim and has written 'hot_swap_started'.
+ *
+ * `previous` is the row as it was before the caller changed it: its state says what to go back to.
+ * `whenItFails` is what becomes of `current` when it does not activate. update() installed it a moment
+ * ago and removes it. activate() was given it, and keeps it.
+ */
+async function swapVersions(
+  previous: PluginRecord,
+  current: PluginRecord,
+  options: PluginActivateOptions,
+  whenItFails: 'remove' | 'keep',
+): Promise<PluginActivateResult> {
+  const actor = options.actor ?? 'system';
+  const previousState = previous.lifecycle_state;
+
   await deactivateInner(previous.id, options);
   // Until the new version is active, the old one is still what a boot after a crash has to serve.
   if (previousState === 'active') {
     setPluginLifecycleState(previous.id, 'updating');
   }
   const copied = getDisabledCapabilities(previous.id);
+  let activated: PluginActivateResult;
   try {
     // What the operator switched off on the old version stays off on the new one. Copied after the
     // withdrawal, so a switch changed while the new version was downloading counts, and before the
-    // activation, which reads these rows.
-    copyDisabledCapabilities(previous.id, current.id);
-    await activate(current.id, options);
+    // activation, which reads these rows. A version that has served before keeps its own switches.
+    if (current.lifecycle_state === 'installed' || !current.last_activated) {
+      copyDisabledCapabilities(previous.id, current.id);
+    }
+    activated = await activateVersion(current.id, options);
   } catch (error) {
     // PUT BACK WHAT WAS SERVING, THEN REMOVE WHAT FAILED. activatePluginCapabilities has already
     // withdrawn whatever the new version registered before it threw. Removing the new version, rather
@@ -2155,7 +2241,7 @@ async function updateInner(
     let previousOutcome: string = previousState;
     if (previousState === 'active') {
       try {
-        await activate(previous.id, options);
+        await activateVersion(previous.id, options);
         previousOutcome = 'active again';
       } catch (restoreError) {
         previousOutcome = `inactive: re-activating it failed: ${
@@ -2165,13 +2251,15 @@ async function updateInner(
     } else {
       restoreLifecycleState(previous);
     }
-    let newVersionOutcome = 'was removed';
-    try {
-      await uninstall(current.id, options);
-    } catch (removeError) {
-      newVersionOutcome = `is still installed: removing it failed: ${
-        removeError instanceof Error ? removeError.message : String(removeError)
-      }`;
+    let newVersionOutcome = whenItFails === 'remove' ? 'was removed' : 'is installed but not active';
+    if (whenItFails === 'remove') {
+      try {
+        await uninstall(current.id, options);
+      } catch (removeError) {
+        newVersionOutcome = `is still installed: removing it failed: ${
+          removeError instanceof Error ? removeError.message : String(removeError)
+        }`;
+      }
     }
     auditLog(previous.id, previous.name, previous.version, 'hot_swap_failed', actor, {
       stage: 'activate',
@@ -2181,7 +2269,7 @@ async function updateInner(
       newVersionRemoved: newVersionOutcome === 'was removed',
     });
     throw new Error(
-      `Update of ${pluginName} to ${current.id} failed: ${reason}. ${previous.id} is ${previousOutcome}, and ` +
+      `Update of ${previous.name} to ${current.id} failed: ${reason}. ${previous.id} is ${previousOutcome}, and ` +
         `${current.id} ${newVersionOutcome}.`,
       { cause: error },
     );
@@ -2250,12 +2338,7 @@ async function updateInner(
     // Outcome only, never the path: this column is returned verbatim by mcp_od_registry_audit_log.
     supersededExtractionReclaimed: supersededReclaimed,
   });
-
-  return {
-    hotSwapped: true,
-    previousVersion: previous.id,
-    newVersion: current.id,
-  };
+  return activated;
 }
 
 /**

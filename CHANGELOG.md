@@ -322,6 +322,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Installing a release of a built-in plugin replaces the built-in.** While the built-in was
+  serving, `mcp_od_registry_install` with `auto_activate`, `mcp_od_store_install` with `autoLoad` and
+  `mcp_od_registry_activate` failed with `Tool <name> is already registered`. They left the release
+  installed, and `mcp_od_registry_update` then refused the same source. They now replace the built-in
+  as an update does, and return its id as `replacedVersion`. If the release does not start, the
+  built-in serves again. While another installed release is serving, an install that asks for
+  activation is refused before anything is written, and the message names `mcp_od_registry_update`.
 - **`mcp_od_net_route` with a `destination` works on Linux.** It returned a usage error. It now shows
   the route to that host, with the program `ip`: `iproute2` on Ubuntu, which the installer now
   installs, and part of the Docker image's base.
