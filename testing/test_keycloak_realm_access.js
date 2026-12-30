@@ -17,7 +17,8 @@
 //   7. verify says "could not tell" when a refusal would prove nothing, and registers on a host the
 //      realm trusts, whichever that is;
 //   8. secrets are not taken from the command line, and the check leaves no client behind;
-//   9. the installer runs both, and acts on what verify says.
+//   9. the installer runs both, and acts on what verify says;
+//  10. access tokens name the user, through one mapper however often provision runs.
 
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -281,6 +282,37 @@ async function main() {
     assert.deepEqual(realm.defaults, ['profile']);
     assert.deepEqual(trustedHosts(), ['old.example']);
     assert.equal(realm.policies.length, 3);
+  });
+
+  await check('access tokens name the user, through one mapper on mcp:read', async () => {
+    const subjects = () =>
+      realm.scopes.flatMap((scope) =>
+        scope.mappers.filter((mapper) => mapper.protocolMapper === 'oidc-sub-mapper').map((mapper) => [scope, mapper]),
+      );
+    assert.equal((await run('provision')).code, 0, 'a run without options adds it too');
+    assert.equal((await provision()).code, 0);
+    assert.equal(subjects().length, 1);
+    const [[scope, mapper]] = subjects();
+    assert.equal(scope.name, 'mcp:read');
+    assert.deepEqual(mapper.config, { 'access.token.claim': 'true', 'introspection.token.claim': 'true' });
+    assert.ok(
+      scope.mappers.some((other) => other.name === 'mcp-audience'),
+      'the audience mapper stays beside it',
+    );
+  });
+
+  await check('a subject mapper an operator added is left alone', async () => {
+    const own = { id: 'own', name: 'their-sub', protocolMapper: 'oidc-sub-mapper', config: {} };
+    realm.scopes.find((scope) => scope.name === 'mcp:read').mappers.push(own);
+    assert.equal((await run('provision')).code, 0);
+    assert.deepEqual(realm.scopes.find((scope) => scope.name === 'mcp:read').mappers, [own]);
+  });
+
+  await check('the gate stands even when the subject mapper cannot be added', async () => {
+    realm.fail = (method, at) => method === 'POST' && at.includes('protocol-mappers');
+    assert.equal((await run('provision')).code, 1);
+    realm.fail = null;
+    assert.equal((await run('verify')).code, 0);
   });
 
   await check('a role that everyone holds is refused', async () => {

@@ -166,8 +166,8 @@ Keycloak admin, database, realm-user and client secrets, and saves them to
 It then waits for realm `mcp-open-discovery` to publish its OIDC discovery
 document, applies the realm provisioning described in
 [MCP client onboarding](KEYCLOAK_PRODUCTION.md#mcp-client-onboarding-dynamic-client-registration)
-(the `mcp-access` role, default client scopes, the audience mapper, the client-registration
-policies), and writes the OAuth block into `/etc/mcp-open-discovery/server.env`. Once the server is
+(the `mcp-access` role, default client scopes, the audience and subject mappers, the
+client-registration policies), and writes the OAuth block into `/etc/mcp-open-discovery/server.env`. Once the server is
 up it registers a client the way an unapproved caller would and checks that `/mcp` refuses it. If
 `/mcp` accepts it, the installer stops the server and fails
 ([Checking the gate](KEYCLOAK_PRODUCTION.md#checking-the-gate)).

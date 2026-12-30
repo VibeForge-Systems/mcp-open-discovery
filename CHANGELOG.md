@@ -128,6 +128,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `verify` command checks that a client nobody approved gets no access. The installer runs it at the
     end of a `--with-oauth` run, and stops the server when the check fails.
   - `OAUTH_ALLOWED_CLIENT_IDS` optionally limits the server to tokens issued to the clients it lists.
+- **The audit trail names the person behind an OAuth call**, as `oauth:<user ID>`, where a realm set up
+  by this project let it name only the client. `scripts/keycloak-realm.js provision` adds the mapper;
+  run it once more on a realm that has the role already
+  ([Naming the person in the audit trail](docs/UPGRADING.md#naming-the-person-in-the-audit-trail)).
   - The Keycloak admin password is no longer passed on a command line while the installer runs.
   - An installer run without `--public-url` leaves the realm's audience mapper as it is. It used to
     delete it.
