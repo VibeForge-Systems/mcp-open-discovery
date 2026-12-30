@@ -119,6 +119,10 @@ services:
     # exec, then every -sS/-sU scan fails at socket time. A deployment that
     # does not need raw-socket scans can flip no-new-privileges on AND drop the
     # cap grants above — that is a coherent, tighter posture, taken knowingly.
+    # The systemd unit has the same two limits (MemoryMax, TasksMax), and its comment gives the reason
+    # for the first. Raise the memory with PLUGIN_MAX_ARCHIVE_ENTRY_BYTES.
+    mem_limit: ${MCP_MEM_LIMIT:-1g}
+    pids_limit: ${MCP_PIDS_LIMIT:-512}
     healthcheck:
       test: ['CMD', 'wget', '--quiet', '--tries=1', '--spider', 'http://localhost:6270/health']
       interval: 30s
@@ -154,6 +158,10 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
+    mem_limit: 1g
+    pids_limit: 1024
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.30
@@ -174,6 +182,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    mem_limit: 512m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.41
@@ -202,6 +214,22 @@ services:
     # which the organization providers require, so startup dies with
     # "Session not bound to a realm" immediately AFTER the realm imports cleanly.
     # See keycloak/keycloak#34673 and #29630. The feature is unused here.
+    #
+    # The realm takes both secrets checked here from the environment. An empty one would import as a
+    # client and a user with an empty password, so the container stops first and says which is missing.
+    # The rest is the image's own entry point, and `command` is still its arguments.
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        for name in MCP_OAUTH_CLIENT_SECRET MCP_REALM_USER_PASSWORD; do
+          if [ -z "$${!name}" ]; then
+            echo "Refusing to start: $$name is empty. Set it in docker/.env (docs/KEYCLOAK_PRODUCTION.md, Passwords)." >&2
+            exit 1
+          fi
+        done
+        exec /opt/keycloak/bin/kc.sh "$$@"
+      - keycloak
     command: start --import-realm --features-disabled=organization
     depends_on:
       postgres-keycloak:
@@ -283,6 +311,10 @@ services:
       timeout: 5s
       retries: 15
       start_period: 30s
+    mem_limit: 2g
+    pids_limit: 1024
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.40
@@ -301,6 +333,10 @@ services:
       echo 'sysname snmp-test-1' >> /etc/snmp/snmpd.conf &&
       /usr/sbin/snmpd -f -Lo -c /etc/snmp/snmpd.conf"
     restart: unless-stopped
+    mem_limit: 128m
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.10
@@ -319,6 +355,10 @@ services:
       echo 'sysname snmp-test-2' >> /etc/snmp/snmpd.conf &&
       /usr/sbin/snmpd -f -Lo -c /etc/snmp/snmpd.conf"
     restart: unless-stopped
+    mem_limit: 128m
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.11
@@ -338,6 +378,10 @@ services:
       echo 'sysname snmp-test-3' >> /etc/snmp/snmpd.conf &&
       /usr/sbin/snmpd -f -Lo -c /etc/snmp/snmpd.conf"
     restart: unless-stopped
+    mem_limit: 128m
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.12
@@ -358,6 +402,10 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    mem_limit: 512m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.20
@@ -392,6 +440,10 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    mem_limit: 1g
+    pids_limit: 512
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.21
@@ -426,6 +478,10 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+    mem_limit: 512m
+    pids_limit: 256
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.22
@@ -454,6 +510,10 @@ services:
     volumes:
       - ../scripts/zabbix/bootstrap_zabbix_lab.mjs:/bootstrap/bootstrap_zabbix_lab.mjs:ro
     restart: 'no'
+    mem_limit: 256m
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
 
@@ -478,6 +538,8 @@ services:
     restart: unless-stopped
     ports:
       - '10050:10050'
+    mem_limit: 128m
+    pids_limit: 64
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.23
@@ -497,6 +559,10 @@ services:
     restart: unless-stopped
     ports:
       - '10052:10050'
+    mem_limit: 128m
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.24
@@ -515,6 +581,10 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+    mem_limit: 128m
+    pids_limit: 64
+    security_opt:
+      - no-new-privileges:true
     networks:
       mcp-network:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.25

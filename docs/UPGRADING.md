@@ -513,3 +513,23 @@ On a host with [push to deploy](OPERATIONS.md#push-to-deploy), run
 | deploy a tree that tracks symbolic links                                   | replace them with files; `od-deploy` refuses the tag, and no setting allows it                                                                                                                |
 | use the host's Net-SNMP tools with the MIB names the installer set up      | nothing at first: what an earlier installer wrote stays, and the run says how to go back to Ubuntu's `/etc/snmp/snmp.conf`. A new host needs `mibs +ALL` and the MIB files of its own         |
 | pull the compose images through a mirror                                   | the mirror has to serve the digests `docker/compose.yml` names. An [override file](INSTALL.md#overrides) can name other images                                                                |
+
+## Host and compose hardening
+
+Running the Ubuntu installer again gives a host the new unit and takes back the capabilities on
+`/usr/bin/nmap`. It leaves the broker's listener and accounts, and a realm that exists, as they are,
+and warns about a broker other machines can reach. A release that arrives by `git push` alone changes
+none of these.
+
+| If you                                                                                   | Then                                                                                                                                         |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| install a new host whose AMQP clients are on other machines                              | pass [`--amqp-bind`](INSTALL.md#amqp-clients-on-other-machines), with a certificate. `--amqp-bind 0.0.0.0` alone is the old behaviour        |
+| have a host whose broker only that host uses                                             | run the installer with `--amqp-bind 127.0.0.1`, and `sudo rabbitmqctl delete_user guest`                                                     |
+| run raw nmap scans on the host as another account                                        | use `sudo nmap`, or `sudo setcap cap_net_raw,cap_net_admin+eip /usr/bin/nmap`. The next installer run warns about that grant and leaves it   |
+| have a plugin that starts a setuid program or needs more than 512 tasks                  | set `NoNewPrivileges=no` or `TasksMax=` in a drop-in, `sudo systemctl edit mcp-open-discovery`                                               |
+| read files the server writes from another account                                        | set `UMask=0022` in the same drop-in                                                                                                         |
+| need more memory or processes for the server under compose                               | set `MCP_MEM_LIMIT` or `MCP_PIDS_LIMIT` in `docker/.env`. An [override file](INSTALL.md#overrides) changes the other services                |
+| start the `oauth` profile without `MCP_OAUTH_CLIENT_SECRET` or `MCP_REALM_USER_PASSWORD` | set both in `docker/.env`. No setting allows an empty one                                                                                    |
+| create a new realm and sign people in through the `mcp-open-discovery` client            | turn on Standard flow, or Direct access grants, for that client, and add its redirect URI. Clients that register themselves are not affected |
+| have a realm already                                                                     | nothing changes by itself. [Before real use](KEYCLOAK_PRODUCTION.md#before-real-use) gives the commands                                      |
+| contribute from a new clone                                                              | run `npm run hooks:install` once. A clone whose hooks are armed keeps them                                                                   |

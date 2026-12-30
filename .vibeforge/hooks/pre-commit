@@ -7,7 +7,7 @@
 # half a minute is a hook people uninstall, and an uninstalled hook checks
 # nothing at all.
 #
-# Install:  git config core.hooksPath .vibeforge/hooks
+# Install:  npm run hooks:install
 # Bypass:   git commit --no-verify
 #
 # A non-zero exit refuses the commit — including exit 2, which means a check

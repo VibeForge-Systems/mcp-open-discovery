@@ -68,14 +68,10 @@ its Alpine base, which already provides the `net-utils` binaries.
 
 - **Raw sockets for nmap.** `mcp_od_nmap_tcp_syn_scan` and `mcp_od_nmap_udp_scan` run nmap with
   `--privileged`, which needs raw-socket capabilities; they are the only nmap tools that pass it. The
-  image and the installer grant those capabilities to the binary:
-
-  ```bash
-  sudo setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap
-  ```
-
-  On a from-source install, run the same against your `nmap`, or do without those two scans. The
-  grant lets every local user who can run nmap send raw packets.
+  image grants them to its `nmap` binary, and the systemd unit to the server, which passes them on to
+  what it starts. On a from-source install, do without those two scans, or start the server under a
+  unit with `AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN`. Granting them to the binary with `setcap`
+  works too, and lets every local user who can run that nmap send raw packets.
   [The plugins that run external binaries](PLUGIN_SANDBOXING.md#the-plugins-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)
   describes the boundary each deployment draws around these plugins.
 
@@ -164,7 +160,7 @@ These are not:
    npm ci
    ```
 
-   In a git clone, `npm ci` also arms the merge bar's git hooks
+   To contribute, arm the merge bar's git hooks as well, with `npm run hooks:install`
    ([Installing the hooks](../CONTRIBUTING.md#installing-the-hooks)).
 
    npm can end by reporting advisories and suggesting `npm audit fix`. Do not run it: it rewrites
@@ -463,24 +459,26 @@ Keep the checkout in a directory of your own. The installer refuses to run from
 
 These are the options `scripts/install_ubuntu.sh --help` lists.
 
-| Option                      | Effect                                                                                                                                                                                  | Default                                                       |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `--clone`                   | Clone from GitHub even when run inside a checkout                                                                                                                                       | off                                                           |
-| `--repo URL`                | Repository to clone                                                                                                                                                                     | `https://github.com/VibeForge-Systems/mcp-open-discovery.git` |
-| `--ref REF`                 | Branch or tag to check out                                                                                                                                                              | `main`                                                        |
-| `--port N`                  | HTTP listen port                                                                                                                                                                        | `6270`                                                        |
-| `--bind ADDR`               | HTTP bind address. Other than loopback without `--with-oauth`, it also writes `HTTP_ALLOW_UNAUTHENTICATED=true`                                                                         | `127.0.0.1`, or `0.0.0.0` with `--with-oauth`                 |
-| `--with-oauth`              | Install Keycloak (Docker) and enforce OAuth on `/mcp`                                                                                                                                   | off                                                           |
-| `--with-tunnel`             | Install `cloudflared` for outbound-only exposure; it prints the commands that finish the tunnel                                                                                         | off                                                           |
-| `--public-url URL`          | Public URL clients reach; sets `OAUTH_RESOURCE_SERVER_URI`                                                                                                                              | none                                                          |
-| `--keycloak-public-url URL` | Keycloak's URL as its clients reach it; sets `KC_HOSTNAME` and the advertised `OAUTH_AUTHORIZATION_SERVER`. Keycloak does not start without it ([Install](OAUTH_DEPLOYMENT.md#install)) | none                                                          |
-| `--docker-subnet-prefix P`  | `/24` prefix for the compose network, such as `10.199.0`                                                                                                                                | chosen automatically when the default collides                |
-| `--dcr-trusted-hosts H,H`   | Hosts whose redirect URIs may register OAuth clients                                                                                                                                    | `claude.ai`                                                   |
-| `--node-env ENV`            | The value of `NODE_ENV`. It does not decide whether OAuth requires HTTPS; `OAUTH_REQUIRE_HTTPS` does                                                                                    | `production` with `--public-url`, otherwise `development`     |
-| `--no-amqp`                 | Skip the RabbitMQ install and disable the AMQP transport                                                                                                                                | off                                                           |
-| `--overwrite-env`           | Rewrite `/etc/mcp-open-discovery/server.env` from the template, discarding settings edited by hand                                                                                      | off                                                           |
-| `--no-start`                | Install the unit but leave it stopped and disabled                                                                                                                                      | off                                                           |
-| `-h`, `--help`              | Show the help                                                                                                                                                                           |                                                               |
+| Option                                        | Effect                                                                                                                                                                                  | Default                                                       |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `--clone`                                     | Clone from GitHub even when run inside a checkout                                                                                                                                       | off                                                           |
+| `--repo URL`                                  | Repository to clone                                                                                                                                                                     | `https://github.com/VibeForge-Systems/mcp-open-discovery.git` |
+| `--ref REF`                                   | Branch or tag to check out                                                                                                                                                              | `main`                                                        |
+| `--port N`                                    | HTTP listen port                                                                                                                                                                        | `6270`                                                        |
+| `--bind ADDR`                                 | HTTP bind address. Other than loopback without `--with-oauth`, it also writes `HTTP_ALLOW_UNAUTHENTICATED=true`                                                                         | `127.0.0.1`, or `0.0.0.0` with `--with-oauth`                 |
+| `--with-oauth`                                | Install Keycloak (Docker) and enforce OAuth on `/mcp`                                                                                                                                   | off                                                           |
+| `--with-tunnel`                               | Install `cloudflared` for outbound-only exposure; it prints the commands that finish the tunnel                                                                                         | off                                                           |
+| `--public-url URL`                            | Public URL clients reach; sets `OAUTH_RESOURCE_SERVER_URI`                                                                                                                              | none                                                          |
+| `--keycloak-public-url URL`                   | Keycloak's URL as its clients reach it; sets `KC_HOSTNAME` and the advertised `OAUTH_AUTHORIZATION_SERVER`. Keycloak does not start without it ([Install](OAUTH_DEPLOYMENT.md#install)) | none                                                          |
+| `--docker-subnet-prefix P`                    | `/24` prefix for the compose network, such as `10.199.0`                                                                                                                                | chosen automatically when the default collides                |
+| `--dcr-trusted-hosts H,H`                     | Hosts whose redirect URIs may register OAuth clients                                                                                                                                    | `claude.ai`                                                   |
+| `--node-env ENV`                              | The value of `NODE_ENV`. It does not decide whether OAuth requires HTTPS; `OAUTH_REQUIRE_HTTPS` does                                                                                    | `production` with `--public-url`, otherwise `development`     |
+| `--no-amqp`                                   | Skip the RabbitMQ install and disable the AMQP transport                                                                                                                                | off                                                           |
+| `--amqp-bind ADDR`                            | IPv4 address on which RabbitMQ accepts other machines, or `0.0.0.0` ([AMQP clients on other machines](#amqp-clients-on-other-machines))                                                 | loopback on a new broker; an existing one keeps its listener  |
+| `--amqp-tls-cert FILE`, `--amqp-tls-key FILE` | PEM certificate and key for `--amqp-bind`: other machines connect with TLS on 5671, and 5672 stays on loopback                                                                          | none                                                          |
+| `--overwrite-env`                             | Rewrite `/etc/mcp-open-discovery/server.env` from the template, discarding settings edited by hand                                                                                      | off                                                           |
+| `--no-start`                                  | Install the unit but leave it stopped and disabled                                                                                                                                      | off                                                           |
+| `-h`, `--help`                                | Show the help                                                                                                                                                                           |                                                               |
 
 [OAuth deployment](OAUTH_DEPLOYMENT.md#install) explains the OAuth options, and
 [Keycloak in production mode](KEYCLOAK_PRODUCTION.md) the Keycloak ones, `--dcr-trusted-hosts` under
@@ -492,7 +490,8 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
   `openssl`, `nodejs`, `npm`, `build-essential`, `python3`, `nmap`, `libcap2-bin`, `snmp`, `whois`,
   `iputils-ping`, `net-tools` and `iproute2`. The installer stops if that `nodejs` is outside the `engines.node`
   range in `package.json`.
-- **System tools**: the file capabilities on `/usr/bin/nmap`, and the MIB files in
+- **System tools**: `/usr/bin/nmap` without file capabilities, because the unit has the ones raw scans
+  need, and the MIB files in
   `/usr/local/share/mcp-open-discovery/mibs`, as under [System tools](#system-tools).
 - **An account and three directories.** The system user `mcpod`, with no login shell. The
   application in `/opt/mcp-open-discovery`, which root owns and `mcpod` only reads. State in `/var/lib/mcp-open-discovery`, which is `DATA_DIR`, with
@@ -508,11 +507,10 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
   prints, readable by `mcpod`.
 - **RabbitMQ**, unless `--no-amqp`: the `rabbitmq-server` package, a broker user `mcp` with a
   generated password on vhost `/`, and the server set to `TRANSPORT_MODE=http,amqp` against
-  `127.0.0.1:5672`. The broker keeps the package's own listener settings, so it accepts
-  connections on port 5672 on every interface, and any machine that reaches that port with the
-  broker login can call every tool over AMQP
-  ([The AMQP transport](SECURITY_MODEL.md#the-amqp-transport)). On a host other machines can reach,
-  pass `--no-amqp`, or bind RabbitMQ to loopback and firewall 5672.
+  `127.0.0.1:5672`. A broker the run installs listens for clients on loopback only and has no `guest`
+  account. A broker that was there keeps its listener and its accounts, and the run warns when other
+  machines reach port 5672 or `guest` exists.
+  [AMQP clients on other machines](#amqp-clients-on-other-machines) opens it.
 - **The environment file** `/etc/mcp-open-discovery/server.env`, rendered from
   `scripts/server.env.template`, owned by `root` with group `mcpod` and mode 0640. It holds a
   generated `MCP_CREDS_KEY`. Keep a copy: the credential store cannot be decrypted without it.
@@ -546,6 +544,32 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
   ```bash
   sudo ./scripts/check_install_ownership.sh
   ```
+
+### AMQP clients on other machines
+
+Whoever logs in to the broker can call every tool
+([The AMQP transport](SECURITY_MODEL.md#the-amqp-transport)). To let other machines reach it, name
+the address of this host they connect to, and a certificate for it:
+
+```bash
+sudo ./scripts/install_ubuntu.sh --amqp-bind 192.0.2.10 \
+  --amqp-tls-cert /path/to/fullchain.pem --amqp-tls-key /path/to/key.pem
+```
+
+Clients then use `amqps://mcp:<password>@<host>:5671` and check the certificate, and plaintext stays
+on loopback. The run copies both files to `/etc/rabbitmq/mcp-open-discovery-tls`, so run it again when
+the certificate is renewed. Without a certificate, `--amqp-bind` opens plaintext on 5672, and the
+broker password and every request cross the network readable.
+
+The settings are in `/etc/rabbitmq/conf.d/10-mcp-open-discovery.conf`. A run changes them only when it
+is given `--amqp-bind`, and restarts the broker. `--amqp-bind 127.0.0.1` closes a broker that is
+open, an existing one included. `--amqp-bind 0.0.0.0` opens 5672 on every IPv4 address, as installs
+before this one did. Listeners set in another file under `/etc/rabbitmq` add to these; the run ends by
+reporting who can reach 5672.
+
+Two more ports belong to RabbitMQ itself and stay on every interface: 25672, for clustering and
+`rabbitmqctl`, which checks the secret in `/var/lib/rabbitmq/.erlang.cookie`, and 4369, which names
+the first. No client needs them, so close both to other machines in the host's firewall.
 
 ### Running it again
 

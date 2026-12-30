@@ -85,13 +85,24 @@ workflow runs the same manifest, so a local pass and a CI pass mean the same com
 
 ### Installing the hooks
 
-`npm install` and `npm ci` run the `prepare` script in `package.json`, which sets `core.hooksPath`
-to `.vibeforge/hooks` when the checkout has a `.git`. Without one, as in a container build or a
-tarball install, it prints that the hooks were not armed and changes nothing. To arm them by hand:
+Run this once in each clone you commit from. Installing dependencies does not do it for you:
 
 ```bash
-git config core.hooksPath .vibeforge/hooks
+npm run hooks:install
 ```
+
+It sets `core.hooksPath` to `.vibeforge/hooks`, a directory of the working tree. Git then runs the
+hook files of whatever branch is checked out, so before you check out a branch you have not read,
+turn them off with `git config --unset core.hooksPath`. The `CI` workflow checks every pull request
+whether or not the hooks are armed.
+
+### What protects main
+
+A ruleset on `main` takes changes through a pull request only, and refuses deletion and force pushes.
+A pull request merges when `merge-bar` and `docker-build` have passed on a branch that is up to date
+with `main`. An approving review is not required by the ruleset.
+[`.github/CODEOWNERS`](.github/CODEOWNERS) names who is asked to review the paths a security decision
+rests on: the sandbox, the plugin manager, the runtime with OAuth, the installer, and the workflows.
 
 ### What runs at each stage
 

@@ -322,7 +322,7 @@ never a public issue. [SECURITY.md](SECURITY.md) describes the process and the s
 ## Built to be checked
 
 The merge bar runs on your machine: `.vibeforge/gate.sh` runs the checks that `.vibeforge/gates.yaml`
-declares, from the git hooks that `npm install` arms. [The merge bar](CONTRIBUTING.md#the-merge-bar)
+declares, from git hooks that `npm run hooks:install` arms. [The merge bar](CONTRIBUTING.md#the-merge-bar)
 in CONTRIBUTING.md says what each stage runs and how to run it yourself.
 
 ---
