@@ -81,7 +81,8 @@ crash signal in both directions (§4.3).
 
 stdout is the framing channel, so `isolateProtocolChannel` gives the real stdout to the transport
 and points `process.stdout.write`, and with it `console.log`, at stderr. The host pipes the child's
-stderr and relabels each line onto its own log at warn level (`forwardChildStderr`).
+stderr and relabels each line onto its own log at warn level (`forwardChildStderr`), within the
+bounds `StderrRelay` (`src/sandbox/stderr-relay.ts`) puts on it.
 
 ### 3.2 The two `sandbox/` methods
 
@@ -100,6 +101,12 @@ path the plugin author controls and the union grant covers every tenant's bundle
 that fails while applying registrations leaves the plugin id claimed in the child, so
 `sandboxActivate` (`src/plugins/plugin-tier-runtime.ts`) sends `sandbox/deactivate` after any
 activation failure; a retried activate would be refused as already active.
+
+The host checks the answer to `sandbox/activate` before it keeps any of it: the plugin id, the size of
+every part, and every name against a policy it computed beforehand from the plugin's verified manifest
+and the operator's configuration (`capabilityPolicyFor` in `src/sandbox/advertisement-policy.ts`)
+([the rule](PLUGIN_SANDBOXING.md#which-capabilities-it-may-register)). The supervisor keeps the policy
+with the plugin, so a restarted child is held to it too.
 
 ### 3.3 Errors, and the `denied` classification
 
@@ -440,7 +447,9 @@ itself the same way.
    (§10, question 1), so `jsonSchemaToZodShape` (`src/sandbox/schema-bridge.ts`) converts each
    advertised schema back into a zod shape. Correct means what the SDK's own renderer says: render,
    convert, render again, same bytes (`testing/test_sandbox_schema_bridge.js`). An unknown keyword
-   becomes `z.unknown()` and is reported, so the copy is never stricter than the original; the child
+   becomes `z.unknown()` and is reported, so the copy is never stricter than the original. The host
+   converts with the `untrusted` profile, which also leaves out a `pattern` and stops at a depth and a
+   node limit, because the schema comes from the child; the child
    validates every call again against the plugin's real zod schema, and
    `testing/test_sandbox_supervisor.js` shows the child refusing a value only that schema can
    refuse. The host's copy exists so the SDK accepts the registration and `tools/list` describes the

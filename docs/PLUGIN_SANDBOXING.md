@@ -56,6 +56,26 @@ This is every permission flag that `node --help` lists on Node.js 22.23.4 and 24
 which its help describes as audit only. On those versions, nothing outside the table is constrained
 by the permission model, for any plugin.
 
+### Signals
+
+The permission model has no rule for signals. The child runs as the server's account, so the operating
+system delivers whatever signal it sends to the server or to any other process of that account.
+Measured on Node.js 22.15.0, 22.24.0 and 24.24.0.
+
+**It cannot open the server's debugger.** Node opens its debugger, on a loopback port, when it gets a
+`SIGUSR1`, and `--disable-sigusr1` turns that off. The image, the systemd unit and the `npm run start*`
+scripts pass the flag. A server that routes a plugin and was started without it ignores `SIGUSR1`
+instead, from before the child is started, and logs a warning (`guardDebugSignal` in
+`src/runtime/debug-signal.ts`). On Windows, which has no such signal to ignore, it refuses to start the
+child with `ERR_DEBUG_SIGNAL_UNGUARDED`, and starts without the routed plugins. A debugger that an
+operator opens with `--inspect` is reachable from the child, and the server warns about it.
+
+**It can stop or suspend the server.** Code in the child can send `SIGTERM`, `SIGKILL` or `SIGSTOP`, and
+nothing in the server prevents it: that takes a separate account or PID namespace for the child, which
+an unprivileged server cannot set up for itself. The systemd unit starts the server again after a
+`SIGKILL`; a server that was terminated or suspended stays that way.
+`testing/test_debug_signal_guard.js` pins both halves.
+
 ### There is no network permission
 
 The table has no network flag. [Network is not enforced](SECURITY_MODEL.md#network-is-not-enforced)
@@ -383,6 +403,49 @@ leaving it out of `MCPOD_SANDBOX_TIER`: for `openapi-bridge`, `MCPOD_SANDBOX_TIE
 alternatives are a certificate from a publicly trusted CA or, for the spec document alone, a
 `file:` spec. `NODE_TLS_REJECT_UNAUTHORIZED` does reach the child, but it switches verification off,
 in the server as well; it does not add a CA.
+
+#### Which capabilities it may register
+
+The child answers an activation with the plugin's capabilities, and the server registers only what it
+already expected (`src/sandbox/advertisement-policy.ts`):
+
+- a tool, resource or prompt that the plugin's verified manifest declares;
+- for `openapi-bridge`, also a tool whose name starts with the `toolPrefix` or `apiId` of a
+  specification in `OPENAPI_BRIDGE_CONFIG`, is no longer than its `nameCap`, is not one of the server's
+  own `mcp_od` or `openapi_bridge` names, and is not declared by another installed plugin.
+
+Any other name, a reserved one such as `__proto__`, and an answer for another plugin fail the activation
+with `ERR_SANDBOX_ADVERTISEMENT_REFUSED`, and nothing of the answer is registered. After a restart of
+the child the same rule applies.
+
+The server runs none of the child's regular expressions. A `pattern` in an advertised schema is left out
+of the server's copy, so `tools/list` does not show it for a routed tool; the child still applies it to
+every call. A schema that is nested deeper than 32 levels or has more than 1000 nodes is accepted loosely
+from there on, with a warning. A resource template is refused when its expressions are not separated by
+slashes.
+
+#### Limits on what the child sends
+
+These are fixed (`src/sandbox/limits.ts`, `src/sandbox/stderr-relay.ts`). Each is above what the shipped
+plugins send in ordinary use. A result of `openapi-bridge` holds the API's answer twice, as text and as
+structured content.
+
+| What                                          | Limit                                                 | Past it                                                                                                                   |
+| --------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| One protocol message                          | 24 MiB                                                | The child is killed. Calls in flight report `ERR_SANDBOX_OUTCOME_UNKNOWN` with the cause `ERR_SANDBOX_MESSAGE_TOO_LARGE`. |
+| One tool result, resource or prompt           | 20 MiB                                                | The answer is discarded and the call fails with `ERR_SANDBOX_RESULT_TOO_LARGE`. The call itself completed.                |
+| Tools, resources and prompts of one plugin    | 8192, 1024 and 1024                                   | The activation is refused.                                                                                                |
+| A name, title, description or URI             | 128, 1024, 32768 and 2048 characters                  | The activation is refused.                                                                                                |
+| One schema, annotation or metadata object     | 1 MiB                                                 | The activation is refused.                                                                                                |
+| Lines on stderr, which reach the server's log | 8 KiB for one line, and 500 lines in 10 seconds       | The rest of the line is discarded; further lines are counted, and the count is logged.                                    |
+| Starting, activating a plugin, and clean-up   | 30 seconds, 60 seconds, and 5 seconds after a failure | The plugin is not served. A child that answers nothing so delays a start by at most 95 seconds for each routed plugin.    |
+
+Text from the child reaches the log and the audit trail as single lines without control characters. An
+activation error in the child's own words starts with `Reported by the sandbox child:`.
+`structuredContent.sandbox` in a tool result is written by the server only, to say what became of a call;
+a field of that name from a plugin is moved to `structuredContent.sandbox_from_plugin`. A
+`structuredContent.denied` from a routed plugin is the child's account of a refusal, which the server
+passes on and does not check.
 
 #### Process limits
 
