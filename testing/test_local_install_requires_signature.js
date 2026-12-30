@@ -47,6 +47,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const AdmZip = require('adm-zip');
+const { LOOPBACK_DOWNLOADS } = require('./helpers/loopback_downloads.js');
 
 const REPO_ROOT = path.join(__dirname, '..');
 const PM = path.join(REPO_ROOT, 'dist-ts/src/plugins/plugin-manager.js');
@@ -143,7 +144,7 @@ function runInstall({ source, env = {}, options = {}, network = false }) {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(pluginsRoot, { recursive: true });
 
-  const childEnv = { ...process.env };
+  const childEnv = { ...process.env, ...LOOPBACK_DOWNLOADS };
   for (const name of SIGNATURE_ENV) delete childEnv[name];
   Object.assign(childEnv, env);
   delete childEnv.__SIGN_WITH_TRUSTED_KEY;

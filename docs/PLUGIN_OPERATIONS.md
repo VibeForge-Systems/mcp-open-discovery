@@ -26,7 +26,7 @@ the publisher's key comes first.
    set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`, `mcp_od_registry_add_signing_key` adds a key over MCP
    instead.
 2. **Install.** Call `mcp_od_registry_install` with a `source`: a `.zip` path or a plugin directory
-   on the server's host, or an HTTP(S) URL. `auto_activate` defaults to `false`.
+   on the server's host, or an `https` URL. `auto_activate` defaults to `false`.
 
    ```json
    { "source": "https://example.com/releases/example-plugin-1.0.0.zip", "auto_activate": true }
@@ -34,7 +34,12 @@ the publisher's key comes first.
 
    `mcp_od_store_install` does the same with the source as `url` or `filePath`, and activates the
    plugin when `autoLoad` is `true`. Its optional `checksum` and `signature` (with `publicKey`) check
-   the downloaded or local archive itself, and are refused for a directory.
+   the downloaded or local archive itself, and are refused for a directory. A checksum is `sha256` or
+   `sha512`, as `<algorithm>:<hex>` or with `checksumAlgorithm`. When it does not match, the answer
+   says so and the server's log holds the digest that was computed.
+
+   A download comes from the public internet, unless the operator names a private host
+   ([Where an install may read from](ENVIRONMENT_VARIABLES.md#where-an-install-may-read-from)).
 
 3. **Check the result** ([Reading An Install Result](#reading-an-install-result)). A plugin installed
    without automatic activation is not served until `mcp_od_registry_activate` is called with its
@@ -51,8 +56,12 @@ serving, an install that asks for activation is refused before anything is writt
   ([`PLUGIN_STAGING_DIR`](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits)), verified, and
   copied to `<PLUGINS_ROOT>/.installed/<name>@<version>/`. The plugin runs from that copy. The
   staging directory is released whatever the outcome.
-- **A directory** on this host is verified where it is and never copied. The plugin runs from that
-  directory for as long as it is installed, so do not move or edit it.
+- **A directory** on this host is copied to the staging directory, verified there, and then installed
+  like an archive. The plugin runs from the copy, so changing or removing the directory afterwards
+  changes nothing. To install a change, give it a new version and update.
+- **A directory installed by an earlier release** was not copied. That plugin still runs from the
+  operator's own directory until it is removed or updated
+  ([Upgrading](UPGRADING.md#what-a-plugin-install-reads-and-accepts)).
 - **A built-in** loads from `<app>/plugins/src`. It is installed on the first boot and activated at
   every boot, unless an installed release has replaced it
   ([Replacing A Built-in](#replacing-a-built-in)). Built-ins carry no signature, so they always read
@@ -89,9 +98,10 @@ serving. To stop serving one across restarts, disable its capabilities, which an
 again
 ([The per-capability gate](SECURITY_MODEL.md#the-per-capability-gate)).
 
-Uninstall never deletes a directory it did not create. A plugin installed from a directory runs from
-the operator's own directory, so uninstalling it leaves that directory in place, and the audit log
-records `extractionReclaimed: "not-owned"`. The other outcomes are `removed`; `none`, when there was
+Uninstall removes the server's own copy of a plugin, from an archive or a directory, and never a
+directory it did not create. A plugin that an earlier release installed from a directory runs from the
+operator's own directory, so uninstalling it leaves that directory in place, and the audit log records
+`extractionReclaimed: "not-owned"`. The other outcomes are `removed`; `none`, when there was
 nothing on disk to reclaim; and `in-use`, when another operation held the directory at that moment
 or its claim could not be written, in which case the next boot's sweep removes it.
 
@@ -102,8 +112,9 @@ that is serving. The new release carries a version that is not installed yet: th
 `<name>@<version>`, so a source whose version is already installed fails at step 1 with
 `Plugin already installed: <id>`. The update runs in four steps:
 
-1. It installs the new version without activating it. A failed download, signature check, hash or
-   extraction stops here and changes nothing.
+1. It downloads and checks the new version, and installs it without activating it. A failed download,
+   signature check, hash or extraction stops here and changes nothing. Other operations on the plugin
+   do not wait for the download, so it can be deactivated meanwhile.
 2. It withdraws the serving version.
 3. It activates the new version. The plugin's capabilities are absent only between steps 2 and 3.
    Each tool, prompt and resource that was switched off with `mcp_od_registry_disable_capability` on
@@ -111,8 +122,8 @@ that is serving. The new release carries a version that is not installed yet: th
    served.
    The same holds when you activate a newly installed version yourself: it starts with what was off on
    the version that served last.
-4. It removes the superseded version's install directory, unless that version was installed from a
-   directory. The superseded version's row stays, inactive, as a record.
+4. It removes the superseded version's install directory, unless that is an operator's own directory
+   that an earlier release installed in place. The superseded version's row stays, inactive, as a record.
 
 If the new version fails to activate, the old one is activated again if it was serving, and the new
 one is removed. An old version that was not serving goes back to the state it had, and one listed as
@@ -125,7 +136,7 @@ If the server stops part way through an update, the next boot serves the old ver
 new one was already active.
 
 **To roll back**, update to the older release again. Activating the superseded id does not work,
-unless it was installed from a directory: its files are gone, so activation fails with
+unless it runs from an operator's own directory: its files are gone, so activation fails with
 `No plugin root available for <id>`. Its row still blocks a reinstall of the same id
 (`Plugin already installed: <id>`), so remove it first:
 

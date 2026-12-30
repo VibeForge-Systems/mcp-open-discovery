@@ -118,9 +118,9 @@ the row to `installed`, with the reason, before it rethrows.
 
 A plugin is refused when:
 
-1. its bundle root is not under `EXTRACT_ROOT`, or its real path escapes. Every directory install is
-   refused here: it records the operator's own directory and copies nothing
-   (`src/plugins/marketplace/local-import.ts`);
+1. its bundle root is not under `EXTRACT_ROOT`, or its real path escapes. That refuses a plugin
+   which an earlier release installed from a directory, and which runs from there; a directory install
+   is copied under `EXTRACT_ROOT` now;
 2. its recorded extraction path disagrees with that root. The recorded path can refuse; it never
    supplies a path;
 3. `resolvePluginRoot` fell through to `plugins/src/<name>` for a plugin that is not built-in;
@@ -214,7 +214,7 @@ exact-file grant leaves no such link to read through.
   spawning, and nothing else.
 - **Writes and outside reads.** Both fail at first tool call.
 - **Authoring and install paths.** Plugin authors vendor dependencies into `dist/`, and a plugin
-  installed from a directory cannot be contained.
+  that an earlier release installed in place from a directory cannot be contained.
 - **Cost.** Each cell is one more Node process, and warm boot activates plugins one at a time
   (`initialize()`), so each cell adds its start-up time to boot. The archived design's
   [§5](../archive/PLUGIN_SANDBOX_TIER3_DESIGN.md#5-what-this-gives-up) records the per-cell

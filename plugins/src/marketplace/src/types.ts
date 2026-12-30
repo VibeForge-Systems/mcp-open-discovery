@@ -44,35 +44,50 @@ export const SearchInputShape = {
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
+// The host's own rule for a plugin's name and version (src/plugins/manifest-identity.ts), so an id that
+// cannot name a plugin is refused here and never becomes a lookup.
+const PluginIdSchema = z
+  .string()
+  .max(165)
+  .regex(/^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$/, 'must be a plugin id: name@version');
+
+/** Longest path or URL an install takes. */
+const MAX_SOURCE_LENGTH = 4096;
+
 export const VerifyInputShape = {
-  pluginId: z.string().describe('Plugin ID (name@version)'),
+  pluginId: PluginIdSchema.describe('Plugin ID (name@version)'),
   strictIntegrity: z.boolean().optional().describe('Enforce coverage=all checksum requirement'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
 export const InstallInputShape = {
-  url: z.string().url().optional().describe('HTTP(S) URL to plugin zip'),
-  filePath: z.string().optional().describe('Local path to plugin zip'),
-  pluginId: z.string().optional().describe('Explicit plugin ID override'),
+  url: z
+    .string()
+    .url()
+    .max(MAX_SOURCE_LENGTH)
+    .optional()
+    .describe('HTTPS URL to plugin zip (http only when the operator allows it)'),
+  filePath: z.string().max(MAX_SOURCE_LENGTH).optional().describe('Local path to plugin zip'),
+  pluginId: PluginIdSchema.optional().describe('The plugin ID the archive must have'),
   autoLoad: z.boolean().default(false).describe('Activate automatically after install'),
-  checksum: z.string().optional().describe('Expected checksum of the payload'),
-  checksumAlgorithm: z.string().optional().describe('Checksum algorithm (default sha256)'),
-  signature: z.string().optional().describe('Base64 signature for payload'),
-  publicKey: z.string().optional().describe('PEM public key for signature verification'),
+  checksum: z.string().max(200).optional().describe('Expected checksum of the payload'),
+  checksumAlgorithm: z.enum(['sha256', 'sha512']).optional().describe('Checksum algorithm (default sha256)'),
+  signature: z.string().max(16384).optional().describe('Base64 signature for payload'),
+  publicKey: z.string().max(16384).optional().describe('PEM public key for signature verification'),
   signatureAlgorithm: z.string().optional().describe('Signature algorithm'),
 } satisfies z.ZodRawShape;
 
 export const RemoveInputShape = {
-  pluginId: z.string().describe('Plugin ID (name@version) to remove'),
+  pluginId: PluginIdSchema.describe('Plugin ID (name@version) to remove'),
 } satisfies z.ZodRawShape;
 
 export const ShowInputShape = {
-  pluginId: z.string().describe('Plugin ID (name@version)'),
+  pluginId: PluginIdSchema.describe('Plugin ID (name@version)'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
 export const RescanInputShape = {
-  pluginId: z.string().describe('Plugin ID (name@version)'),
+  pluginId: PluginIdSchema.describe('Plugin ID (name@version)'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
@@ -89,7 +104,8 @@ export interface PluginManifest {
     totalBytes?: number;
     coverage?: string;
     checksums?: {
-      files?: Array<{ path?: string; sha256?: string }>;
+      /** As the manifest has it: a row written before manifests were validated may hold anything here. */
+      files?: unknown;
     };
   };
   capabilities?: {

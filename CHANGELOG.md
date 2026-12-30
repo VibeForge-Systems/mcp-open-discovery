@@ -117,8 +117,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     than 100 levels deep or a pattern that would take too much work over the stored keys.
   - Answers hold compact JSON, without indentation.
 
+- **A plugin install checks where it reads from, and what the bundle says about itself.** Installed
+  plugins keep working. [Upgrading](docs/UPGRADING.md#what-a-plugin-install-reads-and-accepts) lists
+  who has to change something.
+  - A URL install needs `https` (`PLUGIN_ALLOW_INSECURE_DOWNLOAD` allows `http`), and an address on the
+    public internet. `PLUGIN_DOWNLOAD_PRIVATE_HOSTS` names the private hosts to allow, which a
+    marketplace on your own network needs. Up to five redirects are followed, each held to the same
+    rules.
+  - A download connects directly even when `HTTPS_PROXY` is set. `PLUGIN_DOWNLOAD_USE_PROXY` sends it
+    through the proxy, as before.
+  - A download has five minutes in all (`PLUGIN_DOWNLOAD_TIMEOUT_MS`).
+  - `PLUGIN_MAX_DOWNLOAD_BYTES` is a plain number of bytes, at most 512 MiB. The server does not start
+    with any other value; `64MiB` used to mean 64 bytes, and `0` the default.
+  - An archive on the server's own disk is limited too, to the same size unless
+    `PLUGIN_MAX_ARCHIVE_FILE_BYTES` says otherwise.
+  - A plugin installed from a directory runs from a copy. Editing the directory no longer changes the
+    plugin.
+  - Every manifest field is held to the type, length and count in the published schema, and a bundle
+    outside them is refused with `MANIFEST_INVALID`. No setting turns this off.
+  - `checksumAlgorithm` is `sha256` or `sha512`, and a plugin id in a tool call has to have the form
+    `<name>@<version>`.
+  - `mcp_od_registry_list_available` does not follow a redirect. Set `MARKETPLACE_URL` to the address
+    the marketplace answers at.
+  - A copy of `registry-tools` or `marketplace` that does not ship with the server no longer looks for
+    the server's code in the working directory. Its tools answer with an error.
+
 ### Security
 
+- **Plugin installs read less, wait less and say less.**
+  - A local source is opened only when it is a regular file within the size limit, and it is read once:
+    the checksum, the signature and the install all work on the same bytes.
+  - `PLUGIN_INSTALL_SOURCE_ROOTS` optionally limits local installs to the directories it names.
+  - A directory is verified on the copy that is installed, not on the original.
+  - A failed checksum no longer reports the digest of the file. It is in the server's log.
+  - Deactivating or removing a plugin no longer waits while an update of it downloads.
+  - A manifest has at most 16 signatures, and each key is tried once.
+  - A plugin's description and capability names stay on one line in logs and in tool answers, and
+    `mcp_od_store_verify` reports malformed checksum entries instead of failing.
+  - The marketplace catalogue is read under limits on time and size.
 - **Access to `/mcp` through the Keycloak realm is a role.** The realm issues the `mcp:` scopes, and the
   audience that comes with them, only to users and service accounts that hold the new realm role
   `mcp-access`. MCP clients still register themselves. **An existing realm has to be updated once, and

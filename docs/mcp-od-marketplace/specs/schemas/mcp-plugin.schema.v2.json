@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://www.mcp-open-discovery.org/schemas/mcp-plugin.schema.v2.json",
   "title": "MCP Plugin Manifest (v2)",
-  "description": "Manifest of an MCP Open Discovery plugin bundle: the mcp-plugin.json file beside the bundle's dist/ directory. This schema is the published contract for the format. The server does not validate a manifest against it as a whole; it reads the fields it uses and checks those in code.",
+  "description": "Manifest of an MCP Open Discovery plugin bundle: the mcp-plugin.json file beside the bundle's dist/ directory. This schema is the published contract for the format. The server checks the types, lengths and counts given here in code when a plugin is installed, and allows keys this schema does not name.",
   "type": "object",
   "required": ["name", "version", "entry", "dist"],
   "additionalProperties": true,
@@ -41,7 +41,7 @@
           "type": "string",
           "minLength": 2,
           "maxLength": 40,
-          "description": "Informational. The server does not read it: it verifies with the algorithm recorded for the trusted signing key that keyId names: Ed25519, RSA-SHA256 or ECDSA-P256-SHA256."
+          "description": "Informational. The server only checks its type and size: it verifies with the algorithm recorded for the trusted signing key that keyId names: Ed25519, RSA-SHA256 or ECDSA-P256-SHA256."
         },
         "signature": { "type": "string", "minLength": 16, "description": "The signature, base64-encoded." },
         "keyId": {
@@ -52,7 +52,7 @@
         "ts": {
           "type": "string",
           "format": "date-time",
-          "description": "Informational. The server does not read it."
+          "description": "Informational. The server only checks its type and size."
         }
       }
     }
@@ -80,42 +80,69 @@
     "capabilities": {
       "type": "object",
       "additionalProperties": false,
-      "description": "The names of the tools, resources and prompts the plugin registers. When the plugin runs in the server process, activation compares these names with what createPlugin registers and logs any difference; it refuses the plugin only when the operator sets STRICT_CAPABILITIES or PLUGIN_STRICT_CAPABILITIES (reconcileCapabilities in src/plugins/plugin-loader.ts); docs/ENVIRONMENT_VARIABLES.md defines both variables. A plugin that runs in the shared sandbox child is not compared with them.",
+      "description": "The names of the tools, resources and prompts the plugin registers, each without control or invisible characters. When the plugin runs in the server process, activation compares these names with what createPlugin registers and logs any difference; it refuses the plugin only when the operator sets STRICT_CAPABILITIES or PLUGIN_STRICT_CAPABILITIES (reconcileCapabilities in src/plugins/plugin-loader.ts); docs/ENVIRONMENT_VARIABLES.md defines both variables. A plugin that runs in the shared sandbox child is not compared with them.",
       "properties": {
         "tools": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 },
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]*$"
+          },
           "maxItems": 500,
           "uniqueItems": true
         },
         "resources": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 },
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]*$"
+          },
           "maxItems": 500,
           "uniqueItems": true
         },
         "prompts": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 },
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]*$"
+          },
           "maxItems": 500,
           "uniqueItems": true
         }
       }
     },
-    "author": { "type": "string", "maxLength": 120, "description": "Informational. The server does not read it." },
-    "license": { "type": "string", "maxLength": 50, "description": "Informational. The server does not read it." },
-    "homepage": { "type": "string", "format": "uri", "description": "Informational. The server does not read it." },
+    "author": {
+      "type": "string",
+      "maxLength": 120,
+      "description": "Informational. The server only checks its type and size."
+    },
+    "license": {
+      "type": "string",
+      "maxLength": 50,
+      "description": "Informational. The server only checks its type and size."
+    },
+    "homepage": {
+      "type": "string",
+      "format": "uri",
+      "description": "Informational. The server only checks its type and size."
+    },
     "repository": {
       "type": "string",
       "maxLength": 200,
-      "description": "Informational. The server does not read it."
+      "description": "Informational. The server only checks its type and size."
     },
     "keywords": {
       "type": "array",
       "items": { "type": "string", "maxLength": 30 },
       "maxItems": 25,
       "uniqueItems": true,
-      "description": "Informational. The server does not read it."
+      "description": "Informational. The server only checks its type and size."
     },
     "dependencies": {
       "type": "array",
@@ -126,7 +153,7 @@
         "maxLength": 100
       },
       "maxItems": 50,
-      "description": "Informational: names of other plugins this plugin expects. The server does not read this field; it neither checks that the named plugins are installed nor orders loading by it."
+      "description": "Informational: names of other plugins this plugin expects. The server checks only its size; it neither checks that the named plugins are installed nor orders loading by it."
     },
     "dist": {
       "type": "object",
@@ -142,7 +169,7 @@
           "type": "array",
           "items": { "$ref": "#/$defs/hashObject" },
           "maxItems": 6,
-          "description": "Optional additional hashes (e.g., blake3, sha512). Informational. The server does not read it."
+          "description": "Optional additional hashes (e.g., blake3, sha512). Informational. The server only checks its type and size."
         },
         "fileCount": {
           "type": "integer",
@@ -209,7 +236,10 @@
         "additionalProperties": false,
         "properties": {
           "name": { "$ref": "#/$defs/packageName", "description": "The package name the plugin requires." },
-          "version": { "$ref": "#/$defs/semver", "description": "Informational. The server does not read it." },
+          "version": {
+            "$ref": "#/$defs/semver",
+            "description": "Informational. The server only checks its type and size."
+          },
           "integrity": {
             "type": "string",
             "maxLength": 200,
@@ -217,18 +247,18 @@
           },
           "optional": {
             "type": "boolean",
-            "description": "If true, plugin may operate with reduced functionality without this dependency. Informational. The server does not read it."
+            "description": "If true, plugin may operate with reduced functionality without this dependency. Informational. The server only checks its type and size."
           },
           "source": {
             "type": "string",
             "enum": ["npm", "git", "url"],
             "default": "npm",
-            "description": "Informational. The server does not read it."
+            "description": "Informational. The server only checks its type and size."
           },
           "registry": {
             "type": "string",
             "format": "uri",
-            "description": "Custom registry base URL when source=npm. Informational. The server does not read it."
+            "description": "Custom registry base URL when source=npm. Informational. The server only checks its type and size."
           },
           "integrities": {
             "type": "array",
@@ -282,7 +312,7 @@
         },
         "format": { "type": "string", "enum": ["spdx-2.3"] }
       },
-      "description": "Informational: where the bundle's software bill of materials is, and its format. The server does not read this field or the file it names."
+      "description": "Informational: where the bundle's software bill of materials is, and its format. The server checks only its types and sizes, and does not read the file it names."
     },
     "hostRequirements": {
       "type": "object",
@@ -292,7 +322,7 @@
         "cpuArch": { "type": "array", "items": { "type": "string" }, "maxItems": 5 },
         "features": { "type": "array", "items": { "type": "string" }, "maxItems": 20 }
       },
-      "description": "Informational: the operating systems, CPU architectures and host features the plugin expects. The server does not read this field and does not check the host against it."
+      "description": "Informational: the operating systems, CPU architectures and host features the plugin expects. The server checks only its types and sizes, not the host against it."
     },
     "engines": {
       "type": "object",
@@ -300,7 +330,7 @@
       "properties": {
         "node": { "type": "string", "maxLength": 40 }
       },
-      "description": "Informational: the Node.js version range the plugin expects. The server does not read this field and does not check its own Node.js version against it."
+      "description": "Informational: the Node.js version range the plugin expects. The server checks only its type and size, not its own Node.js version against it."
     }
   }
 }

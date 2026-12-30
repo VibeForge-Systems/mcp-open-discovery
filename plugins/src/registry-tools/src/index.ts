@@ -7,6 +7,7 @@ import { actorFrom, type CallerExtra } from './caller';
 import { parseEnvFlag } from './env-flag';
 import { getPluginDb, getPluginManager, type CapabilityKind, setHostServices } from './host-adapter';
 import type { HostServices } from './host-adapter';
+import { inlineText } from './markdown-text';
 import type { CapabilityStateRecord, TrustedKeyListing } from './types';
 import {
   buildErrorResponse,
@@ -95,7 +96,9 @@ function renderPluginEntry(
   if (gated.length > 0) {
     const byKind = ['tool', 'resource', 'prompt']
       .map((kind) => {
-        const names = gated.filter((capability) => capability.kind === kind).map((capability) => capability.name);
+        const names = gated
+          .filter((capability) => capability.kind === kind)
+          .map((capability) => inlineText(capability.name));
         return names.length
           ? `${names.length} ${kind}${names.length === 1 ? '' : 's'} disabled: ${names.join(', ')}`
           : null;
@@ -114,7 +117,9 @@ function renderPluginEntry(
       // plugin would claim it is served when nothing can call it, so the two flags stay distinct
       // right through to the glyph.
       const rendered = ofKind
-        .map((capability) => `${capability.name} ${!capability.enabled ? '✗' : capability.active ? '✓' : '—'}`)
+        .map(
+          (capability) => `${inlineText(capability.name)} ${!capability.enabled ? '✗' : capability.active ? '✓' : '—'}`,
+        )
         .join(' · ');
       lines.push(`  - ${kind}s: ${rendered}`);
     }
@@ -127,7 +132,7 @@ function renderPluginEntry(
 }
 
 function renderDisabled(label: string, names: string[]): string {
-  return names.length ? `- ${label}: ${names.join(', ')}` : `- ${label}: none`;
+  return names.length ? `- ${label}: ${names.map((name) => inlineText(name)).join(', ')}` : `- ${label}: none`;
 }
 
 /**
@@ -300,7 +305,8 @@ const toolDefinitions: ToolRegistration[] = [
       try {
         const available = await getPluginManager().listAvailableFromMarketplace();
         const markdownLines = available.map(
-          (plugin) => `- **${plugin.name}** v${plugin.version}: ${plugin.description || ''}`,
+          (plugin) =>
+            `- **${inlineText(plugin.name)}** v${inlineText(plugin.version)}: ${inlineText(plugin.description)}`,
         );
         return buildTextResponse(
           { count: available.length, plugins: available },
@@ -559,9 +565,8 @@ const toolDefinitions: ToolRegistration[] = [
 ];
 
 /**
- * `services` is OPTIONAL so the authoring API is unchanged: createPlugin(server) still works, and
- * the other nine builtins are untouched. When the loader supplies it, this plugin stops reaching
- * into the host build at tool-call time — which is what removes its --allow-addons requirement.
+ * `services` is OPTIONAL so the authoring API is unchanged: createPlugin(server) still registers every
+ * tool. Without it, each tool that needs the host answers with an error saying so.
  */
 export async function createPlugin(server: McpServer, services?: HostServices): Promise<void> {
   setHostServices(services);
