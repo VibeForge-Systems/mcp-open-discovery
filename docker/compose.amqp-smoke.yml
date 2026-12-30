@@ -35,6 +35,9 @@ services:
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
+    # Longer than the server's own limit for a shutdown (SHUTDOWN_TIMEOUT_MS in src/server.ts), so
+    # that Docker does not kill it while a transport or a plugin is still closing.
+    stop_grace_period: 20s
     # The confinement docker/compose.yml gives this container, for the reasons it states there: raw
     # scans need the file capabilities on nmap, so no-new-privileges stays off for this service alone.
     read_only: true

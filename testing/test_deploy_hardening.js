@@ -63,6 +63,17 @@ check('the smoke stack confines the server as the main one does', () => {
   }
 });
 
+check('Docker gives the server longer to stop than the server gives itself', () => {
+  const limit = /const SHUTDOWN_TIMEOUT_MS = (\d+);/.exec(read('src', 'server.ts'));
+  assert.ok(limit, 'src/server.ts no longer states its limit the way this test reads');
+  for (const file of ['compose.yml', 'compose.amqp-smoke.yml']) {
+    const { text } = services(file).find(({ name }) => name === 'mcp-server');
+    const grace = /^ {4}stop_grace_period: (\d+)s$/m.exec(text);
+    assert.ok(grace, `${file} sets no stop_grace_period in seconds`);
+    assert.ok(Number(grace[1]) * 1000 > Number(limit[1]), `${file}: ${grace[1]} s against ${limit[1]} ms`);
+  }
+});
+
 check('the shipped realm slows password guessing and gives its own client no sign-in', () => {
   const realm = JSON.parse(read('docker', 'keycloak-realm.json'));
   assert.strictEqual(realm.bruteForceProtected, true);

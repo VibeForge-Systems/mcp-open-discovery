@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { ResponseFormatSchema, type ResponseFormat, type ToolResponse } from './shared';
+import { MAX_TARGET_TEXT, parseTargets } from './targets';
 
 export { ResponseFormatSchema };
 export type { ResponseFormat, ToolResponse };
@@ -23,7 +24,14 @@ export const ScanAnnotations: ToolAnnotationHints = {
 const TargetSchema = z
   .string()
   .min(1)
-  .max(4096)
+  .max(MAX_TARGET_TEXT)
+  .superRefine((value, context) => {
+    try {
+      parseTargets(value);
+    } catch (error) {
+      context.addIssue({ code: 'custom', message: (error as Error).message });
+    }
+  })
   .describe(
     'What to scan: an IP address, a CIDR block (192.168.1.0/24), an IPv4 range (192.168.1.10-20) or a ' +
       'hostname. Up to 32 of them, separated by commas or spaces. The server limits how many addresses ' +

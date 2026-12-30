@@ -233,6 +233,8 @@ function runNow(command: string, args: string[], options: RunOptions): Promise<C
     signal?.addEventListener('abort', onAbort, { once: true });
 
     child.stdout?.on('data', (chunk: Buffer) => {
+      // What comes after the cap is dropped whole: even an empty part of a chunk keeps all of it in memory.
+      if (truncated) return;
       const room = MAX_OUTPUT_BYTES - stdoutBytes;
       stdout.push(chunk.length > room ? chunk.subarray(0, room) : chunk);
       stdoutBytes += Math.min(chunk.length, room);

@@ -21,7 +21,25 @@ export function inlineText(value: unknown, maxLength = DEFAULT_MAX_LENGTH): stri
     .trim();
 }
 
-/** inlineText for a table cell: a pipe cannot end the cell, nor a backslash undo that. */
+/**
+ * inlineText for a table cell or a list item, with the characters escaped that would make it more than
+ * text: a pipe would end the cell, an opening bracket start a link or an image, and a less-than sign
+ * HTML. The backslash is escaped with them, or one already in the value would undo the escape after it.
+ */
 export function tableCell(value: unknown, maxLength = DEFAULT_MAX_LENGTH): string {
-  return inlineText(value, maxLength).replace(/[\\|]/g, '\\$&');
+  return inlineText(value, maxLength).replace(/[\\|<[]/g, '\\$&');
+}
+
+/**
+ * Data as a block of JSON. In a fence nothing in it is a link, an image or HTML, and no text in it can
+ * close the fence: JSON keeps a string on one line, behind its quote. Characters that are invisible or
+ * that some readers take for a line break are written as JSON escapes, so the data is unchanged.
+ */
+export function jsonBlock(value: unknown): string {
+  const json = (JSON.stringify(value, null, 2) ?? 'null').replace(/[\p{Cf}\p{Zl}\p{Zp}\u007f-\u009f]/gu, (char) =>
+    Array.from({ length: char.length }, (_, unit) => `\\u${char.charCodeAt(unit).toString(16).padStart(4, '0')}`).join(
+      '',
+    ),
+  );
+  return `\`\`\`json\n${json}\n\`\`\``;
 }

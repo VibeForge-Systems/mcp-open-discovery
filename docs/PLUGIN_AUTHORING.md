@@ -87,6 +87,38 @@ level therefore runs again at each activation, while the modules it requires kee
 the life of the process. The load-time module guard is installed only while `createPlugin` runs
 ([Packaging Rules](#packaging-rules) says what it refuses).
 
+### The Deactivation Hook
+
+The entry may also export a function named `deactivatePlugin`, in the same place as `createPlugin`
+(`extractDeactivationHook` in `src/plugins/deactivation-hook.ts`). Use it to forget secrets, and to
+end timers, connections and processes that would otherwise stay behind. A plugin without one behaves
+as if the function were empty.
+
+```ts
+export async function deactivatePlugin(): Promise<void> {
+  sessions.clear();
+}
+```
+
+The server calls it without arguments, once for each activation, when the plugin is deactivated,
+updated or uninstalled, and when the server stops. It also calls it when `createPlugin` succeeded and
+what it registered was then refused. A plugin in the sandbox child has its hook run there, with the
+same permissions as the rest of its code.
+
+- **It has 5 seconds.** After that the server goes on without it. A hook that throws, or runs out of
+  time, is logged as `The deactivation hook of a plugin failed`, and the plugin is deactivated all the same.
+- **It runs last.** The plugin's tools, resources and prompts are already withdrawn. Calls that were
+  running are not waited for, so a handler can still be at work while the hook runs.
+- **It must not block.** The limit cannot interrupt code that never yields, such as an endless loop:
+  in the server process that stops the server, as it would in a handler. In the sandbox child a hook
+  has a cost even when it never runs: from its activation on, the child ignores `SIGTERM` and
+  `SIGINT`. If the server is killed while a plugin is in such a loop, only `SIGKILL` ends the child,
+  and systemd sends that when its stop timeout ends. Export a hook only if there is something to
+  clean up.
+- **It may not run.** It is not called when `createPlugin` throws, when a process crashes or is
+  killed, when the sandbox child restarts, or when a stdio server ends because its client closed
+  standard input. Do not rely on it to save data.
+
 ### A Minimal Plugin
 
 `src/index.ts`, compiled to `dist/index.js` with a `tsconfig.json` like the built-ins':

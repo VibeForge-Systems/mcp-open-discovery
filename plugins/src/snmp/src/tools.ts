@@ -23,8 +23,13 @@ const SESSION_IDLE_MS = 10 * 60 * 1000;
 
 /** Net-SNMP programs one discovery or topology call runs at the same moment. */
 const POOL_SIZE = 16;
-/** Hosts in a /24. A larger range is refused. */
-const MAX_DISCOVERY_HOSTS = 254;
+/** Addresses one discovery or topology call covers: a /24, unless the operator allows more. */
+const DEFAULT_MAX_DISCOVERY_ADDRESSES = 256;
+/**
+ * The most the operator can allow: what one nmap scan covers by default. At the default timeout the
+ * probes of a larger range would not fit in SWEEP_DEADLINE_MS.
+ */
+const HIGHEST_MAX_DISCOVERY_ADDRESSES = 4096;
 /** Interfaces or processes reported for one device. */
 const MAX_ROWS = 2000;
 /** For the rows of a tool that joins several answers into one result. */
@@ -615,7 +620,7 @@ function agentAddress(options: SnmpSessionOptions): string {
 }
 
 /** Options, the end-of-options marker, the agent and the OIDs. `mibs` keeps the operator's MIB files. */
-function buildSnmpArgs(session: SnmpSessionRecord, oids: string[], mibs = false): string[] {
+export function buildSnmpArgs(session: SnmpSessionRecord, oids: string[], mibs = false): string[] {
   const { options } = session;
   checkSessionOptions(options);
   const args = ['-v', options.version];
@@ -685,36 +690,55 @@ export function createSnmpSession(host: string, options: Partial<SnmpSessionOpti
 
 /** A checked session that is not in the table, for one tool call. */
 function openSession(host: string, options: Partial<SnmpSessionOptions>): SnmpSessionRecord {
-  return { options: toSessionOptions({ ...options, host }), lastUsed: Date.now() };
+  return { options: toSessionOptions({ ...options, host }), lastUsed: Date.now(), dropped: 0 };
 }
 
 export function closeSnmpSession(sessionId: string): boolean {
   return snmpSessions.delete(sessionId);
 }
 
-/** Forgets every session. Runs when the plugin is activated, so none outlives a deactivation. */
+/**
+ * Forgets every session, and the secrets in it. Runs when the plugin is deactivated, and when it is
+ * activated, for a server that has no deactivation hook.
+ */
 export function clearSnmpSessions(): void {
   snmpSessions.clear();
+}
+
+function readAnswer(
+  session: SnmpSessionRecord,
+  output: string,
+  within: string[] | null,
+  truncated: boolean,
+): SnmpItems {
+  const { items, dropped } = parseVarbinds(output, within, truncated);
+  session.dropped += dropped;
+  return { items, truncated, dropped };
+}
+
+/** For the tools that join several answers: how many values the device sent that nobody had asked for. */
+function droppedNote(session: SnmpSessionRecord): { droppedVarbinds?: number } {
+  return session.dropped > 0 ? { droppedVarbinds: session.dropped } : {};
 }
 
 async function getValues(session: SnmpSessionRecord, oids: string[], signal?: AbortSignal): Promise<SnmpItems> {
   const numeric = await toNumericOids(oids, signal);
   const deadline = requestDeadline(session.options);
   const { output, truncated } = await executeSnmpCommand('snmpget', buildSnmpArgs(session, numeric), deadline, signal);
-  return { items: parseVarbinds(output, numeric, truncated), truncated };
+  return readAnswer(session, output, numeric, truncated);
 }
 
 async function walkValues(session: SnmpSessionRecord, oid: string, signal?: AbortSignal): Promise<SnmpItems> {
   const numeric = await toNumericOids([oid], signal);
   const deadline = walkDeadline(session.options);
   const { output, truncated } = await executeSnmpCommand('snmpwalk', buildSnmpArgs(session, numeric), deadline, signal);
-  return { items: parseVarbinds(output, numeric, truncated), truncated };
+  return readAnswer(session, output, numeric, truncated);
 }
 
 /** A walk without the line Net-SNMP prints for a table the device does not have. */
 async function walkPresent(session: SnmpSessionRecord, oid: string, signal?: AbortSignal): Promise<SnmpItems> {
-  const { items, truncated } = await walkValues(session, oid, signal);
-  return { items: presentOnly(items), truncated };
+  const walk = await walkValues(session, oid, signal);
+  return { ...walk, items: presentOnly(walk.items) };
 }
 
 export async function snmpGet(sessionId: string, oids: string[], signal?: AbortSignal): Promise<SnmpItems> {
@@ -731,7 +755,7 @@ export async function snmpGetNext(sessionId: string, oids: string[], signal?: Ab
     deadline,
     signal,
   );
-  return { items: parseVarbinds(output, null, truncated), truncated };
+  return readAnswer(session, output, null, truncated);
 }
 
 export async function snmpWalk(sessionId: string, oid: string, signal?: AbortSignal): Promise<SnmpItems> {
@@ -755,6 +779,20 @@ export async function snmpTable(
   return truncated ? { table, truncated } : { table };
 }
 
+function maxDiscoveryAddresses(): number {
+  const raw = process.env.MCP_OD_MAX_SNMP_DISCOVERY_ADDRESSES?.trim();
+  if (!raw) {
+    return DEFAULT_MAX_DISCOVERY_ADDRESSES;
+  }
+  const value = /^\d{1,9}$/.test(raw) ? Number(raw) : 0;
+  if (value < 1 || value > HIGHEST_MAX_DISCOVERY_ADDRESSES) {
+    throw new Error(
+      `MCP_OD_MAX_SNMP_DISCOVERY_ADDRESSES must be a whole number from 1 to ${HIGHEST_MAX_DISCOVERY_ADDRESSES}`,
+    );
+  }
+  return value;
+}
+
 /** The addresses to probe in an IPv4 CIDR range: network and broadcast are left out, except in /31 and /32. */
 export function discoveryAddresses(targetRange: string): string[] {
   const match = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(targetRange);
@@ -762,12 +800,15 @@ export function discoveryAddresses(targetRange: string): string[] {
   if (!match?.[1] || hostKind(match[1]) !== 'ipv4' || prefix > 32) {
     throw new Error('Invalid target range. Expected an IPv4 network such as 192.168.1.0/24');
   }
-  const hostCount = prefix >= 31 ? 2 ** (32 - prefix) : 2 ** (32 - prefix) - 2;
-  if (hostCount > MAX_DISCOVERY_HOSTS) {
+  const addressCount = 2 ** (32 - prefix);
+  const limit = maxDiscoveryAddresses();
+  if (addressCount > limit) {
     throw new Error(
-      `${targetRange} has ${hostCount} hosts and one call covers at most ${MAX_DISCOVERY_HOSTS}. Split it into /24 ranges.`,
+      `${targetRange} has ${addressCount} addresses and one call covers at most ${limit}. Split it into smaller ` +
+        `ranges, or raise MCP_OD_MAX_SNMP_DISCOVERY_ADDRESSES on the server (${HIGHEST_MAX_DISCOVERY_ADDRESSES} at most).`,
     );
   }
+  const hostCount = prefix >= 31 ? addressCount : addressCount - 2;
   const base = match[1].split('.').reduce((total, octet) => total * 256 + Number(octet), 0);
   const network = base - (base % 2 ** (32 - prefix));
   const first = prefix >= 31 ? network : network + 1;
@@ -786,11 +827,18 @@ function sweepSignal(signal: AbortSignal | undefined): AbortSignal {
   return signal ? AbortSignal.any([signal, deadline]) : deadline;
 }
 
+export interface DiscoveredDevice {
+  ip: string;
+  sysName: string;
+  sysDesc: string;
+  droppedVarbinds?: number;
+}
+
 export async function snmpDiscover(
   targetRange: string,
   options: Partial<SnmpSessionOptions> = {},
   callSignal?: AbortSignal,
-): Promise<Array<Record<string, string>>> {
+): Promise<DiscoveredDevice[]> {
   const signal = sweepSignal(callSignal);
   const addresses = discoveryAddresses(targetRange);
   const probeOptions: Partial<SnmpSessionOptions> = {
@@ -803,15 +851,13 @@ export async function snmpDiscover(
 
   const found = await mapPool(addresses, POOL_SIZE, async (ip) => {
     try {
-      const { items } = await getValues(
-        openSession(ip, probeOptions),
-        ['1.3.6.1.2.1.1.1.0', '1.3.6.1.2.1.1.5.0'],
-        signal,
-      );
+      const session = openSession(ip, probeOptions);
+      const { items } = await getValues(session, ['1.3.6.1.2.1.1.1.0', '1.3.6.1.2.1.1.5.0'], signal);
       return {
         ip,
         sysName: valueAt(items, '.1.3.6.1.2.1.1.5.0') ?? 'Unknown',
         sysDesc: valueAt(items, '.1.3.6.1.2.1.1.1.0') ?? 'Unknown',
+        ...droppedNote(session),
       };
     } catch (error) {
       rethrowWhenStopped(signal);
@@ -901,6 +947,15 @@ function firstText(items: SnmpResponseItem[] | undefined): string | undefined {
   return items?.[0] && textOf(items[0]);
 }
 
+/** One field of the system group, as text or as the device wrote it. Longer than any real one, it is cut off. */
+function systemText(items: SnmpResponseItem[] | undefined): string | undefined {
+  return firstText(items)?.slice(0, MAX_TEXT_LENGTH);
+}
+
+function systemValue(items: SnmpResponseItem[] | undefined): string | undefined {
+  return items?.[0]?.value.slice(0, MAX_TEXT_LENGTH);
+}
+
 /** One request for one or more OIDs, for the tools that read fixed numeric OIDs. */
 async function readOne(session: SnmpSessionRecord, oids: string[], signal?: AbortSignal): Promise<SnmpResponseItem[]> {
   return presentOnly((await getValues(session, oids, signal)).items);
@@ -934,12 +989,12 @@ export async function snmpDeviceInventory(
     const inventory: Record<string, unknown> = {
       ip: host,
       system: {
-        description: firstText(systemInfo[0]),
-        objectID: systemInfo[1]?.[0]?.value,
-        uptime: systemInfo[2]?.[0]?.value,
-        contact: firstText(systemInfo[3]),
-        name: firstText(systemInfo[4]),
-        location: firstText(systemInfo[5]),
+        description: systemText(systemInfo[0]),
+        objectID: systemValue(systemInfo[1]),
+        uptime: systemValue(systemInfo[2]),
+        contact: systemText(systemInfo[3]),
+        name: systemText(systemInfo[4]),
+        location: systemText(systemInfo[5]),
       },
       interfaces: {},
     };
@@ -985,7 +1040,7 @@ export async function snmpDeviceInventory(
       inventory.interfaces = { error: error instanceof Error ? error.message : 'Failed to query interfaces' };
     }
 
-    return inventory;
+    return { ...inventory, ...droppedNote(session) };
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'Failed to inventory device' };
   }
@@ -1037,7 +1092,12 @@ export async function snmpInterfaceDiscovery(
     }
 
     const { rows, truncated } = fittingRows(interfaces);
-    return { ip: host, interfaces: rows, ...sweepNotes({ ...table, truncated: table.truncated || truncated }) };
+    return {
+      ip: host,
+      interfaces: rows,
+      ...sweepNotes({ ...table, truncated: table.truncated || truncated }),
+      ...droppedNote(session),
+    };
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'Failed to discover interfaces' };
   }
@@ -1064,9 +1124,9 @@ export async function snmpSystemHealthCheck(
         readOne(session, ['1.3.6.1.2.1.1.5.0'], signal),
       ]);
       healthData.system = {
-        description: firstText(systemInfo[0]),
-        uptime: systemInfo[1]?.[0]?.value,
-        name: firstText(systemInfo[2]),
+        description: systemText(systemInfo[0]),
+        uptime: systemValue(systemInfo[1]),
+        name: systemText(systemInfo[2]),
       };
     } catch (error) {
       healthData.system = { error: error instanceof Error ? error.message : 'Failed to query system health' };
@@ -1102,7 +1162,7 @@ export async function snmpSystemHealthCheck(
       healthData.interfaces = { error: error instanceof Error ? error.message : 'Failed to query interface health' };
     }
 
-    return healthData;
+    return { ...healthData, ...droppedNote(session) };
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'Failed to query system health' };
   }
@@ -1197,7 +1257,7 @@ export async function snmpServiceDiscovery(
         `not retrieved: the hrSWRunTable (1.3.6.1.2.1.25.4.2.1) walk failed (${message}), so running software is UNKNOWN, not absent`;
     }
 
-    return servicesData;
+    return { ...servicesData, ...droppedNote(session) };
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'Failed to discover services' };
   }
@@ -1267,6 +1327,7 @@ export async function snmpNetworkTopologyMapper(
         location: valueAt(system, '.1.3.6.1.2.1.1.6.0'),
         interfaces: rows,
         ...(truncated || cut ? { truncated: true } : {}),
+        ...droppedNote(session),
       };
     } catch (error) {
       rethrowWhenStopped(signal);

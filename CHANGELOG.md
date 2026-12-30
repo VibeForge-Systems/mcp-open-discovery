@@ -118,8 +118,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     take names.
   - SNMPv3 options that do not fit together are refused, and `securityLevel` sets the level. SNMP
     timeouts are 1 to 60 seconds, retries 0 to 5, and one call takes at most 100 OIDs.
-  - `mcp_od_snmp_discover` and `mcp_od_snmp_network_topology` refuse a range larger than a /24.
-    They searched its first 254 addresses and did not say so.
+  - `mcp_od_snmp_discover` and `mcp_od_snmp_network_topology` refuse a range larger than a /24, unless
+    `MCP_OD_MAX_SNMP_DISCOVERY_ADDRESSES` allows more, up to 4,096 addresses. They searched its first 254
+    addresses and did not say so.
+  - An nmap or SNMP result is at most 4 MiB long, and says when it was cut. `MCP_OD_MAX_RESULT_BYTES`
+    changes that.
   - `mcp_od_net_wget` returns at most 2 MiB and follows `max_redirect` exactly.
 
 - **The host and the compose stack give away less by default.**
@@ -357,7 +360,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   encrypted when it has a privacy key. SNMP requests always use UDP.
 - **Text that an SNMP device returns stays one value.** A line break in it no longer starts another
   result.
-- **SNMP sessions expire** after 10 minutes without use, and at most 256 are open.
+- **SNMP sessions expire** after 10 minutes without use, and at most 256 are open. They are forgotten
+  when the snmp plugin is deactivated and when the server stops.
+- **SNMP results count what a device sent without being asked for it**, as `droppedVarbinds`. Those
+  values are left out, as before.
+- **A program stopped for writing too much no longer fills the server's memory** when it goes on
+  writing until it ends.
+- **An answer from Proxmox that lacks a record's id or state is refused**, with the name of the field.
+  Other fields may be missing or change, and show as a dash. Texts in an answer are cut at 16,384
+  characters.
+- **The Proxmox, Zabbix and openapi-bridge tools escape text from other systems in the same way** in
+  the markdown format. The Zabbix tools put their data in a fenced JSON block, where nothing in it is a
+  link, an image or HTML.
 - **`MCP_OD_FETCH_PUBLIC_ONLY` limits `mcp_od_net_wget` to the public internet.** It is off by default.
 - **Every use of a stored credential is recorded with its caller and destination.** The credential
   audit log names the caller and the plugin on each line, and the Proxmox tools write a `use` line
@@ -658,6 +672,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Plugins can clean up when they are deactivated.** The entry may export `deactivatePlugin`, which
+  the server calls on deactivation, update, uninstall and shutdown, for at most 5 seconds
+  ([The Deactivation Hook](docs/PLUGIN_AUTHORING.md#the-deactivation-hook)). The limit for the whole
+  shutdown is 16 seconds instead of 10, to leave room for it, and the compose files give the server 20
+  seconds before Docker kills it.
 - **A tool to sign a packaged plugin with a key you already hold.** `scripts/sign-plugin/` signs with
   AWS KMS, Google Cloud KMS, Azure Key Vault, HashiCorp Vault, OpenBao, a PKCS#11 device or a
   passphrase-protected key file, or takes a signature made elsewhere, with Cosign say. It works out the
