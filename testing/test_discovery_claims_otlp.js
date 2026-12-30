@@ -60,6 +60,9 @@ const {
 // mcp-open-discovery/mcp_od_zabbix_host_discover, and the host validator now requires the asserter
 // to name the tool the seam actually observed.
 const ASSERTING_TOOL = 'mcp_od_zabbix_host_discover';
+
+// Now, because the host refuses a claim whose time is not the time of the call it came from.
+const ASSERTED_AT = new Date().toISOString();
 const { validateClaimBatch } = validation;
 
 let failures = 0;
@@ -227,7 +230,7 @@ function draft(overrides = {}) {
 function batchOf(drafts) {
   return buildClaimBatch({
     asserter: 'mcp-open-discovery/mcp_od_zabbix_host_discover',
-    asserted_at: '2026-10-10T12:00:00.000Z',
+    asserted_at: ASSERTED_AT,
     drafts,
   });
 }
@@ -313,7 +316,7 @@ async function main() {
     // a Number would silently lose the low digits.
     assert.match(nanos, /^[0-9]{19}$/);
     assert.equal(nanos.endsWith('000000'), true, 'millisecond input must land on a whole-millisecond nanosecond value');
-    assert.equal(BigInt(nanos) / 1000000n, BigInt(Date.parse('2026-10-10T12:00:00.000Z')));
+    assert.equal(BigInt(nanos) / 1000000n, BigInt(Date.parse(ASSERTED_AT)));
   });
 
   await check('the event name is carried BOTH as a field and as an attribute', () => {

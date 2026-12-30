@@ -148,6 +148,11 @@ export interface ZabbixClientConfig {
   password: string;
 }
 
+export interface ResolvedZabbixConfig extends ZabbixClientConfig {
+  /** The call named a server that is not the one ZABBIX_BASE_URL (or its default) names. */
+  callerChosen: boolean;
+}
+
 export interface JsonRpcRequest<T> {
   jsonrpc: '2.0';
   method: string;

@@ -5,6 +5,7 @@ import { SetLevelRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { AppConfig } from './config';
 import { assertInstallSourceSettings } from './plugins/marketplace/archive-download';
 import { bootstrapBuiltinPlugins, getStats, initialize } from './plugins/plugin-registry';
+import { readClaimsSettings } from './discovery-claims/collector-settings';
 import { configureDiscoveryClaims } from './discovery-claims/runtime';
 import { attachSessionServer, detachSessionServer } from './plugins/plugin-manager';
 import { runHostDeactivationHooks, stopPluginSandbox, type SandboxStopOutcome } from './plugins/plugin-tier-runtime';
@@ -262,12 +263,15 @@ export function createAppConfig(): AppConfig {
         300000,
       ),
     },
-    discoveryClaims: {
+    discoveryClaims: readClaimsSettings({
       enabled: booleanEnv('CLAIMS_ENABLED'),
-      endpoint: process.env.CLAIMS_OTLP_ENDPOINT || null,
-      logsEndpoint: process.env.CLAIMS_OTLP_LOGS_ENDPOINT || null,
-      exportTimeoutMs: parseIntEnv(process.env.CLAIMS_EXPORT_TIMEOUT_MS, 10000),
-    },
+      endpoint: process.env.CLAIMS_OTLP_ENDPOINT,
+      logsEndpoint: process.env.CLAIMS_OTLP_LOGS_ENDPOINT,
+      headers: process.env.CLAIMS_OTLP_HEADERS,
+      timeoutMs: process.env.CLAIMS_EXPORT_TIMEOUT_MS,
+      allowInsecureHttp: booleanEnv('CLAIMS_ALLOW_INSECURE_HTTP'),
+      allowCallerSources: booleanEnv('CLAIMS_ALLOW_CALLER_SOURCES'),
+    }),
   };
 
   assertOAuthTokenChecks(config.oauth, { allowAnyAudience: booleanEnv('OAUTH_ALLOW_ANY_AUDIENCE') });

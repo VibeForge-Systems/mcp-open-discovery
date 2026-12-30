@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
+
 import { z } from 'zod';
 
 import {
   ALIAS_KEYS,
   CLAIM_BOUNDS,
   CLAIM_BATCH_VERSION,
+  CLAIM_CONFIDENCE,
   DISCOVERY_CLAIM_TYPES,
   isRegisteredAliasKey,
   type DiscoveryClaim,
@@ -36,6 +39,30 @@ const MAX_VALUE_DEPTH = 8;
 /** Node budget for one claim's `value`, counted across the whole subtree. */
 const MAX_VALUE_NODES = 512;
 
+/**
+ * The most bytes one claim may take as JSON. The largest value the bounds above let through is about
+ * 1 MiB, and a real one is a few hundred bytes: a device's full interface list is a few thousand.
+ */
+export const MAX_CLAIM_BYTES = 64 * 1024;
+
+/**
+ * How far a producer's timestamps may lie outside the call that produced them.
+ *
+ * Every producer runs on this machine and reads the same clock, so the allowance is for a clock
+ * step during the call, not for skew between hosts. A probe is point-in-time (see valid_to in
+ * ./claims), so a time from before its own call is not one it can have observed.
+ */
+export const MAX_CLAIM_TIME_SKEW_MS = 60_000;
+
+/** The most confidence a scanned claim may carry: the highest the shared registry defines. */
+const MAX_CONFIDENCE = Math.max(...Object.values(CLAIM_CONFIDENCE));
+
+/** How many refused claims are described. The rest are counted. */
+export const MAX_REJECTIONS = 50;
+
+/** A reason can quote what the producer wrote, so its length is bounded too. */
+const MAX_REASON_LENGTH = 300;
+
 const AliasKeySchema = z
   .object({
     name: z.string().min(1).max(128),
@@ -58,6 +85,17 @@ const ClaimSchema = z
     confidence: z.number().min(0).max(1),
     evidence_ref: z.string().max(1024),
     status: z.literal('provisional'),
+    source: z
+      .object({
+        origin: z
+          .string()
+          .min(1)
+          .max(512)
+          .regex(/^https?:\/\/[^/\s@?#]+$/),
+        configured: z.literal(false),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -85,14 +123,63 @@ export interface ClaimBatchRejection {
   reason: string;
 }
 
+/**
+ * The latest refusals, and how many earlier ones were let go to make room.
+ *
+ * A producer can send thousands of refused claims in every call, so an unbounded list is memory the
+ * producer controls. The newest are kept because they describe what the producer does now.
+ */
+export class RejectionLog {
+  readonly entries: ClaimBatchRejection[] = [];
+  dropped = 0;
+
+  add(...rejections: ClaimBatchRejection[]): void {
+    for (const { index, reason } of rejections) {
+      // Rebuilt through JSON, so a short reason does not keep a long string it was cut from.
+      const shown = reason.length > MAX_REASON_LENGTH ? `${reason.slice(0, MAX_REASON_LENGTH)}…` : reason;
+      this.entries.push({ index, reason: JSON.parse(JSON.stringify(shown)) as string });
+      if (this.entries.length > MAX_REJECTIONS) {
+        this.entries.shift();
+        this.dropped += 1;
+      }
+    }
+  }
+}
+
+/**
+ * A claim as the host keeps it: what the producer observed, plus what only the host can say.
+ * Neither added field is exported; both are for whoever reviews the staged batch.
+ */
+export interface StagedClaim extends DiscoveryClaim {
+  /** The plugin that produced it, as the host loaded it. Null when the host was not told. */
+  producer: string | null;
+  /** Who called the tool, in the form an audit record uses (src/runtime/caller.ts). */
+  caller: string;
+}
+
+/** What the host knows about the call a batch arrived on. Nothing here comes from the producer. */
+export interface ClaimCallContext {
+  producer?: string | undefined;
+  caller?: string | undefined;
+  /** Epoch milliseconds. Both default to now. */
+  startedAt?: number | undefined;
+  receivedAt?: number | undefined;
+  /** Keep claims whose data came from a source the caller chose. Off unless the operator says so. */
+  allowCallerSources?: boolean | undefined;
+}
+
 export interface ValidatedClaimBatch {
-  batch: DiscoveryClaimBatch;
+  batch: Omit<DiscoveryClaimBatch, 'claims'> & { claims: StagedClaim[] };
   /**
    * Why individual claims were refused. ALWAYS reported, never silent: a producer whose claims are
    * being dropped has to be able to find out, and the alternative — a quietly shorter batch — is
    * the failure mode this repo has spent several changes removing elsewhere.
    */
   rejections: ClaimBatchRejection[];
+  /** Refusals beyond the ones described. Counted in `batch.dropped` like every other. */
+  rejectionsDropped: number;
+  /** The size of each kept claim as JSON, in the order of `batch.claims`. */
+  claimBytes: number[];
 }
 
 /**
@@ -111,10 +198,14 @@ function copyBounded(value: unknown, depth: number, budget: { nodes: number }): 
     return '[claim value exceeded the depth bound]';
   }
   if (value === null || typeof value !== 'object') {
-    if (typeof value === 'string' && value.length > CLAIM_BOUNDS.maxAttributeValueLength) {
+    if (typeof value === 'string') {
       return value.slice(0, CLAIM_BOUNDS.maxAttributeValueLength);
     }
-    return value;
+    // JSON has no form for these. As text they still reach the reader; dropped, they would not.
+    if (typeof value === 'bigint' || (typeof value === 'number' && !Number.isFinite(value))) {
+      return String(value);
+    }
+    return typeof value === 'number' || typeof value === 'boolean' ? value : null;
   }
   if (Array.isArray(value)) {
     const out: unknown[] = [];
@@ -133,9 +224,43 @@ function copyBounded(value: unknown, depth: number, budget: { nodes: number }): 
       break;
     }
     fields += 1;
-    out[key] = copyBounded(entry, depth + 1, budget);
+    Object.defineProperty(out, key, { value: copyBounded(entry, depth + 1, budget), enumerable: true });
   }
   return out;
+}
+
+/** Epoch milliseconds for an ISO 8601 date and time with a zone, else NaN. */
+function parseTimestamp(value: string): number {
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+    ? Date.parse(value)
+    : Number.NaN;
+}
+
+/**
+ * The id a claim is kept and exported under.
+ *
+ * COMPUTED HERE, NOT TAKEN FROM THE PRODUCER. A consumer discards a second claim with an id it has
+ * seen, so a producer that could choose the id could make another producer's claim disappear. The
+ * producer and the tool are part of what is hashed and both are the host's own knowledge, so two
+ * producers cannot arrive at one id. It stays a hash of the content, which is what makes asserting
+ * a batch twice harmless.
+ *
+ * SHA-256 over a JSON array rather than the producer's own fingerprint: that one is not built to
+ * resist someone looking for a collision, and it joins its parts with characters a part may contain.
+ */
+function hostClaimId(claim: Omit<StagedClaim, 'claim_id'>, tool: string): string {
+  const parts = [
+    claim.producer,
+    tool,
+    claim.source?.origin ?? null,
+    claim.type,
+    claim.subject.map((key) => JSON.stringify([key.name, key.value, key.scope ?? null])).sort(),
+    claim.predicate,
+    claim.value,
+    // To the second, so two reports of one fact within one probe agree.
+    claim.asserted_at.slice(0, 19),
+  ];
+  return createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32);
 }
 
 /**
@@ -172,8 +297,11 @@ function asserterNamesTool(asserter: string, assertingTool: string, producer: st
 export function validateClaimBatch(
   payload: unknown,
   assertingTool: string,
-  producer: string = DEFAULT_PRODUCER,
+  context: ClaimCallContext = {},
 ): ValidatedClaimBatch | null {
+  const receivedAt = context.receivedAt ?? Date.now();
+  const earliest = Math.min(context.startedAt ?? receivedAt, receivedAt) - MAX_CLAIM_TIME_SKEW_MS;
+  const latest = receivedAt + MAX_CLAIM_TIME_SKEW_MS;
   const envelope = BatchSchema.safeParse(payload);
   if (!envelope.success) {
     return null;
@@ -184,25 +312,28 @@ export function validateClaimBatch(
     return {
       batch: { v: CLAIM_BATCH_VERSION, claims: [], truncated: true, dropped: envelope.data.claims.length },
       rejections: [{ index: -1, reason: `unsupported claim batch version ${envelope.data.v}` }],
+      rejectionsDropped: 0,
+      claimBytes: [],
     };
   }
 
-  const claims: DiscoveryClaim[] = [];
-  const rejections: ClaimBatchRejection[] = [];
+  const claims: StagedClaim[] = [];
+  const rejections = new RejectionLog();
+  const claimBytes: number[] = [];
   let dropped = typeof envelope.data.dropped === 'number' ? envelope.data.dropped : 0;
 
   for (let index = 0; index < envelope.data.claims.length; index += 1) {
     if (claims.length >= CLAIM_BOUNDS.maxClaimsPerBatch) {
       dropped += 1;
-      if (rejections.length === 0 || rejections[rejections.length - 1]?.reason !== 'batch claim cap reached') {
-        rejections.push({ index, reason: 'batch claim cap reached' });
+      if (rejections.entries.at(-1)?.reason !== 'batch claim cap reached') {
+        rejections.add({ index, reason: 'batch claim cap reached' });
       }
       continue;
     }
     const parsed = ClaimSchema.safeParse(envelope.data.claims[index]);
     if (!parsed.success) {
       dropped += 1;
-      rejections.push({ index, reason: parsed.error.issues[0]?.message ?? 'malformed claim' });
+      rejections.add({ index, reason: parsed.error.issues[0]?.message ?? 'malformed claim' });
       continue;
     }
     const claim = parsed.data;
@@ -213,21 +344,20 @@ export function validateClaimBatch(
     const unregistered = claim.subject.find((key) => !isRegisteredAliasKey(key.name));
     if (unregistered) {
       dropped += 1;
-      rejections.push({ index, reason: `alias key not in the registry: ${unregistered.name}` });
+      rejections.add({ index, reason: `alias key not in the registry: ${unregistered.name}` });
       continue;
     }
 
     // A claim may not attribute itself to a tool other than the one that produced it. The
     // asserter arrives inside the payload, so for a sandboxed plugin it is a string chosen by code
     // the host does not trust with its own egress, and it is the field a consumer weighs the
-    // observation by. Refused rather than rewritten: rewriting would invalidate the claim id,
-    // which is a content hash over the asserter among other things, and a producer that misstates
-    // its own provenance should be told rather than quietly corrected.
-    if (!asserterNamesTool(claim.asserter, assertingTool, producer)) {
+    // observation by. Refused rather than rewritten: a producer that misstates its own provenance
+    // should be told rather than quietly corrected.
+    if (!asserterNamesTool(claim.asserter, assertingTool, DEFAULT_PRODUCER)) {
       dropped += 1;
-      rejections.push({
+      rejections.add({
         index,
-        reason: `asserter ${claim.asserter} is not ${assertingTool} or ${producer}/${assertingTool}`,
+        reason: `asserter ${claim.asserter} is not ${assertingTool} or ${DEFAULT_PRODUCER}/${assertingTool}`,
       });
       continue;
     }
@@ -238,12 +368,35 @@ export function validateClaimBatch(
     // would make this server a participant in resolution it is specified never to perform.
     if (claim.type === 'same_as' || claim.type === 'not_same_as') {
       dropped += 1;
-      rejections.push({ index, reason: 'identity claims are resolved downstream and are refused here' });
+      rejections.add({ index, reason: 'identity claims are resolved downstream and are refused here' });
       continue;
     }
 
-    claims.push({
-      claim_id: claim.claim_id,
+    // An operator-configured source is the default a consumer assumes, so data from anywhere else is
+    // kept only when the operator has said they want it.
+    if (claim.source && context.allowCallerSources !== true) {
+      dropped += 1;
+      rejections.add({
+        index,
+        reason: 'the source was chosen by the caller of the tool, and CLAIMS_ALLOW_CALLER_SOURCES is off',
+      });
+      continue;
+    }
+
+    // Refused rather than replaced: a producer that sends another time may be reporting something it
+    // did not observe in this call, and stamping it as new would hide exactly that.
+    const assertedAt = parseTimestamp(claim.asserted_at);
+    const validFrom = parseTimestamp(claim.valid_from);
+    if (!(assertedAt >= earliest && assertedAt <= latest && validFrom >= earliest && validFrom <= latest)) {
+      dropped += 1;
+      rejections.add({
+        index,
+        reason: `asserted_at and valid_from must be ISO 8601 times within ${MAX_CLAIM_TIME_SKEW_MS / 1000} seconds of the call that produced the claim`,
+      });
+      continue;
+    }
+
+    const kept: Omit<StagedClaim, 'claim_id'> = {
       type: claim.type as DiscoveryClaim['type'],
       subject: claim.subject.map((key) =>
         // The key is rebuilt rather than spread so an absent scope stays ABSENT: under
@@ -257,17 +410,33 @@ export function validateClaimBatch(
       value: copyBounded(claim.value, 0, { nodes: MAX_VALUE_NODES }),
       asserter: claim.asserter,
       asserter_class: 'scanned',
-      asserted_at: claim.asserted_at,
-      valid_from: claim.valid_from,
-      confidence: claim.confidence,
+      asserted_at: new Date(assertedAt).toISOString(),
+      valid_from: new Date(validFrom).toISOString(),
+      confidence: Math.min(claim.confidence, MAX_CONFIDENCE),
       evidence_ref: claim.evidence_ref,
       status: 'provisional',
-    });
+      ...(claim.source ? { source: { origin: claim.source.origin, configured: false as const } } : {}),
+      producer: context.producer ?? null,
+      caller: context.caller ?? 'unknown',
+    };
+    const serialised = JSON.stringify({ claim_id: hostClaimId(kept, assertingTool), ...kept });
+    const bytes = Buffer.byteLength(serialised);
+    if (bytes > MAX_CLAIM_BYTES) {
+      dropped += 1;
+      rejections.add({ index, reason: `claim too large: ${bytes} bytes, and the limit is ${MAX_CLAIM_BYTES}` });
+      continue;
+    }
+    // Read back from the text that was measured, so what is kept shares no memory with the payload:
+    // a string cut short still holds all of the string it was cut from.
+    claims.push(JSON.parse(serialised) as StagedClaim);
+    claimBytes.push(bytes);
   }
 
   return {
     batch: { v: CLAIM_BATCH_VERSION, claims, truncated: dropped > 0, dropped },
-    rejections,
+    rejections: rejections.entries,
+    rejectionsDropped: rejections.dropped,
+    claimBytes,
   };
 }
 

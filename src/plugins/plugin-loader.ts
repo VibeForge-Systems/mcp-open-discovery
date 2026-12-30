@@ -1072,7 +1072,15 @@ export interface DiscoveryClaimSink {
    * on a successful call, and MUST NOT mutate `result`: a successful call is asserted to be
    * silent, and the result object is asserted to come back by identity.
    */
-  observe(event: { toolName: string; result: unknown; flags: Readonly<Record<string, unknown>> }): void;
+  observe(event: {
+    toolName: string;
+    result: unknown;
+    flags: Readonly<Record<string, unknown>>;
+    /** The SDK's request context, which names the caller when the transport signed them in. */
+    extra?: unknown;
+    /** When the call began, in epoch milliseconds: nothing it observed can be older. */
+    startedAt?: number;
+  }): void;
 }
 
 /** Whether a captured tool declared an input schema. Decides the handler's ARITY — see below. */
@@ -1173,6 +1181,7 @@ function observeDiscoveryClaims(
   handler: unknown,
   sink: DiscoveryClaimSink,
   readsFlagsFromFirstArgument: boolean,
+  declaresInputSchema: boolean,
 ): unknown {
   if (typeof handler !== 'function') {
     return handler;
@@ -1195,9 +1204,11 @@ function observeDiscoveryClaims(
       // SDK validated is left exactly as it was.
       forwarded = [remaining, ...args.slice(1)];
     }
+    const startedAt = Date.now();
     const result = await original.apply(this, forwarded);
     try {
-      sink.observe({ toolName, result, flags });
+      // The context's position follows the schema, as the note above says, flags or not.
+      sink.observe({ toolName, result, flags, extra: declaresInputSchema ? args[1] : args[0], startedAt });
     } catch (error) {
       // A side channel may never fail a probe that already succeeded. Reported on stderr because
       // silent is worse, and only on the failing path so the asserted success-path silence holds.
@@ -1300,7 +1311,13 @@ export async function applyCapturedRegistrations(
     }
     const config = extended.config;
     const handler = sink
-      ? observeDiscoveryClaims(tool.name, classifyRuntimeRefusals(tool.name, tool.handler), sink, extended.flagged)
+      ? observeDiscoveryClaims(
+          tool.name,
+          classifyRuntimeRefusals(tool.name, tool.handler),
+          sink,
+          extended.flagged,
+          declaresInputSchema,
+        )
       : classifyRuntimeRefusals(tool.name, tool.handler);
     if (typeof server.registerTool === 'function') {
       // The plugin tool-definition shapes are structurally compatible with the SDK's

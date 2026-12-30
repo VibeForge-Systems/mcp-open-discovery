@@ -1,8 +1,15 @@
 import { z } from 'zod';
 import { z as z3 } from 'zod/v3';
 
-import { CLAIM_BATCH_META_KEY, CLAIM_BOUNDS, type DiscoveryClaim } from './claims';
-import { validateClaimBatch, type ClaimBatchRejection } from './validate';
+import { actorFrom, type CallerExtra } from '../runtime/caller';
+import { CLAIM_BATCH_META_KEY, CLAIM_BOUNDS } from './claims';
+import {
+  RejectionLog,
+  validateClaimBatch,
+  type ClaimBatchRejection,
+  type ClaimCallContext,
+  type StagedClaim,
+} from './validate';
 
 /**
  * THE HOST SIDE OF THE CLAIMS SEAM: what a tool call's claims are staged into, and the flags the
@@ -35,23 +42,44 @@ const MAX_OPEN_BATCHES = 64;
 /** Hard cap on retained claims across all batches, so an unattended server cannot grow forever. */
 const MAX_STAGED_CLAIMS = CLAIM_BOUNDS.maxClaimsPerBatch * 4;
 
+/** The same limit in bytes, for claims that are few and large. */
+export const MAX_STAGED_BYTES = 16 * 1024 * 1024;
+
 export interface StagedBatch {
   batchId: string;
-  claims: DiscoveryClaim[];
+  claims: StagedClaim[];
   /** Claims refused or dropped while staging, so a caller can see it is not seeing everything. */
   dropped: number;
+  /** The latest refusals. `rejectionsDropped` counts the earlier ones that made room for them. */
   rejections: ClaimBatchRejection[];
+  rejectionsDropped: number;
   /** Tool names that contributed, in first-contribution order. */
   contributors: string[];
 }
 
 export interface DiscoveryClaimStore {
-  stage(batchId: string, toolName: string, payload: unknown): StagedBatch | null;
+  stage(batchId: string, toolName: string, payload: unknown, context?: ClaimCallContext): StagedBatch | null;
+  /** A copy: what is staged later does not appear in it. Its claims are the stored objects. */
   get(batchId: string): StagedBatch | null;
-  list(): Array<{ batchId: string; claimCount: number; contributors: string[] }>;
+  list(): Array<{ batchId: string; claimCount: number; dropped: number; contributors: string[] }>;
   discard(batchId: string): boolean;
+  /**
+   * Take an exported snapshot out of its batch and nothing else, and return how many claims remain.
+   * An export is awaited, and probes keep staging into the same batch while it runs.
+   */
+  settle(exported: StagedBatch): number;
   /** Total retained claims, for the health surface. */
   size(): number;
+  /** Whole batches removed to stay inside the limits, since the server started. */
+  evicted(): { batches: number; claims: number };
+}
+
+interface HeldBatch {
+  claims: Map<StagedClaim, number>;
+  bytes: number;
+  dropped: number;
+  rejections: RejectionLog;
+  contributors: string[];
 }
 
 /**
@@ -64,44 +92,80 @@ export interface DiscoveryClaimStore {
  * that belongs with the scratchpad work rather than ahead of it.
  */
 export function createDiscoveryClaimStore(): DiscoveryClaimStore {
-  const batches = new Map<string, StagedBatch>();
+  const batches = new Map<string, HeldBatch>();
   let retained = 0;
+  let retainedBytes = 0;
+  const evicted = { batches: 0, claims: 0 };
 
+  function remove(batchId: string): HeldBatch | null {
+    const batch = batches.get(batchId);
+    if (!batch) {
+      return null;
+    }
+    retained -= batch.claims.size;
+    retainedBytes -= batch.bytes;
+    batches.delete(batchId);
+    return batch;
+  }
+
+  /** Oldest first. The batch just written is the newest and fits on its own, so it always stays. */
   function evictIfNeeded(): void {
-    while (batches.size > MAX_OPEN_BATCHES || retained > MAX_STAGED_CLAIMS) {
+    while (batches.size > MAX_OPEN_BATCHES || retained > MAX_STAGED_CLAIMS || retainedBytes > MAX_STAGED_BYTES) {
       const oldest = batches.keys().next();
       if (oldest.done) {
         return;
       }
-      const evicted = batches.get(oldest.value);
-      retained -= evicted ? evicted.claims.length : 0;
-      batches.delete(oldest.value);
+      evicted.claims += remove(oldest.value)?.claims.size ?? 0;
+      evicted.batches += 1;
     }
   }
 
+  function snapshot(batchId: string, batch: HeldBatch): StagedBatch {
+    return {
+      batchId,
+      claims: [...batch.claims.keys()],
+      dropped: batch.dropped,
+      rejections: [...batch.rejections.entries],
+      rejectionsDropped: batch.rejections.dropped,
+      contributors: [...batch.contributors],
+    };
+  }
+
   return {
-    stage(batchId, toolName, payload) {
-      const validated = validateClaimBatch(payload, toolName);
+    stage(batchId, toolName, payload, context) {
+      const validated = validateClaimBatch(payload, toolName, context);
       if (!validated) {
         return null;
       }
-      const existing = batches.get(batchId);
-      const batch: StagedBatch = existing ?? {
-        batchId,
-        claims: [],
+      const batch: HeldBatch = batches.get(batchId) ?? {
+        claims: new Map(),
+        bytes: 0,
         dropped: 0,
-        rejections: [],
+        rejections: new RejectionLog(),
         contributors: [],
       };
+      batch.dropped += validated.batch.dropped;
+      batch.rejections.dropped += validated.rejectionsDropped;
+      batch.rejections.add(...validated.rejections);
       // Append-only: ten tools reporting on one host produce ten claims, each with its own
       // asserter and confidence. Nothing is overwritten and nothing is collapsed, because
       // collapsing them is the identity resolution this server is specified never to perform.
-      for (const claim of validated.batch.claims) {
-        batch.claims.push(claim);
+      let full = 0;
+      validated.batch.claims.forEach((claim, index) => {
+        const bytes = validated.claimBytes[index] ?? 0;
+        if (batch.claims.size >= MAX_STAGED_CLAIMS || batch.bytes + bytes > MAX_STAGED_BYTES) {
+          full += 1;
+          return;
+        }
+        batch.claims.set(claim, bytes);
+        batch.bytes += bytes;
         retained += 1;
+        retainedBytes += bytes;
+      });
+      if (full > 0) {
+        batch.dropped += full;
+        batch.rejections.add({ index: -1, reason: `the batch is full, so ${full} claims were not staged` });
       }
-      batch.dropped += validated.batch.dropped;
-      batch.rejections.push(...validated.rejections);
       if (!batch.contributors.includes(toolName)) {
         batch.contributors.push(toolName);
       }
@@ -109,28 +173,51 @@ export function createDiscoveryClaimStore(): DiscoveryClaimStore {
       batches.delete(batchId);
       batches.set(batchId, batch);
       evictIfNeeded();
-      return batches.get(batchId) ?? null;
+      return snapshot(batchId, batch);
     },
     get(batchId) {
-      return batches.get(batchId) ?? null;
+      const batch = batches.get(batchId);
+      return batch ? snapshot(batchId, batch) : null;
     },
     list() {
-      return [...batches.values()].map((batch) => ({
-        batchId: batch.batchId,
-        claimCount: batch.claims.length,
+      return [...batches].map(([batchId, batch]) => ({
+        batchId,
+        claimCount: batch.claims.size,
+        dropped: batch.dropped,
         contributors: [...batch.contributors],
       }));
     },
     discard(batchId) {
-      const batch = batches.get(batchId);
+      return remove(batchId) !== null;
+    },
+    settle(exported) {
+      const batch = batches.get(exported.batchId);
       if (!batch) {
-        return false;
+        return 0;
       }
-      retained -= batch.claims.length;
-      return batches.delete(batchId);
+      for (const claim of exported.claims) {
+        const bytes = batch.claims.get(claim);
+        // Absent when another export of the batch settled first, or when the batch was evicted and
+        // begun again under the same name. Either way it is not this export's to remove.
+        if (bytes !== undefined) {
+          batch.claims.delete(claim);
+          batch.bytes -= bytes;
+          retained -= 1;
+          retainedBytes -= bytes;
+        }
+      }
+      // A refusal recorded during the export was not in the report, so the batch stays to show it.
+      if (batch.claims.size === 0 && batch.dropped <= exported.dropped) {
+        remove(exported.batchId);
+        return 0;
+      }
+      return batch.claims.size;
     },
     size() {
       return retained;
+    },
+    evicted() {
+      return { ...evicted };
     },
   };
 }
@@ -228,6 +315,8 @@ export const DEFAULT_BATCH_ID = 'default';
 
 export interface DiscoveryClaimSinkDeps {
   store: DiscoveryClaimStore;
+  /** Stage claims whose data came from a source the caller of the tool chose. */
+  allowCallerSources?: boolean;
   /** Called only on a staging failure. Never called on the success path, which is asserted silent. */
   onProblem?: (message: string) => void;
 }
@@ -245,7 +334,14 @@ export function createDiscoveryClaimSink(deps: DiscoveryClaimSinkDeps) {
     flagShape: CLAIM_FLAG_SHAPE as unknown as Readonly<Record<string, unknown>>,
     flagShapeZod3: CLAIM_FLAG_SHAPE_ZOD3 as unknown as Readonly<Record<string, unknown>>,
     flagNames: CLAIM_FLAG_NAMES,
-    observe(event: { toolName: string; result: unknown; flags: Readonly<Record<string, unknown>> }): void {
+    observe(event: {
+      toolName: string;
+      result: unknown;
+      flags: Readonly<Record<string, unknown>>;
+      extra?: unknown;
+      startedAt?: number;
+      producer?: string;
+    }): void {
       const meta =
         event.result && typeof event.result === 'object'
           ? (event.result as { _meta?: Record<string, unknown> })._meta
@@ -261,7 +357,12 @@ export function createDiscoveryClaimSink(deps: DiscoveryClaimSinkDeps) {
         return;
       }
       const batchId = typeof event.flags.batch_id === 'string' ? event.flags.batch_id : DEFAULT_BATCH_ID;
-      const staged = deps.store.stage(batchId, event.toolName, payload);
+      const staged = deps.store.stage(batchId, event.toolName, payload, {
+        producer: event.producer,
+        caller: actorFrom(event.extra as CallerExtra | undefined),
+        startedAt: event.startedAt,
+        allowCallerSources: deps.allowCallerSources,
+      });
       if (!staged && deps.onProblem) {
         deps.onProblem(`${event.toolName} produced a claim payload that is not a readable batch`);
       }

@@ -68,6 +68,10 @@ export interface DiscoveryClaimsConfig {
   logsEndpoint: string | null;
   /** Bounds an awaited export. The default for fetch is none at all, which leaks the request. */
   exportTimeoutMs: number;
+  /** Sent with every export. Secrets: never logged, never returned to a caller. */
+  headers: Readonly<Record<string, string>>;
+  /** Stage claims whose data came from a source the caller of the tool chose. */
+  allowCallerSources: boolean;
 }
 
 export interface AppConfig {

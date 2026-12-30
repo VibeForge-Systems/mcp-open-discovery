@@ -50,6 +50,7 @@ export function configureDiscoveryClaims(options: {
     store,
     sink: createDiscoveryClaimSink({
       store,
+      allowCallerSources: options.config.allowCallerSources,
       ...(options.onProblem ? { onProblem: options.onProblem } : {}),
     }),
     config: options.config,
@@ -67,9 +68,16 @@ export function resetDiscoveryClaims(): void {
  *
  * Undefined is what the sandbox child effectively passes, which is why double emission cannot
  * happen: the child never calls this function at all.
+ *
+ * `producer` is the plugin whose tools the sink will watch. The host knows it and the plugin does
+ * not supply it, so a stored claim's producer is a fact rather than a statement by the producer.
  */
-export function getDiscoveryClaimSink(): ReturnType<typeof createDiscoveryClaimSink> | undefined {
-  return runtime?.sink;
+export function getDiscoveryClaimSink(producer?: string): ReturnType<typeof createDiscoveryClaimSink> | undefined {
+  const sink = runtime?.sink;
+  if (!sink || producer === undefined) {
+    return sink;
+  }
+  return { ...sink, observe: (event) => sink.observe({ ...event, producer }) };
 }
 
 /** The staging store, for the health surface and for suites. Null when unconfigured. */

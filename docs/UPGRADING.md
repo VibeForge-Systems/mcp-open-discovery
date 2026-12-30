@@ -355,6 +355,21 @@ tools refuse input they used to ignore. A spec that no longer loads does not sto
 | pass a Zabbix `limit` over 10,000, or not a whole number                                           | use 1 to 10,000                                                                                                                                 |
 | read `structuredContent` of a Zabbix list                                                          | expect a `query` next to `items`, with the hosts, window and limit used, and `limitReached`                                                     |
 
+## Discovery claims
+
+These apply with `CLAIMS_ENABLED` on, except the last two.
+[Discovery claim export](ENVIRONMENT_VARIABLES.md#discovery-claim-export) has every setting and limit.
+
+| If you                                                                               | Then                                                                                                                                                        |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| export to a collector on another host over `http`                                    | use `https`, or set `CLAIMS_ALLOW_INSECURE_HTTP=true`. The server does not start otherwise                                                                  |
+| have a `CLAIMS_EXPORT_TIMEOUT_MS` that is not a whole number from 100 to 300000      | correct it. The server does not start otherwise. A value that is not a number used to mean the default                                                      |
+| have a collector endpoint that redirects                                             | set the endpoint to the address it redirects to                                                                                                             |
+| keep a token for the collector in a proxy because the endpoint cannot carry one      | you can set `CLAIMS_OTLP_HEADERS` instead                                                                                                                   |
+| match exported claims by `claim.id` with ones from before the upgrade                | expect a different id for the same content. The server computes it now                                                                                      |
+| stage claims from a Zabbix server named with `baseUrl` that is not `ZABBIX_BASE_URL` | set `CLAIMS_ALLOW_CALLER_SOURCES=true`. The claims then carry that server's origin. This needs the `zabbix` plugin of this release                          |
+| run a plugin that makes claims                                                       | see that it stamps them with the time of the call, and stays inside the size limits. Its claims are refused otherwise, and `mcp_od_claims_pending` says why |
+
 ## The CMDB memory
 
 memory-cmdb now limits what it stores. What the database holds already is kept and stays readable,
