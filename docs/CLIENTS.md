@@ -27,7 +27,7 @@ this shape, under an `mcpServers` key:
   "mcpServers": {
     "open-discovery": {
       "command": "node",
-      "args": ["/path/to/mcp-open-discovery/dist-ts/src/main.js"],
+      "args": ["--disable-sigusr1", "/path/to/mcp-open-discovery/dist-ts/src/main.js"],
       "env": { "TRANSPORT_MODE": "stdio" }
     }
   }
@@ -42,7 +42,7 @@ Where the entry goes depends on the client:
 
   ```bash
   claude mcp add --scope project --env TRANSPORT_MODE=stdio --transport stdio open-discovery \
-    -- node /path/to/mcp-open-discovery/dist-ts/src/main.js
+    -- node --disable-sigusr1 /path/to/mcp-open-discovery/dist-ts/src/main.js
   ```
 
 - **Claude Desktop** reads `claude_desktop_config.json`, in `~/Library/Application Support/Claude/`
@@ -59,7 +59,7 @@ Where the entry goes depends on the client:
       "open-discovery": {
         "type": "stdio",
         "command": "node",
-        "args": ["/path/to/mcp-open-discovery/dist-ts/src/main.js"],
+        "args": ["--disable-sigusr1", "/path/to/mcp-open-discovery/dist-ts/src/main.js"],
         "env": { "TRANSPORT_MODE": "stdio" }
       }
     }
@@ -81,6 +81,10 @@ The entry follows these rules:
   connection the same way. The server writes its own log to standard error.
   [Never Write To Stdout](PLUGIN_AUTHORING.md#never-write-to-stdout) states the same rule for
   plugin code.
+- **Keep `--disable-sigusr1` in front of the path.** It stops Node opening its debugger when the
+  process gets a `SIGUSR1`, which a plugin in the sandbox child can send
+  ([Signals](PLUGIN_SANDBOXING.md#signals)). A server started without it protects itself and logs a
+  warning, except on Windows, where it starts without the plugins it would route.
 - **Give `args` the absolute path to `dist-ts/src/main.js`.** The server needs no working directory:
   it finds its own tree from where that file is.
   [Paths and the working directory](ENVIRONMENT_VARIABLES.md#paths-and-the-working-directory) lists
@@ -306,7 +310,7 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"stdio-check","version":"1.0.0"}}}' \
   '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
-  | TRANSPORT_MODE=stdio node /path/to/mcp-open-discovery/dist-ts/src/main.js 2>/dev/null \
+  | TRANSPORT_MODE=stdio node --disable-sigusr1 /path/to/mcp-open-discovery/dist-ts/src/main.js 2>/dev/null \
   | jq 'select(.id == 2) | .result.tools | length'
 ```
 

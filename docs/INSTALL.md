@@ -21,7 +21,7 @@ operator takes on. Once the server runs, [Connecting a client](CLIENTS.md) is th
 - Node.js `^22.15.0 || >=24`, the `engines.node` range in `package.json`. Node 23 is outside it.
   The image in `docker/Dockerfile` and the CI workflow in `.github/workflows/ci.yml` use Node 24.
   The systemd unit and the image start Node with `--use-system-ca`, which the 22.x line has from
-  22.15.0.
+  22.15.0, and with `--disable-sigusr1` ([Signals](PLUGIN_SANDBOXING.md#signals)).
 - A build with full ICU, as the official Node.js builds are. This prints `enero` when the full
   locale data is present:
 
@@ -469,7 +469,7 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
   `scripts/server.env.template`, owned by `root` with group `mcpod` and mode 0640. It holds a
   generated `MCP_CREDS_KEY`. Keep a copy: the credential store cannot be decrypted without it.
 - **The unit** `/etc/systemd/system/mcp-open-discovery.service`, enabled and started unless
-  `--no-start`. It runs `/usr/bin/node --use-system-ca dist-ts/src/main.js` as `mcpod` from
+  `--no-start`. It runs `/usr/bin/node --use-system-ca --disable-sigusr1 dist-ts/src/main.js` as `mcpod` from
   `/opt/mcp-open-discovery`, restarts it on failure, and logs to the journal. Its confinement
   includes:
   - `AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN`, so the server and every process it starts hold

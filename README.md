@@ -85,7 +85,7 @@ curl -s http://127.0.0.1:6270/health
   "mcpServers": {
     "open-discovery": {
       "command": "node",
-      "args": ["/path/to/mcp-open-discovery/dist-ts/src/main.js"],
+      "args": ["--disable-sigusr1", "/path/to/mcp-open-discovery/dist-ts/src/main.js"],
       "env": { "TRANSPORT_MODE": "stdio" }
     }
   }

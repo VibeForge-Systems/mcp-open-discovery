@@ -25,6 +25,15 @@
 import { z } from 'zod';
 
 import type { PermissionDenial } from '../types/tool.types';
+import {
+  SANDBOX_MAX_DESCRIPTION_LENGTH,
+  SANDBOX_MAX_NAME_LENGTH,
+  SANDBOX_MAX_PROMPTS,
+  SANDBOX_MAX_RESOURCES,
+  SANDBOX_MAX_TITLE_LENGTH,
+  SANDBOX_MAX_TOOLS,
+  SANDBOX_MAX_URI_LENGTH,
+} from './limits';
 
 /**
  * Load a plugin bundle from a path the child can already read, and return what it registered.
@@ -75,10 +84,16 @@ export const SandboxActivateRequestSchema = z.object({
   }),
 });
 
+// The bounds are in the schema because the host parses the child's answer with it. What a name may BE,
+// and how large a schema may be, is decided in advertisement-policy.ts.
+const capabilityName = z.string().max(SANDBOX_MAX_NAME_LENGTH);
+const capabilityTitle = z.string().max(SANDBOX_MAX_TITLE_LENGTH);
+const capabilityDescription = z.string().max(SANDBOX_MAX_DESCRIPTION_LENGTH);
+
 export const SandboxToolAdvertisementSchema = z.object({
-  name: z.string(),
-  title: z.string().optional(),
-  description: z.string().optional(),
+  name: capabilityName,
+  title: capabilityTitle.optional(),
+  description: capabilityDescription.optional(),
   /** Absent when the plugin registered the tool without one. */
   inputSchema: jsonSchema.optional(),
   outputSchema: jsonSchema.optional(),
@@ -86,21 +101,21 @@ export const SandboxToolAdvertisementSchema = z.object({
 });
 
 export const SandboxResourceAdvertisementSchema = z.object({
-  name: z.string(),
+  name: capabilityName,
   /** Set for a static resource. */
-  uri: z.string().optional(),
+  uri: z.string().max(SANDBOX_MAX_URI_LENGTH).optional(),
   /**
    * Set for a template. The SDK's `ResourceTemplate` is a live object with callbacks on it, so
    * only its uriTemplate string crosses; the host rebuilds a template around its proxy reader.
    */
-  uriTemplate: z.string().optional(),
+  uriTemplate: z.string().max(SANDBOX_MAX_URI_LENGTH).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const SandboxPromptAdvertisementSchema = z.object({
-  name: z.string(),
-  title: z.string().optional(),
-  description: z.string().optional(),
+  name: capabilityName,
+  title: capabilityTitle.optional(),
+  description: capabilityDescription.optional(),
   /** The prompt's argsSchema, converted the same way a tool's inputSchema is. */
   argsSchema: jsonSchema.optional(),
 });
@@ -114,9 +129,9 @@ export const SandboxPromptAdvertisementSchema = z.object({
  * over this same connection (§5).
  */
 export const SandboxCapabilityAdvertisementSchema = z.object({
-  tools: z.array(SandboxToolAdvertisementSchema),
-  resources: z.array(SandboxResourceAdvertisementSchema),
-  prompts: z.array(SandboxPromptAdvertisementSchema),
+  tools: z.array(SandboxToolAdvertisementSchema).max(SANDBOX_MAX_TOOLS),
+  resources: z.array(SandboxResourceAdvertisementSchema).max(SANDBOX_MAX_RESOURCES),
+  prompts: z.array(SandboxPromptAdvertisementSchema).max(SANDBOX_MAX_PROMPTS),
 });
 
 export const SandboxActivateResultSchema = z
@@ -201,6 +216,15 @@ export interface SandboxToolResultStructuredContent {
  */
 export const SANDBOX_OUTCOME_UNKNOWN_CODE = 'ERR_SANDBOX_OUTCOME_UNKNOWN';
 
+/** A reason for which the host itself kills the child. */
+export interface SandboxHostStop {
+  code: string;
+  message: string;
+}
+
+/** The child sent one message larger than the host reads. */
+export const SANDBOX_MESSAGE_TOO_LARGE_CODE = 'ERR_SANDBOX_MESSAGE_TOO_LARGE';
+
 export interface SandboxOutcomeUnknown {
   code: typeof SANDBOX_OUTCOME_UNKNOWN_CODE;
   /** Which sandbox died, for an operator staring at more than one. */
@@ -208,6 +232,8 @@ export interface SandboxOutcomeUnknown {
   /** The call that was in flight. */
   tool: string;
   outcome: 'unknown';
+  /** Why the host itself ended the child, when it did. */
+  cause?: string;
 }
 
 /**
@@ -221,6 +247,7 @@ export interface SandboxOutcomeUnknown {
 export function buildSandboxOutcomeUnknownResult(
   sandbox: string,
   tool: string,
+  cause?: SandboxHostStop | null,
 ): {
   resultType: 'complete';
   isError: true;
@@ -229,14 +256,21 @@ export function buildSandboxOutcomeUnknownResult(
 } {
   const text =
     `Sandbox '${sandbox}' exited while '${tool}' was in flight. ` +
-    `The outcome of this call is UNKNOWN: it may have completed, and it has NOT been retried.`;
+    `The outcome of this call is UNKNOWN: it may have completed, and it has NOT been retried.` +
+    (cause ? ` The host stopped the sandbox: ${cause.message}` : '');
   return {
     resultType: 'complete',
     isError: true,
     content: [{ type: 'text', text }],
     structuredContent: {
       error: text,
-      sandbox: { code: SANDBOX_OUTCOME_UNKNOWN_CODE, sandbox, tool, outcome: 'unknown' },
+      sandbox: {
+        code: SANDBOX_OUTCOME_UNKNOWN_CODE,
+        sandbox,
+        tool,
+        outcome: 'unknown',
+        ...(cause ? { cause: cause.code } : {}),
+      },
     },
   };
 }
@@ -337,3 +371,55 @@ export function buildSandboxCapabilityWithheldResult(details: SandboxWithholdDet
     },
   };
 }
+
+/**
+ * A call that finished in the child with an answer larger than the host relays. The call DID happen;
+ * only its answer is gone.
+ */
+export const SANDBOX_RESULT_TOO_LARGE_CODE = 'ERR_SANDBOX_RESULT_TOO_LARGE';
+
+export function sandboxResultTooLargeMessage(sandbox: string, operation: string, limit: number): string {
+  return (
+    `The answer to '${operation}' from sandbox '${sandbox}' is larger than ${limit} bytes and was discarded. ` +
+    'The call itself completed. Ask for less, for example with a filter or a smaller page.'
+  );
+}
+
+export function buildSandboxResultTooLargeResult(
+  sandbox: string,
+  tool: string,
+  limit: number,
+): {
+  resultType: 'complete';
+  isError: true;
+  content: Array<{ type: 'text'; text: string }>;
+  structuredContent: {
+    error: string;
+    sandbox: {
+      code: typeof SANDBOX_RESULT_TOO_LARGE_CODE;
+      sandbox: string;
+      tool: string;
+      outcome: 'completed';
+      limit: number;
+    };
+  };
+} {
+  const text = sandboxResultTooLargeMessage(sandbox, tool, limit);
+  return {
+    resultType: 'complete',
+    isError: true,
+    content: [{ type: 'text', text }],
+    structuredContent: {
+      error: text,
+      sandbox: { code: SANDBOX_RESULT_TOO_LARGE_CODE, sandbox, tool, outcome: 'completed', limit },
+    },
+  };
+}
+
+/**
+ * Where a `sandbox` field that the CHILD put in a result's `structuredContent` is moved to.
+ *
+ * `structuredContent.sandbox` is how the host states what became of a call (the three codes above), so
+ * only the host may write it. The plugin's own data is kept, under a name that says whose it is.
+ */
+export const SANDBOX_CHILD_FIELD = 'sandbox_from_plugin';

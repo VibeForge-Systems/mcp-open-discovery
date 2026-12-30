@@ -283,7 +283,7 @@ An allowed origin is echoed in `Access-Control-Allow-Origin`. The header is `*` 
 `<app>` is the app root: the directory holding `dist-ts/`, which the build writes, `plugins/src/`
 and `tools/`. The server finds it from the location of its own compiled modules (`deriveAppRoot` in
 `src/runtime/app-root.ts`), not from the directory it is started in. An MCP client can therefore
-launch `node /path/to/mcp-open-discovery/dist-ts/src/main.js` from any directory, with no `cwd`
+launch `node --disable-sigusr1 /path/to/mcp-open-discovery/dist-ts/src/main.js` from any directory, with no `cwd`
 setting and no `cd` wrapper.
 
 - **Read from the app root, and not configurable:** the built-in plugin sources
@@ -626,7 +626,9 @@ Each entry of `specs` in `OPENAPI_BRIDGE_CONFIG` takes these settings:
 A document may have at most 16 MiB and 2,000 operations after the filters, has to arrive within 20
 seconds, and may not expand to more than 250,000 values, or nest
 more than 100 levels, once its references are resolved. An API's
-answer may have at most 8 MiB. A spec that cannot be loaded does not stop the others, and
+answer may have at most 8 MiB. A result holds the answer twice, as text and as structured content, and
+may have at most 20 MiB from [the sandbox child](PLUGIN_SANDBOXING.md#limits-on-what-the-child-sends),
+so a large answer made of many short values can be refused below 8 MiB. A spec that cannot be loaded does not stop the others, and
 `openapi_bridge_status` lists it with the reason, along with every operation that got no tool.
 
 openapi-bridge runs in the sandbox child by default, and the child receives `OPENAPI_BRIDGE_CONFIG`

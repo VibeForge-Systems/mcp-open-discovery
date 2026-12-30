@@ -113,4 +113,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
 
 USER mcpuser
 
-CMD ["node", "--use-system-ca", "dist-ts/src/main.js"]
+CMD ["node", "--use-system-ca", "--disable-sigusr1", "dist-ts/src/main.js"]

@@ -62,10 +62,9 @@
  * itself is asserted in testing/test_sandbox_schema_bridge.js against the SDK's OWN renderer, which
  * is the only definition of "correct" that matters here.
  *
- * WHO WROTE THE SCHEMA DECIDES HOW MUCH OF IT THE HOST WILL RUN — see `SchemaProfile` below. Every
- * routed plugin today is a first-party builtin, so `trusted` is what actually executes; the
- * `untrusted` profile exists for the tier that does not exist yet
- * (docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md §4.6, stage 4) and has no caller in this tree.
+ * WHO WROTE THE SCHEMA DECIDES HOW MUCH OF IT THE HOST WILL RUN — see `SchemaProfile` below. A schema
+ * that came from the sandbox child is always converted as `untrusted`: the plugins routed there are
+ * first-party, but the boundary is about what the child sends, not about who wrote its code.
  */
 
 import { z } from 'zod';
@@ -81,20 +80,16 @@ export type UnsupportedReporter = (note: string) => void;
 /**
  * HOW MUCH OF A SCHEMA THE HOST IS WILLING TO RUN ON ITS AUTHOR'S BEHALF.
  *
- * `trusted` is what this module did before the profile existed, and it is what every caller in this
- * tree gets, because every routed plugin is a first-party builtin whose source sits in
- * `plugins/src`. ONE THING CHANGED FOR IT TOO and pretending otherwise would be the overstatement
+ * `untrusted` is what the supervisor uses for everything the child advertises. `trusted` is what this
+ * module did before the profile existed, and stays the default for a schema this process produced
+ * itself. ONE THING CHANGED FOR IT TOO and pretending otherwise would be the overstatement
  * in the other direction: duplicate entries in a `type` array are dropped before the rewrite in
  * `convertNode`, under BOTH profiles, because that is the amplifier itself rather than a policy
  * about who wrote the schema. JSON Schema forbids such duplicates and no zod renderer emits them —
  * measured: not one rendered input or prompt schema of the eleven builtins has a `type` array at
  * all, so the drop has nothing to remove under either profile — so nothing in this tree moves, but
  * "no schema in this tree" is not the same sentence as "byte-for-byte", and this file is the wrong
- * place to blur them. `untrusted` is the profile named by `CellPlan.schemaProfile` in
- * docs/archive/PLUGIN_SANDBOX_TIER3_DESIGN.md §4.2 for a tenant whose whole premise is that nobody
- * read its code. Nothing selects it yet. It lands before the tier it protects rather than with it, so that
- * the tier is a routing change against a mechanism already measured, not a mechanism and a routing
- * change measured together.
+ * place to blur them.
  *
  * The three differences are `pattern` (see `buildString`), a bound on nesting DEPTH and a bound on
  * the NUMBER OF NODES converted (both in `convertNode`). All three are the same PERMISSIVE
@@ -132,9 +127,8 @@ export type UnsupportedReporter = (note: string) => void;
  * (`SHARED_TIER_PLUGINS` in grants.ts), and proxmox is refused by code (`DATA_DIR_BLOCKED` in
  * src/plugins/plugin-tier.ts). On every schema of the plugins that can be routed (prompts,
  * openapi-bridge with no specification loaded, and zabbix), the two profiles give byte-identical
- * output and zero notes. So the difference between the profiles is still invisible on every schema
- * that reaches this converter, which is exactly what a mechanism that lands before its tenant should
- * look like.
+ * output and zero notes. A tool that openapi-bridge makes from a specification does lose the patterns
+ * the specification gives its parameters.
  */
 export type SchemaProfile = 'trusted' | 'untrusted';
 
@@ -572,6 +566,11 @@ function shapeFromObjectNode(
   const required = new Set(asStringArray(node.required) ?? []);
   const shape: ZodRawShape = {};
   for (const [key, property] of Object.entries(node.properties)) {
+    if (key === '__proto__') {
+      // Assigning it would replace the shape's prototype instead of adding a field.
+      ctx.report(`${pointer}/${key}: a property of this name is left out of the host copy`);
+      continue;
+    }
     const converted = convertNode(property, `${pointer}/${key}`, ctx, depth + 1);
     // `.default()` already carries the optionality; stacking `.optional()` on it costs the default
     // itself, so the child would be called with the key absent. See `decorate`.
@@ -590,11 +589,8 @@ function shapeFromObjectNode(
  * then tries to `safeParse` the bare object. Undefined means "this tool takes no arguments", which
  * is what an empty property set says.
  *
- * THE SECOND ARGUMENT TAKES EITHER FORM ON PURPOSE. It has always been the reporter, and the
- * profile is a mechanism with no caller: the supervisor's three call sites and the existing suite
- * all want `trusted`, which is what they already had. Widening the parameter rather than replacing
- * it keeps the diff to the thing that changed, and a caller that has a profile to state states it
- * as `{profile, report}` instead.
+ * THE SECOND ARGUMENT TAKES EITHER FORM: the reporter alone, which converts as `trusted`, or
+ * `{profile, report}`, which is what the supervisor passes.
  */
 export function jsonSchemaToZodShape(
   schema: JsonSchema | undefined,

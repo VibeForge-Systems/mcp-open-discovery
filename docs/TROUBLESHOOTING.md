@@ -16,7 +16,7 @@ behaviour in full.
   line, `transportModes` lists the transports selected, and `amqpEnabled` echoes `AMQP_ENABLED`,
   which is on by default and only allows AMQP; `Transport startup complete` says what started.
 - To see the log of a server that a stdio client launches, run the client's command in a terminal,
-  such as `TRANSPORT_MODE=stdio node /path/to/mcp-open-discovery/dist-ts/src/main.js`: the server
+  such as `TRANSPORT_MODE=stdio node --disable-sigusr1 /path/to/mcp-open-discovery/dist-ts/src/main.js`: the server
   waits for JSON-RPC on standard input and logs to the terminal until Ctrl-C.
 - `GET /health` answers without a token; [Health checks](OPERATIONS.md#health-checks) lists its
   fields.
@@ -678,6 +678,28 @@ grant that does not cover the deployment's layout. They are followed by
 the server process, which removes the boundary, so use it only to get running while the cause is
 fixed ([Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier),
 [The tiers](PLUGIN_SANDBOXING.md#the-tiers--what-is-built-and-what-is-not)).
+
+### `No plugin is run in the sandbox, because this process was started without --disable-sigusr1`
+
+**Cause.** On Windows, a server started without the flag cannot keep a process in the sandbox from
+opening its debugger, so it starts without the plugins it would route
+([Signals](PLUGIN_SANDBOXING.md#signals)).
+
+**Fix.** Add the flag to the command that starts the server:
+`node --disable-sigusr1 dist-ts/src/main.js`. The `npm run start*` scripts pass it.
+
+### `The sandbox child's answer for plugin '<id>' was refused: <reason>`
+
+**Cause.** A plugin in the sandbox child tried to register something the server does not accept from
+it: a name that its manifest does not declare, a name that another installed plugin declares, or more
+than [the limits](PLUGIN_SANDBOXING.md#limits-on-what-the-child-sends) allow. The error code is
+`ERR_SANDBOX_ADVERTISEMENT_REFUSED`, nothing of the answer is registered, and the plugin is not served.
+
+**Fix.** For `openapi-bridge`, the reason names the tool. If another plugin declares that name, set
+`toolPrefix` for the specification
+([its settings](ENVIRONMENT_VARIABLES.md#sandbox-tier)); if a limit was reached, expose fewer operations
+with `include`, `exclude` or `tags`. A shipped plugin that is refused without a change of configuration
+does not match its manifest: reinstall the server.
 
 ### `<name> is not a shared-tier plugin. MCPOD_SANDBOX_TIER selects a subset of: <list>.`
 
