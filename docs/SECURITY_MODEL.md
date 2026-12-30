@@ -97,7 +97,8 @@ checks no token, so anyone who can publish to the broker the server consumes fro
 tool. The broker's accounts and its network reach are the access control, so the server does not start
 AMQP on the broker's built-in `guest` login unless `AMQP_ALLOW_GUEST_LOGIN` is on. The `amqp` compose
 profile's are under [Shipped default credentials](#shipped-default-credentials), and the Ubuntu
-installer's broker is under [What it sets up](INSTALL.md#what-it-sets-up).
+installer's broker, which listens on loopback unless it is told otherwise, is under
+[AMQP clients on other machines](INSTALL.md#amqp-clients-on-other-machines).
 
 ## Where the boundary is, per plugin tier
 
@@ -159,14 +160,16 @@ wrapper is the outer boundary. `testing/test_exec_boundary_parity.js` pins the c
 - **The `mcp-server` container (`docker/compose.yml`)** runs as the non-root `mcpuser`, with a
   read-only root filesystem, every capability dropped except `NET_RAW`, `NET_ADMIN` and
   `NET_BIND_SERVICE`, which the file capabilities on `/usr/bin/nmap` name, and the runtime's default
-  seccomp profile. Docker grants no ambient capabilities, so the server process holds none of the
+  seccomp profile. Memory and the number of processes are limited, as in every compose service. It is
+  the one service without `no-new-privileges`, which turns file capabilities off. Docker grants no ambient capabilities, so the server process holds none of the
   three, and `nmap` gains them through its file capabilities. Inside the boundary are every binary
   in the image (`nmap`, `net-snmp-tools`, `wget`, `curl`, `bash`), the mounted data volume with the
   credential store, and every network the container joins.
 - **The systemd unit (`scripts/install_ubuntu.sh`)** runs the dedicated `mcpod` account under
   `ProtectSystem=strict`, which leaves `DATA_DIR` and the unit's private `/tmp` writable, with
-  `CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE`, restricted address
-  families and the further confinement the unit file comments. It also sets
+  `CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN`, `NoNewPrivileges`, limits on memory and
+  processes, restricted address families and the further confinement the unit file comments. The host's
+  `nmap` has no file capabilities, so no other account gets raw sockets from it. The unit also sets
   **`AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN`**. The server process holds both capabilities,
   and every process it starts inherits them, so on a bare-host install every plugin in the server
   process, installed plugins included, can open raw sockets and administer the host's network

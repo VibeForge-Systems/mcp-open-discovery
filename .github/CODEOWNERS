@@ -1,0 +1,15 @@
+# Who is asked to review a change to the paths a security decision rests on. GitHub requests the
+# review; whether it is required to merge is a setting of the branch (CONTRIBUTING.md, "What protects
+# main").
+/.github/                @nagual69
+/.vibeforge/             @nagual69
+/docker/                 @nagual69
+/scripts/                @nagual69
+/src/plugins/            @nagual69
+/src/runtime/            @nagual69
+/src/sandbox/            @nagual69
+/src/transports/         @nagual69
+/plugins/builtin/        @nagual69
+/plugins/src/credentials/ @nagual69
+/package.json            @nagual69
+/package-lock.json       @nagual69
