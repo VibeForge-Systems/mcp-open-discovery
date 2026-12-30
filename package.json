@@ -136,7 +136,7 @@
     "@types/express": "^5.0.6",
     "@types/node": "^24.0.0",
     "eslint": "^10.8.0",
-    "eslint-config-prettier": "^9.1.2",
+    "eslint-config-prettier": "^10.2.0",
     "json-schema-to-zod": "^2.6.1",
     "prettier": "^3.9.5",
     "typescript": "~5.5.4",
