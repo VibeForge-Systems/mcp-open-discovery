@@ -264,9 +264,10 @@ a routed built-in.
 
 A routed plugin's calls cross a process boundary, and that changes how its handlers are written.
 
-- **No retry and no automatic respawn.** A tool that had performed a side effect before the child
+- **No retry, and no automatic restart after a crash under a call.** A tool that had performed a side effect before the child
   died would perform it twice, and the host cannot tell whether it had (`SandboxSupervisor` in
-  `src/sandbox/supervisor.ts`). The child stays down until something restarts it
+  `src/sandbox/supervisor.ts`). The child stays down until something restarts it;
+  only an exit with no call in flight is followed by a restart
   ([§4.3](PLUGIN_SANDBOX_DESIGN.md#43-crash-detection-and-restart)).
 - **In-flight calls report an unknown outcome, not a failure.** The code is
   `ERR_SANDBOX_OUTCOME_UNKNOWN`, and the message says the call "may have completed, and it has NOT

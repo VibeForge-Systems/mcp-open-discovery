@@ -278,6 +278,11 @@ const MUST_EXIST = [
   'test_sandbox_advertisement_policy.js',
   'test_sandbox_child_limits.js',
   'test_debug_signal_guard.js',
+  // The same clause for the child's network and its end. test_sandbox_loopback_refused.js is the only
+  // suite in which the child calls its own server, and test_sandbox_child_lifecycle.js the only one that
+  // kills the host and looks for the child.
+  'test_sandbox_loopback_refused.js',
+  'test_sandbox_child_lifecycle.js',
   'test_permission_denial_classification.js',
   'test_tool_error_logging.js',
   'test_host_helper_parity.js',

@@ -588,12 +588,20 @@ function holderMayBeAlive(record: CredsLockRecord): boolean | undefined {
   }
 }
 
-function lockIsStale(record: CredsLockRecord | null): boolean {
+/**
+ * May the lock file `file`, last read as `record`, be broken?
+ *
+ * An absent file is NOT stale. It was released between the failed publish and the read, the name is
+ * free, and the next publish settles who gets it. Calling it stale would send the caller on to
+ * rename whatever is at the path by then, which can be a lock another process has just taken. A file
+ * that cannot be examined for any other reason has not been shown to be stale either.
+ */
+function lockIsStale(file: string, record: CredsLockRecord | null): boolean {
   if (!record) {
     try {
-      return Date.now() - fs.statSync(CREDS_LOCK_PATH).mtimeMs > CREDS_LOCK_INCOMPLETE_GRACE_MS;
+      return Date.now() - fs.statSync(file).mtimeMs > CREDS_LOCK_INCOMPLETE_GRACE_MS;
     } catch {
-      return true;
+      return false;
     }
   }
   if (Date.now() - record.takenAt > CREDS_LOCK_STALE_MS) {
@@ -602,28 +610,97 @@ function lockIsStale(record: CredsLockRecord | null): boolean {
   return holderMayBeAlive(record) === false;
 }
 
+// A process breaking a stale lock holds <lock>.break-<id>, where <id> names the one record it may
+// remove. The record's token is hashed, because it is read from a file and must not shape a path.
+const BREAK_MARKER = '.break-';
+
+function breakMarkerPath(file: string, judged: CredsLockRecord | null): string {
+  const id = crypto
+    .createHash('sha256')
+    .update(JSON.stringify([path.basename(file), judged?.token ?? null]))
+    .digest('hex')
+    .slice(0, 32);
+  return `${CREDS_LOCK_PATH}${BREAK_MARKER}${id}`;
+}
+
 /**
- * Remove a lock judged stale. rename(2), not unlink: of N processes breaking the same stale lock
- * exactly one rename succeeds, and the winner can inspect what it moved. If that is not the record
- * it judged (a live process took the name in between), it is put back with link(2), which cannot
- * clobber a newer lock.
+ * Remove the lock at `file` that was judged stale. Returns whether this call removed it.
+ *
+ * Judging a lock and removing it are separate steps, and several processes can judge the same one.
+ * If each then acted on its own judgement, a slow one would remove the lock the fast one had already
+ * replaced it with. So the right to remove a given record is itself exclusive: the breaker takes the
+ * marker for that record, reads the lock AGAIN, and removes it only if it is still that record and
+ * still stale. A crashed holder does not release its lock and nobody else may remove it, so it cannot
+ * change between that second read and the removal.
+ *
+ * A breaker can crash too. Its marker is an ordinary lock record, so it goes stale by the same rules
+ * and is broken by the same steps, under a marker of its own.
+ *
+ * What stays open needs a process that is alive but outran CREDS_LOCK_STALE_MS, as holder or as
+ * breaker, or a build without markers on the same store. For those the removal is a rename(2), not an
+ * unlink: a record other than the judged one is noticed and put back without clobbering a newer lock,
+ * though a third process can take the name while it is away.
  */
-function breakStaleLock(judged: CredsLockRecord | null): void {
-  const aside = `${CREDS_LOCK_PATH}.stale-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
-  try {
-    fs.renameSync(CREDS_LOCK_PATH, aside);
-  } catch {
-    return;
-  }
-  const moved = readLockRecord(aside);
-  if (moved && moved.token !== judged?.token) {
-    try {
-      fs.linkSync(aside, CREDS_LOCK_PATH);
-    } catch {
-      // The name is taken again; that holder is live and this round is lost.
+function breakStaleLock(file: string, judged: CredsLockRecord | null): boolean {
+  const marker = breakMarkerPath(file, judged);
+  const own = newLockRecord();
+  if (!publishLockRecord(writeTempFileSync(CREDS_LOCK_PATH, JSON.stringify(own)), marker)) {
+    const breaker = readLockRecord(marker);
+    if (lockIsStale(marker, breaker)) {
+      breakStaleLock(marker, breaker);
     }
+    return false;
   }
-  removeQuietly(aside);
+
+  try {
+    const current = readLockRecord(file);
+    if (current?.token !== judged?.token || !lockIsStale(file, current)) {
+      return false;
+    }
+    const aside = `${CREDS_LOCK_PATH}.stale-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+    try {
+      fs.renameSync(file, aside);
+    } catch {
+      return false;
+    }
+    const removed = readLockRecord(aside)?.token === judged?.token;
+    if (!removed) {
+      try {
+        publishExclusive(aside, file);
+      } catch {
+        // It cannot be put back. Its holder finds the lock gone when it releases.
+      }
+    }
+    removeQuietly(aside);
+    return removed;
+  } finally {
+    releaseLockRecord(marker, own.token);
+  }
+}
+
+function newLockRecord(): CredsLockRecord {
+  return {
+    token: crypto.randomBytes(16).toString('hex'),
+    pid: process.pid,
+    hostname: os.hostname(),
+    takenAt: Date.now(),
+  };
+}
+
+/** Publish the record in `temp` at `file` unless the name is taken, and remove `temp` either way. */
+function publishLockRecord(temp: string, file: string): boolean {
+  try {
+    return publishExclusive(temp, file);
+  } catch (error) {
+    // The holder's finaliser removes lock temporaries, which it cannot tell from a crashed
+    // process's debris; ours went with them. That only means this round was lost.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error;
+    }
+    return false;
+  } finally {
+    removeQuietly(temp);
+  }
 }
 
 /** Take the lock and return its token, or null when this directory cannot hold a lock at all. */
@@ -639,12 +716,7 @@ function acquireCredsLock(): string | null {
 
   const deadline = Date.now() + CREDS_LOCK_WAIT_MS;
   for (let attempt = 0; ; attempt += 1) {
-    const record: CredsLockRecord = {
-      token: crypto.randomBytes(16).toString('hex'),
-      pid: process.pid,
-      hostname: os.hostname(),
-      takenAt: Date.now(),
-    };
+    const record = newLockRecord();
     let temp: string;
     try {
       temp = writeTempFileSync(CREDS_LOCK_PATH, JSON.stringify(record));
@@ -654,23 +726,12 @@ function acquireCredsLock(): string | null {
       }
       throw error;
     }
-    try {
-      if (publishExclusive(temp, CREDS_LOCK_PATH)) {
-        return record.token;
-      }
-    } catch (error) {
-      // The holder's finaliser removes lock temporaries, which it cannot tell from a crashed
-      // process's debris; ours went with them. That only means this round was lost.
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        throw error;
-      }
-    } finally {
-      removeQuietly(temp);
+    if (publishLockRecord(temp, CREDS_LOCK_PATH)) {
+      return record.token;
     }
 
     const holder = readLockRecord(CREDS_LOCK_PATH);
-    if (lockIsStale(holder)) {
-      breakStaleLock(holder);
+    if (lockIsStale(CREDS_LOCK_PATH, holder) && breakStaleLock(CREDS_LOCK_PATH, holder)) {
       continue;
     }
     if (Date.now() >= deadline) {
@@ -685,13 +746,13 @@ function acquireCredsLock(): string | null {
   }
 }
 
-function releaseCredsLock(token: string): void {
-  const holder = readLockRecord(CREDS_LOCK_PATH);
-  if (holder && holder.token !== token) {
-    // Broken as stale and retaken while we ran; that lock is someone else's live work.
-    return;
+/** Remove the record at `file` if it is still the one `token` names. */
+function releaseLockRecord(file: string, token: string): void {
+  // Anything else means ours was broken as stale while we ran. The name is then free or someone
+  // else's live work, and a free name can be taken before an unlink reaches it, so leave both alone.
+  if (readLockRecord(file)?.token === token) {
+    removeQuietly(file);
   }
-  removeQuietly(CREDS_LOCK_PATH);
 }
 
 /**
@@ -723,7 +784,7 @@ export function withCredsLock<T>(operation: () => T): T {
   } finally {
     lockDepth -= 1;
     if (token !== null) {
-      releaseCredsLock(token);
+      releaseLockRecord(CREDS_LOCK_PATH, token);
     }
   }
 }
@@ -734,10 +795,11 @@ export function withCredsLock<T>(operation: () => T): T {
 
 /**
  * Remove what a crashed process left beside the store: temporaries of the store, the key, the
- * journal and the lock (any of which a SIGKILL can orphan, and one may hold a key), and lock files
- * a stale-break moved aside. Runs under the lock, so no writer is mid-write. A process that is
- * mid-acquire may lose its lock temporary to this, and simply retries. An aside is removed only
- * once it is old, because a breaker may still be inspecting it.
+ * journal and the lock (any of which a SIGKILL can orphan, and one may hold a key), and what a
+ * stale-break left: a lock file moved aside, and the breaker's marker. Runs under the lock, so no
+ * writer is mid-write. A process that is mid-acquire may lose its lock temporary to this, and simply
+ * retries. An aside or a marker is removed only once it is old, because a breaker may still be using
+ * it. One that is merely slow loses nothing: the lock is held, so its second read finds a live record.
  */
 function removeCrashedTemporaries(): void {
   let entries: string[];
@@ -749,12 +811,12 @@ function removeCrashedTemporaries(): void {
   const prefixes = [CREDS_STORE_PATH, CREDS_KEY_PATH, CREDS_KEY_NEXT_PATH, CREDS_LOCK_PATH].map(
     (file) => `${path.basename(file)}${TEMP_MARKER}`,
   );
-  const asidePrefix = `${path.basename(CREDS_LOCK_PATH)}.stale-`;
+  const breakPrefixes = ['.stale-', BREAK_MARKER].map((marker) => `${path.basename(CREDS_LOCK_PATH)}${marker}`);
   for (const entry of entries) {
     const file = path.join(DATA_DIR, entry);
     if (prefixes.some((prefix) => entry.startsWith(prefix))) {
       removeQuietly(file);
-    } else if (entry.startsWith(asidePrefix)) {
+    } else if (breakPrefixes.some((prefix) => entry.startsWith(prefix))) {
       try {
         if (Date.now() - fs.statSync(file).mtimeMs > CREDS_LOCK_INCOMPLETE_GRACE_MS) {
           removeQuietly(file);
