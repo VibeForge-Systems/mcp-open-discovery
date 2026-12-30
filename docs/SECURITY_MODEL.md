@@ -346,6 +346,12 @@ not built. `credentials` and `proxmox` cannot be routed, for the reasons in
 The child's environment is an allowlist that leaves out the credential master key and
 `NODE_OPTIONS` ([The child's environment](PLUGIN_SANDBOXING.md#the-childs-environment-is-an-allowlist-not-the-hosts)).
 
+The server takes nothing the child sends on trust: a routed plugin can register only what its manifest
+declares or, for `openapi-bridge`, what the operator's configuration can generate
+([Which capabilities it may register](PLUGIN_SANDBOXING.md#which-capabilities-it-may-register)), and
+the size, number and wording of what it sends are bounded
+([Limits on what the child sends](PLUGIN_SANDBOXING.md#limits-on-what-the-child-sends)).
+
 ### What stays open inside the sandbox
 
 - **Co-tenants are not isolated from each other**
@@ -357,6 +363,9 @@ The child's environment is an allowlist that leaves out the credential master ke
   never sees the link. No installed tree is granted, and the installer refuses a symbolic link in a
   bundle it copies
   ([A symlink inside a granted directory](PLUGIN_SANDBOXING.md#a-symlink-inside-a-granted-directory-reads-through-it)).
+- **Signals are not constrained.** The child runs as the server's account, so code in it can stop or
+  suspend the server. It cannot open the server's debugger that way
+  ([Signals](PLUGIN_SANDBOXING.md#signals)).
 - **Network is not enforced**, as the next section states.
 
 ## Network is not enforced

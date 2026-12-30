@@ -49,24 +49,44 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 
 import type { CapturedRegistrations } from '../plugins/plugin-loader';
+import { logText } from '../utils/log-text';
 import { createLogger, type Logger } from '../utils/logger';
+import {
+  SandboxAdvertisementError,
+  assertAdvertisementAllowed,
+  type SandboxCapabilityPolicy,
+} from './advertisement-policy';
 import { computeSharedTierGrants, selectChildEnv, type SandboxGrantSet } from './grants';
+import {
+  SANDBOX_HANDSHAKE_TIMEOUT_MS,
+  SANDBOX_MAX_MESSAGE_BYTES,
+  SANDBOX_MAX_RESULT_BYTES,
+  jsonExceeds,
+} from './limits';
 import {
   SANDBOX_ACTIVATE_METHOD,
   SANDBOX_CAPABILITY_WITHHELD_CODE,
+  SANDBOX_CHILD_FIELD,
   SANDBOX_DEACTIVATE_METHOD,
+  SANDBOX_MESSAGE_TOO_LARGE_CODE,
   SANDBOX_OUTCOME_UNKNOWN_CODE,
+  SANDBOX_RESULT_TOO_LARGE_CODE,
   SandboxActivateResultSchema,
   SandboxDeactivateResultSchema,
   buildSandboxCapabilityWithheldResult,
   buildSandboxOutcomeUnknownResult,
+  buildSandboxResultTooLargeResult,
   sandboxCapabilityWithheldMessage,
+  sandboxResultTooLargeMessage,
+  type SandboxActivateResult,
   type SandboxCapabilityAdvertisement,
   type SandboxCapabilityKind,
   type SandboxDeactivateResult,
+  type SandboxHostStop,
   type SandboxWithholdReason,
 } from './protocol';
 import { jsonSchemaToZodShape } from './schema-bridge';
+import { StderrRelay } from './stderr-relay';
 
 const DEFAULT_SANDBOX_NAME = 'shared';
 const DEFAULT_REQUEST_TIMEOUT_MS = 60000;
@@ -120,8 +140,50 @@ export class SandboxCapabilityWithheldError extends Error {
   }
 }
 
-/** How many trailing stderr lines a failed spawn quotes back. */
-const STARTUP_STDERR_LINES = 40;
+/** The host killed the child, and this says why. Raised for an activation that was waiting on it. */
+export class SandboxStoppedByHostError extends Error {
+  readonly code: string;
+
+  constructor(
+    readonly sandbox: string,
+    cause: SandboxHostStop,
+  ) {
+    super(`The host stopped sandbox '${sandbox}': ${cause.message}`);
+    this.code = cause.code;
+    this.name = 'SandboxStoppedByHostError';
+  }
+}
+
+/** The non-tool form of `buildSandboxResultTooLargeResult`: resources and prompts can only throw. */
+export class SandboxResultTooLargeError extends Error {
+  readonly code = SANDBOX_RESULT_TOO_LARGE_CODE;
+  readonly outcome = 'completed' as const;
+
+  constructor(sandbox: string, operation: string) {
+    super(sandboxResultTooLargeMessage(sandbox, operation, SANDBOX_MAX_RESULT_BYTES));
+    this.name = 'SandboxResultTooLargeError';
+  }
+}
+
+/**
+ * The child answered an administrative request with an error, whose text is the child's own.
+ *
+ * It ends up in the log, on the plugin's row and in the audit trail, so it says where it came from:
+ * the host did not check it, and must not appear to have written it.
+ */
+export class SandboxChildReportedError extends Error {
+  readonly code = 'ERR_SANDBOX_CHILD_REPORTED';
+
+  constructor(reported: unknown) {
+    super(`Reported by the sandbox child: ${logText(reported instanceof Error ? reported.message : reported)}`);
+    this.name = 'SandboxChildReportedError';
+  }
+}
+
+/** How many schema-conversion notes one activation logs before the rest are only counted. */
+const SCHEMA_NOTES_LOGGED = 20;
+/** How many of the child's removal failures one deactivation logs. */
+const REMOVAL_FAILURES_LOGGED = 20;
 
 /** How long a failed spawn waits for the child's stderr to drain before composing its message. */
 const STARTUP_STDERR_SETTLE_MS = 200;
@@ -254,6 +316,8 @@ export interface SandboxSupervisorOptions {
 
 interface ActivePlugin {
   rootDir: string;
+  /** Kept so that a restart holds the plugin to what it was admitted under. */
+  policy: SandboxCapabilityPolicy | undefined;
   capabilities: SandboxCapabilityAdvertisement;
 }
 
@@ -301,6 +365,15 @@ function gateKey(pluginId: string, kind: SandboxCapabilityKind, name: string): s
   return `${pluginId}\u0000${kind}\u0000${name}`;
 }
 
+/** The SDK client's own time-out, as opposed to an error the child sent. */
+function isRequestTimeout(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as { code?: unknown }).code === (ErrorCode.RequestTimeout as number) &&
+    /^(MCP error -?\d+: )?Request timed out$/.test(error.message)
+  );
+}
+
 function isConnectionClosed(error: unknown): boolean {
   return (
     typeof error === 'object' &&
@@ -342,8 +415,10 @@ export class SandboxSupervisor {
    * there to diagnose.
    */
   private startingTransport: StdioClientTransport | null = null;
-  /** The last few lines the child wrote, so a failed start can quote them. See forwardChildStderr. */
-  private readonly startupStderr: string[] = [];
+  /** Holds the last few lines the child wrote, so a failed start can quote them. */
+  private stderrRelay: StderrRelay | null = null;
+  /** Why the host killed the current child, if it did. Cleared by the next spawn. */
+  private hostStop: SandboxHostStop | null = null;
   /** Whether the child's stderr has already ended. See settleStartupStderr for why this exists. */
   private stderrEnded = false;
   private grantSet: SandboxGrantSet | null = null;
@@ -427,7 +502,7 @@ export class SandboxSupervisor {
 
   /** The last lines the child wrote to stderr, newest last. Survives a start that failed. */
   get recentStderr(): readonly string[] {
-    return [...this.startupStderr];
+    return this.stderrRelay?.tail ?? [];
   }
 
   get activePluginIds(): string[] {
@@ -471,11 +546,23 @@ export class SandboxSupervisor {
       // The child takes stdout away from plugins and gives it to the transport, so everything a
       // plugin prints arrives here. Piped rather than inherited so the host can label it.
       stderr: 'pipe',
+      maxBufferSize: SANDBOX_MAX_MESSAGE_BYTES,
     });
     const client = new Client({ name: `mcp-open-discovery-host/${this.name}`, version: '1' }, { capabilities: {} });
 
     this.generation += 1;
     const generation = this.generation;
+    this.hostStop = null;
+    client.onerror = (error) => {
+      // The only error the transport itself acts on: it stops reading and starts to close. Closing is
+      // polite and takes seconds, so the child is killed here instead.
+      if (generation === this.generation && error.message.startsWith('ReadBuffer exceeded maximum size')) {
+        this.killChild(transport, {
+          code: SANDBOX_MESSAGE_TOO_LARGE_CODE,
+          message: `it sent a message larger than ${SANDBOX_MAX_MESSAGE_BYTES} bytes.`,
+        });
+      }
+    };
     client.onclose = () => {
       // Called by the SDK BEFORE it rejects the pending response handlers, which is what lets a
       // proxy closure tell "the child died under me" from "the tool returned an error".
@@ -498,12 +585,12 @@ export class SandboxSupervisor {
     // post-connect attach below is still there to pick it up — the diagnosis degrades, the boot
     // does not.
     this.startingTransport = transport;
-    this.startupStderr.length = 0;
+    this.stderrRelay = null;
     this.stderrEnded = false;
     const attachedEarly = this.forwardChildStderr(transport);
 
     try {
-      await client.connect(transport);
+      await client.connect(transport, { timeout: Math.min(SANDBOX_HANDSHAKE_TIMEOUT_MS, this.requestTimeoutMs) });
     } catch (error) {
       // The child's stderr and the SDK's rejection race: the rejection comes from the process
       // 'close' event, and Node emits 'close' after the stdio streams have closed, so the lines are
@@ -511,7 +598,7 @@ export class SandboxSupervisor {
       // that is about to abort the boot anyway.
       await this.settleStartupStderr();
       this.startingTransport = null;
-      throw new SandboxStartupError(this.name, this.childEntry, [...this.startupStderr], error);
+      throw new SandboxStartupError(this.name, this.childEntry, this.recentStderr, error);
     }
     this.startingTransport = null;
     // Before `alive`, and therefore before anything can ask the child to load a plugin — which is
@@ -532,6 +619,21 @@ export class SandboxSupervisor {
       grants: grants.readPaths.length,
       fingerprint: grants.fingerprint.slice(0, 12),
     });
+  }
+
+  /** End a child that broke a limit, and remember why for the calls that were waiting on it. */
+  private killChild(transport: StdioClientTransport, reason: SandboxHostStop): void {
+    this.hostStop = reason;
+    this.alive = false;
+    const pid = transport.pid;
+    this.logger.error(`Killing the sandbox child: ${reason.message}`, { sandbox: this.name, pid, code: reason.code });
+    if (pid !== null) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // It left on its own in between.
+      }
+    }
   }
 
   /**
@@ -643,42 +745,22 @@ export class SandboxSupervisor {
    * Plugin output, relabelled onto the host's log.
    *
    * §3.4's other half: the child cannot write to the host's log, and a plugin that printed a
-   * diagnostic in-process would otherwise print it into a pipe nobody reads.
+   * diagnostic in-process would otherwise print it into a pipe nobody reads. StderrRelay bounds how
+   * much of it is held and logged.
    */
   private forwardChildStderr(transport: StdioClientTransport): boolean {
     const stream = transport.stderr;
     if (!stream) {
       return false;
     }
-    let buffered = '';
-    const emit = (line: string): void => {
-      if (line.trim() === '') {
-        return;
-      }
-      // Kept as well as logged. A spawn that fails has no other diagnostic at all, and by the time
-      // the failure is known the lines have already gone past. Bounded, because a chatty child must
-      // not be able to grow the host's heap through the one channel it is allowed to write to.
-      this.startupStderr.push(line);
-      if (this.startupStderr.length > STARTUP_STDERR_LINES) {
-        this.startupStderr.shift();
-      }
-      this.logger.warn(`[${this.name}] ${line}`);
-    };
-    stream.on('data', (chunk: Buffer) => {
-      buffered += chunk.toString();
-      const lines = buffered.split('\n');
-      buffered = lines.pop() ?? '';
-      for (const line of lines) {
-        emit(line);
-      }
-    });
+    const relay = new StderrRelay((line) => this.logger.warn(`[${this.name}] ${line}`));
+    this.stderrRelay = relay;
+    stream.on('data', (chunk: unknown) => relay.push(chunk));
     // A child that dies mid-line — which is exactly what a fatal error with no trailing newline
-    // looks like — would otherwise leave its last and most useful line in `buffered` forever.
+    // looks like — would otherwise leave its last and most useful line in the relay forever.
     const flush = (): void => {
-      const remainder = buffered;
-      buffered = '';
       this.stderrEnded = true;
-      emit(remainder);
+      relay.end();
     };
     stream.on('end', flush);
     stream.on('close', flush);
@@ -719,16 +801,48 @@ export class SandboxSupervisor {
    * `sandbox/activate` carries a PATH, never code (§3.2): the child reads the bundle itself, out of
    * a directory already inside its own grant. A host that shipped plugin source over the pipe would
    * make the permission model meaningless.
+   *
+   * WHAT COMES BACK IS CHECKED BEFORE ANY OF IT IS KEPT. `policy` says which names this plugin may
+   * advertise, and the host computed it without the child (advertisement-policy.ts). Production always
+   * passes one; without it only the checks that need no manifest apply, which is for suites that drive a
+   * fixture through this class directly. A refusal leaves the plugin loaded in the child and unknown to
+   * the host, and the caller's recovery is `deactivate`, as for any other failure here.
    */
-  async activate(pluginId: string, rootDir: string): Promise<CapturedRegistrations> {
+  async activate(pluginId: string, rootDir: string, policy?: SandboxCapabilityPolicy): Promise<CapturedRegistrations> {
     const client = this.requireClient(`sandbox/activate ${pluginId}`);
-    const result = await client.request(
-      { method: SANDBOX_ACTIVATE_METHOD, params: { pluginId, rootDir } },
-      SandboxActivateResultSchema,
-      { timeout: this.requestTimeoutMs },
-    );
-    this.active.set(pluginId, { rootDir, capabilities: result.capabilities });
-    return this.sandboxCaptured(pluginId, result.capabilities);
+    let result: SandboxActivateResult;
+    try {
+      result = await client.request(
+        { method: SANDBOX_ACTIVATE_METHOD, params: { pluginId, rootDir } },
+        SandboxActivateResultSchema,
+        { timeout: this.requestTimeoutMs },
+      );
+    } catch (error) {
+      throw this.activationFailure(pluginId, error);
+    }
+    if (result.pluginId !== pluginId) {
+      throw new SandboxAdvertisementError(pluginId, `it is for plugin '${logText(result.pluginId, 80)}'`);
+    }
+    assertAdvertisementAllowed(pluginId, result.capabilities, policy);
+    const captured = this.sandboxCaptured(pluginId, result.capabilities);
+    this.active.set(pluginId, { rootDir, policy, capabilities: result.capabilities });
+    return captured;
+  }
+
+  /** What an activation request that failed is reported as: whose fault it is, and whose words. */
+  private activationFailure(pluginId: string, error: unknown): unknown {
+    if (this.hostStop) {
+      return new SandboxStoppedByHostError(this.name, this.hostStop);
+    }
+    const issues = (error as { issues?: unknown } | null)?.issues;
+    if (Array.isArray(issues)) {
+      const [first] = issues as Array<{ path?: unknown[]; message?: unknown }>;
+      const where = (first?.path ?? []).map(String).join('.');
+      return new SandboxAdvertisementError(pluginId, logText(`${where}: ${String(first?.message)}`));
+    }
+    return !this.alive || isConnectionClosed(error) || isRequestTimeout(error)
+      ? error
+      : new SandboxChildReportedError(error);
   }
 
   /**
@@ -747,7 +861,7 @@ export class SandboxSupervisor {
    * an operator deactivating a plugin whose sandbox has crashed has got exactly what they asked
    * for.
    */
-  async deactivate(pluginId: string): Promise<SandboxDeactivateResult> {
+  async deactivate(pluginId: string, timeoutMs = this.requestTimeoutMs): Promise<SandboxDeactivateResult> {
     this.active.delete(pluginId);
 
     const client = this.client;
@@ -762,12 +876,17 @@ export class SandboxSupervisor {
     const result = await client.request(
       { method: SANDBOX_DEACTIVATE_METHOD, params: { pluginId } },
       SandboxDeactivateResultSchema,
-      { timeout: this.requestTimeoutMs },
+      { timeout: timeoutMs },
     );
     if (result.removalFailures.length > 0) {
       this.logger.warn('Sandbox could not reverse every registration for a deactivated plugin', {
         pluginId,
-        failures: result.removalFailures,
+        count: result.removalFailures.length,
+        failures: result.removalFailures.slice(0, REMOVAL_FAILURES_LOGGED).map((failure) => ({
+          kind: logText(failure.kind),
+          name: logText(failure.name),
+          reason: logText(failure.reason),
+        })),
       });
     }
     return result;
@@ -896,7 +1015,7 @@ export class SandboxSupervisor {
     const capabilitiesChanged: string[] = [];
     for (const [pluginId, entry] of previous) {
       try {
-        await this.activate(pluginId, entry.rootDir);
+        await this.activate(pluginId, entry.rootDir, entry.policy);
         reactivated.push(pluginId);
         const now = this.active.get(pluginId);
         if (now && namesOf(now.capabilities) !== namesOf(entry.capabilities)) {
@@ -992,15 +1111,23 @@ export class SandboxSupervisor {
   private sandboxCaptured(pluginId: string, capabilities: SandboxCapabilityAdvertisement): CapturedRegistrations {
     const captured: CapturedRegistrations = { tools: [], resources: [], prompts: [] };
 
-    for (const tool of capabilities.tools) {
-      const report = (note: string) =>
-        this.logger.warn('Sandboxed tool input schema partly unconvertible; the host copy is permissive there', {
+    // Each note is one schema node that the host's copy does not constrain. The child still checks it.
+    let notes = 0;
+    const reporter = (kind: SandboxCapabilityKind, name: string) => (note: string) => {
+      notes += 1;
+      if (notes <= SCHEMA_NOTES_LOGGED) {
+        this.logger.warn('Sandboxed schema partly unconvertible; the host copy is permissive there', {
           pluginId,
-          tool: tool.name,
-          note,
+          [kind]: name,
+          note: logText(note),
         });
-      const inputSchema = jsonSchemaToZodShape(tool.inputSchema, report);
-      const outputSchema = jsonSchemaToZodShape(tool.outputSchema, report);
+      }
+    };
+
+    for (const tool of capabilities.tools) {
+      const options = { profile: 'untrusted', report: reporter('tool', tool.name) } as const;
+      const inputSchema = jsonSchemaToZodShape(tool.inputSchema, options);
+      const outputSchema = jsonSchemaToZodShape(tool.outputSchema, options);
       const config: Record<string, unknown> = {};
       if (tool.title !== undefined) {
         config.title = tool.title;
@@ -1029,7 +1156,9 @@ export class SandboxSupervisor {
     }
 
     for (const resource of capabilities.resources) {
-      const metadata = resource.metadata ?? {};
+      // The SDK lists a resource as its name and URI with the metadata spread over them, so these keys
+      // would replace what the host just checked.
+      const { name: _name, uri: _uri, uriTemplate: _uriTemplate, ...metadata } = resource.metadata ?? {};
       if (typeof resource.uri === 'string') {
         captured.resources.push({
           name: resource.name,
@@ -1058,13 +1187,10 @@ export class SandboxSupervisor {
     }
 
     for (const prompt of capabilities.prompts) {
-      const argsSchema = jsonSchemaToZodShape(prompt.argsSchema, (note) =>
-        this.logger.warn('Sandboxed prompt argsSchema partly unconvertible; the host copy is permissive there', {
-          pluginId,
-          prompt: prompt.name,
-          note,
-        }),
-      );
+      const argsSchema = jsonSchemaToZodShape(prompt.argsSchema, {
+        profile: 'untrusted',
+        report: reporter('prompt', prompt.name),
+      });
       const config: Record<string, unknown> = {};
       if (prompt.title !== undefined) {
         config.title = prompt.title;
@@ -1081,7 +1207,42 @@ export class SandboxSupervisor {
       captured.prompts.push({ name: prompt.name, config, handler });
     }
 
+    if (notes > SCHEMA_NOTES_LOGGED) {
+      this.logger.warn('More sandboxed schema parts are permissive in the host copy', {
+        pluginId,
+        notLogged: notes - SCHEMA_NOTES_LOGGED,
+      });
+    }
     return captured;
+  }
+
+  /**
+   * A tool result as the host relays it: not larger than the limit, and with nothing of the child's
+   * under `structuredContent.sandbox`, which is where the host itself says what became of a call.
+   */
+  private admitToolResult(toolName: string, result: unknown): unknown {
+    if (jsonExceeds(result, SANDBOX_MAX_RESULT_BYTES)) {
+      this.logger.warn('Discarded a tool result from the sandbox that is over the size limit', {
+        sandbox: this.name,
+        tool: toolName,
+        limit: SANDBOX_MAX_RESULT_BYTES,
+      });
+      return buildSandboxResultTooLargeResult(this.name, toolName, SANDBOX_MAX_RESULT_BYTES);
+    }
+    const structured = (result as { structuredContent?: unknown } | null)?.structuredContent;
+    if (structured === null || typeof structured !== 'object' || !Object.hasOwn(structured, 'sandbox')) {
+      return result;
+    }
+    const { sandbox, ...rest } = structured as Record<string, unknown>;
+    return { ...(result as object), structuredContent: { ...rest, [SANDBOX_CHILD_FIELD]: sandbox } };
+  }
+
+  /** A resource or prompt as the host relays it: not larger than the limit. */
+  private admitContent<T>(operation: string, result: T): T {
+    if (jsonExceeds(result, SANDBOX_MAX_RESULT_BYTES)) {
+      throw new SandboxResultTooLargeError(this.name, operation);
+    }
+    return result;
   }
 
   /**
@@ -1113,17 +1274,18 @@ export class SandboxSupervisor {
       return buildSandboxOutcomeUnknownResult(this.name, toolName);
     }
     try {
-      return await client.callTool(
+      const result = await client.callTool(
         { name: toolName, arguments: args as Record<string, unknown> | undefined },
         undefined,
         { timeout: this.requestTimeoutMs },
       );
+      return this.admitToolResult(toolName, result);
     } catch (error) {
       if (this.childDiedUnder(generation, error)) {
         // §3.5. The call is NOT retried: a tool that had already executed a side effect before the
         // crash would execute it twice, and the host cannot know whether it had. Reporting an
         // uncertain outcome truthfully is better than silently doubling one.
-        return buildSandboxOutcomeUnknownResult(this.name, toolName);
+        return buildSandboxOutcomeUnknownResult(this.name, toolName, this.hostStop);
       }
       throw error;
     }
@@ -1141,7 +1303,8 @@ export class SandboxSupervisor {
       throw new SandboxOutcomeUnknownError(this.name, `resources/read ${uri.href}`);
     }
     try {
-      return await client.readResource({ uri: uri.href }, { timeout: this.requestTimeoutMs });
+      const result = await client.readResource({ uri: uri.href }, { timeout: this.requestTimeoutMs });
+      return this.admitContent(`resources/read ${uri.href}`, result);
     } catch (error) {
       if (this.childDiedUnder(generation, error)) {
         throw new SandboxOutcomeUnknownError(this.name, `resources/read ${uri.href}`);
@@ -1162,10 +1325,11 @@ export class SandboxSupervisor {
       throw new SandboxOutcomeUnknownError(this.name, `prompts/get ${promptName}`);
     }
     try {
-      return await client.getPrompt(
+      const result = await client.getPrompt(
         { name: promptName, arguments: args as Record<string, string> | undefined },
         { timeout: this.requestTimeoutMs },
       );
+      return this.admitContent(`prompts/get ${promptName}`, result);
     } catch (error) {
       if (this.childDiedUnder(generation, error)) {
         throw new SandboxOutcomeUnknownError(this.name, `prompts/get ${promptName}`);
