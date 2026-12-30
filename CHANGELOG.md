@@ -126,7 +126,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     rules.
   - A download connects directly even when `HTTPS_PROXY` is set. `PLUGIN_DOWNLOAD_USE_PROXY` sends it
     through the proxy, as before.
-  - A download has five minutes in all (`PLUGIN_DOWNLOAD_TIMEOUT_MS`).
+  - A download has five minutes in all (`PLUGIN_DOWNLOAD_TIMEOUT_MS`). Three run at a time, and another
+    is refused with `DOWNLOAD_BUSY`.
   - `PLUGIN_MAX_DOWNLOAD_BYTES` is a plain number of bytes, at most 512 MiB. The server does not start
     with any other value; `64MiB` used to mean 64 bytes, and `0` the default.
   - An archive on the server's own disk is limited too, to the same size unless

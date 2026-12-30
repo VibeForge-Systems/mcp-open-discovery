@@ -44,6 +44,7 @@ export type DownloadErrorCode =
   | 'DOWNLOAD_TIMEOUT'
   | 'DOWNLOAD_TOO_LARGE'
   | 'DOWNLOAD_NOT_AN_ARCHIVE'
+  | 'DOWNLOAD_BUSY'
   | 'DOWNLOAD_FAILED';
 
 export class DownloadError extends Error {
@@ -376,8 +377,32 @@ async function readBody(response: http.IncomingMessage, limit: number): Promise<
   return Buffer.concat(chunks, total);
 }
 
-/** Download the plugin archive a URL names, following at most MAX_REDIRECTS redirects. */
+/**
+ * Downloads that may run at once, whoever asked for them. Each one is held in memory, up to
+ * PLUGIN_MAX_DOWNLOAD_BYTES, and none of them holds a plugin's lifecycle lock.
+ */
+export const MAX_CONCURRENT_DOWNLOADS = 3;
+let downloadsRunning = 0;
+
+/** Download the plugin archive a URL names. Refused, not queued, while too many others run. */
 export async function downloadPluginArchive(source: string): Promise<Buffer> {
+  if (downloadsRunning >= MAX_CONCURRENT_DOWNLOADS) {
+    throw new DownloadError(
+      'DOWNLOAD_BUSY',
+      `${MAX_CONCURRENT_DOWNLOADS} plugin downloads are running already, which is the most at one time. ` +
+        'Try again when one has finished.',
+    );
+  }
+  downloadsRunning += 1;
+  try {
+    return await downloadFollowingRedirects(source);
+  } finally {
+    downloadsRunning -= 1;
+  }
+}
+
+/** One download, following at most MAX_REDIRECTS redirects. */
+async function downloadFollowingRedirects(source: string): Promise<Buffer> {
   const limit = maxDownloadBytes();
   const timeoutMs = downloadTimeoutMs();
   const deadline = AbortSignal.timeout(timeoutMs);

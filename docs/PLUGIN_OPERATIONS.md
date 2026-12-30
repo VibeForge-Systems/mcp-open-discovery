@@ -120,7 +120,9 @@ anything is withdrawn. The update runs in four steps:
 
 1. It downloads and checks the new version, and installs it without activating it. A failed download,
    signature check, hash or extraction stops here and changes nothing. Other operations on the plugin
-   do not wait for the download, so it can be deactivated meanwhile.
+   do not wait for the download, so it can be deactivated meanwhile. The server runs three downloads at
+   a time, for installs and updates together, and refuses another with `DOWNLOAD_BUSY`: try again when
+   one has finished.
 2. It withdraws the serving version.
 3. It activates the new version. The plugin's capabilities are absent only between steps 2 and 3.
    Each tool, prompt and resource that was switched off with `mcp_od_registry_disable_capability` on
