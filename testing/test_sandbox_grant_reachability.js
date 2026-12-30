@@ -190,11 +190,7 @@ check('an installed archive cannot plant one: copyDirectory refuses a bundle con
   // the walk to copyTree, which is the copy loop these assertions read.
   const entry = bodyOf('async function copyDirectory(');
   assert.match(entry, /assertPluginRootLayout\(sourceDir\);/, 'copyDirectory no longer asserts the root layout');
-  assert.match(
-    entry,
-    /await copyTree\(sourceDir, destinationDir\);/,
-    'copyDirectory no longer copies through copyTree',
-  );
+  assert.match(entry, /await copyTree\(sourceDir, destinationDir, /, 'copyDirectory no longer copies through copyTree');
   const body = bodyOf('async function copyTree(');
   const refusalHelper = bodyOf('function symlinkRefusal(');
   assert.match(

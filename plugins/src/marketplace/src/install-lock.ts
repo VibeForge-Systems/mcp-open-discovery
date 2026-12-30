@@ -32,7 +32,8 @@ import path from 'node:path';
  * - `absent`     — no file. The expected state.
  * - `unexpected` — a file that nothing in this server writes is present, but its claims (if any)
  *                  do not contradict the database.
- * - `unreadable` — present, and either oversized or not parseable JSON. Still unexpected.
+ * - `unreadable` — present, and a link, not a regular file, oversized or not parseable JSON. Still
+ *                  unexpected.
  * - `tampering`  — present AND its signature claims contradict the database row.
  */
 export type InstallLockStatus = 'absent' | 'unexpected' | 'unreadable' | 'tampering';
@@ -75,28 +76,40 @@ const UNEXPECTED_NOTE =
   'An install.lock.json is present in the extraction root. Nothing in this server writes that file, so it was supplied by the plugin archive. Its contents are an untrusted claim, not a verification result. The signature verdict above comes from the plugin database.';
 
 const UNREADABLE_NOTE =
-  'An install.lock.json is present in the extraction root but could not be read as JSON within the size cap. Nothing in this server writes that file, so it was supplied by the plugin archive. The signature verdict above comes from the plugin database.';
+  'An install.lock.json is present in the extraction root but is not a regular file holding JSON within the size cap. Nothing in this server writes that file, so it was supplied by the plugin archive. The signature verdict above comes from the plugin database.';
 
 const TAMPERING_NOTE =
   'TAMPERING SIGNAL: the archive-supplied install.lock.json makes signature claims that contradict the plugin database. Nothing in this server writes that file, and the database row is the authority. Treat this archive as hostile and investigate its origin.';
 
+// O_NOFOLLOW: a link swapped in after the lstat is refused, not followed. O_NONBLOCK: a FIFO does not
+// hang the open; fstat then refuses it.
+const LOCK_OPEN_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+
+/** The file's content, or null when it is not a regular file of at most MAX_LOCK_BYTES. */
 function readBoundedFile(filePath: string): Buffer | null {
+  let fd: number | undefined;
   try {
-    const stats = fs.statSync(filePath);
-    if (!stats.isFile() || stats.size > MAX_LOCK_BYTES) {
+    fd = fs.openSync(filePath, LOCK_OPEN_FLAGS);
+    if (!fs.fstatSync(fd).isFile()) {
       return null;
     }
-    return fs.readFileSync(filePath);
+    // One byte more than the cap, so a file over it is seen as one whatever its stated size.
+    const content = Buffer.alloc(MAX_LOCK_BYTES + 1);
+    let length = 0;
+    while (length < content.length) {
+      const read = fs.readSync(fd, content, length, content.length - length, null);
+      if (read === 0) {
+        break;
+      }
+      length += read;
+    }
+    return length > MAX_LOCK_BYTES ? null : content.subarray(0, length);
   } catch {
     return null;
-  }
-}
-
-function fileSizeOrNull(filePath: string): number | null {
-  try {
-    return fs.statSync(filePath).size;
-  } catch {
-    return null;
+  } finally {
+    if (fd !== undefined) {
+      fs.closeSync(fd);
+    }
   }
 }
 
@@ -148,17 +161,19 @@ export function inspectInstallLock(rootDir: string, truth: DatabaseSignatureTrut
     note: ABSENT_NOTE,
   };
 
-  if (!fs.existsSync(lockPath)) {
+  // lstat, so a link is seen as a link: its target is not opened, and nothing about it is reported.
+  const entry = fs.lstatSync(lockPath, { throwIfNoEntry: false });
+  if (!entry) {
     return absent;
   }
 
-  const raw = readBoundedFile(lockPath);
+  const raw = entry.isFile() ? readBoundedFile(lockPath) : null;
   if (raw === null) {
     return {
       present: true,
       status: 'unreadable',
       trusted: false,
-      sizeBytes: fileSizeOrNull(lockPath),
+      sizeBytes: entry.isFile() ? entry.size : null,
       sha256: null,
       claimedSignatureVerified: null,
       claimedSignerKeyId: null,

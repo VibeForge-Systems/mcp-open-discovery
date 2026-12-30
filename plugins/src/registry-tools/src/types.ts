@@ -75,32 +75,46 @@ export const ReadOnlyResponseInputShape = {
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
+// The host's own rule for a plugin's name and version (src/plugins/manifest-identity.ts), so an id that
+// cannot name a plugin is refused here and never becomes a lookup.
+const PluginNameSchema = z
+  .string()
+  .max(100)
+  .regex(/^[a-z0-9-_]+$/, 'must be a plugin name: lowercase letters, digits, - and _');
+const PluginIdSchema = z
+  .string()
+  .max(165)
+  .regex(/^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$/, 'must be a plugin id: name@version');
+
+/** Longest path or URL an install takes. */
+const MAX_SOURCE_LENGTH = 4096;
+
 export const InstallInputShape = {
-  source: z.string().describe('Marketplace URL or local file path to plugin zip'),
+  source: z.string().min(1).max(MAX_SOURCE_LENGTH).describe('Marketplace URL or local file path to plugin zip'),
   auto_activate: z.boolean().default(false).describe('Automatically activate after install'),
 } satisfies z.ZodRawShape;
 
 export const PluginIdInputShape = {
-  plugin_id: z.string().describe('Plugin ID in format name@version'),
+  plugin_id: PluginIdSchema.describe('Plugin ID in format name@version'),
 } satisfies z.ZodRawShape;
 
 // The SDK gates tools, resources and prompts identically (each RegisteredX carries
 // enable()/disable()), so the operator surface covers all three rather than tools alone.
 // Defaults to 'tool' because that is what an operator reaching for this almost always means.
 export const CapabilityGateInputShape = {
-  plugin_id: z.string().describe('Plugin ID in format name@version'),
-  name: z.string().describe('Exact name of the capability, as registered'),
+  plugin_id: PluginIdSchema.describe('Plugin ID in format name@version'),
+  name: z.string().min(1).max(1024).describe('Exact name of the capability, as registered'),
   kind: z.enum(['tool', 'resource', 'prompt']).default('tool').describe('Which kind of capability the name refers to'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
 export const UpdateInputShape = {
-  plugin_name: z.string().describe('Plugin name without version'),
-  source: z.string().describe('Marketplace URL or local file path to new version zip'),
+  plugin_name: PluginNameSchema.describe('Plugin name without version'),
+  source: z.string().min(1).max(MAX_SOURCE_LENGTH).describe('Marketplace URL or local file path to new version zip'),
 } satisfies z.ZodRawShape;
 
 export const AuditLogInputShape = {
-  plugin_id: z.string().describe('Plugin ID in format name@version'),
+  plugin_id: PluginIdSchema.describe('Plugin ID in format name@version'),
   limit: z.number().int().min(1).max(100).default(20).describe('Number of log entries to return'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;

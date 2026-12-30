@@ -10,6 +10,7 @@ import type { PluginManifestV2, PluginPermissions } from '../types';
 import { assertManifestEntryInDist, parseDistHash, verifyDistHashString } from './integrity/dist-hash-v2';
 import { assertPluginRootLayout, computeDistHashDetailed } from './integrity/hash-utils';
 import { assertHostDependenciesSatisfiable, bindHostDependencies, isDeclaredHostDependency } from './host-dependencies';
+import { singleLine } from './manifest-validation';
 import { describePermissionDenial } from '../types/tool.types';
 
 const RESTRICTED_MODULES = ['fs', 'child_process', 'net', 'dgram', 'tls', 'http', 'https', 'dns'] as const;
@@ -264,6 +265,13 @@ function staticSecurityScan(distDir: string, manifest: PluginManifestV2): void {
   }
 }
 
+const MAX_LISTED_NAMES = 20;
+
+function listNames(names: string[]): string {
+  const shown = names.slice(0, MAX_LISTED_NAMES).map((name) => singleLine(name));
+  return names.length > shown.length ? `${shown.join(',')},(and ${names.length - shown.length} more)` : shown.join(',');
+}
+
 function reconcileCapabilities(manifest: PluginManifestV2, captured: CapturedRegistrations): void {
   if (!manifest.capabilities) {
     return;
@@ -305,11 +313,12 @@ function reconcileCapabilities(manifest: PluginManifestV2, captured: CapturedReg
     return;
   }
 
+  // One line whatever the names hold: they come from the plugin, on both sides of the comparison.
   const message =
-    `[Plugin Loader] Capability mismatch for '${manifest.name}': ` +
-    `tools missing=${toolDiff.missing.join(',')} extra=${toolDiff.extra.join(',')} ` +
-    `resources missing=${resourceDiff.missing.join(',')} extra=${resourceDiff.extra.join(',')} ` +
-    `prompts missing=${promptDiff.missing.join(',')} extra=${promptDiff.extra.join(',')}`;
+    `[Plugin Loader] Capability mismatch for '${singleLine(manifest.name)}': ` +
+    `tools missing=${listNames(toolDiff.missing)} extra=${listNames(toolDiff.extra)} ` +
+    `resources missing=${listNames(resourceDiff.missing)} extra=${listNames(resourceDiff.extra)} ` +
+    `prompts missing=${listNames(promptDiff.missing)} extra=${listNames(promptDiff.extra)}`;
 
   if (strictCapabilities) {
     throw new Error(message);

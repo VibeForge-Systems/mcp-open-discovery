@@ -46,3 +46,4 @@ test_openapi_bridge_hardening.js
 test_zabbix_limits_and_input.js
 test_memory_cmdb_store_limits.js
 test_credentials_lock_race.js
+test_marketplace_client_bounds.js

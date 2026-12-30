@@ -332,6 +332,31 @@ whatever its size.
 | run two servers under different accounts on one database file                         | run them under the same account. Write access for the file's group is removed                                                                |
 | merge into an item that is over 256 KiB already                                       | raise `MEMORY_MAX_VALUE_BYTES`. Until then such an item can only stay as large as it is, or shrink                                           |
 
+## What a plugin install reads and accepts
+
+Installing and updating plugins has tighter defaults. Plugins that are installed already keep working,
+and nothing has to be reinstalled.
+
+| If you                                                          | Then                                                                                                                                                                                                                      |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| install from a marketplace or web server on your own network    | name its host in [`PLUGIN_DOWNLOAD_PRIVATE_HOSTS`](ENVIRONMENT_VARIABLES.md#where-an-install-may-read-from), and every private host it redirects to. A download from a loopback, link-local or private address is refused |
+| install over plain `http`                                       | move the download to `https`, or set `PLUGIN_ALLOW_INSECURE_DOWNLOAD=true`                                                                                                                                                |
+| reach the internet only through a proxy                         | set `PLUGIN_DOWNLOAD_USE_PROXY=true`. Without it, a plugin download ignores `HTTPS_PROXY` and connects directly                                                                                                           |
+| set `PLUGIN_MAX_DOWNLOAD_BYTES`                                 | write a plain number of bytes, from 1 to `536870912`. The server does not start with a suffix, `0`, a negative or a larger number                                                                                         |
+| install archives over 50 MiB from a local path                  | raise `PLUGIN_MAX_ARCHIVE_FILE_BYTES`, or `PLUGIN_MAX_DOWNLOAD_BYTES` for both                                                                                                                                            |
+| download plugins that take longer than five minutes             | raise `PLUGIN_DOWNLOAD_TIMEOUT_MS`                                                                                                                                                                                        |
+| edit a plugin in the directory it was installed from            | update it instead. A directory is copied when it is installed, and later changes to it have no effect                                                                                                                     |
+| publish plugins                                                 | keep every manifest field within the [schema's](reference/PLUGIN_MANIFEST.md) types, lengths and counts. An install is refused with `MANIFEST_INVALID` and the field's name. No setting turns this off                    |
+| pass `checksum` to `mcp_od_store_install`                       | use `sha256` or `sha512`. No other algorithm is accepted                                                                                                                                                                  |
+| point `MARKETPLACE_URL` at an address that redirects            | set it to the address the marketplace answers at. The catalogue client does not follow a redirect                                                                                                                         |
+| run your own packaged copy of `registry-tools` or `marketplace` | use the copy that ships with the server. A copy installed over it is not given access to the plugin manager, and its tools now say so                                                                                     |
+
+**Plugins installed from a directory by an earlier release** run from that directory, and still do
+after the upgrade. `dist/` is hashed again at every activation, so a changed file stops the plugin at
+the next start, as before. Removing such a plugin leaves your directory in place. To move one onto a
+copy of its own, so that nothing outside the server's store can change it, remove the plugin with
+`mcp_od_store_remove` and install it again from the same directory.
+
 ## The key the server ships with
 
 The server now trusts one kind of key without being told to: the one that signs VibeForge's own plugins
