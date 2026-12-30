@@ -1050,6 +1050,13 @@ check('the settings file is refused unless it is a plain file only its owner can
   fs.chmodSync(file, 0o620);
   refused(file, /nobody else can write/);
   fs.chmodSync(file, 0o600);
+  // One that another account owns: given away when this runs as root, and one of root's otherwise.
+  const foreign = process.getuid() === 0 ? path.join(box.root, 'foreign.conf') : '/etc/passwd';
+  if (process.getuid() === 0) {
+    fs.copyFileSync(file, foreign);
+    fs.chownSync(foreign, 65534, 65534);
+  }
+  refused(foreign, /must be a regular file that root owns/);
   const link = path.join(box.root, 'link.conf');
   fs.symlinkSync(file, link);
   refused(link, /must be a regular file/);
