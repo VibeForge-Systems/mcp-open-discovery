@@ -52,6 +52,16 @@ check('every compose service has a memory and a process limit, and gains no priv
   }
 });
 
+check('compose never downloads an image it builds', () => {
+  for (const file of ['compose.yml', 'compose.amqp-smoke.yml']) {
+    const built = services(file).filter(({ text }) => /^ {4}build:/m.test(text));
+    assert.ok(built.length >= 1, `${file} builds nothing, or not the way this test reads`);
+    for (const { name, text } of built) {
+      assert.match(text, /^ {4}pull_policy: never$/m, `${file} ${name}`);
+    }
+  }
+});
+
 check('the smoke stack confines the server as the main one does', () => {
   const [main, smoke] = ['compose.yml', 'compose.amqp-smoke.yml'].map(
     (file) => services(file).find(({ name }) => name === 'mcp-server').text,
@@ -143,6 +153,9 @@ check('Dependabot looks at everything it can raise', () => {
     'github-actions /',
     'npm /',
   ]);
+  // An image that is only built here is in no registry, and asking for it fails the whole run.
+  const [image] = /(?<=^ {4}image: )vibeforgesystems\/[\w-]+/m.exec(read('docker', 'compose.yml'));
+  assert.ok(read('.github', 'dependabot.yml').includes(`      - dependency-name: ${image}\n`), image);
 });
 
 console.log(`\ndeploy hardening: ${checks} checks passed`);

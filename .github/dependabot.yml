@@ -28,6 +28,8 @@ updates:
         update-types: ['version-update:semver-major']
       - dependency-name: node
         update-types: ['version-update:semver-major']
+      # Built from this repository, so no registry has it.
+      - dependency-name: vibeforgesystems/mcp-open-discovery
 
   - package-ecosystem: github-actions
     directory: /

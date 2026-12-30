@@ -4,6 +4,8 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
     image: vibeforgesystems/mcp-open-discovery:1.0.0-beta.1
+    # Built here and published nowhere. Without this, compose asks a registry for the name first.
+    pull_policy: never
     # Published on this host's loopback. The server inside listens on every
     # interface, because a published port reaches nothing else, so this line is
     # what decides who can reach it. MCP_PUBLISH_ADDRESS=0.0.0.0 publishes it to
