@@ -645,7 +645,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Plugins can clean up when they are deactivated.** The entry may export `deactivatePlugin`, which
   the server calls on deactivation, update, uninstall and shutdown, for at most 5 seconds
   ([The Deactivation Hook](docs/PLUGIN_AUTHORING.md#the-deactivation-hook)). The limit for the whole
-  shutdown is 16 seconds instead of 10, to leave room for it.
+  shutdown is 16 seconds instead of 10, to leave room for it, and the compose files give the server 20
+  seconds before Docker kills it.
 - **A tool to sign a packaged plugin with a key you already hold.** `scripts/sign-plugin/` signs with
   AWS KMS, Google Cloud KMS, Azure Key Vault, HashiCorp Vault, OpenBao, a PKCS#11 device or a
   passphrase-protected key file, or takes a signature made elsewhere, with Cosign say. It works out the

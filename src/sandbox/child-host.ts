@@ -306,6 +306,27 @@ function advertise(captured: CapturedRegistrations): SandboxCapabilityAdvertisem
   return { tools, resources, prompts };
 }
 
+let outlivesGroupSignals = false;
+
+/**
+ * Stop dying of SIGTERM and SIGINT, from the first plugin with a deactivation hook on.
+ *
+ * systemd and a terminal signal the whole group, and dying of that would cut off the hook, which the
+ * host is about to ask for. The host ends this process itself: it closes the pipe, and kills a child
+ * that stays. The price is paid when the host is gone and plugin code never yields: nothing here can
+ * then notice the closed pipe, and only SIGKILL ends the process. So a child without a hook, which has
+ * nothing to gain from it, keeps the default and dies of the signal.
+ */
+function outliveGroupSignals(): void {
+  if (outlivesGroupSignals) {
+    return;
+  }
+  outlivesGroupSignals = true;
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.on(signal, () => {});
+  }
+}
+
 /**
  * Load one plugin bundle and register what it produced on this process's server.
  *
@@ -349,6 +370,9 @@ export async function activatePlugin(server: McpServer, params: SandboxActivateP
   // is a truthful answer to the wrong question.
   const applied = createAppliedRegistrations();
   loadedPlugins.set(pluginId, { rootDir, applied, deactivationHook });
+  if (deactivationHook) {
+    outliveGroupSignals();
+  }
   // THE SECOND LAYER OF A TWO-LAYER PROPERTY. DO NOT "OPTIMISE" THIS INTO A REGISTRATION WITHOUT
   // THE PLUGIN'S SCHEMA.
   //
@@ -468,13 +492,6 @@ export async function main(): Promise<void> {
   // process behind for as long as a plugin keeps a timer or a request open.
   for (const event of ['end', 'close', 'error'] as const) {
     process.stdin.on(event, () => process.exit(0));
-  }
-
-  // The host decides when this process ends: it closes the pipe, and kills a child that stays. systemd
-  // and a terminal signal the whole group instead, and dying of that here would cut off the plugins'
-  // deactivation hooks, which the host is about to ask for.
-  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-    process.on(signal, () => {});
   }
 
   process.on('uncaughtException', (error: Error) => {

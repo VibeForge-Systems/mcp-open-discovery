@@ -246,15 +246,9 @@ and a child already started is stopped with it.
 
 `docker compose stop`, `docker compose down` and `npm run docker:down` send `SIGTERM` to the
 server, which is the container's main process (the image's `CMD` is in exec form). Docker sends
-`SIGKILL` 10 seconds later, because `docker/compose.yml` sets no `stop_grace_period`. The server's own
-limit is longer, and counts only when a plugin or a transport does not finish in time. To give the server's limit room to expire first, set a
-longer `stop_grace_period` on `mcp-server` in an override file ([Overrides](INSTALL.md#overrides)):
-
-```yaml
-services:
-  mcp-server:
-    stop_grace_period: 30s
-```
+`SIGKILL` 20 seconds later (`stop_grace_period` in `docker/compose.yml`), which is after the server's
+own limit. A container started another way, such as with `docker run`, gets 10 seconds unless you set
+more (`--stop-timeout 20`), and is then killed while a plugin or a transport is slow to finish.
 
 ### Under systemd
 

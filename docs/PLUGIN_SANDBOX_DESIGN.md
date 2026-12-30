@@ -413,9 +413,12 @@ stdin, wait 2 seconds, `SIGTERM`, wait 2 seconds, `SIGKILL`). `SHUTDOWN_TIMEOUT_
 `installProcessHandlers` is 16 seconds: the hooks (6 seconds), the sandbox reap and the HTTP close
 (`stopStreamableHttpTransport`, 5 seconds) are bounded, and the AMQP close is not.
 
-The child ignores `SIGTERM` and `SIGINT`. A signal sent to the whole process group, by a terminal or
-systemd, would otherwise end it before its plugins' hooks have run; the host ends it, by closing the
-pipe or with `SIGKILL`.
+Once a plugin with a deactivation hook has been activated in it, the child ignores `SIGTERM` and
+`SIGINT` until it ends (`outliveGroupSignals` in `src/sandbox/child-host.ts`). A signal sent to the
+whole process group, by a terminal or systemd, would otherwise end it before the hook has run; the
+host ends it, by closing the pipe or with `SIGKILL`. A child without such a plugin dies of the signal.
+That matters when the host is already gone and a plugin is in a loop that never yields: the child then
+cannot notice the closed pipe, and one that ignores the signal stays until `SIGKILL`.
 
 The child cannot hold the host alive: `detachChildFromEventLoop` unrefs the child process and its
 three stdio streams after connecting, through the SDK transport's private `_process` field

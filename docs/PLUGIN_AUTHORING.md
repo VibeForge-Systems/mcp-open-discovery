@@ -110,7 +110,11 @@ same permissions as the rest of its code.
 - **It runs last.** The plugin's tools, resources and prompts are already withdrawn. Calls that were
   running are not waited for, so a handler can still be at work while the hook runs.
 - **It must not block.** The limit cannot interrupt code that never yields, such as an endless loop:
-  in the server process that stops the server, as it would in a handler.
+  in the server process that stops the server, as it would in a handler. In the sandbox child a hook
+  has a cost even when it never runs: from its activation on, the child ignores `SIGTERM` and
+  `SIGINT`. If the server is killed while a plugin is in such a loop, only `SIGKILL` ends the child,
+  and systemd sends that when its stop timeout ends. Export a hook only if there is something to
+  clean up.
 - **It may not run.** It is not called when `createPlugin` throws, when a process crashes or is
   killed, when the sandbox child restarts, or when a stdio server ends because its client closed
   standard input. Do not rely on it to save data.

@@ -4,14 +4,18 @@
 // and what a hook that throws or never finishes can and cannot do.
 
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const distHashV2 = require('./helpers/dist_hash_v2.js');
 const { runChecks } = require('./helpers/fake_programs.js');
 const { createRoutedDeployment, ROUTED, HOSTED } = require('./helpers/routed_builtin_fixture.js');
 const done = require('./helpers/suite-completion.js').expectCompletion('test_plugin_deactivation_hook');
+
+const CHILD_ENTRY = path.join(__dirname, '..', 'dist-ts', 'src', 'sandbox', 'child-host.js');
 
 // The `where` tool sets how the hook behaves. The hook reports on stderr, which both tiers have.
 const HOOK_ENTRY = `
@@ -67,6 +71,45 @@ module.exports.default = {
   };
   fs.writeFileSync(path.join(root, 'mcp-plugin.json'), JSON.stringify(manifest));
   return root;
+}
+
+/** Whether a signal ends a sandbox child, idle or in a loop that never yields. A child of its own. */
+async function signalEndsChild(signal, { hook, loop }) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-hook-signal-'));
+  const plugin = path.join(root, 'plugin');
+  fs.mkdirSync(path.join(plugin, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(plugin, 'mcp-plugin.json'), JSON.stringify({ name: 'p', entry: 'dist/index.js' }));
+  fs.writeFileSync(
+    path.join(plugin, 'dist', 'index.js'),
+    `exports.createPlugin = async () => { if (${loop}) setTimeout(() => { process.stderr.write('LOOP'); for (;;); }, 50); };
+     ${hook ? 'exports.deactivatePlugin = () => {};' : ''}`,
+  );
+  const child = spawn(process.execPath, [CHILD_ENTRY], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const ended = new Promise((resolve) => child.once('exit', (_code, by) => resolve(by)));
+  try {
+    const answered = new Promise((resolve, reject) => {
+      let text = '';
+      child.once('exit', () => reject(new Error('the child ended before the signal')));
+      const read = (stream, wanted) =>
+        stream.on('data', (chunk) => {
+          text += chunk;
+          if (text.includes(wanted)) {
+            resolve(text);
+          }
+        });
+      read(child.stdout, loop ? 'never' : '"id":1');
+      read(child.stderr, 'LOOP');
+    });
+    const params = { pluginId: 'p@1.0.0', rootDir: plugin };
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'sandbox/activate', params })}\n`);
+    assert.doesNotMatch(await answered, /"error"/);
+    child.kill(signal);
+    return (await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 1000))])) === signal;
+  } finally {
+    child.kill('SIGKILL');
+    await ended;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 }
 
 async function main() {
@@ -206,6 +249,20 @@ async function main() {
         assert.throws(() => process.kill(child, 0), { code: 'ESRCH' });
         const again = await hooksIn(stop);
         assert.equal(again.hooks, 0);
+      },
+    ]);
+    checks.push([
+      'a signal to the group ends a child without a hook, even in an endless loop, and not one with a hook',
+      async () => {
+        for (const signal of ['SIGTERM', 'SIGINT']) {
+          for (const loop of [false, true]) {
+            const [without, withHook] = await Promise.all(
+              [false, true].map((hook) => signalEndsChild(signal, { hook, loop })),
+            );
+            assert.equal(without, true, `${signal}, no hook, loop ${loop}`);
+            assert.equal(withHook, false, `${signal}, hook, loop ${loop}`);
+          }
+        }
       },
     ]);
     await runChecks('test_plugin_deactivation_hook', checks);
