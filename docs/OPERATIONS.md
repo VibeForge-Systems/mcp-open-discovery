@@ -25,32 +25,31 @@ that the redeploy scripts started uses the project `mcp-open-discovery`, so its 
 ### `GET /health`
 
 The HTTP transport answers `GET /health` (and `HEAD`) with `200` and a JSON body whenever it is
-listening. It answers without a token, with OAuth on or off: the route is registered outside the
-OAuth middleware, which guards `/mcp` only (`setupRoutes` in
-`src/transports/core/streamable-http-transport.ts`). There is no failing answer. `status` is always
-`healthy`, so a `200` says that the HTTP listener answered, and the fields below say the rest. The
-body is built by `buildHealthResponse` in `src/transports/core/transport-manager.ts`, to the
+listening. It needs no token, with OAuth on or off. What the body holds depends on who asks
+([Who sees what](#who-sees-what)): the fields below for a caller on the same host or with a token, and
+`status` alone for anyone else. There is no failing answer. `status` is always
+`healthy`, so a `200` says that the HTTP listener answered, and the other fields say the rest. The body is built by `buildHealthResponse` in `src/transports/core/transport-manager.ts`, to the
 `HealthResponse` type in `src/types/health.types.ts`.
 
-| Field                                                      | Meaning                                                                                                                                                                                                                                                                                                                                |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`                                                   | Always `healthy`. The type also admits `degraded` and `unhealthy`, and nothing sets them.                                                                                                                                                                                                                                              |
-| `version`                                                  | The server's version, `APP_VERSION` in `src/runtime/metadata.ts`.                                                                                                                                                                                                                                                                      |
-| `registry.totalPlugins`                                    | Plugin rows in the plugin database: every plugin and version installed, active or not.                                                                                                                                                                                                                                                 |
-| `registry.activePlugins`                                   | Rows whose lifecycle state is active. A plugin that failed to activate at boot is in the `error` state instead, so it is not counted here and its capabilities are not counted below ([When An Operation Fails](PLUGIN_OPERATIONS.md#when-an-operation-fails)).                                                                        |
-| `registry.activeTools`, `activeResources`, `activePrompts` | The tools, resources and prompts served: those of active plugins, less any the [per-capability gate](SECURITY_MODEL.md#the-per-capability-gate) turned off. A client's `tools/list` also carries the two tools the server registers itself.                                                                                            |
-| `uptime`                                                   | Seconds since the process started.                                                                                                                                                                                                                                                                                                     |
-| `timestamp`                                                | When this answer was built, in ISO 8601 UTC.                                                                                                                                                                                                                                                                                           |
-| `oauth.enabled`                                            | Whether `/mcp` requires a token (`OAUTH_ENABLED`).                                                                                                                                                                                                                                                                                     |
-| `oauth.realm`, `oauth.protectedEndpoints`                  | The value of `OAUTH_REALM`, and the paths that need a token: `/mcp` with OAuth on, none with it off.                                                                                                                                                                                                                                   |
-| `http.openSessions`                                        | How many HTTP sessions are open ([Session limits](TRANSPORT_ARCHITECTURE.md#session-limits)).                                                                                                                                                                                                                                          |
-| `amqp.enabled`                                             | Whether the server runs the AMQP transport, connected or not. `false` when `TRANSPORT_MODE` does not select `amqp` or `AMQP_ENABLED` is off.                                                                                                                                                                                           |
-| `amqp.connected`                                           | Whether the server holds a broker connection at that moment.                                                                                                                                                                                                                                                                           |
-| `amqp.exchange`, `amqp.queuePrefix`, `amqp.error`          | Once the transport has reached the broker: the exchange and queue prefix it uses, and its last connection error. A start that never reached the broker reports its error under `recovery.lastError` while `AMQP_AUTO_RECOVERY` is on; with it off, the error appears only under `failed` in the `Transport startup complete` log line. |
-| `amqp.recovery`                                            | The reconnect loop: `enabled`, `state` (`disabled`, `idle`, `waiting`, `attempting` or `stopped`), `retryCount`, and, when set, `nextRetryAt`, `lastAttemptAt`, `lastError` and the loop's settings (`AmqpRecoveryStatus`).                                                                                                            |
-| `sandbox.running`                                          | Whether a sandbox child process is alive. `false` when the deployment routes no plugin to it ([The tiers](PLUGIN_SANDBOXING.md#the-tiers--what-is-built-and-what-is-not)).                                                                                                                                                             |
-| `sandbox.pid`                                              | The child's process id, or `null`.                                                                                                                                                                                                                                                                                                     |
-| `sandbox.activePlugins`                                    | How many plugins the server is proxying into the child.                                                                                                                                                                                                                                                                                |
+| Field                                                      | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `status`                                                   | Always `healthy`. The type also admits `degraded` and `unhealthy`, and nothing sets them.                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `version`                                                  | The server's version, `APP_VERSION` in `src/runtime/metadata.ts`.                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `registry.totalPlugins`                                    | Plugin rows in the plugin database: every plugin and version installed, active or not.                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `registry.activePlugins`                                   | Rows whose lifecycle state is active. A plugin that failed to activate at boot is in the `error` state instead, so it is not counted here and its capabilities are not counted below ([When An Operation Fails](PLUGIN_OPERATIONS.md#when-an-operation-fails)).                                                                                                                                                                                                                                        |
+| `registry.activeTools`, `activeResources`, `activePrompts` | The tools, resources and prompts served: those of active plugins, less any the [per-capability gate](SECURITY_MODEL.md#the-per-capability-gate) turned off. A client's `tools/list` also carries the two tools the server registers itself.                                                                                                                                                                                                                                                            |
+| `uptime`                                                   | Seconds since the process started.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `timestamp`                                                | When this answer was built, in ISO 8601 UTC.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `oauth.enabled`                                            | Whether `/mcp` requires a token (`OAUTH_ENABLED`).                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `oauth.realm`, `oauth.protectedEndpoints`                  | The value of `OAUTH_REALM`, and the paths that need a token: `/mcp` with OAuth on, none with it off.                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `http.openSessions`                                        | How many HTTP sessions are open ([Session limits](TRANSPORT_ARCHITECTURE.md#session-limits)).                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `amqp.enabled`                                             | Whether the server runs the AMQP transport, connected or not. `false` when `TRANSPORT_MODE` does not select `amqp` or `AMQP_ENABLED` is off.                                                                                                                                                                                                                                                                                                                                                           |
+| `amqp.connected`                                           | Whether the server holds a broker connection at that moment.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `amqp.exchange`, `amqp.queuePrefix`, `amqp.error`          | Once the transport has reached the broker: the exchange and queue prefix it uses, and what kind of error it last had: `access-refused`, `connection-refused`, `connection-lost`, `host-not-found`, `timed-out`, `tls-failed` or `other`. The error's text is in the server's log. A start that never reached the broker reports the kind under `recovery.lastError` while `AMQP_AUTO_RECOVERY` is on; with it off, the error appears only under `failed` in the `Transport startup complete` log line. |
+| `amqp.recovery`                                            | The reconnect loop: `enabled`, `state` (`disabled`, `idle`, `waiting`, `attempting` or `stopped`), `retryCount`, and, when set, `nextRetryAt`, `lastAttemptAt`, `lastError` and the loop's settings (`AmqpRecoveryStatus`).                                                                                                                                                                                                                                                                            |
+| `sandbox.running`                                          | Whether a sandbox child process is alive. `false` when the deployment routes no plugin to it ([The tiers](PLUGIN_SANDBOXING.md#the-tiers--what-is-built-and-what-is-not)).                                                                                                                                                                                                                                                                                                                             |
+| `sandbox.pid`                                              | The child's process id, or `null`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `sandbox.activePlugins`                                    | How many plugins the server is proxying into the child.                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 `/health` reads the plugin database and three in-process getters. It never calls into the sandbox
 child, so a probe cannot make a request of a plugin
@@ -66,16 +65,32 @@ curl -fsS http://127.0.0.1:6270/health | jq -e '.amqp.connected'
 
 The second line suits a deployment that runs the AMQP transport; on any other it always fails.
 
-### What an unauthenticated caller sees
+### Who sees what
 
-Anyone who can reach the port can read `/health`: the version, the plugin and capability counts,
-whether OAuth is on, how many HTTP sessions are open, the AMQP exchange, queue prefix and last broker
-error, and the sandbox child's pid. It never carries the OAuth client id, client secret or introspection endpoint. `GET /` also
-answers without a token, with the service name, the version, the paths of `/health` and `/mcp`,
-whether OAuth is on and the authorization server. A tunnel or proxy that publishes `/mcp` publishes
-these paths too unless it limits the paths it forwards.
-[Who can call tools](SECURITY_MODEL.md#who-can-call-tools) says who can reach the port, and
-[Known limits](PLUGIN_SANDBOX_DESIGN.md#11-known-limits) lists the pid as a deliberate exposure.
+| Caller                                                                                   | Body of `GET /health`  |
+| ---------------------------------------------------------------------------------------- | ---------------------- |
+| On the same host: the connection comes from loopback, or from the address it was made to | Every field            |
+| With OAuth on, any caller that sends a token `/mcp` would accept                         | Every field            |
+| Anyone else                                                                              | `{"status":"healthy"}` |
+
+A request that carries a forwarding header, such as `X-Forwarded-For`, `Forwarded` or
+`CF-Connecting-IP`, was sent by a proxy or tunnel for somebody else, so it counts as "anyone else" even
+when the proxy runs on the same host (`isSameHostCaller` in
+`src/transports/core/health-disclosure.ts`). A proxy that adds no such header is not recognised; have it
+add one, or keep it from forwarding `/health`. A token that `/mcp` would refuse is refused here too,
+with the same answer.
+
+Under Docker a request to the published port reaches the container from the bridge's address, so it is
+answered with the status alone. Ask from inside for the rest:
+
+```bash
+docker compose -f docker/compose.yml exec mcp-server wget -qO- http://localhost:6270/health
+```
+
+The body never carries the OAuth client id, client secret or introspection endpoint. `GET /` answers
+anyone, with the service name, the paths of `/health` and `/mcp`, whether OAuth is on and the
+authorization server. [Who can call tools](SECURITY_MODEL.md#who-can-call-tools) says who can reach the
+port.
 
 ### The container health check
 
@@ -171,13 +186,14 @@ as a stack trace over several lines, and the process exits with status 1.
 
 ### Log notifications to clients
 
-The lines that `src/server.ts` logs under `SERVER`, which cover startup, shutdown and uncaught
-errors, are also sent to connected clients as MCP `notifications/message`, `WARN` as `warning`.
-Other components log to standard error only. A client receives the notifications at or above a
-level that `LOG_LEVEL` sets for the whole process
-([Core runtime](ENVIRONMENT_VARIABLES.md#core-runtime) defines it and its values), and a client's
-`logging/setLevel` request replaces that level for every client
-([Known limitations](../SECURITY.md#known-limitations)). The server reads no other logging variable.
+The lines that `src/server.ts` logs under `SERVER`, which cover startup and shutdown, are also sent to
+connected clients as MCP `notifications/message`, `WARN` as `warning`. For an error the server did not
+expect, clients are sent `Internal server error` at level `error`; the message and stack are in the
+standard error log only.
+Other components log to standard error only. A client receives the notifications at or above its
+level, which starts at `LOG_LEVEL` ([Core runtime](ENVIRONMENT_VARIABLES.md#core-runtime) defines it and
+its values). A `logging/setLevel` request changes the level of the HTTP session it arrives in, or of the
+stdio client. AMQP clients receive one published stream, so they share a level. The server reads no other logging variable.
 
 ### Audit logs
 
@@ -206,7 +222,9 @@ level that `LOG_LEVEL` sets for the whole process
 ### The shutdown sequence
 
 The server stops on `SIGINT` and `SIGTERM`, and runs the same sequence after an uncaught exception
-or an unhandled promise rejection (`installProcessHandlers` in `src/server.ts`):
+(`installProcessHandlers` in `src/server.ts`). One unhandled promise rejection does not stop it: it is
+logged as `Unhandled rejection`, with how many there have been, and the server keeps serving. More than
+10 within a minute do (`REJECTION_BUDGET` in `src/runtime/rejection-budget.ts`). The sequence:
 
 1. It logs `Received shutdown signal`, naming the signal, or `uncaughtException` or
    `unhandledRejection`.
@@ -227,7 +245,7 @@ or an unhandled promise rejection (`installProcessHandlers` in `src/server.ts`):
    - stdio: it closes the transport.
    - AMQP: it closes the broker connection. This step has no time limit of its own.
 4. It exits: with status 0 after `SIGINT` or `SIGTERM`, and with status 1 after an uncaught
-   exception, an unhandled rejection, or an error during the stop.
+   exception, too many unhandled rejections, or an error during the stop.
 
 The whole sequence is limited to 10 seconds (`SHUTDOWN_TIMEOUT_MS`). When the limit is reached, the
 server logs `Graceful shutdown timed out; exiting anyway` and exits with the same status.

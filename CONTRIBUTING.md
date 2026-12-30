@@ -303,7 +303,7 @@ eight files, and no test checks that they agree:
 - `package.json` and `package-lock.json`: `npm version <version> --no-git-tag-version` writes both
   without committing or tagging;
 - `src/runtime/metadata.ts`, `APP_VERSION`: the version the server reports as `serverInfo.version`
-  and in the `version` field of `GET /` and `GET /health`;
+  and in the `version` field of `GET /health`;
 - `docker/Dockerfile`: the `org.opencontainers.image.version` label;
 - `docker/compose.yml` and `docker/compose.amqp-smoke.yml`: the tag of the `mcp-server` image,
   `vibeforgesystems/mcp-open-discovery:<version>`;

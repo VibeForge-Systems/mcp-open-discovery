@@ -107,12 +107,14 @@ Each of these is a gap the server does not close, with what an operator does abo
   call `mcp_od_registry_install` and `mcp_od_store_install`, and keep a memory limit on the server.
 - **The HTTP session cap is shared by every client.** `HTTP_MAX_SESSIONS` bounds how many sessions are
   open, not how many one client opens, so a client that holds enough of them open keeps new clients from
-  opening a session. Requests without a session are still served. Enable OAuth, or put the port behind
-  a proxy that limits connections per client. See
-  [Session limits](docs/TRANSPORT_ARCHITECTURE.md#session-limits).
-- **Any client can change the log notification level for every client.** A `logging/setLevel`
-  request replaces the process-wide default that `LOG_LEVEL` seeds as well as the caller's own
-  level. The server's stderr log is unaffected. Restrict who can connect.
+  opening a session. Requests without a session are still served. The limits
+  on requests in progress are shared the same way. Enable OAuth, or put the port behind a proxy that
+  limits connections per client. See [Session limits](docs/TRANSPORT_ARCHITECTURE.md#session-limits)
+  and [Limits and errors](docs/TRANSPORT_ARCHITECTURE.md#limits-and-errors).
+- **A revoked token is accepted for up to `OAUTH_TOKEN_CACHE_TTL` seconds**, 300 by default, and a tool
+  call or notification stream that is already open is not ended by a revocation. See
+  [Revocation and the verdict cache](docs/OAUTH_DEPLOYMENT.md#revocation-and-the-verdict-cache).
+
 - **SNMP secrets are visible in the process table.** The snmp plugin passes community strings and
   SNMPv3 keys to the Net-SNMP commands as arguments, which a local user can read with `ps`. Run the
   server on a host without untrusted local users. `ProtectProc=invisible` or `hidepid` would hide

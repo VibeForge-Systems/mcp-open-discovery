@@ -227,7 +227,8 @@ can run the same commands directly.
    ```
 
 3. Check it. `ps` shows the container as `healthy` once its own health check against `/health`
-   passes.
+   passes. From the host, `/health` answers `{"status":"healthy"}`; the version and the counts are for
+   callers inside the container ([Who sees what](OPERATIONS.md#who-sees-what)).
 
    ```bash
    curl -s http://127.0.0.1:6270/health

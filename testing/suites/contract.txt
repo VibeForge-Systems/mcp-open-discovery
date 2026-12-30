@@ -52,3 +52,7 @@ test_app_version_matches_package.js
 test_http_session_limits.js
 test_keycloak_realm_access.js
 test_compose_publishes_loopback.js
+test_http_request_limits.js
+test_health_disclosure.js
+test_http_session_owner.js
+test_unhandled_rejections.js

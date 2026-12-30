@@ -1,3 +1,4 @@
+import type { TransportMode } from '../types';
 import { createLogger } from '../utils';
 import { buildNotification, sendToSession, sendViaAmqp, sendViaStdio } from './notifications';
 import { getManagedTransports } from './transport-state';
@@ -8,9 +9,12 @@ export const LOG_LEVELS = ['debug', 'info', 'notice', 'warning', 'error', 'criti
 
 export type RuntimeLogLevel = (typeof LOG_LEVELS)[number];
 
-let defaultLevel: RuntimeLogLevel = LOG_LEVELS.includes((process.env.LOG_LEVEL || 'info') as RuntimeLogLevel)
-  ? (process.env.LOG_LEVEL as RuntimeLogLevel)
-  : 'info';
+function isLogLevel(level: string | undefined): level is RuntimeLogLevel {
+  return LOG_LEVELS.includes(level as RuntimeLogLevel);
+}
+
+/** LOG_LEVEL. What every session and transport starts from. No client changes it. */
+const defaultLevel: RuntimeLogLevel = isLogLevel(process.env.LOG_LEVEL) ? process.env.LOG_LEVEL : 'info';
 
 /**
  * Each HTTP session's own notification level, keyed by the transport's session id.
@@ -21,17 +25,15 @@ let defaultLevel: RuntimeLogLevel = LOG_LEVELS.includes((process.env.LOG_LEVEL |
  */
 const sessionLevels = new Map<string, RuntimeLogLevel>();
 
+/**
+ * The level of each transport that has one destination for notifications. stdio has a single client.
+ * AMQP publishes to one exchange, so its clients share a level.
+ */
+const transportLevels: Record<'stdio' | 'amqp', RuntimeLogLevel> = { stdio: defaultLevel, amqp: defaultLevel };
+
 function isLiveHttpSession(sessionId: string): boolean {
   const sessions = getManagedTransports()?.http?.sessions;
   return sessions !== undefined && Object.prototype.hasOwnProperty.call(sessions, sessionId);
-}
-
-export function setDefaultLevel(level: string): boolean {
-  if (!LOG_LEVELS.includes(level as RuntimeLogLevel)) {
-    return false;
-  }
-  defaultLevel = level as RuntimeLogLevel;
-  return true;
 }
 
 export function getDefaultLevel(): RuntimeLogLevel {
@@ -39,10 +41,10 @@ export function getDefaultLevel(): RuntimeLogLevel {
 }
 
 export function setSessionLevel(sessionId: string | undefined, level: string): boolean {
-  if (!sessionId || !LOG_LEVELS.includes(level as RuntimeLogLevel) || !isLiveHttpSession(sessionId)) {
+  if (!sessionId || !isLogLevel(level) || !isLiveHttpSession(sessionId)) {
     return false;
   }
-  sessionLevels.set(sessionId, level as RuntimeLogLevel);
+  sessionLevels.set(sessionId, level);
   return true;
 }
 
@@ -86,8 +88,10 @@ export async function emitLog(
     }
   }
 
-  if (shouldSend(level, defaultLevel)) {
+  if (shouldSend(level, transportLevels.stdio)) {
     await sendViaStdio(notification);
+  }
+  if (shouldSend(level, transportLevels.amqp)) {
     await sendViaAmqp(notification);
   }
 }
@@ -112,18 +116,25 @@ export async function logAndNotify(
   }
 }
 
-export function createSetLevelHandler(): (
-  request: { params?: { level?: string } },
-  extra?: { sessionId?: string },
-) => Promise<Record<string, never>> {
+/**
+ * Answers logging/setLevel for a server connected to `transport`. It changes what the caller
+ * receives and nothing else: its own HTTP session, or the stdio or AMQP transport it came in on. A
+ * stateless HTTP request has no session and receives no notifications, so there it changes nothing.
+ */
+export function createSetLevelHandler(
+  transport?: TransportMode,
+): (request: { params?: { level?: string } }, extra?: { sessionId?: string }) => Promise<Record<string, never>> {
   return async (request, extra) => {
     const level = request.params?.level;
 
-    if (level) {
-      setDefaultLevel(level);
-      // The transport's own session id, which the SDK passes in `extra`. It used to be read from
-      // request.params._meta, which the client writes: any string, or another session's id.
-      setSessionLevel(extra?.sessionId, level);
+    if (isLogLevel(level)) {
+      if (transport === 'stdio' || transport === 'amqp') {
+        transportLevels[transport] = level;
+      } else {
+        // The transport's own session id, which the SDK passes in `extra`. It used to be read from
+        // request.params._meta, which the client writes: any string, or another session's id.
+        setSessionLevel(extra?.sessionId, level);
+      }
     }
 
     return {};

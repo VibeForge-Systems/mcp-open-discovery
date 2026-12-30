@@ -327,7 +327,8 @@ the server is connected.
 curl -s http://127.0.0.1:6270/health
 ```
 
-A running server answers with `"status":"healthy"`, its `version`, and a `registry` field that
+A running server answers with `"status":"healthy"` and, to a caller on its own host, its `version` and a
+`registry` field that
 counts the active plugins and tools; [`GET /health`](OPERATIONS.md#get-health) lists every field.
 A one-shot request then counts the tools a client is served, normally `registry.activeTools` plus
 two:

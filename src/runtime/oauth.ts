@@ -3,78 +3,9 @@ import type { Request, RequestHandler, Response } from 'express';
 
 import type { OAuthConfig } from '../config';
 import { createLogger } from '../utils';
-import { booleanEnv } from './boolean-env';
+import { introspectToken, type OAuthIntrospectionResult } from './token-introspection';
 
 const logger = createLogger('OAUTH');
-
-type OAuthIntrospectionResult = {
-  active: boolean;
-  sub?: string;
-  scope?: string;
-  exp?: number;
-  aud?: string;
-  iss?: string;
-  client_id?: string;
-};
-
-/**
- * Cached introspection verdicts, keyed by ISSUER AND TOKEN — not by token alone.
- *
- * A bare token key survives a change of authorization server. Repoint
- * OAUTH_INTROSPECTION_ENDPOINT or OAUTH_AUTHORIZATION_SERVER at a different issuer while the
- * process is live and verdicts minted under the PREVIOUS one stay valid until the token's own exp
- * or tokenCacheTtl elapses — the server keeps honouring decisions made by an authority it no
- * longer trusts. Including the issuer in the key makes that repoint invalidate the cache by
- * construction rather than by remembering to flush it.
- */
-class TokenCache {
-  private readonly cache = new Map<string, { data: OAuthIntrospectionResult; expiry: number }>();
-
-  private key(issuer: string | null, token: string): string {
-    // A separator that cannot occur in a bearer token (isValidTokenFormat restricts it to
-    // [A-Za-z0-9-_=.]), so no issuer/token pair can collide with another.
-    return `${issuer ?? '<none>'}|${token}`;
-  }
-
-  set(issuer: string | null, token: string, data: OAuthIntrospectionResult, ttlSeconds: number): void {
-    this.cache.set(this.key(issuer, token), {
-      data,
-      expiry: Date.now() + ttlSeconds * 1000,
-    });
-  }
-
-  get(issuer: string | null, token: string): OAuthIntrospectionResult | null {
-    const entry = this.cache.get(this.key(issuer, token));
-    if (!entry) {
-      return null;
-    }
-
-    if (Date.now() > entry.expiry) {
-      this.cache.delete(this.key(issuer, token));
-      return null;
-    }
-
-    return entry.data;
-  }
-
-  delete(issuer: string | null, token: string): void {
-    this.cache.delete(this.key(issuer, token));
-  }
-
-  cleanup(): void {
-    const now = Date.now();
-    // Iterates the COMPOSITE keys, so this stays correct without knowing the issuer.
-    for (const [cacheKey, entry] of this.cache.entries()) {
-      if (entry.expiry <= now) {
-        this.cache.delete(cacheKey);
-      }
-    }
-  }
-}
-
-const tokenCache = new TokenCache();
-const cleanupTimer = setInterval(() => tokenCache.cleanup(), 5 * 60 * 1000);
-cleanupTimer.unref();
 
 function extractBearerToken(authHeader?: string): string | null {
   if (!authHeader) {
@@ -321,78 +252,6 @@ function generateWWWAuthenticateHeader(config: OAuthConfig, error?: string, erro
   return challenge;
 }
 
-async function introspectToken(config: OAuthConfig, token: string): Promise<OAuthIntrospectionResult | null> {
-  const cached = tokenCache.get(config.authorizationServer, token);
-  if (cached) {
-    return cached;
-  }
-
-  try {
-    if (config.introspectionEndpoint) {
-      const body = new URLSearchParams({ token });
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/x-www-form-urlencoded',
-        Accept: 'application/json',
-      };
-
-      if (config.clientId && config.clientSecret) {
-        headers.Authorization = `Basic ${Buffer.from(`${config.clientId}:${config.clientSecret}`).toString('base64')}`;
-      }
-
-      const response = await fetch(config.introspectionEndpoint, {
-        method: 'POST',
-        headers,
-        body,
-      });
-
-      if (!response.ok) {
-        throw new Error(`Introspection endpoint returned ${response.status}: ${response.statusText}`);
-      }
-
-      const result = (await response.json()) as OAuthIntrospectionResult;
-      if (result.active) {
-        const ttlSeconds = result.exp ? Math.max(1, Math.floor(result.exp - Date.now() / 1000)) : config.tokenCacheTtl;
-        tokenCache.set(config.authorizationServer, token, result, ttlSeconds);
-        return result;
-      }
-
-      return null;
-    }
-
-    // Development-only token shortcut. This accepts any `mcp_`-prefixed bearer as a
-    // full-scope token, so it is DISABLED unless explicitly opted into via
-    // OAUTH_ALLOW_DEV_TOKENS=true. It must never be keyed off NODE_ENV alone, since a
-    // deployment that merely forgets to set NODE_ENV=production would otherwise expose
-    // an unauthenticated admin path. With no introspection endpoint and the flag off,
-    // introspection fails closed (returns null -> 401). An unrecognised value throws into the
-    // catch below and fails closed the same way. Boot has already refused one, so reaching that
-    // means the environment changed after start.
-    if (booleanEnv('OAUTH_ALLOW_DEV_TOKENS') && token.startsWith('mcp_')) {
-      logger.warn(
-        'OAUTH_ALLOW_DEV_TOKENS is enabled: accepting an unverified mcp_ development token as full-scope. ' +
-          'This MUST NOT be set in any exposed or production environment.',
-      );
-      const demoToken: OAuthIntrospectionResult = {
-        active: true,
-        sub: 'demo-user',
-        scope: config.supportedScopes.join(' '),
-        exp: Math.floor(Date.now() / 1000) + 3600,
-        aud: config.resourceServerUri,
-        iss: config.authorizationServer ?? 'demo-auth-server',
-        client_id: 'demo-client',
-      };
-      tokenCache.set(config.authorizationServer, token, demoToken, config.tokenCacheTtl);
-      return demoToken;
-    }
-  } catch (error) {
-    logger.error('Token introspection failed', {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-
-  return null;
-}
-
 export function getProtectedResourceMetadata(config: OAuthConfig): Record<string, unknown> {
   return {
     resource: config.resourceServerUri,
@@ -456,10 +315,10 @@ export function createOauthMiddlewareFactory(
     // mount root. Matching skip paths against `request.path` therefore let EVERY /mcp request
     // match the '/' skip entry and bypass auth entirely. We match against the absolute path
     // (request.originalUrl minus query) instead, and deliberately do NOT skip '/'. The other
-    // entries (/health, /.well-known/*, /oauth-metadata) are routed outside the mount and never
-    // reach this middleware; they remain here only as defense-in-depth for a root-mounted use.
+    // entries (/.well-known/*, /oauth-metadata) are routed outside the mount and never reach this
+    // middleware; they remain here only as defense-in-depth for a root-mounted use. /health is not
+    // among them: the transport runs this middleware there for a caller that presents a token.
     const effectiveSkipPaths = new Set([
-      '/health',
       '/.well-known/oauth-protected-resource',
       '/oauth-metadata',
       '/.well-known/oauth-authorization-server',
@@ -517,8 +376,17 @@ export function createOauthMiddlewareFactory(
         return;
       }
 
-      const tokenData = await introspectToken(config, token);
-      if (!tokenData || !tokenData.active) {
+      const verdict = await introspectToken(config, token);
+      if (verdict.kind === 'unavailable') {
+        // Not 401: that would tell the client its token is bad, and to discard it and sign in again.
+        response.set('Retry-After', '5');
+        response.status(503).json({
+          error: 'temporarily_unavailable',
+          error_description: 'The authorization server could not be asked about this token; try again later',
+        });
+        return;
+      }
+      if (verdict.kind === 'inactive') {
         response.set(
           'WWW-Authenticate',
           generateWWWAuthenticateHeader(config, 'invalid_token', 'Token is invalid or expired'),
@@ -529,9 +397,9 @@ export function createOauthMiddlewareFactory(
         });
         return;
       }
+      const tokenData = verdict.token;
 
       if (tokenData.exp && tokenData.exp < Math.floor(Date.now() / 1000)) {
-        tokenCache.delete(config.authorizationServer, token);
         response.set('WWW-Authenticate', generateWWWAuthenticateHeader(config, 'invalid_token', 'Token has expired'));
         response.status(401).json({
           error: 'invalid_token',

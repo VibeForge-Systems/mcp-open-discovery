@@ -37,7 +37,7 @@ const {
 const {
   DEFAULT_HTTP_SESSION_LIMITS,
   SessionLimiter,
-  parseSessionLimit,
+  parseHttpLimit,
 } = require('../dist-ts/src/transports/core/session-limits.js');
 const { boundPort } = require('./helpers/ephemeral');
 const { expectCompletion } = require('./helpers/suite-completion');
@@ -424,7 +424,7 @@ async function onAHeldClock() {
   });
 
   await check('the settings parse, and anything but a whole number is refused', () => {
-    const parse = (raw) => parseSessionLimit(raw, 'HTTP_MAX_SESSIONS', 7);
+    const parse = (raw) => parseHttpLimit(raw, 'HTTP_MAX_SESSIONS', 7);
     assert.equal(parse(undefined), 7);
     assert.equal(parse(' '), 7);
     assert.equal(parse('0'), 0);
