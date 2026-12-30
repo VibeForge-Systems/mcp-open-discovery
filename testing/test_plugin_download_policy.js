@@ -14,7 +14,7 @@ const store = require('./helpers/plugin_store.js');
 const { startHttp } = require('./helpers/http_fixture.js');
 const { listenEphemeral } = require('./helpers/ephemeral.js');
 const { manager, db, refusal, withEnv, writeZip, pluginZip, REPO } = store;
-const { downloadPluginArchive, isPublicAddress, MAX_REDIRECTS } = require(
+const { downloadPluginArchive, isPublicAddress, MAX_CONCURRENT_DOWNLOADS, MAX_REDIRECTS } = require(
   path.join(REPO, 'dist-ts/src/plugins/marketplace/archive-download.js'),
 );
 const { createAppConfig } = require(path.join(REPO, 'dist-ts/src/server.js'));
@@ -198,6 +198,34 @@ async function main() {
     assert.ok(events.includes('hot_swap_started') && events.includes('hot_swap_failed'), events.join());
     for (const timer of timers) clearInterval(timer);
     await server.close();
+  });
+
+  await check('only a few downloads run at once, and one that ends or fails makes room', async () => {
+    const waiting = [];
+    const web = await startHttp((res) => waiting.push(res));
+    await withEnv({ ...HTTP_ALLOWED, PLUGIN_DOWNLOAD_PRIVATE_HOSTS: hostOf(web.url) }, async () => {
+      const start = () => downloadPluginArchive(`${web.url}/x.zip`).then(Buffer.from, (error) => error);
+      const until = async (count) => {
+        while (waiting.length < count) await new Promise((resolve) => setTimeout(resolve, 5));
+      };
+      const running = Array.from({ length: 3 }, start);
+      await until(3);
+      const refused = await Promise.race([start(), new Promise((resolve) => setTimeout(resolve, 1000))]);
+      assert.equal(refused?.code, 'DOWNLOAD_BUSY');
+      assert.match(refused.message, /Try again/);
+      assert.equal(waiting.length, MAX_CONCURRENT_DOWNLOADS, 'nothing was sent for the refused one');
+
+      const zip = pluginZip();
+      sendZip(waiting[0], zip);
+      waiting[1].writeHead(500).end();
+      assert.deepEqual(await running[0], zip);
+      assert.equal((await running[1]).code, 'DOWNLOAD_FAILED');
+      const next = [start(), start()];
+      await until(5);
+      for (const res of waiting.slice(2)) sendZip(res, zip);
+      for (const done of [running[2], ...next]) assert.deepEqual(await done, zip);
+    });
+    await web.close();
   });
 
   await check('the size is bounded while the body arrives, stated length or not', async () => {

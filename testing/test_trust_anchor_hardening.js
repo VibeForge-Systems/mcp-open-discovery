@@ -101,6 +101,7 @@ function installFixture(name, signer) {
   const root = path.join(dataDir, 'extract', `${name}@1.0.0`);
   fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
   fs.writeFileSync(path.join(root, 'dist', 'index.js'), `module.exports = '${name}';\n`);
+  fs.writeFileSync(path.join(root, 'mcp-plugin.json'), '{}');
   const manifest = {
     manifestVersion: '2',
     name,
@@ -114,7 +115,6 @@ function installFixture(name, signer) {
     name,
     version: '1.0.0',
     manifest_json: JSON.stringify(manifest),
-    bundle_blob: Buffer.from(''),
     dist_hash: manifest.dist.hash,
     bundle_size_bytes: 0,
     signature_data: null,
@@ -257,6 +257,33 @@ async function main() {
     const data = await verify(unsigned);
     assert.equal(data.signature.signerKey, null);
     assert.deepEqual(data.issues, []);
+  });
+
+  await check('store_verify and store_rescan list what sits beside dist/, which activation refuses', async () => {
+    const root = path.join(dataDir, 'extract', unsigned);
+    fs.mkdirSync(path.join(root, 'node_modules'));
+    fs.writeFileSync(path.join(root, 'package.json'), '{}');
+    const rescan = await call(store, 'mcp_od_store_rescan', { pluginId: unsigned, response_format: 'json' });
+    for (const data of [await verify(unsigned), rescan.structuredContent]) {
+      assert.equal(data.issues.length, 2, JSON.stringify(data.issues));
+      assert.match(data.issues.join('\n'), /"node_modules" sits beside dist\//);
+      assert.match(data.issues.join('\n'), /"package\.json" sits beside dist\//);
+    }
+    assert.equal(rescan.structuredContent.match, true, 'dist/ itself is as declared');
+    fs.rmSync(path.join(root, 'node_modules'), { recursive: true });
+    fs.rmSync(path.join(root, 'package.json'));
+    fs.renameSync(path.join(root, 'mcp-plugin.json'), path.join(dataDir, 'manifest.json'));
+    fs.symlinkSync(path.join(dataDir, 'manifest.json'), path.join(root, 'mcp-plugin.json'));
+    assert.match((await verify(unsigned)).issues.join(), /mcp-plugin\.json is missing .* not a regular file/);
+  });
+  await check('add_signing_key bounds the key and its owner', () => {
+    const tool = 'mcp_od_registry_add_signing_key';
+    assert.ok(schemaRefuses(registry, tool, 'public_key_pem', 'k'.repeat(16385)));
+    for (const field of ['owner', 'enterprise_id']) {
+      assert.ok(schemaRefuses(registry, tool, field, 'o'.repeat(201)), field);
+      assert.ok(schemaRefuses(registry, tool, field, 'line one\nline two'), field);
+      assert.ok(!schemaRefuses(registry, tool, field, 'VibeForge Systems'), field);
+    }
   });
 
   await check('a host that cannot be asked reports the signer as unknown, never as active', async () => {

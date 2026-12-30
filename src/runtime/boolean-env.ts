@@ -97,6 +97,12 @@ export const BOOLEAN_ENV_FLAGS = {
     effect: 'enables-protection',
   },
   STRICT_INTEGRITY: { read: () => process.env.STRICT_INTEGRITY, fallback: false, effect: 'enables-protection' },
+  // Check a plugin's signature again at each activation, so revoking a key stops what it signed.
+  PLUGIN_REVERIFY_AT_ACTIVATION: {
+    read: () => process.env.PLUGIN_REVERIFY_AT_ACTIVATION,
+    fallback: false,
+    effect: 'enables-protection',
+  },
   PLUGIN_ALLOW_UNSIGNED_NETWORK: {
     read: () => process.env.PLUGIN_ALLOW_UNSIGNED_NETWORK,
     fallback: false,

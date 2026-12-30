@@ -7,7 +7,7 @@ import type { ZodRawShape } from 'zod';
 import { actorFrom, type CallerExtra } from './caller';
 import { parseEnvFlag } from './env-flag';
 import { isDistTreeError, parseDistHash, type DistTreeErrorCode } from './dist-hash-v2';
-import { computeDistHashDetailed, type DetailedHashResult } from './hash-utils';
+import { computeDistHashDetailed, rootLayoutIssues, type DetailedHashResult } from './hash-utils';
 import { getPluginDb, getPluginManager, setHostServices } from './host-adapter';
 import type { HostServices } from './host-adapter';
 import { describeInstallLock, inspectInstallLock } from './install-lock';
@@ -37,7 +37,11 @@ import {
  * is the honest answer: a report that guessed would state a policy nothing enforces.
  */
 function effectivePolicies(): Record<
-  'REQUIRE_SIGNATURES' | 'STRICT_INTEGRITY' | 'STRICT_CAPABILITIES' | 'SANDBOX_AVAILABLE',
+  | 'REQUIRE_SIGNATURES'
+  | 'STRICT_INTEGRITY'
+  | 'STRICT_CAPABILITIES'
+  | 'SANDBOX_AVAILABLE'
+  | keyof ReturnType<typeof unsignedInstallPolicy>,
   boolean
 > {
   const requireSignatures = parseEnvFlag('REQUIRE_SIGNATURES', process.env.REQUIRE_SIGNATURES, false);
@@ -53,6 +57,42 @@ function effectivePolicies(): Record<
     STRICT_INTEGRITY: parseEnvFlag('STRICT_INTEGRITY', process.env.STRICT_INTEGRITY, false),
     STRICT_CAPABILITIES: strictCapabilities || pluginStrictCapabilities,
     SANDBOX_AVAILABLE: parseEnvFlag('SANDBOX_AVAILABLE', process.env.SANDBOX_AVAILABLE, false),
+    ...unsignedInstallPolicy(),
+  };
+}
+
+/**
+ * What decides whether code nobody trusted has signed can be installed here, and whose word is taken.
+ * `unsignedUrlInstallPermitted` is the host's own rule (unsignedPluginsPermitted in plugin-manager.ts).
+ */
+function unsignedInstallPolicy(): {
+  PLUGIN_ALLOW_UNSIGNED_NETWORK: boolean;
+  PLUGIN_ALLOW_NETWORK_AUTOACTIVATE: boolean;
+  PLUGIN_REVERIFY_AT_ACTIVATION: boolean;
+  MCP_ALLOW_RUNTIME_TRUST_ANCHOR: boolean;
+  unsignedUrlInstallPermitted: boolean;
+} {
+  const allowUnsigned = parseEnvFlag('PLUGIN_ALLOW_UNSIGNED_NETWORK', process.env.PLUGIN_ALLOW_UNSIGNED_NETWORK, false);
+  const requireSignatures = parseEnvFlag('REQUIRE_SIGNATURES', process.env.REQUIRE_SIGNATURES, false);
+  const pluginRequireSigned = parseEnvFlag('PLUGIN_REQUIRE_SIGNED', process.env.PLUGIN_REQUIRE_SIGNED, false);
+  return {
+    PLUGIN_ALLOW_UNSIGNED_NETWORK: allowUnsigned,
+    PLUGIN_ALLOW_NETWORK_AUTOACTIVATE: parseEnvFlag(
+      'PLUGIN_ALLOW_NETWORK_AUTOACTIVATE',
+      process.env.PLUGIN_ALLOW_NETWORK_AUTOACTIVATE,
+      false,
+    ),
+    PLUGIN_REVERIFY_AT_ACTIVATION: parseEnvFlag(
+      'PLUGIN_REVERIFY_AT_ACTIVATION',
+      process.env.PLUGIN_REVERIFY_AT_ACTIVATION,
+      false,
+    ),
+    MCP_ALLOW_RUNTIME_TRUST_ANCHOR: parseEnvFlag(
+      'MCP_ALLOW_RUNTIME_TRUST_ANCHOR',
+      process.env.MCP_ALLOW_RUNTIME_TRUST_ANCHOR,
+      false,
+    ),
+    unsignedUrlInstallPermitted: allowUnsigned && !requireSignatures && !pluginRequireSigned,
   };
 }
 
@@ -255,6 +295,7 @@ const toolDefinitions: ToolRegistration[] = [
             STRICT_SBOM: process.env.STRICT_SBOM || 'false',
             STRICT_INTEGRITY: process.env.STRICT_INTEGRITY || 'false',
             PLUGIN_ALLOW_NATIVE: process.env.PLUGIN_ALLOW_NATIVE || 'false',
+            ...unsignedInstallPolicy(),
             PLUGINS_ROOT: process.env.PLUGINS_ROOT || path.join(process.cwd(), 'plugins'),
             SCHEMA_PATH: process.env.SCHEMA_PATH || '(default)',
           },
@@ -335,6 +376,9 @@ const toolDefinitions: ToolRegistration[] = [
         // `issues: []` and the empty list is the half an operator believes. So is a declared value
         // this server no longer accepts, and so is a dist/ the walk refuses.
         issues.push(...check.issues);
+        if (!plugin.is_builtin) {
+          issues.push(...rootLayoutIssues(rootDir));
+        }
         report.counts = {
           fileCountDeclared: plugin.manifest.dist.fileCount ?? null,
           totalBytesDeclared: plugin.manifest.dist.totalBytes ?? null,
@@ -563,6 +607,7 @@ const toolDefinitions: ToolRegistration[] = [
           return buildErrorResponse(`dist directory not found: ${distDir}`);
         }
         const check = checkDistHash(plugin.manifest.dist.hash, distDir);
+        const issues = [...check.issues, ...(plugin.is_builtin ? [] : rootLayoutIssues(rootDir))];
         const data = {
           pluginId: plugin.id,
           recomputed: check.walked
@@ -571,7 +616,7 @@ const toolDefinitions: ToolRegistration[] = [
           declared: check.declared,
           match: check.match,
           ...(check.code ? { code: check.code } : {}),
-          ...(check.issues.length ? { issues: check.issues } : {}),
+          ...(issues.length ? { issues } : {}),
         };
         return buildTextResponse(data, JSON.stringify(data, null, 2), response_format);
       } catch (error) {

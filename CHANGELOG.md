@@ -147,7 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     rules.
   - A download connects directly even when `HTTPS_PROXY` is set. `PLUGIN_DOWNLOAD_USE_PROXY` sends it
     through the proxy, as before.
-  - A download has five minutes in all (`PLUGIN_DOWNLOAD_TIMEOUT_MS`).
+  - A download has five minutes in all (`PLUGIN_DOWNLOAD_TIMEOUT_MS`). Three run at a time, and another
+    is refused with `DOWNLOAD_BUSY`.
   - `PLUGIN_MAX_DOWNLOAD_BYTES` is a plain number of bytes, at most 512 MiB. The server does not start
     with any other value; `64MiB` used to mean 64 bytes, and `0` the default.
   - An archive on the server's own disk is limited too, to the same size unless
@@ -163,8 +164,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A copy of `registry-tools` or `marketplace` that does not ship with the server no longer looks for
     the server's code in the working directory. Its tools answer with an error.
 
+- **An installed plugin is held to the signature policy when it activates, and the plugin audit log has
+  a size.** [Upgrading](docs/UPGRADING.md#what-an-installed-plugin-may-do) lists who has to change
+  something.
+  - A plugin that was installed without a signature activates only while the server allows unsigned
+    installs (`PLUGIN_ALLOW_UNSIGNED_NETWORK` on, `REQUIRE_SIGNATURES` and `PLUGIN_REQUIRE_SIGNED` off).
+    Built-ins are not affected.
+  - `mcp_od_registry_update` refuses a bundle that is a release of another plugin.
+  - The plugin audit log keeps the newest 10,000 entries and replaces older ones with a count.
+    `PLUGIN_AUDIT_MAX_ROWS` keeps up to 1,000,000.
+  - A revoked signing key cannot be added again under another id, by the tool or through
+    `VIBEFORGE_PUBLIC_KEY_PEM`. No setting turns this off.
+
 ### Security
 
+- **What an operator decided about a plugin stays decided, and shows.**
+  - A capability that was switched off stays off when its plugin leaves it out for a while and then
+    registers it again.
+  - `PLUGIN_REVERIFY_AT_ACTIVATION` checks signatures again at every activation, so that revoking a key
+    also stops the plugins it signed. It is off by default. A start then names those plugins in a
+    warning.
+  - A refused install is in the audit log, with the caller and the reason.
+    `mcp_od_registry_audit_log` reads further back with `before_id`, and reads every plugin's entries,
+    removed ones too, when `plugin_id` is left out.
+  - An audit entry is at most 2 KiB, whatever the caller sent.
+  - The server logs an error when `VIBEFORGE_PUBLIC_KEY_PEM` is not the key it trusts under that id.
+  - `mcp_od_store_list_policies` and `mcp_od_store_security_report` show whether an unsigned plugin can
+    be installed from a URL, and the settings behind it. `mcp_od_store_verify` and
+    `mcp_od_store_rescan` list files beside `dist/`.
+  - Checking a large plugin at activation no longer keeps other requests waiting, and the database no
+    longer stores a second copy of each archive.
+  - Two plugins that activate at the same time no longer share each other's `require()` checks.
+  - An install directory in use by a running server is not taken over, however long the operation takes.
+    When several servers on the same directory find what a crashed one left, only one of them takes it over.
 - **What the plugin sandbox child can do to the server is bounded.**
   [Plugin sandboxing](docs/PLUGIN_SANDBOXING.md#limits-on-what-the-child-sends) lists the limits.
   - A routed plugin registers only the capabilities its manifest declares or, for `openapi-bridge`,
