@@ -156,6 +156,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     no passwords and no browser sign-in. Keycloak does not start under compose while
     `MCP_OAUTH_CLIENT_SECRET` or `MCP_REALM_USER_PASSWORD` is empty.
   - `npm install` no longer arms the git hooks. `npm run hooks:install` does.
+- **Discovery claims are exported only where the operator said, and kept only as far as the server can
+  vouch for them.** [Upgrading](docs/UPGRADING.md#discovery-claims) lists what to check.
+  - With `CLAIMS_ENABLED` on, an `http` collector on a host other than loopback stops the start, unless
+    `CLAIMS_ALLOW_INSECURE_HTTP=true`. So do a scheme other than `http` and `https`, and a
+    `CLAIMS_EXPORT_TIMEOUT_MS` that is not a whole number from 100 to 300000. A redirect from the
+    collector is a failure.
+  - `mcp_od_zabbix_host_discover` makes no claims from a server the caller named, unless
+    `CLAIMS_ALLOW_CALLER_SOURCES=true`. The claims then carry that server's origin.
+  - The server computes each claim's id, so the id of the same content changes once. A claim whose
+    times are more than 60 seconds outside the call that produced it is refused, and so is one over
+    65,536 bytes. Confidence is at most 0.9.
 
 - **openapi-bridge checks each spec, and the Zabbix tools refuse input they used to ignore.**
   [Upgrading](docs/UPGRADING.md#the-openapi-bridge-and-the-zabbix-tools) lists what to check, and
@@ -553,6 +564,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **With `LOG_LEVEL` unset, clients are sent log notifications from `info` up**, as documented. `debug`
   ones were sent too.
+- Claims staged while `mcp_od_claims_assert` waits for the collector stay staged. They were removed
+  with the ones that had been sent. The report says how many claims were accepted, rejected and remain.
+- A batch of discovery claims that outgrows the staging area keeps what it has. All of it was dropped.
 - **Two processes no longer write the credential store at once after a lock is released or broken.** A
   process waiting for `mcp_creds_store.lock` took a lock released at that moment for a stale one, and
   could move aside the lock another process had just taken. A third process could then take the lock as
@@ -688,6 +702,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `CLAIMS_OTLP_HEADERS` sets headers for the discovery-claim collector, such as a token. The values do
+  not appear in logs or results.
+- `mcp_od_claims_pending` shows which plugin produced a claim and who called the tool, how many claims
+  a batch refused, and how many batches were removed to make room.
 - **Plugins can clean up when they are deactivated.** The entry may export `deactivatePlugin`, which
   the server calls on deactivation, update, uninstall and shutdown, for at most 5 seconds
   ([The Deactivation Hook](docs/PLUGIN_AUTHORING.md#the-deactivation-hook)). The limit for the whole

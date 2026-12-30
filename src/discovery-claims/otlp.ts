@@ -240,6 +240,9 @@ function logRecordFor(claim: DiscoveryClaim, options: OtlpEncodeOptions): Record
       attribute('claim.confidence', claim.confidence),
       attribute('claim.evidence_ref', claim.evidence_ref),
       attribute('claim.status', claim.status),
+      // Only on a claim whose source the caller chose, so a consumer tells the two apart by presence.
+      claim.source ? attribute('claim.source.origin', claim.source.origin) : null,
+      claim.source ? attribute('claim.source.configured', claim.source.configured) : null,
       options.actionId ? attribute('claim.action_id', options.actionId) : null,
       options.correlationId ? attribute('claim.correlation_id', options.correlationId) : null,
     ]),
@@ -379,6 +382,21 @@ export function scrubCredentials(text: string): string {
 }
 
 /**
+ * The same, and every configured header value as well.
+ *
+ * A collector writes its own error text and can quote the request back, header included. The part
+ * after a scheme word is hidden on its own too, because `Bearer abc` may come back as `abc`.
+ */
+export function scrubSecrets(text: string, headers: Readonly<Record<string, string>> = {}): string {
+  const secrets = Object.values(headers)
+    .flatMap((value) => [value, ...value.split(/\s+/).slice(1)])
+    .filter((value) => value.length > 0)
+    // Longest first, so a value is not left half hidden by a shorter one inside it.
+    .sort((left, right) => right.length - left.length);
+  return secrets.reduce((shown, secret) => shown.split(secret).join('***'), scrubCredentials(text));
+}
+
+/**
  * Userinfo in the configured endpoint, refused BEFORE a request is attempted.
  *
  * Failing early is the honest behaviour for a value that cannot work anyway: Node will not build a
@@ -427,7 +445,19 @@ export type ExportOutcome =
  * A populated partial_success is also explicitly NOT retryable: the records were rejected for what
  * they are, so sending them again produces the same result. Nothing here retries.
  */
-export function decodeExportResponse(status: number, body: unknown, recordCount: number): ExportOutcome {
+export function decodeExportResponse(
+  status: number,
+  body: unknown,
+  recordCount: number,
+  headers: Readonly<Record<string, string>> = {},
+): ExportOutcome {
+  if (status >= 300 && status < 400) {
+    return {
+      kind: 'failed',
+      status,
+      message: `collector answered with a redirect (HTTP ${status}), which is not followed; set the endpoint to the final address`,
+    };
+  }
   if (status < 200 || status >= 300) {
     return { kind: 'failed', status, message: `collector returned HTTP ${status}` };
   }
@@ -439,7 +469,7 @@ export function decodeExportResponse(status: number, body: unknown, recordCount:
   const rejected = Number(detail.rejectedLogRecords ?? 0);
   // Scrubbed too: this string comes from the collector, so it is remote input being placed into
   // this server's own tool output, and it is free to quote back whatever it likes.
-  const message = typeof detail.errorMessage === 'string' ? scrubCredentials(detail.errorMessage) : '';
+  const message = typeof detail.errorMessage === 'string' ? scrubSecrets(detail.errorMessage, headers) : '';
   if (Number.isFinite(rejected) && rejected > 0) {
     return { kind: 'partial', recordCount, rejected, message };
   }
@@ -454,7 +484,7 @@ export interface ExportRequest {
   payload: Record<string, unknown>;
   recordCount: number;
   timeoutMs: number;
-  headers?: Record<string, string>;
+  headers?: Readonly<Record<string, string>>;
   /** The caller's cancellation signal, so a client abandoning the call abandons the POST with it. */
   signal?: AbortSignal;
 }
@@ -475,14 +505,18 @@ export interface ExportRequest {
 export async function exportClaimBatch(request: ExportRequest): Promise<ExportOutcome> {
   const timeoutSignal = AbortSignal.timeout(request.timeoutMs);
   const signal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal;
+  const headers = request.headers ?? {};
   try {
     const response = await fetch(request.endpoint, {
       method: 'POST',
       // Set explicitly rather than inferred from the body: a pre-serialised payload would otherwise
       // go out with no content type at all, and the receiver would refuse it.
-      headers: { 'Content-Type': 'application/json', ...(request.headers ?? {}) },
+      headers: { ...headers, 'Content-Type': 'application/json' },
       body: JSON.stringify(request.payload),
       signal,
+      // The batch describes the operator's network and carries their credential, so it goes to the
+      // host they named and no other. A redirect comes back as its own status and is a failure.
+      redirect: 'manual',
     });
     let body: unknown = null;
     try {
@@ -492,9 +526,9 @@ export async function exportClaimBatch(request: ExportRequest): Promise<ExportOu
       // server answer an accepted request with an empty response.
       body = null;
     }
-    return decodeExportResponse(response.status, body, request.recordCount);
+    return decodeExportResponse(response.status, body, request.recordCount, headers);
   } catch (error) {
-    const message = scrubCredentials(error instanceof Error ? error.message : 'export failed');
+    const message = scrubSecrets(error instanceof Error ? error.message : 'export failed', headers);
     return { kind: 'failed', status: null, message };
   }
 }

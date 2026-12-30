@@ -1,9 +1,10 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
-import { getZabbixClient, parseTime, resolveZabbixConfig, type ZabbixCall } from './client';
+import { getZabbixClient, normalisedOrigin, parseTime, resolveZabbixConfig, type ZabbixCall } from './client';
 import { extractHostDiscoveryClaims } from './claims';
 import { claimBatchMeta, claimBatchSummary } from './discovery-claims';
+import { parseEnvFlag } from './env-flag';
 import { inlineText, jsonBlock } from './markdown-text';
 import { buildErrorResponse, buildTextResponse, type ResponseFormat, type ToolResponse } from './shared';
 import {
@@ -201,6 +202,12 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ZabbixReadAnnotations,
     handler: async ({ response_format, ...args }, extra) => {
       try {
+        // Read before the request, so an unreadable value stops the call instead of wasting it.
+        const callerSourcesAllowed = parseEnvFlag(
+          'CLAIMS_ALLOW_CALLER_SOURCES',
+          process.env.CLAIMS_ALLOW_CALLER_SOURCES,
+          false,
+        );
         const config = resolveZabbixConfig(args);
         const client = getZabbixClient(config).startCall(extra?.signal);
         const options: UnknownRecord = {
@@ -296,15 +303,27 @@ const toolDefinitions: ToolRegistration[] = [
         // Asserting that as a claim would put our own missing data into a ledger that keeps it.
         // ./claims reads the raw value and emits no availability claim at all when Zabbix reported
         // none.
-        const claimBatch = extractHostDiscoveryClaims({
-          hosts,
-          baseUrl: config.baseUrl,
-          asserter: 'mcp-open-discovery/mcp_od_zabbix_host_discover',
-          assertedAt: new Date().toISOString(),
-        });
+        //
+        // A server the CALLER named is not one the operator vouches for, so its answers become
+        // claims only when the operator allows it, and then every claim says where it came from.
+        const claimBatch =
+          config.callerChosen && !callerSourcesAllowed
+            ? null
+            : extractHostDiscoveryClaims({
+                hosts,
+                baseUrl: config.baseUrl,
+                asserter: 'mcp-open-discovery/mcp_od_zabbix_host_discover',
+                assertedAt: new Date().toISOString(),
+                ...(config.callerChosen
+                  ? { source: { origin: normalisedOrigin(config.baseUrl, 'baseUrl'), configured: false as const } }
+                  : {}),
+              });
+        const claimNote = claimBatch
+          ? claimBatchSummary(claimBatch)
+          : 'no discovery claims: the call named this server, and CLAIMS_ALLOW_CALLER_SOURCES is off';
         const response = respond(
           result,
-          `Successfully discovered ${result.length} hosts from Zabbix (${claimBatchSummary(claimBatch)})`,
+          `Successfully discovered ${result.length} hosts from Zabbix (${claimNote})`,
           {
             group: filterOf(args.groupFilter) ?? 'all',
             template: filterOf(args.templateFilter) ?? 'all',
@@ -315,7 +334,7 @@ const toolDefinitions: ToolRegistration[] = [
         // The batch travels on the result _meta, which is a sibling of `content` and therefore
         // survives the markdown branch where structuredContent is deliberately withheld. Written
         // through the canonical wrapper so nothing can land beside the keys the SDK validates.
-        return { ...response, _meta: claimBatchMeta(claimBatch) };
+        return claimBatch ? { ...response, _meta: claimBatchMeta(claimBatch) } : response;
       } catch (error) {
         return buildErrorResponse(error);
       }

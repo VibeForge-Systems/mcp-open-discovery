@@ -1,7 +1,7 @@
 import type { ToolCallGuard } from '../plugins/plugin-loader';
+import { actorFrom, type CallerExtra } from '../runtime/caller';
 import { createLogger } from '../utils';
 import { RESULT_TYPE_COMPLETE } from '../types/tool.types';
-import { actorFrom } from './actor';
 import type { CallerLevel, CallerLevelSource } from './caller';
 import { LEVEL_SCOPES, levelIncludes, type ToolLevel } from './levels';
 import type { RequiredLevel } from './table';
@@ -102,7 +102,12 @@ export function createToolCallGuard(
       if (levelIncludes(caller.level, needed)) {
         return original.apply(this, args);
       }
-      onRefused({ toolName, actor: actorFrom(args[takesArguments ? 1 : 0]), needed, caller });
+      onRefused({
+        toolName,
+        actor: actorFrom(args[takesArguments ? 1 : 0] as CallerExtra | undefined),
+        needed,
+        caller,
+      });
       const error = refusalText({ toolName, needed, caller });
       return {
         resultType: RESULT_TYPE_COMPLETE,

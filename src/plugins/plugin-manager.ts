@@ -468,7 +468,7 @@ async function applyTracked(server: McpServer, pluginIdValue: string, captured: 
       server,
       captured,
       applied,
-      getDiscoveryClaimSink(),
+      getDiscoveryClaimSink(pluginIdValue),
       toolCallGuardFor(server, pluginIdValue),
     );
     // Before this server can serve anyone: these registrations are brand new and default to

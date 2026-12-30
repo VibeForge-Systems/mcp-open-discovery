@@ -11,7 +11,7 @@
 //   5. a server on a transport nobody named can call nothing, and the levels cannot be read from the
 //      tool's own annotations;
 //   6. refused calls cannot push the rest of the audit log out;
-//   7. an actor in the audit log means the same whether the host or a plugin wrote it.
+//   7. a refused call stages no discovery claim.
 //
 // What each caller may do over each transport is testing/test_tool_levels_matrix.js.
 
@@ -27,7 +27,13 @@ const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const levels = require('../dist-ts/src/tool-levels/levels.js');
 const table = require('../dist-ts/src/tool-levels/table.js');
 const { callerLevelSourceFor, configureToolLevels } = require('../dist-ts/src/tool-levels/caller.js');
-const { actorFrom } = require('../dist-ts/src/tool-levels/actor.js');
+const claims = require('../dist-ts/src/discovery-claims/runtime.js');
+const {
+  aliasKey,
+  ALIAS_KEYS,
+  buildClaimBatch,
+  CLAIM_BATCH_META_KEY,
+} = require('../dist-ts/src/discovery-claims/claims.js');
 const { manifestHash } = require('../dist-ts/src/plugins/integrity/manifest-hash.js');
 
 const { check, finish } = suite('test_tool_levels');
@@ -267,23 +273,49 @@ async function main() {
     });
   });
 
-  await check('the host names an actor the way the plugins do', () => {
-    const plugins = require(path.join(REPO, 'plugins/src/registry-tools/dist/caller.js')).actorFrom;
-    const long = 'x'.repeat(200);
-    for (const extra of [
-      undefined,
-      null,
-      'text',
-      {},
-      { authInfo: null },
-      { authInfo: {} },
-      { authInfo: { clientId: 'app' } },
-      { authInfo: { clientId: 'app', extra: { sub: 'person' } } },
-      { authInfo: { clientId: ' app\u0007 ', extra: { sub: '  ' } } },
-      { authInfo: { extra: { sub: long } } },
-      { authInfo: { clientId: 7, extra: { sub: 7 } } },
-    ]) {
-      assert.equal(actorFrom(extra), plugins(extra), JSON.stringify(extra));
+  await check('a refused call never reaches the staging of discovery claims', async () => {
+    const batch = buildClaimBatch({
+      asserter: 'mcp-open-discovery/claimer',
+      asserted_at: new Date().toISOString(),
+      drafts: [
+        {
+          type: 'observed',
+          subject: [aliasKey(ALIAS_KEYS.zabbixHostId, '1', 'zbx1')],
+          predicate: 'present',
+          value: true,
+          confidence: 0.9,
+          evidence_ref: 'test:claimer',
+        },
+      ],
+    });
+    const result = { content: [{ type: 'text', text: 'ran' }], _meta: { [CLAIM_BATCH_META_KEY]: batch } };
+    const code = `exports.createPlugin = async (server) => {
+      server.registerTool('claimer', { description: 'claimer' }, async () => (${JSON.stringify(result)}));
+    };`;
+    const { pluginId } = await manager.install(writeZip({ name: 'claimer', code }));
+    await manager.activate(pluginId);
+    claims.configureDiscoveryClaims({
+      config: { enabled: false, endpoint: null, logsEndpoint: null, headers: {}, exportTimeoutMs: 1000 },
+      identity: { name: 'mcp-open-discovery', version: '0.0.0', instanceId: 'test' },
+    });
+    try {
+      const sink = claims.getDiscoveryClaimSink();
+      const observe = sink.observe;
+      let observed = 0;
+      sink.observe = (event) => {
+        observed += 1;
+        observe(event);
+      };
+      const look = await connect('look');
+      assert.equal(await look.needs('claimer'), 'use');
+      await look.close();
+      assert.deepEqual([observed, claims.getDiscoveryClaimStore().size()], [0, 0]);
+      const use = await connect('use');
+      assert.equal(await use.needs('claimer'), null);
+      await use.close();
+      assert.deepEqual([observed, claims.getDiscoveryClaimStore().size()], [1, 1], 'and an allowed call is staged');
+    } finally {
+      claims.resetDiscoveryClaims();
     }
   });
 

@@ -195,6 +195,11 @@ one that does; every built-in passes one. The loader adds the discovery-claims f
   converts it, and the plugin does not activate:
   `registerTool` throws `inputSchema must be a Zod schema or raw shape, received an unrecognized object`.
 
+A result that carries claims is checked against what the server knows. The asserter must name the
+tool, `asserted_at` and `valid_from` must lie within a minute of the call, and data from an address
+the caller supplied must carry `source` with that address's origin. The server replaces the claim's
+id with its own. [The limits](ENVIRONMENT_VARIABLES.md#discovery-claim-export) say what it keeps.
+
 **Build every field of one shape with one zod major.** The server runs zod 4. A bundle that vendors
 zod 3 must build all of a shape's fields with it, because the SDK refuses a shape that mixes the two
 with the message `Mixed Zod versions detected in object shape.` The loader builds the flag fields it
