@@ -8,6 +8,8 @@ It serves 83 tools: 2 that the server registers itself and 81 from 10 of the 11 
 
 By default, tools from `openapi-bridge` run in the sandbox child process and every other tool runs in the host process. [`MCPOD_SANDBOX_TIER`](../ENVIRONMENT_VARIABLES.md#sandbox-tier) can also route the tools of `zabbix` to the sandbox child. [Plugin sandboxing](../PLUGIN_SANDBOXING.md) explains the tiers.
 
+A caller needs a permission level for each tool: [the level of each tool](../SECURITY_MODEL.md#the-level-of-each-tool). The annotations below describe a tool to a client and do not decide it.
+
 Every tool is served with the same `execution` value, `{"taskSupport":"forbidden"}`: the MCP field that says whether a client may run a call to the tool as a task.
 
 | Group                                      | Tools | Runs in                |

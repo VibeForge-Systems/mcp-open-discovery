@@ -84,6 +84,10 @@ const manifestShape = z.looseObject({
       exec: z.boolean().optional(),
     })
     .optional(),
+  toolLevels: z
+    .record(z.string().min(1).max(200), z.enum(['look', 'use', 'manage']))
+    .refine((levels) => Object.keys(levels).length <= 500, 'must name at most 500 tools')
+    .optional(),
   externalDependencies: z
     .array(
       versionedDependency.extend({

@@ -113,7 +113,8 @@
       "protocol": "openid-connect",
       "attributes": {
         "include.in.token.scope": "true",
-        "display.on.consent.screen": "true"
+        "display.on.consent.screen": "true",
+        "consent.screen.text": "Use tools: scan the network, query systems and save results. If your account may manage this server, this also covers managing its plugins and stored credentials."
       }
     },
     {

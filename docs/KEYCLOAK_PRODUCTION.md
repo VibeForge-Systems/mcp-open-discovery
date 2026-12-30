@@ -9,21 +9,21 @@ unpublished, and onboarding MCP clients. What the MCP server does with the token
 
 ## What the shipped files configure
 
-| Item                        | Setting                                                                                                                                                                                                                                                                                                                                                 | Set in                                                |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Image                       | `quay.io/keycloak/keycloak:26.3.2`, pinned by digest                                                                                                                                                                                                                                                                                                    | `docker/compose.yml`                                  |
-| Command                     | `start --import-realm --features-disabled=organization`                                                                                                                                                                                                                                                                                                 | `docker/compose.yml`                                  |
-| Database                    | `postgres:15-alpine` as `postgres-keycloak`, database and role `keycloak`, password `KEYCLOAK_DB_PASSWORD`, data in the `keycloak_postgres_data` volume                                                                                                                                                                                                 | `docker/compose.yml`                                  |
-| Hostname                    | `KC_HOSTNAME` from `KEYCLOAK_PUBLIC_URL`, with no default. Production mode does not start without a hostname while its `hostname-strict` option is on, as it is by default, so set it even for a lab on one machine, to `http://localhost:8081`                                                                                                         | `docker/compose.yml`                                  |
-| Admin console URL           | `KC_HOSTNAME_ADMIN` from `KEYCLOAK_ADMIN_URL`; empty by default                                                                                                                                                                                                                                                                                         | `docker/compose.yml`                                  |
-| Proxy headers               | `KC_PROXY_HEADERS: xforwarded`, so a proxy's `X-Forwarded-*` headers set the scheme and host                                                                                                                                                                                                                                                            | `docker/compose.yml`                                  |
-| Port                        | `127.0.0.1:8081` on the host to `8080` in the container; the health check reads `/health/ready` on `9000` inside it                                                                                                                                                                                                                                     | `docker/compose.yml`                                  |
-| Bootstrap admin             | `KEYCLOAK_ADMIN_USER` / `KEYCLOAK_ADMIN_PASSWORD`, applied only when the database is first created; [Profiles](INSTALL.md#profiles) gives the shipped login                                                                                                                                                                                             | `docker/compose.yml`                                  |
-| Realm                       | `mcp-open-discovery`, imported from `docker/keycloak-realm.json`, mounted as `mcp-open-discovery-realm.json`                                                                                                                                                                                                                                            | `docker/compose.yml`                                  |
-| Client `mcp-open-discovery` | confidential, secret `${MCP_OAUTH_CLIENT_SECRET}`; standard flow, direct access grants and service accounts on; redirect URI `http://localhost:6270/*`; default client scopes `web-origins`, `acr`, `profile`, `roles`, `email`, `mcp:read`, `mcp:tools`, `mcp:resources`                                                                               | `docker/keycloak-realm.json`                          |
-| Client scopes               | the eight above, and no `offline_access`                                                                                                                                                                                                                                                                                                                | `docker/keycloak-realm.json`                          |
-| User                        | `mcpuser`, password `${MCP_REALM_USER_PASSWORD}`                                                                                                                                                                                                                                                                                                        | `docker/keycloak-realm.json`                          |
-| Added after import          | the `mcp-access` role and the mapping of the three `mcp:` scopes to it, the realm default client scopes, the `mcp-subject` mapper on `mcp:read`, the `mcp-audience` mapper beside it (with `--public-url`), the Trusted Hosts policy, and no Allowed Client Scopes policy ([MCP client onboarding](#mcp-client-onboarding-dynamic-client-registration)) | `scripts/keycloak-realm.js`, which the installer runs |
+| Item                        | Setting                                                                                                                                                                                                                                                                                                                                                                                                            | Set in                                                |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| Image                       | `quay.io/keycloak/keycloak:26.3.2`, pinned by digest                                                                                                                                                                                                                                                                                                                                                               | `docker/compose.yml`                                  |
+| Command                     | `start --import-realm --features-disabled=organization`                                                                                                                                                                                                                                                                                                                                                            | `docker/compose.yml`                                  |
+| Database                    | `postgres:15-alpine` as `postgres-keycloak`, database and role `keycloak`, password `KEYCLOAK_DB_PASSWORD`, data in the `keycloak_postgres_data` volume                                                                                                                                                                                                                                                            | `docker/compose.yml`                                  |
+| Hostname                    | `KC_HOSTNAME` from `KEYCLOAK_PUBLIC_URL`, with no default. Production mode does not start without a hostname while its `hostname-strict` option is on, as it is by default, so set it even for a lab on one machine, to `http://localhost:8081`                                                                                                                                                                    | `docker/compose.yml`                                  |
+| Admin console URL           | `KC_HOSTNAME_ADMIN` from `KEYCLOAK_ADMIN_URL`; empty by default                                                                                                                                                                                                                                                                                                                                                    | `docker/compose.yml`                                  |
+| Proxy headers               | `KC_PROXY_HEADERS: xforwarded`, so a proxy's `X-Forwarded-*` headers set the scheme and host                                                                                                                                                                                                                                                                                                                       | `docker/compose.yml`                                  |
+| Port                        | `127.0.0.1:8081` on the host to `8080` in the container; the health check reads `/health/ready` on `9000` inside it                                                                                                                                                                                                                                                                                                | `docker/compose.yml`                                  |
+| Bootstrap admin             | `KEYCLOAK_ADMIN_USER` / `KEYCLOAK_ADMIN_PASSWORD`, applied only when the database is first created; [Profiles](INSTALL.md#profiles) gives the shipped login                                                                                                                                                                                                                                                        | `docker/compose.yml`                                  |
+| Realm                       | `mcp-open-discovery`, imported from `docker/keycloak-realm.json`, mounted as `mcp-open-discovery-realm.json`                                                                                                                                                                                                                                                                                                       | `docker/compose.yml`                                  |
+| Client `mcp-open-discovery` | confidential, secret `${MCP_OAUTH_CLIENT_SECRET}`; standard flow, direct access grants and service accounts on; redirect URI `http://localhost:6270/*`; default client scopes `web-origins`, `acr`, `profile`, `roles`, `email`, `mcp:read`, `mcp:tools`, `mcp:resources`                                                                                                                                          | `docker/keycloak-realm.json`                          |
+| Client scopes               | the eight above, and no `offline_access`                                                                                                                                                                                                                                                                                                                                                                           | `docker/keycloak-realm.json`                          |
+| User                        | `mcpuser`, password `${MCP_REALM_USER_PASSWORD}`                                                                                                                                                                                                                                                                                                                                                                   | `docker/keycloak-realm.json`                          |
+| Added after import          | the roles `mcp-viewer`, `mcp-access` and `mcp-admin`, the client scope `mcp:admin`, the mapping of the `mcp:` scopes to the roles, the realm default client scopes, the `mcp-subject` mapper on `mcp:read`, the `mcp-audience` mapper beside it (with `--public-url`), the Trusted Hosts policy, and no Allowed Client Scopes policy ([MCP client onboarding](#mcp-client-onboarding-dynamic-client-registration)) | `scripts/keycloak-realm.js`, which the installer runs |
 
 The realm file's `${MCP_OAUTH_CLIENT_SECRET}` and `${MCP_REALM_USER_PASSWORD}`
 are resolved from the container environment at import
@@ -385,36 +385,76 @@ change there would reach fresh installs only.
 Registering is not access. Anyone who can reach the realm's registration endpoint can register a
 client, so what a token can do depends on who is behind it:
 
-- The realm role **`mcp-access`** is mapped to the client scopes `mcp:read`, `mcp:tools` and
-  `mcp:resources`. Keycloak puts such a scope in a token only when the user, or the client's own
-  service account, holds the role. The `mcp-audience` mapper hangs off `mcp:read`, so the audience
-  follows the same rule. So does `mcp-subject`, which puts the user's ID in the token as `sub`:
-  without it the [audit trail](PLUGIN_OPERATIONS.md#auditing-installed-plugins) names the client a
-  change came through and not the person.
-- **A person** who signs in through any registered client gets access when they hold the role.
-- **A client's service account** (the client credentials grant) gets access when it holds the role.
+- Three realm roles carry the three [permission levels](SECURITY_MODEL.md#who-can-call-tools):
+
+  | Role         | Scopes in the token                      | The account may                                                      |
+  | ------------ | ---------------------------------------- | -------------------------------------------------------------------- |
+  | `mcp-viewer` | `mcp:read`                               | look at what is stored                                               |
+  | `mcp-access` | `mcp:read`, `mcp:tools`, `mcp:resources` | look, scan, query systems and save results                           |
+  | `mcp-admin`  | the same and `mcp:admin`                 | all of that, and manage plugins, signing keys and stored credentials |
+
+  Each role is mapped to every scope it gives, and Keycloak puts such a scope in a token only when the
+  user, or the client's own service account, holds one of its roles. The `mcp-audience` mapper hangs off
+  `mcp:read`, so the audience follows the same rule. So does `mcp-subject`, which puts the user's ID in the
+  token as `sub`: without it the [audit trail](PLUGIN_OPERATIONS.md#auditing-installed-plugins) names the
+  client a change came through and not the person.
+
+- **A person** who signs in through any registered client gets the level of the
+  highest role they hold, in every app they sign in to. To give an app less, sign in to it with an account
+  that has less.
+- **A client's service account** (the client credentials grant) gets access when it holds a role.
   One that registered itself holds none.
 
-When it first puts this in place, the script gives the role to the seeded user `mcpuser` and to the
-service account of the `mcp-open-discovery` client. Later runs do not, so a role you take away stays
-away. Every run lists the users and service accounts without access. To give one access:
+When it first puts this in place, the script gives `mcp-access` to the seeded user `mcpuser` and to the
+service account of the `mcp-open-discovery` client, and `mcp-admin` to `mcpuser` alone, or to the user that
+`--grant-admin` names instead. Later runs do not, so a role you take away stays away. Every run lists who
+holds which level and who has no access. To give one:
 
 ```bash
+node scripts/keycloak-realm.js provision --grant-viewer alice
 node scripts/keycloak-realm.js provision --grant-user alice
+node scripts/keycloak-realm.js provision --grant-admin alice
 node scripts/keycloak-realm.js provision --grant-client my-service
+node scripts/keycloak-realm.js provision --grant-admin-client my-service
 ```
 
-or assign the role in the admin console, under the user's or the client's service account roles. Do
-not add it to the realm's default roles: every user and every service account holds those, and the
-script refuses to run while it is there.
+or assign the role in the admin console, under the user's or the client's service account roles. An account
+has the level of its highest role, so to lower one, take the higher role away there. Two things the script
+refuses, because Keycloak looks inside a role that is mapped to a scope: one of the three roles inside the
+realm's default roles, which every user and every service account holds, and a role inside `mcp-admin`,
+whose holders would then all be issued `mcp:admin`.
 
-Taking the role away affects new tokens. One already issued works until it expires
+A role counts from the next token on: a connected app has a new level when it next refreshes its token,
+with no new sign-in. A token already issued works until it expires
 ([Revocation and the verdict cache](OAUTH_DEPLOYMENT.md#revocation-and-the-verdict-cache)).
+
+`mcp:admin` is a default client scope that is not on the consent page, and it has to stay both. Keycloak
+stops refreshing a connection whose client has a default scope the person did not consent to, and it never
+adds an optional scope to a connection that exists. The consent text of `mcp:tools` therefore says that it
+also covers management when the account may manage. The script writes that text only where there is none.
 
 A second, optional check sits in the MCP server: `OAUTH_ALLOWED_CLIENT_IDS`
 ([HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)) accepts tokens issued to the listed
 clients only. A client that registers itself gets a new id every time, so use the list where every
 client is set up by hand, and leave it empty where clients such as Claude register themselves.
+
+### Advertising `mcp:admin`
+
+An app that names scopes when it registers is given those, and none of the realm's default ones, and most
+MCP clients name the scopes the server advertises. So have the server advertise `mcp:admin` once the realm
+has it, or an account with `mcp-admin` cannot manage from an app that connects later:
+
+1. Run `provision`.
+2. Set `OAUTH_SUPPORTED_SCOPES="mcp:read mcp:tools mcp:resources mcp:admin"` for the server
+   ([HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)) and restart it. In `server.env` leave the
+   quotes out. The installer writes this itself on a new host.
+
+An account without the role signs in with such an app as before, and its token leaves the scope out. The
+server's default list does not have `mcp:admin`, because a realm that lacks the scope answers a request for
+it with `invalid_scope`, and then nobody can sign in. Keep to the order above for the same reason.
+
+An app that registered without `mcp:admin` is repaired by running `provision` again, which adds the scope to
+every client that has `mcp:tools`. `verify` lists the clients that lack it.
 
 ### Checking the gate
 
@@ -422,7 +462,8 @@ client is set up by hand, and leave it empty where clients such as Claude regist
 for a token, presents it to `/mcp` when `--mcp-url` is given, and deletes the client again. It first
 checks that `/mcp` refuses a request without a token and accepts the shipped client, since otherwise
 a refusal would show nothing. The client's redirect URI is on a host the realm trusts, unless
-`--dcr-trusted-hosts` names another. The installer runs it at the end of every `--with-oauth` run.
+`--dcr-trusted-hosts` names another. It then reports who holds which permission level and whether the realm
+issues `mcp:admin`; the exit code does not depend on that. The installer runs it at the end of every `--with-oauth` run.
 
 | Exit code | Meaning                                                                 | What the installer does         |
 | --------- | ----------------------------------------------------------------------- | ------------------------------- |
@@ -564,7 +605,7 @@ for those clients.
       admin account. Keep the `admin` user: the installer signs in as `admin` with the saved value,
       and a re-run that cannot do so skips realm provisioning with only a warning.
 - [ ] `node scripts/keycloak-realm.js verify` exits `0` ([Checking the gate](#checking-the-gate)), and
-      only the users and services that need the server hold `mcp-access`
+      only the users and services that need the server hold one of its roles, `mcp-admin` least of all
       ([Who gets access](#who-gets-access)).
 - [ ] Delete registered clients nobody recognises; `provision` lists those without access.
 - [ ] Back up the database and the secrets file on a schedule

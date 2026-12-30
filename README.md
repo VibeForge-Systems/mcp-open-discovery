@@ -288,8 +288,11 @@ and upgrading.
   `--with-oauth`, and so does `npm run start:http`. A bare `npm start` or stdio launch opens no HTTP
   port. With OAuth off, the server refuses to start on a wider bind until
   `HTTP_ALLOW_UNAUTHENTICATED` is set.
-- **Who can reach it.** Anyone who reaches `/mcp` can run every tool on this page. That includes
-  the tools that use your stored credentials, and installing any plugin your trust store accepts.
+- **Who can reach it.** With OAuth off, anyone who reaches `/mcp` can scan and use your stored credentials,
+  and a program on the server's own host can also install any plugin your trust store accepts.
+- **Who may do what.** Every tool needs one of three permission levels: look, use or manage. With OAuth on,
+  each account has its own. [Who can call tools](docs/SECURITY_MODEL.md#who-can-call-tools) lists the level
+  of every tool.
 - **Turn OAuth on.** Use [docs/OAUTH_DEPLOYMENT.md](docs/OAUTH_DEPLOYMENT.md), with
   [docs/KEYCLOAK_PRODUCTION.md](docs/KEYCLOAK_PRODUCTION.md) for the identity provider.
 - **Otherwise, stay on loopback**, and read

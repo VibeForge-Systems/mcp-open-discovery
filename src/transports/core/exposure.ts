@@ -5,7 +5,7 @@ import { isLoopbackAddress } from './http-request-validation';
 /**
  * WHO MAY REACH A TRANSPORT WITHOUT SIGNING IN.
  *
- * With OAuth off, `/mcp` serves every tool to whoever can reach the port, and a request on the AMQP
+ * With OAuth off, `/mcp` serves its tools to whoever can reach the port, and a request on the AMQP
  * exchange comes from whoever holds a broker login. Either is a reasonable choice on a host nobody
  * else can reach and a poor default anywhere else, so the server starts that way only when a
  * setting says it is intended. A refusal names the setting.
@@ -35,7 +35,7 @@ export function assertHttpExposureAllowed(exposure: {
   const bind = exposure.host === exposure.address ? exposure.host : `${exposure.host} (${exposure.address})`;
   throw new Error(
     `Refusing to start: HTTP_HOST=${bind} is not loopback and OAuth is off, so anyone who can reach the port ` +
-      'could call every tool. Do one of these:\n' +
+      'could call its tools. Do one of these:\n' +
       '  set OAUTH_ENABLED=true and the OAuth settings, so /mcp needs a token;\n' +
       '  set HTTP_HOST=127.0.0.1, outside a container;\n' +
       '  set HTTP_ALLOW_UNAUTHENTICATED=true, when something else limits who can reach the port.',
@@ -61,7 +61,7 @@ export function assertAmqpLoginAllowed(url: string, allowGuestLogin: boolean): v
   }
   throw new Error(
     "Refusing to start: AMQP_URL is unset or uses the broker's built-in guest login, so anyone who can reach the " +
-      'broker with it could call every tool. Do one of these:\n' +
+      'broker with it could call its tools. Do one of these:\n' +
       '  set AMQP_URL to a broker account of its own;\n' +
       '  set AMQP_ENABLED=false, or leave amqp out of TRANSPORT_MODE;\n' +
       '  set AMQP_ALLOW_GUEST_LOGIN=true, when only this host can reach the broker.',

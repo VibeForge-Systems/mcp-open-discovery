@@ -165,6 +165,28 @@ zod 3 must build all of a shape's fields with it, because the SDK refuses a shap
 with the message `Mixed Zod versions detected in object shape.` The loader builds the flag fields it
 adds in the schema's own major (`isZod3Shape` in `src/plugins/plugin-loader.ts` for a raw shape).
 
+### Raising A Tool To Manage
+
+Every tool needs a [permission level](SECURITY_MODEL.md#who-can-call-tools) of its caller, and a tool of an
+installed plugin needs `use`. When one of yours changes how a system is administered, such as deleting
+accounts or replacing keys, raise it in `mcp-plugin.json`:
+
+```json
+{
+  "toolLevels": { "example_delete_account": "manage" }
+}
+```
+
+- The field only raises. `use` is what a tool has without it, `look` is ignored, and the server logs a
+  warning for it. Annotations such as `readOnlyHint` have no effect on the level.
+- The level is one for the whole tool. Where one argument makes a call much more powerful, make that a tool
+  of its own.
+- A name the plugin does not register is logged as a warning, so a typing error is noticed.
+- The field is protected like the rest of the manifest: only a signature by a key the server ships with
+  covers it ([The tools of an installed plugin](SECURITY_MODEL.md#the-tools-of-an-installed-plugin)).
+
+A server older than the permission levels ignores the field.
+
 ### Never Write To Stdout
 
 When the server runs the stdio transport, its standard output carries newline-delimited JSON-RPC

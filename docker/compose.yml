@@ -21,6 +21,12 @@ services:
       # it to false when MCP_PUBLISH_ADDRESS is wider, and the server then starts
       # only with OAUTH_ENABLED=true.
       HTTP_ALLOW_UNAUTHENTICATED: ${HTTP_ALLOW_UNAUTHENTICATED:-true}
+      # What a caller may do: look, use or manage. With OAuth on the token
+      # decides. Without it callers have use, whichever address they come from,
+      # because the container is bound to 0.0.0.0.
+      MCP_TOOL_LEVELS: ${MCP_TOOL_LEVELS:-}
+      HTTP_UNAUTHENTICATED_LEVEL: ${HTTP_UNAUTHENTICATED_LEVEL:-}
+      AMQP_MAX_LEVEL: ${AMQP_MAX_LEVEL:-}
       HTTP_ALLOWED_HOSTS: ${HTTP_ALLOWED_HOSTS:-}
       HTTP_ALLOWED_ORIGINS: ${HTTP_ALLOWED_ORIGINS:-}
       TRUST_PROXY: ${TRUST_PROXY:-}
@@ -50,6 +56,7 @@ services:
       # set, or their opt-outs in docs/ENVIRONMENT_VARIABLES.md are.
       OAUTH_AUTHORIZATION_SERVER: ${OAUTH_AUTHORIZATION_SERVER:-}
       OAUTH_AUDIENCE: ${OAUTH_AUDIENCE:-}
+      OAUTH_SUPPORTED_SCOPES: ${OAUTH_SUPPORTED_SCOPES:-}
       OAUTH_RESOURCE_SERVER_URI: ${OAUTH_RESOURCE_SERVER_URI:-}
       OAUTH_REQUIRE_HTTPS: ${OAUTH_REQUIRE_HTTPS:-}
       OAUTH_VALIDATE_ISSUER: ${OAUTH_VALIDATE_ISSUER:-}

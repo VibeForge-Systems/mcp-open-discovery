@@ -1,3 +1,5 @@
+import type { ToolLevel } from '../tool-levels/levels';
+
 export type TransportMode = 'stdio' | 'http' | 'amqp';
 
 export interface BaseTransportConfig {
@@ -51,6 +53,8 @@ export interface HttpTransportConfig extends BaseTransportConfig {
   allowedOrigins?: string[] | null;
   /** Serve /mcp without a token on a bind wider than loopback. Off, starting such a transport fails. */
   allowUnauthenticated?: boolean;
+  /** HTTP_UNAUTHENTICATED_LEVEL. Null or absent when it is unset: see unauthenticatedHttpLevel. */
+  unauthenticatedLevel?: ToolLevel | null;
   /** HTTP_SESSION_IDLE_TIMEOUT_MS and HTTP_MAX_SESSIONS. Absent, the transport uses its defaults. */
   sessionLimits?: HttpSessionLimits | undefined;
   requestLimits?: HttpRequestLimits | undefined;

@@ -99,7 +99,7 @@ it.
 
 Built-ins cannot be uninstalled. `mcp_od_store_remove` on a built-in is refused
 (`Cannot uninstall built-in plugin: <id>`) before anything is withdrawn, so the built-in keeps
-serving. To stop serving one across restarts, disable its capabilities, which any caller can enable
+serving. To stop serving one across restarts, disable its capabilities, which any caller with the manage level can enable
 again
 ([The per-capability gate](SECURITY_MODEL.md#the-per-capability-gate)).
 
@@ -206,9 +206,14 @@ switched off later on the release.
 `source` is the origin of a URL or the last part of a path. `plugin_id` is `-` when the install failed
 before the server knew what the bundle was.
 
+**Refused tool calls** are in it as `tool_call_refused`: a caller whose
+[permission level](SECURITY_MODEL.md#who-can-call-tools) is below the one the tool needs. The detail has the
+tool, the scope it needs, the scope the caller has, and whether a token or a transport's setting decided
+that. It never has the arguments. `plugin_id` is `-` for a tool the server registers itself.
+
 **How much the log keeps.** The newest 10,000 entries ([`PLUGIN_AUDIT_MAX_ROWS`](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)).
 Older ones are replaced by a single `log_summarised` entry with their number, by event, and the time
-they cover. Refused installs have a tenth of the log to themselves, so they cannot push out the rest.
+they cover. Refused installs have a tenth of the log to themselves and refused tool calls another, so neither can push out the rest.
 One entry's text is cut at 2 KiB. To keep everything, copy the table out of `plugin_store.db` from time
 to time.
 

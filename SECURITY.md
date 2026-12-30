@@ -64,6 +64,9 @@ enforces. The operator takes on the rest:
 - **List only the browser origins you trust in `HTTP_ALLOWED_ORIGINS`.** By default a loopback bind
   serves pages from loopback origins only, and any other bind serves no web page. See
   [Browsers and the loopback address](docs/SECURITY_MODEL.md#browsers-and-the-loopback-address).
+- **Give each account the lowest permission level it needs.** `mcp-viewer` looks, `mcp-access` uses the
+  tools, and `mcp-admin` manages plugins, keys and credentials. See
+  [Who can call tools](docs/SECURITY_MODEL.md#who-can-call-tools).
 - **Treat the AMQP broker's accounts as the access control for that transport.** See
   [The AMQP transport](docs/SECURITY_MODEL.md#the-amqp-transport).
 - **Provision signing keys out of band, and install only what you would run as the service
@@ -93,9 +96,12 @@ Each of these is a gap the server does not close, with what an operator does abo
   ([Under Docker Compose](docs/SECURITY_MODEL.md#under-docker-compose)).
 - **A container on the same compose network reaches the server without a sign-in.** Publishing on
   loopback limits the host's port, not the network the lab services share.
-- **Any client can undo the per-capability gate**
-  ([The per-capability gate](docs/SECURITY_MODEL.md#the-per-capability-gate)). Restrict who can
-  connect, and read the audit log.
+- **Whoever may manage can undo the per-capability gate**
+  ([The per-capability gate](docs/SECURITY_MODEL.md#the-per-capability-gate)). Restrict who has the
+  manage level, and read the audit log.
+- **An app can do whatever the person who signed in to it can.** The permission level belongs to the
+  account, and no setting gives one app less. Sign in to such an app with an account that has less
+  ([Who can call tools](docs/SECURITY_MODEL.md#who-can-call-tools)).
 - **On a bare-host install, every plugin holds `CAP_NET_RAW` and `CAP_NET_ADMIN`**
   ([The container and the systemd unit](docs/SECURITY_MODEL.md#the-container-and-the-systemd-unit)).
   Install only plugins you would trust with raw sockets and the host's network configuration.

@@ -122,7 +122,8 @@ usage() {
 	echo "  --bind ADDR        HTTP bind address (default: 127.0.0.1, or 0.0.0.0 with"
 	echo "                     --with-oauth)"
 	echo "  --with-oauth       Install Keycloak (Docker) and enforce OAuth on /mcp."
-	echo "                     Users and services need the realm role mcp-access."
+	echo "                     Users and services need one of the realm roles mcp-viewer,"
+	echo "                     mcp-access and mcp-admin. mcpuser is given the last two."
 	echo "  --with-tunnel      Install cloudflared for outbound-only exposure"
 	echo "  --public-url URL   Public URL clients reach; sets OAUTH_RESOURCE_SERVER_URI"
 	echo "  --docker-subnet-prefix P"
@@ -971,10 +972,14 @@ rendered="${rendered//\{\{OAUTH_RESOURCE_SERVER_URI\}\}/$oauth_resource_server_u
 # unverified mapper would 401 every request, and the operator would be debugging this server rather
 # than Keycloak. Left empty with OAuth on, the server does not start and its error names it.
 oauth_audience=""
+oauth_supported_scopes="mcp:read mcp:tools mcp:resources"
 if [[ -n "${verified_audience:-}" && "$verified_audience" == "${audience:-}" ]]; then
 	oauth_audience="$verified_audience"
+	# The realm has mcp:admin now, so apps can be told to register for it.
+	oauth_supported_scopes+=" mcp:admin"
 fi
 rendered="${rendered//\{\{OAUTH_AUDIENCE\}\}/$oauth_audience}"
+rendered="${rendered//\{\{OAUTH_SUPPORTED_SCOPES\}\}/$oauth_supported_scopes}"
 rendered="${rendered//\{\{OAUTH_VALIDATE_ISSUER\}\}/true}"
 rendered="${rendered//\{\{OAUTH_AUTHORIZATION_SERVER\}\}/$oauth_authorization_server}"
 rendered="${rendered//\{\{OAUTH_INTROSPECTION_ENDPOINT\}\}/$oauth_introspection_endpoint}"
@@ -1093,6 +1098,13 @@ if [[ "${merged_oauth,,}" =~ ^(1|true|yes|on)$ ]]; then
 		-z "$(env_merge_value_of "${env_stage}/merged" OAUTH_ALLOW_ANY_AUDIENCE)" ]]; then
 		warn "OAUTH_AUDIENCE is empty in ${ENV_FILE}, and the server does not start with"
 		warn "OAuth on without it.${oauth_audience:+ The realm now emits ${oauth_audience}: set OAUTH_AUDIENCE to that.}"
+	fi
+	merged_scopes="$(env_merge_value_of "${env_stage}/merged" OAUTH_SUPPORTED_SCOPES)"
+	if [[ "$oauth_supported_scopes" == *mcp:admin* && "$merged_scopes" != *mcp:admin* ]]; then
+		warn "the realm issues mcp:admin now, and ${ENV_FILE} does not advertise it, so apps"
+		warn "that connect later cannot manage plugins or credentials. Set"
+		warn "  OAUTH_SUPPORTED_SCOPES=${oauth_supported_scopes}"
+		warn "there and restart ${SERVICE_NAME} (docs/UPGRADING.md, Permission levels)"
 	fi
 fi
 
