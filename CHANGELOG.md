@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking changes
 
+- **The credential store refuses what it cannot vouch for.**
+  [Upgrading](docs/UPGRADING.md#the-credential-store) says what to do about each.
+  - `MCP_CREDS_KEY` must be one key in base64 and nothing else. A value with quotes, a comment or a
+    stray character used to be read without them. The `credentials` and `proxmox` plugins no longer
+    start with one.
+  - Secrets in the AES-256-CBC format of very early versions are read by
+    `scripts/creds-store.js migrate` only.
+  - The key is not rotated while a stored secret cannot be read, as before, and the error now names the
+    credential.
 - **Public names drop the internal `-3` suffix.** The defaults change; a deployment that sets these
   variables keeps its values. [Upgrading](docs/UPGRADING.md) lists what a deployment changes.
   - The AMQP exchange is `mcp-open-discovery.notifications` (`AMQP_EXCHANGE`, was
@@ -517,6 +526,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Waiting for the credential store no longer stops the server.** While another process holds the lock,
+  for up to 15 seconds, other calls go on. A lock dated in the future is broken like any other that is
+  old.
 - Claims staged while `mcp_od_claims_assert` waits for the collector stay staged. They were removed
   with the ones that had been sent. The report says how many claims were accepted, rejected and remain.
 - A batch of discovery claims that outgrows the staging area keeps what it has. All of it was dropped.
@@ -656,6 +668,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The credential store can be protected against changes on disk.** `scripts/creds-store.js migrate`
+  ties each secret to its record and gives each record a checksum under the key. A record that was
+  changed outside the server is then not used. The server keeps the old format until the command is
+  run, because an older `credentials` or `proxmox` plugin cannot read the new one
+  ([Protecting the credential store](docs/OPERATIONS.md#protecting-the-credential-store-against-changes-on-disk)).
+- **`scripts/creds-store.js` lists and deletes old key files and backups of the credential store.** The
+  image includes the script.
 - `CLAIMS_OTLP_HEADERS` sets headers for the discovery-claim collector, such as a token. The values do
   not appear in logs or results.
 - `mcp_od_claims_pending` shows which plugin produced a claim and who called the tool, how many claims

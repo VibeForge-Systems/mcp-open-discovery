@@ -79,7 +79,8 @@ function describeRequests(list) {
 
 // --- Credentials: one token, one ticket ----------------------------------------------------------
 
-const { encrypt } = require(path.join(PLUGIN_DIST, 'creds-crypto.js'));
+const { encryptWith, getCredsKey } = require(path.join(PLUGIN_DIST, 'creds-crypto.js'));
+const encrypt = (text) => encryptWith(text, getCredsKey());
 fs.writeFileSync(
   path.join(dataDir, 'mcp_creds_store.json'),
   JSON.stringify({

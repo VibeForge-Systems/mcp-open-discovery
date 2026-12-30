@@ -33,7 +33,8 @@ const STORE = path.join(dataDir, 'mcp_creds_store.json');
 const AUDIT = path.join(dataDir, 'mcp_creds_audit.log');
 
 const { captureTypedPlugin } = require('./helpers/typed_plugin_harness');
-const { encrypt } = require(CRYPTO_MODULE);
+const { encryptWith, getCredsKey } = require(CRYPTO_MODULE);
+const encrypt = (text) => encryptWith(text, getCredsKey());
 
 const SECRET = 'synthetic-secret-value-0001';
 const CALLER = { authInfo: { clientId: 'client-1', extra: { sub: 'user-42' } } };

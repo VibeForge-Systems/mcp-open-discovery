@@ -35,6 +35,7 @@ import {
   ProxmoxReadAnnotations,
   VmInputShape,
 } from './types';
+import { credsKeyFromEnvironment } from './creds-crypto';
 
 type ToolRegistration = {
   name: string;
@@ -218,6 +219,7 @@ const toolDefinitions: ToolRegistration[] = [
 ];
 
 export async function createPlugin(server: McpServer): Promise<void> {
+  credsKeyFromEnvironment();
   for (const tool of toolDefinitions) {
     server.registerTool(
       tool.name,

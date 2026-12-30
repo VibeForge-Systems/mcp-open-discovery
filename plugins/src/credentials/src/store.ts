@@ -5,16 +5,19 @@
 import {
   CREDS_SECRET_FIELDS,
   appendCredsAudit,
+  assertCredsRecordIntact,
   credsDestination,
   credsEntries,
-  decrypt,
-  decryptWith,
-  encrypt,
-  encryptWith,
+  credsRecordIsIntact,
+  getCredsKey,
+  isBoundCredsStore,
+  openCredsSecret,
   ownCredsEntry,
   pinNotesMarkers,
   readCredsStoreFile,
   rotateCredsStoreKey,
+  sealCredsRecord,
+  sealCredsSecret,
   withCredsLock,
   writeCredsStoreFile,
 } from './creds-crypto';
@@ -25,6 +28,7 @@ import type {
   CredentialStore,
   CredentialType,
   ListCredentialsResult,
+  ListedCredential,
   RemoveCredentialResult,
   RetrievedCredential,
   RotateKeyResult,
@@ -71,7 +75,7 @@ interface AuditTarget {
  * Run one operation under the store lock, and log it when it does not happen. The operation logs its
  * own success. It fills in the target as it learns more, such as the type of the record.
  */
-function audited<T>(target: AuditTarget, operation: (target: AuditTarget) => T): T {
+function audited<T>(target: AuditTarget, operation: (target: AuditTarget) => T): Promise<T> {
   return withCredsLock(() => {
     try {
       return operation(target);
@@ -82,12 +86,20 @@ function audited<T>(target: AuditTarget, operation: (target: AuditTarget) => T):
   });
 }
 
-/** The record, or the refusal every operation on an unknown id ends in. */
-function requireEntry(store: CredentialStore, target: AuditTarget): StoredCredentialEntry {
+/**
+ * The record, or the refusal every operation on an unknown id ends in. A record that was changed outside
+ * the server is refused as well, except to a caller that only removes it.
+ */
+function requireEntry(store: CredentialStore, target: AuditTarget, evenIfChanged = false): StoredCredentialEntry {
   const entry = ownCredsEntry(store, target.id);
   if (!entry) {
     target.details = { outcome: 'not-found' };
     throw new Error(`Credential '${shown(target.id)}' not found.`);
+  }
+  if (!evenIfChanged) {
+    target.details = { outcome: 'unverified' };
+    assertCredsRecordIntact(store, target.id, entry);
+    delete target.details;
   }
   target.type = entry.type;
   return entry;
@@ -174,8 +186,8 @@ function shownUrl(value: string | undefined): string | undefined {
   }
 }
 
-function toRetrievedCredential(id: string, entry: StoredCredentialEntry): RetrievedCredential {
-  return {
+function toRetrievedCredential(store: CredentialStore, id: string, entry: StoredCredentialEntry): RetrievedCredential {
+  const retrieved: RetrievedCredential = {
     // The key, not entry.id: the key is what every lookup uses.
     id,
     type: entry.type,
@@ -186,15 +198,14 @@ function toRetrievedCredential(id: string, entry: StoredCredentialEntry): Retrie
     verify_ssl: entry.verify_ssl,
     createdAt: entry.createdAt,
     updatedAt: entry.updatedAt,
-    password: entry.password ? decrypt(entry.password) : undefined,
-    apiKey: entry.apiKey ? decrypt(entry.apiKey) : undefined,
-    sshKey: entry.sshKey ? decrypt(entry.sshKey) : undefined,
-    oauthToken: entry.oauthToken ? decrypt(entry.oauthToken) : undefined,
-    certificate: entry.certificate ? decrypt(entry.certificate) : undefined,
   };
+  for (const field of SECRET_FIELDS) {
+    retrieved[field] = openCredsSecret(store, id, entry, field);
+  }
+  return retrieved;
 }
 
-export function addCredential(input: AddCredentialInput, actor = 'unknown'): AddCredentialResult {
+export function addCredential(input: AddCredentialInput, actor = 'unknown'): Promise<AddCredentialResult> {
   return audited({ action: 'add', id: input.id, type: input.type, actor }, (target) =>
     addCredentialLocked(input, target),
   );
@@ -235,11 +246,12 @@ function addCredentialLocked(input: AddCredentialInput, target: AuditTarget): Ad
   for (const field of SECRET_FIELDS) {
     const value = input[field];
     if (value) {
-      entry[field] = encrypt(value);
+      entry[field] = sealCredsSecret(store, input.id, entry, field, value);
     }
   }
 
   const pinned = pinNotesMarkers(entry);
+  sealCredsRecord(store, input.id, entry);
 
   store[input.id] = entry;
   saveCredsStore(store);
@@ -252,11 +264,12 @@ function addCredentialLocked(input: AddCredentialInput, target: AuditTarget): Ad
   // Re-reads from disk rather than trusting the in-memory object, so this also catches a store
   // that did not persist where it was expected — the DATA_DIR class of failure.
   try {
-    const persisted = ownCredsEntry(loadCredsStore(), input.id);
+    const reread = loadCredsStore();
+    const persisted = ownCredsEntry(reread, input.id);
     if (!persisted) {
       throw new Error('the record is absent from the store after saving');
     }
-    toRetrievedCredential(input.id, persisted);
+    toRetrievedCredential(reread, input.id, persisted);
   } catch (error) {
     delete store[input.id];
     saveCredsStore(store);
@@ -296,20 +309,21 @@ function pinnedNote(pinned: string[]): string {
 const MASKED_SECRET = '********';
 
 /** The credential with its secrets masked, or decrypted when `reveal` is set. */
-export function getCredential(id: string, reveal = false, actor = 'unknown'): RetrievedCredential {
+export function getCredential(id: string, reveal = false, actor = 'unknown'): Promise<RetrievedCredential> {
   return audited({ action: reveal ? 'get-reveal' : 'get', id, type: 'unknown', actor }, (target) =>
     getCredentialLocked(id, reveal, target),
   );
 }
 
 function getCredentialLocked(id: string, reveal: boolean, target: AuditTarget): RetrievedCredential {
-  const credential = requireEntry(loadCredsStore(), target);
+  const store = loadCredsStore();
+  const credential = requireEntry(store, target);
 
   // Decrypted for a masked read too: that is how a caller finds out, without a disclosure, that the
   // key still matches the store. Before the audit line, so a line without an outcome is a read that
   // worked.
   target.details = { outcome: 'failed' };
-  const retrieved = toRetrievedCredential(id, credential);
+  const retrieved = toRetrievedCredential(store, id, credential);
 
   // A reveal is a materially different event from a metadata read, and after the fact its audit
   // line is the only record that a secret left the store. So it is written for exactly the calls
@@ -344,16 +358,22 @@ function getCredentialLocked(id: string, reveal: boolean, target: AuditTarget): 
   return retrieved;
 }
 
-export function listCredentials(type?: CredentialType, actor = 'unknown'): ListCredentialsResult {
+export function listCredentials(type?: CredentialType, actor = 'unknown'): Promise<ListCredentialsResult> {
   return audited({ action: 'list', id: 'ALL', type: type ?? 'all', actor, details: { outcome: 'failed' } }, () =>
     listCredentialsLocked(type, actor),
   );
 }
 
 function listCredentialsLocked(type: CredentialType | undefined, actor: string): ListCredentialsResult {
-  const credentials = credsEntries(loadCredsStore())
-    .filter(([, credential]) => !type || credential.type === type)
-    .map(([id, credential]) => ({
+  const store = loadCredsStore();
+  const entries = credsEntries(store).filter(([, credential]) => !type || credential.type === type);
+  const key = isBoundCredsStore(store) ? getCredsKey() : undefined;
+  const credentials = entries.map(([id, credential]): ListedCredential => {
+    if (!credsRecordIsIntact(store, id, credential, key)) {
+      // Listed, so that it can be found and removed, without the fields nobody can vouch for.
+      return { id, type: credential.type, createdAt: credential.createdAt, unverified: true };
+    }
+    return {
       id,
       type: credential.type,
       username: credential.username,
@@ -361,7 +381,8 @@ function listCredentialsLocked(type: CredentialType | undefined, actor: string):
       realm: credential.realm,
       verify_ssl: credential.verify_ssl,
       createdAt: credential.createdAt,
-    }));
+    };
+  });
   auditLog('list', 'ALL', type ?? 'all', actor, { count: credentials.length });
   return { credentials };
 }
@@ -370,7 +391,7 @@ function listCredentialsLocked(type: CredentialType | undefined, actor: string):
 // nothing else could write, so changing one flag meant remove-and-re-add — which forced the
 // operator to re-enter every secret just to fix a URL or a TLS setting. An OMITTED field is left
 // alone rather than cleared, so a caller fixing the realm cannot accidentally blank the notes.
-export function updateCredential(input: UpdateCredentialInput, actor = 'unknown'): UpdateCredentialResult {
+export function updateCredential(input: UpdateCredentialInput, actor = 'unknown'): Promise<UpdateCredentialResult> {
   return audited({ action: 'update', id: input.id, type: 'unknown', actor }, (target) =>
     updateCredentialLocked(input, target),
   );
@@ -458,7 +479,7 @@ function updateCredentialLocked(input: UpdateCredentialInput, target: AuditTarge
       if (value === '') {
         delete credential[field];
       } else {
-        credential[field] = encrypt(value);
+        credential[field] = sealCredsSecret(store, input.id, credential, field, value);
       }
       updated.push(field);
     }
@@ -475,16 +496,18 @@ function updateCredentialLocked(input: UpdateCredentialInput, target: AuditTarge
 
   target.details = { outcome: 'failed', ...change };
   credential.updatedAt = new Date().toISOString();
+  sealCredsRecord(store, input.id, credential);
   store[input.id] = credential;
   saveCredsStore(store);
 
   // Same read-back guarantee addCredential makes: a write whose value cannot be recovered is a
   // failed write, and the operator should learn that here rather than from an unrelated tool.
-  const persisted = ownCredsEntry(loadCredsStore(), input.id);
+  const reread = loadCredsStore();
+  const persisted = ownCredsEntry(reread, input.id);
   if (!persisted) {
     throw new Error(`Credential '${shown(input.id)}' vanished from the store after saving.`);
   }
-  toRetrievedCredential(input.id, persisted);
+  toRetrievedCredential(reread, input.id, persisted);
 
   auditLog('update', input.id, credential.type, target.actor, { fields: updated, ...change });
   return {
@@ -495,13 +518,13 @@ function updateCredentialLocked(input: UpdateCredentialInput, target: AuditTarge
   };
 }
 
-export function removeCredential(id: string, actor = 'unknown'): RemoveCredentialResult {
+export function removeCredential(id: string, actor = 'unknown'): Promise<RemoveCredentialResult> {
   return audited({ action: 'remove', id, type: 'unknown', actor }, (target) => removeCredentialLocked(id, target));
 }
 
 function removeCredentialLocked(id: string, target: AuditTarget): RemoveCredentialResult {
   const store = loadCredsStore();
-  const credential = requireEntry(store, target);
+  const credential = requireEntry(store, target, true);
   target.details = { outcome: 'failed' };
 
   delete store[id];
@@ -513,7 +536,7 @@ function removeCredentialLocked(id: string, target: AuditTarget): RemoveCredenti
   };
 }
 
-export function rotateKey(actor = 'unknown'): RotateKeyResult {
+export function rotateKey(actor = 'unknown'): Promise<RotateKeyResult> {
   return audited({ action: 'rotate', id: 'ALL', type: 'system', actor }, rotateKeyLocked);
 }
 
@@ -544,18 +567,12 @@ function rotateKeyLocked(target: AuditTarget): RotateKeyResult {
   target.details = { outcome: 'failed' };
   rotateCredsStoreKey((oldKey, newKey) => {
     const store = loadCredsStore();
-    for (const [, credential] of credsEntries(store)) {
-      for (const field of SECRET_FIELDS) {
-        const value = credential[field];
-        if (!value) {
-          continue;
-        }
-
-        // Decrypt with the OLD key (auto-detects legacy CBC vs GCM) and re-encrypt with the NEW
-        // key as GCM — this also migrates any remaining legacy CBC values to the authenticated format.
-        const plain = decryptWith(value, oldKey);
-        credential[field] = encryptWith(plain, newKey);
+    for (const [id, credential] of credsEntries(store)) {
+      const plain = readForRotation(store, id, credential, oldKey);
+      for (const [field, value] of plain) {
+        credential[field] = sealCredsSecret(store, id, credential, field, value, newKey);
       }
+      sealCredsRecord(store, id, credential, newKey);
     }
     return store;
   });
@@ -564,4 +581,31 @@ function rotateKeyLocked(target: AuditTarget): RotateKeyResult {
     success: true,
     message: 'Encryption key rotated. All credentials re-encrypted.',
   };
+}
+
+/** Every secret of a record. One that cannot be read stops the rotation, and the error says which. */
+function readForRotation(
+  store: CredentialStore,
+  id: string,
+  credential: StoredCredentialEntry,
+  key: Buffer,
+): [(typeof SECRET_FIELDS)[number], string][] {
+  assertCredsRecordIntact(store, id, credential, key);
+  const plain: [(typeof SECRET_FIELDS)[number], string][] = [];
+  for (const field of SECRET_FIELDS) {
+    try {
+      const value = openCredsSecret(store, id, credential, field, key);
+      if (value !== undefined) {
+        plain.push([field, value]);
+      }
+    } catch (error) {
+      throw new Error(
+        `The key was not rotated, because the ${field} of credential '${shown(id)}' cannot be decrypted: ` +
+          `${error instanceof Error ? error.message : String(error)}. Nothing was changed. Enter that secret ` +
+          `again with mcp_od_credentials_update, or remove the credential, and rotate again.`,
+        { cause: error },
+      );
+    }
+  }
+  return plain;
 }

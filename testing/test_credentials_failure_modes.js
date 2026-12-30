@@ -32,7 +32,7 @@ function purgeDist() {
 }
 
 // The store reads DATA_DIR at module load, so each case needs a fresh dir AND a fresh require.
-function withStore(env, fn) {
+async function withStore(env, fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-creds-test-'));
   const saved = { DATA_DIR: process.env.DATA_DIR, MCP_CREDS_KEY: process.env.MCP_CREDS_KEY };
   process.env.DATA_DIR = dir;
@@ -40,7 +40,7 @@ function withStore(env, fn) {
   else process.env.MCP_CREDS_KEY = env.MCP_CREDS_KEY;
   purgeDist();
   try {
-    return fn(require(DIST), dir);
+    return await fn(require(DIST), dir);
   } finally {
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete process.env[k];
@@ -53,15 +53,20 @@ function withStore(env, fn) {
 
 const GOOD_KEY = crypto.randomBytes(32).toString('base64');
 
-function testMalformedKeyIsNamed() {
+async function testMalformedKeyIsNamed() {
   // A trailing newline is the realistic case: systemd EnvironmentFile values pick one up, and
   // Buffer.from(x, 'base64') absorbs it without complaint, yielding a short key.
   for (const [label, key] of [
     ['truncated', crypto.randomBytes(16).toString('base64')],
     ['not base64 at all', '!!!!not-a-key!!!!'],
+    // Each of these decodes to 32 bytes when what is not base64 is dropped.
+    ['quoted', `"${GOOD_KEY}"`],
+    ['with a stray character', `${GOOD_KEY.slice(0, 20)}!${GOOD_KEY.slice(20)}`],
+    ['split over two lines', `${GOOD_KEY.slice(0, 20)}\n${GOOD_KEY.slice(20)}`],
+    ['followed by a comment', `${GOOD_KEY} # the key`],
   ]) {
-    withStore({ MCP_CREDS_KEY: key }, (store) => {
-      assert.throws(
+    await withStore({ MCP_CREDS_KEY: key }, async (store) => {
+      await assert.rejects(
         () => store.addCredential({ id: 'k', type: 'password', password: 'p' }),
         (err) => {
           assert.match(err.message, /MCP_CREDS_KEY must be 32 bytes/, `${label}: must name the variable`);
@@ -75,9 +80,9 @@ function testMalformedKeyIsNamed() {
   console.log('  ok a malformed MCP_CREDS_KEY is rejected by name, with the command to fix it');
 }
 
-function testUnrecognisedFormatIsNotReportedAsAnIvProblem() {
-  withStore({ MCP_CREDS_KEY: GOOD_KEY }, (store, dir) => {
-    store.addCredential({ id: 'c', type: 'password', password: 'secret' });
+async function testUnrecognisedFormatIsNotReportedAsAnIvProblem() {
+  await withStore({ MCP_CREDS_KEY: GOOD_KEY }, async (store, dir) => {
+    await store.addCredential({ id: 'c', type: 'password', password: 'secret' });
 
     // Corrupt the stored value into something in NEITHER format — exactly what the live server
     // hit. Previously this surfaced as "Invalid initialization vector".
@@ -86,7 +91,7 @@ function testUnrecognisedFormatIsNotReportedAsAnIvProblem() {
     raw.c.password = 'not-a-real-blob:neither-is-this';
     fs.writeFileSync(file, JSON.stringify(raw));
 
-    assert.throws(
+    await assert.rejects(
       () => store.getCredential('c'),
       (err) => {
         assert.match(err.message, /Unrecognised credential format/, 'must say the format is unrecognised');
@@ -103,26 +108,26 @@ function testUnrecognisedFormatIsNotReportedAsAnIvProblem() {
   console.log('  ok a value in neither format names the format problem, not the IV');
 }
 
-function testValueWithNoSeparatorIsNamed() {
-  withStore({ MCP_CREDS_KEY: GOOD_KEY }, (store, dir) => {
-    store.addCredential({ id: 'c', type: 'password', password: 'secret' });
+async function testValueWithNoSeparatorIsNamed() {
+  await withStore({ MCP_CREDS_KEY: GOOD_KEY }, async (store, dir) => {
+    await store.addCredential({ id: 'c', type: 'password', password: 'secret' });
     const file = path.join(dir, 'mcp_creds_store.json');
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     raw.c.password = 'plaintext-that-was-never-encrypted';
     fs.writeFileSync(file, JSON.stringify(raw));
 
-    assert.throws(() => store.getCredential('c'), /contains no separator/);
+    await assert.rejects(() => store.getCredential('c'), /contains no separator/);
   });
   console.log('  ok a value with no separator is named rather than mis-parsed');
 }
 
-function testAddVerifiesTheRoundTrip() {
-  withStore({ MCP_CREDS_KEY: GOOD_KEY }, (store, dir) => {
+async function testAddVerifiesTheRoundTrip() {
+  await withStore({ MCP_CREDS_KEY: GOOD_KEY }, async (store, dir) => {
     // The happy path must still work, and must actually be readable.
-    const result = store.addCredential({ id: 'ok', type: 'password', password: 'hunter2' });
+    const result = await store.addCredential({ id: 'ok', type: 'password', password: 'hunter2' });
     assert.equal(result.success, true);
     // reveal=true: getCredential masks secrets by default now.
-    assert.equal(store.getCredential('ok', true).password, 'hunter2', 'the value must round-trip');
+    assert.equal((await store.getCredential('ok', true)).password, 'hunter2', 'the value must round-trip');
 
     // Now make the write unreadable at the moment it lands, by corrupting on save. The store
     // must refuse to report success, and must not leave the bad record behind.
@@ -143,7 +148,7 @@ function testAddVerifiesTheRoundTrip() {
       return realRename.call(fs, from, to, ...rest);
     };
     try {
-      assert.throws(
+      await assert.rejects(
         () => store.addCredential({ id: 'bad', type: 'password', password: 'p' }),
         /could not be read back/,
         'a write that cannot be read back must not report success',
@@ -154,7 +159,7 @@ function testAddVerifiesTheRoundTrip() {
     assert.equal(armed, false, 'fixture: the injected corruption must actually have fired');
 
     assert.equal(
-      store.listCredentials().credentials.find((c) => c.id === 'bad'),
+      (await store.listCredentials()).credentials.find((c) => c.id === 'bad'),
       undefined,
       'the unreadable record must be removed, not left in the store',
     );
@@ -165,16 +170,16 @@ function testAddVerifiesTheRoundTrip() {
 // addCredential used to hold `if (input.type === 'apiKey' && input.url) entry.apiKey =
 // encrypt(input.url)`, so a credential stored as an API key read back with the URL in its apiKey
 // field. Anything consuming credential.apiKey as a secret received https://host:port instead.
-function testApiKeyHoldsTheKeyNotTheUrl() {
-  withStore({ MCP_CREDS_KEY: GOOD_KEY }, (store) => {
-    store.addCredential({
+async function testApiKeyHoldsTheKeyNotTheUrl() {
+  await withStore({ MCP_CREDS_KEY: GOOD_KEY }, async (store) => {
+    await store.addCredential({
       id: 'k',
       type: 'apiKey',
       username: 'root@pam!tok',
       apiKey: 'token-secret-value',
       url: 'https://10.0.0.1:8006',
     });
-    const got = store.getCredential('k', true);
+    const got = await store.getCredential('k', true);
     assert.equal(got.apiKey, 'token-secret-value', 'apiKey must hold the key that was supplied');
     assert.notEqual(got.apiKey, got.url, 'apiKey must not be populated with the URL');
     assert.equal(got.url, 'https://10.0.0.1:8006', 'url must still be the url');
@@ -185,7 +190,7 @@ function testApiKeyHoldsTheKeyNotTheUrl() {
 // All five encrypted-at-rest fields were decrypted on read, but only password and the bogus
 // apiKey-from-url were ever written — the input schema had no field for the other four, so no
 // caller could populate them. Rotation must carry all of them too.
-function testEverySecretFieldPersistsAndRotates() {
+async function testEverySecretFieldPersistsAndRotates() {
   const fields = {
     password: 'p-value',
     apiKey: 'k-value',
@@ -195,15 +200,15 @@ function testEverySecretFieldPersistsAndRotates() {
   };
   // No MCP_CREDS_KEY: the key lives in the key file, which is the only mode where rotation can
   // actually take effect (see testRotateRefusesWhenTheKeyComesFromTheEnvironment).
-  withStore({}, (store) => {
-    store.addCredential({ id: 'all', type: 'custom', ...fields });
+  await withStore({}, async (store) => {
+    await store.addCredential({ id: 'all', type: 'custom', ...fields });
     for (const [field, value] of Object.entries(fields)) {
-      assert.equal(store.getCredential('all', true)[field], value, `${field} must persist`);
+      assert.equal((await store.getCredential('all', true))[field], value, `${field} must persist`);
     }
 
-    store.rotateKey();
+    await store.rotateKey();
     for (const [field, value] of Object.entries(fields)) {
-      assert.equal(store.getCredential('all', true)[field], value, `${field} must survive key rotation`);
+      assert.equal((await store.getCredential('all', true))[field], value, `${field} must survive key rotation`);
     }
   });
   console.log('  ok every secret field persists and survives key rotation');
@@ -212,11 +217,11 @@ function testEverySecretFieldPersistsAndRotates() {
 // Rotation re-encrypts under a new key and writes it to the key file, but getCredsKey prefers
 // MCP_CREDS_KEY whenever it is set. Rotating in that mode re-encrypted every credential under a
 // key the process would never read again and reported success — silently destroying the store.
-function testRotateRefusesWhenTheKeyComesFromTheEnvironment() {
-  withStore({ MCP_CREDS_KEY: GOOD_KEY }, (store) => {
-    store.addCredential({ id: 'r', type: 'password', password: 'still-here' });
+async function testRotateRefusesWhenTheKeyComesFromTheEnvironment() {
+  await withStore({ MCP_CREDS_KEY: GOOD_KEY }, async (store) => {
+    await store.addCredential({ id: 'r', type: 'password', password: 'still-here' });
 
-    assert.throws(
+    await assert.rejects(
       () => store.rotateKey(),
       (err) => {
         assert.match(err.message, /MCP_CREDS_KEY/, 'must name the variable that takes precedence');
@@ -227,7 +232,7 @@ function testRotateRefusesWhenTheKeyComesFromTheEnvironment() {
     );
 
     assert.equal(
-      store.getCredential('r', true).password,
+      (await store.getCredential('r', true)).password,
       'still-here',
       'the refused rotation must leave every credential readable',
     );
@@ -238,12 +243,12 @@ function testRotateRefusesWhenTheKeyComesFromTheEnvironment() {
 // A tool result is persisted into model context and the conversation transcript, so returning
 // plaintext by default meant one diagnostic call permanently materialised a secret. Masked is
 // the default; reveal is explicit and separately audited.
-function testSecretsAreMaskedUnlessRevealed() {
-  withStore({ MCP_CREDS_KEY: GOOD_KEY }, (store, dir) => {
+async function testSecretsAreMaskedUnlessRevealed() {
+  await withStore({ MCP_CREDS_KEY: GOOD_KEY }, async (store, dir) => {
     const secret = 'super-secret-token-abcd';
-    store.addCredential({ id: 'm', type: 'password', password: secret });
+    await store.addCredential({ id: 'm', type: 'password', password: secret });
 
-    const masked = store.getCredential('m');
+    const masked = await store.getCredential('m');
     assert.notEqual(masked.password, secret, 'the default read must not return plaintext');
     assert.doesNotMatch(
       JSON.stringify(masked),
@@ -251,14 +256,14 @@ function testSecretsAreMaskedUnlessRevealed() {
       'no part of the plaintext may appear anywhere in the default response',
     );
     assert.doesNotMatch(JSON.stringify(masked), /abcd/, 'the mask must not show the last characters either');
-    store.addCredential({ id: 'other', type: 'password', password: 'x' });
+    await store.addCredential({ id: 'other', type: 'password', password: 'x' });
     assert.equal(
       masked.password,
-      store.getCredential('other').password,
+      (await store.getCredential('other')).password,
       'the mask must be the same for every secret, so that it tells nothing about one, its length included',
     );
 
-    assert.equal(store.getCredential('m', true).password, secret, 'reveal=true must return the value');
+    assert.equal((await store.getCredential('m', true)).password, secret, 'reveal=true must return the value');
 
     // The audit log has to distinguish them, or there is no record a secret ever left the store.
     const audit = fs.readFileSync(path.join(dir, 'mcp_creds_audit.log'), 'utf8');
@@ -279,10 +284,15 @@ function testSecretsAreMaskedUnlessRevealed() {
 // The read-back verification inside addCredential could not catch it either — it re-reads through
 // the same loadCredsStore, so it was checking the corrupted state against another copy of the same
 // assumption and finding it perfectly consistent.
-function testCorruptStoreIsNotTreatedAsEmpty() {
-  withStore({}, (store, dir) => {
+async function testCorruptStoreIsNotTreatedAsEmpty() {
+  await withStore({}, async (store, dir) => {
     // A real store with a real credential in it.
-    store.addCredential({ id: 'keep-me', type: 'password', password: 'original-secret', url: 'https://host:8006' });
+    await store.addCredential({
+      id: 'keep-me',
+      type: 'password',
+      password: 'original-secret',
+      url: 'https://host:8006',
+    });
     const storePath = path.join(dir, 'mcp_creds_store.json');
     const before = fs.readFileSync(storePath, 'utf8');
     assert.match(before, /keep-me/, 'fixture: the credential must be on disk');
@@ -290,7 +300,7 @@ function testCorruptStoreIsNotTreatedAsEmpty() {
     // Corrupt it the way a truncated write would.
     fs.writeFileSync(storePath, before.slice(0, Math.floor(before.length / 2)));
 
-    assert.throws(
+    await assert.rejects(
       () => store.addCredential({ id: 'new-one', type: 'password', password: 'x' }),
       /not valid JSON|could not be read/i,
       'adding to an unparseable store must REFUSE, not silently start a new one',
@@ -304,7 +314,7 @@ function testCorruptStoreIsNotTreatedAsEmpty() {
     );
     assert.doesNotMatch(after, /new-one/, 'the refused write must not have landed');
 
-    assert.throws(
+    await assert.rejects(
       () => store.listCredentials(),
       /not valid JSON|could not be read/i,
       'listing must not report an unreadable store as zero credentials',
@@ -312,10 +322,10 @@ function testCorruptStoreIsNotTreatedAsEmpty() {
   });
   console.log('  ok a corrupt store is refused instead of being overwritten as if it were empty');
 
-  withStore({}, (store, dir) => {
+  await withStore({}, async (store, dir) => {
     // A JSON scalar parses fine and would index like an empty record — the same hole by another route.
     fs.writeFileSync(path.join(dir, 'mcp_creds_store.json'), '"not-an-object"');
-    assert.throws(
+    await assert.rejects(
       () => store.listCredentials(),
       /expected a JSON object/i,
       'valid JSON that is not an object must also be refused',
@@ -323,11 +333,11 @@ function testCorruptStoreIsNotTreatedAsEmpty() {
   });
   console.log('  ok valid JSON of the wrong shape is refused too');
 
-  withStore({}, (store) => {
+  await withStore({}, async (store) => {
     // The legitimate empty case must still work: no file at all is a first run, not an error.
-    assert.deepEqual(store.listCredentials().credentials, [], 'a missing store is genuinely empty');
-    store.addCredential({ id: 'first', type: 'password', password: 'p' });
-    assert.equal(store.listCredentials().credentials.length, 1, 'and a first write still works');
+    assert.deepEqual((await store.listCredentials()).credentials, [], 'a missing store is genuinely empty');
+    await store.addCredential({ id: 'first', type: 'password', password: 'p' });
+    assert.equal((await store.listCredentials()).credentials.length, 1, 'and a first write still works');
   });
   console.log('  ok an absent store is still treated as a legitimate first run');
 }
@@ -340,13 +350,13 @@ function testCorruptStoreIsNotTreatedAsEmpty() {
 // Asserted on `cause.code`, not on message text — same rule describePermissionDenial follows in
 // plugins/scripts/shared-canonical.ts: a message is free-form prose that any layer may reword, so
 // classification that reads it manufactures answers. Only the code is load-bearing.
-function testUnreadableStorePreservesTheUnderlyingErrno() {
+async function testUnreadableStorePreservesTheUnderlyingErrno() {
   // A DIRECTORY where the store file belongs. Not contrived: `docker run -v ...:/data/store.json`
   // creates a directory when the host path is absent, which is the usual way this is hit.
-  withStore({}, (store, dir) => {
+  await withStore({}, async (store, dir) => {
     fs.mkdirSync(path.join(dir, 'mcp_creds_store.json'));
 
-    assert.throws(
+    await assert.rejects(
       () => store.listCredentials(),
       (err) => {
         assert.match(err.message, /could not be read/, 'the operator-facing wording must not change');
@@ -364,12 +374,12 @@ function testUnreadableStorePreservesTheUnderlyingErrno() {
   if (process.getuid && process.getuid() === 0) {
     console.log('  skip EACCES case: running as root, chmod cannot deny a read');
   } else {
-    withStore({}, (store, dir) => {
-      store.addCredential({ id: 'locked', type: 'password', password: 'p' });
+    await withStore({}, async (store, dir) => {
+      await store.addCredential({ id: 'locked', type: 'password', password: 'p' });
       const file = path.join(dir, 'mcp_creds_store.json');
       fs.chmodSync(file, 0o000);
       try {
-        assert.throws(
+        await assert.rejects(
           () => store.listCredentials(),
           (err) => {
             assert.equal(
@@ -390,14 +400,14 @@ function testUnreadableStorePreservesTheUnderlyingErrno() {
 
 // The parse failure has no errno, but the SyntaxError carries the byte offset that separates a
 // truncated write from corruption in the middle of the file. Losing the object loses the offset.
-function testUnparseableStorePreservesTheSyntaxError() {
-  withStore({}, (store, dir) => {
-    store.addCredential({ id: 'keep-me', type: 'password', password: 'original-secret' });
+async function testUnparseableStorePreservesTheSyntaxError() {
+  await withStore({}, async (store, dir) => {
+    await store.addCredential({ id: 'keep-me', type: 'password', password: 'original-secret' });
     const file = path.join(dir, 'mcp_creds_store.json');
     const before = fs.readFileSync(file, 'utf8');
     fs.writeFileSync(file, before.slice(0, Math.floor(before.length / 2)));
 
-    assert.throws(
+    await assert.rejects(
       () => store.listCredentials(),
       (err) => {
         assert.match(err.message, /not valid JSON/, 'the operator-facing wording must not change');
@@ -413,9 +423,9 @@ function testUnparseableStorePreservesTheSyntaxError() {
 
   // Valid JSON of the wrong shape goes through the SAME catch. Its cause is the shape complaint,
   // which is the only thing that says which type actually arrived.
-  withStore({}, (store, dir) => {
+  await withStore({}, async (store, dir) => {
     fs.writeFileSync(path.join(dir, 'mcp_creds_store.json'), '"not-an-object"');
-    assert.throws(
+    await assert.rejects(
       () => store.listCredentials(),
       (err) => {
         assert.ok(err.cause, 'the wrong-shape throw must also attach a cause');
@@ -427,22 +437,25 @@ function testUnparseableStorePreservesTheSyntaxError() {
   console.log('  ok a wrong-shape store names the received type on cause');
 }
 
-function main() {
+async function main() {
   if (!fs.existsSync(DIST)) {
     throw new Error(`build the credentials plugin first: ${DIST} is missing`);
   }
-  testUnreadableStorePreservesTheUnderlyingErrno();
-  testUnparseableStorePreservesTheSyntaxError();
-  testCorruptStoreIsNotTreatedAsEmpty();
-  testMalformedKeyIsNamed();
-  testUnrecognisedFormatIsNotReportedAsAnIvProblem();
-  testValueWithNoSeparatorIsNamed();
-  testAddVerifiesTheRoundTrip();
-  testApiKeyHoldsTheKeyNotTheUrl();
-  testEverySecretFieldPersistsAndRotates();
-  testRotateRefusesWhenTheKeyComesFromTheEnvironment();
-  testSecretsAreMaskedUnlessRevealed();
+  await testUnreadableStorePreservesTheUnderlyingErrno();
+  await testUnparseableStorePreservesTheSyntaxError();
+  await testCorruptStoreIsNotTreatedAsEmpty();
+  await testMalformedKeyIsNamed();
+  await testUnrecognisedFormatIsNotReportedAsAnIvProblem();
+  await testValueWithNoSeparatorIsNamed();
+  await testAddVerifiesTheRoundTrip();
+  await testApiKeyHoldsTheKeyNotTheUrl();
+  await testEverySecretFieldPersistsAndRotates();
+  await testRotateRefusesWhenTheKeyComesFromTheEnvironment();
+  await testSecretsAreMaskedUnlessRevealed();
   console.log('PASS test_credentials_failure_modes');
 }
 
-main();
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

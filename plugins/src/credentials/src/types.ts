@@ -192,6 +192,8 @@ export interface StoredCredentialEntry {
   sshKey?: string | undefined;
   oauthToken?: string | undefined;
   certificate?: string | undefined;
+  /** In a bound store: what shows a change to any other field. See creds-crypto.ts. */
+  mac?: string | undefined;
 }
 
 export type CredentialStore = Record<string, StoredCredentialEntry>;
@@ -211,6 +213,8 @@ export interface ListedCredential {
   realm?: string | undefined;
   verify_ssl?: boolean | undefined;
   createdAt: string;
+  /** The record was changed outside the server. Only its id is certain, and nothing uses it. */
+  unverified?: true;
 }
 
 export interface UpdateCredentialResult {
