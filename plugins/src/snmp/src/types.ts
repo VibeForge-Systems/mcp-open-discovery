@@ -75,7 +75,10 @@ const TimeoutSchema = z
   .max(60_000)
   .optional()
   .describe('Time to wait for each answer, in ms (1000-60000, default: 5000)');
-const RangeSchema = z.string().max(64).describe('IPv4 network in CIDR notation, /24 or smaller (e.g., 192.168.1.0/24)');
+const RangeSchema = z
+  .string()
+  .max(64)
+  .describe('IPv4 network in CIDR notation, /24 or smaller unless the server allows more (e.g., 192.168.1.0/24)');
 
 export const SnmpSessionOptionsShape = {
   community: CommunitySchema,
@@ -158,6 +161,8 @@ export interface SnmpSessionOptions {
 export interface SnmpSessionRecord {
   options: SnmpSessionOptions;
   lastUsed: number;
+  /** Values the device sent outside what was asked for, over all the requests of this session. */
+  dropped: number;
 }
 
 export interface SnmpResponseItem {
@@ -171,10 +176,14 @@ export interface CommandExecutionResult {
   truncated: boolean;
 }
 
-/** Values read from a device. `truncated` means the device had more than the server keeps. */
+/**
+ * Values read from a device. `truncated` means the device had more than the server keeps, and `dropped`
+ * counts the values it sent that nobody had asked for.
+ */
 export interface SnmpItems {
   items: SnmpResponseItem[];
   truncated: boolean;
+  dropped: number;
 }
 
 export interface InterfaceDetails {

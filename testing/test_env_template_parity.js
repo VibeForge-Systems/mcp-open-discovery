@@ -46,6 +46,8 @@ const SECURITY_RELEVANT = [
   'MCP_OD_FETCH_PUBLIC_ONLY',
   'MCP_OD_MAX_SCAN_ADDRESSES',
   'MCP_OD_NMAP_ALLOW_T5',
+  'MCP_OD_MAX_SNMP_DISCOVERY_ADDRESSES',
+  'MCP_OD_MAX_RESULT_BYTES',
   // How much a caller can store in the CMDB memory, which shares its disk with the credential store.
   'MEMORY_MAX_VALUE_BYTES',
   'MEMORY_MAX_ITEMS',

@@ -315,6 +315,17 @@ which defaults to that broker on `localhost:5672`. It is also where the AMQP con
 no pinned assertion reaches become testable; see item 4 under
 [§7 of the AMQP transport contract](docs/AMQP_SESSION_MODEL.md#7-what-must-be-true--status-and-where-each-clause-is-now-pinned).
 
+`testing/test_snmp_container_live.js` checks, with a real docker daemon, that an SNMP command which
+times out or is cancelled leaves no process in the container it ran in. Run it by hand when you change
+how the snmp plugin uses `docker exec`. It needs an image that has `sh`, `timeout`, `snmpget` and
+`sleep`, as the server's own image does:
+
+```bash
+npm run docker:build
+npm run build:ts
+MCPOD_TEST_SNMP_IMAGE=<the image> node testing/test_snmp_container_live.js
+```
+
 ## Pull requests
 
 1. Fork and create a feature branch.

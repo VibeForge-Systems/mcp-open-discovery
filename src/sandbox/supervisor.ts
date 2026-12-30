@@ -48,6 +48,7 @@ import {
   ToolListChangedNotificationSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 
+import { DEACTIVATION_HOOK_TIMEOUT_MS } from '../plugins/deactivation-hook';
 import type { CapturedRegistrations } from '../plugins/plugin-loader';
 import { logText } from '../utils/log-text';
 import { createLogger, type Logger } from '../utils/logger';
@@ -197,6 +198,9 @@ const STARTUP_STDERR_SETTLE_MS = 200;
  */
 const SANDBOX_CLOSE_KEEPALIVE_MS = 5000;
 
+/** The child ends its wait for a deactivation hook itself, and gets a second more to report it. */
+const HOOK_ANSWER_TIMEOUT_MS = DEACTIVATION_HOOK_TIMEOUT_MS + 1000;
+
 /**
  * THE CHILD COULD NOT START, AND THIS SAYS WHY IN THE HOST'S OWN WORDS.
  *
@@ -325,6 +329,8 @@ interface ActivePlugin {
   /** Kept so that a restart holds the plugin to what it was admitted under. */
   policy: SandboxCapabilityPolicy | undefined;
   capabilities: SandboxCapabilityAdvertisement;
+  /** The child says the plugin has a deactivation hook. */
+  deactivationHook: boolean;
 }
 
 export interface SandboxRestartResult {
@@ -852,7 +858,12 @@ export class SandboxSupervisor {
     }
     assertAdvertisementAllowed(pluginId, result.capabilities, policy);
     const captured = this.sandboxCaptured(pluginId, result.capabilities);
-    this.active.set(pluginId, { rootDir, policy, capabilities: result.capabilities });
+    this.active.set(pluginId, {
+      rootDir,
+      policy,
+      capabilities: result.capabilities,
+      deactivationHook: result.deactivationHook === true,
+    });
     return captured;
   }
 
@@ -888,7 +899,12 @@ export class SandboxSupervisor {
    * an operator deactivating a plugin whose sandbox has crashed has got exactly what they asked
    * for.
    */
-  async deactivate(pluginId: string, timeoutMs = this.requestTimeoutMs): Promise<SandboxDeactivateResult> {
+  async deactivate(
+    pluginId: string,
+    timeoutMs = this.active.get(pluginId)?.deactivationHook
+      ? Math.min(HOOK_ANSWER_TIMEOUT_MS, this.requestTimeoutMs)
+      : this.requestTimeoutMs,
+  ): Promise<SandboxDeactivateResult> {
     this.active.delete(pluginId);
 
     const client = this.client;
@@ -916,7 +932,33 @@ export class SandboxSupervisor {
         })),
       });
     }
+    if (result.hookFailure !== undefined) {
+      this.logger.warn('The deactivation hook of a plugin failed; the plugin is deactivated all the same', {
+        sandbox: this.name,
+        pluginId,
+        error: logText(result.hookFailure),
+      });
+    }
     return result;
+  }
+
+  /**
+   * Deactivate every plugin that has a deactivation hook, all at once, before the child is stopped for
+   * good. A plugin without one is left as it is, so stopping takes no longer than it would without this.
+   */
+  async runDeactivationHooks(): Promise<void> {
+    const withHook = [...this.active].filter(([, entry]) => entry.deactivationHook).map(([pluginId]) => pluginId);
+    await Promise.all(
+      withHook.map((pluginId) =>
+        this.deactivate(pluginId).catch((error: unknown) => {
+          this.logger.warn('A plugin was not told of the shutdown', {
+            sandbox: this.name,
+            pluginId,
+            error: logText(error instanceof Error ? error.message : String(error)),
+          });
+        }),
+      ),
+    );
   }
 
   // --- §6: the host-side capability gate --------------------------------------------------------

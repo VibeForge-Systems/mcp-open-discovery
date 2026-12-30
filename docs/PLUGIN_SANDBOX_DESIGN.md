@@ -89,7 +89,7 @@ bounds `StderrRelay` (`src/sandbox/stderr-relay.ts`) puts on it.
 | Method               | Direction    | Purpose                                                                                                                                 |
 | -------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `sandbox/activate`   | host → child | Load the bundle at `rootDir`, run `createPlugin`, register what it produced, and return a plain-data advertisement of its capabilities. |
-| `sandbox/deactivate` | host → child | Remove a plugin's registrations inside the child. Housekeeping only (§6).                                                               |
+| `sandbox/deactivate` | host → child | Remove a plugin's registrations inside the child, then run its deactivation hook and report a failure of it. Housekeeping only (§6).    |
 
 They are namespaced under `sandbox/` so they cannot be mistaken for MCP methods. They exist because
 MCP has no notion of a server loading capability providers at run time.
@@ -385,10 +385,12 @@ would otherwise wait on its own caller.
 ### 4.4 Shutdown
 
 The host shuts the child down before its own transports, so no session can receive a proxied call
-whose child is already gone. It closes the pipe, waits briefly, then sends `SIGKILL`; it does not
+whose child is already gone. It asks the child to deactivate each plugin that has a deactivation hook,
+which takes at most 6 seconds and is not part of the bound below, closes the pipe, waits briefly, then sends `SIGKILL`; it does not
 wait on a plugin that will not exit.
 
-`await stopPluginSandbox()` is the first statement of `stopServer` (`src/server.ts`), above the
+`stopPlugins`, which runs the hooks in both processes and awaits `stopPluginSandbox()`, is the first
+call in `stopServer` (`src/server.ts`), above the
 `managedTransports` guard, because `installProcessHandlers()` runs before `startServer` and a signal
 during `createMcpServer()` reaches `stopServer` with a child and no transports. `startServer` reaps
 the child on a failed boot too. `getLastShutdownTrace()` records the reap, and
@@ -402,13 +404,21 @@ the child on a failed boot too. `getLastShutdownTrace()` records the reap, and
    nothing in the repository stops the sandbox and then wants it back.
 2. Clears the supervisor handle and `routedIds`, so `sandboxStatus()` stops reporting at once.
 3. Waits, within the same deadline, for a spawn in flight, whose own epoch check reaps it.
-4. Reaps within `SANDBOX_STOP_TIMEOUT_MS` (2 seconds), sending `SIGKILL` to the pid it read first if
+4. Runs the deactivation hooks in the child (`SandboxSupervisor.runDeactivationHooks`).
+5. Reaps within `SANDBOX_STOP_TIMEOUT_MS` (2 seconds), sending `SIGKILL` to the pid it read first if
    the bound wins. It never throws, and it does not wait for a reconciliation in flight.
 
 The 2-second bound is set against the SDK's close sequence in `StdioClientTransport.close()` (end
 stdin, wait 2 seconds, `SIGTERM`, wait 2 seconds, `SIGKILL`). `SHUTDOWN_TIMEOUT_MS` in
-`installProcessHandlers` is 10 seconds: the sandbox reap and the HTTP close
+`installProcessHandlers` is 16 seconds: the hooks (6 seconds), the sandbox reap and the HTTP close
 (`stopStreamableHttpTransport`, 5 seconds) are bounded, and the AMQP close is not.
+
+Once a plugin with a deactivation hook has been activated in it, the child ignores `SIGTERM` and
+`SIGINT` until it ends (`outliveGroupSignals` in `src/sandbox/child-host.ts`). A signal sent to the
+whole process group, by a terminal or systemd, would otherwise end it before the hook has run; the
+host ends it, by closing the pipe or with `SIGKILL`. A child without such a plugin dies of the signal.
+That matters when the host is already gone and a plugin is in a loop that never yields: the child then
+cannot notice the closed pipe, and one that ignores the signal stays until `SIGKILL`.
 
 The child cannot hold the host alive: `detachChildFromEventLoop` unrefs the child process and its
 three stdio streams after connecting, through the SDK transport's private `_process` field
@@ -500,7 +510,9 @@ routed plugin, `SandboxSupervisor` keeps a second layer, its own set of withheld
   that comes back serving everything cannot re-enable what the operator disabled.
 - **Deactivate is host-side first.** `SandboxSupervisor.deactivate` drops the plugin from its active
   set synchronously, before it sends `sandbox/deactivate`, so deactivating a plugin whose child has
-  crashed succeeds with zero removals.
+  crashed succeeds with zero removals. The plugin's deactivation hook runs in the child, last, for at
+  most 5 seconds; the host waits 6 for the answer when the activation said that there is a hook, and
+  logs a failure.
 - **A withheld call has its own code**, `ERR_SANDBOX_CAPABILITY_WITHHELD`, outside
   `RUNTIME_REFUSAL_CODES`, with `reason` `disabled` or `deactivated`: an `isError` tool result with
   `structuredContent.sandbox`, or a thrown `SandboxCapabilityWithheldError` for resources and

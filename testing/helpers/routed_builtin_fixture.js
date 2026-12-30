@@ -141,10 +141,10 @@ module.exports.createPlugin = async (server) => {
 `;
 }
 
-function writeFixtureBundle(rootDir, name, names, outsideFile, zodPath) {
+function writeFixtureBundle(rootDir, name, names, outsideFile, zodPath, extraEntry = '') {
   const distDir = path.join(rootDir, 'dist');
   fs.mkdirSync(distDir, { recursive: true });
-  fs.writeFileSync(path.join(distDir, 'index.js'), fixtureEntry(names, outsideFile, zodPath), 'utf8');
+  fs.writeFileSync(path.join(distDir, 'index.js'), fixtureEntry(names, outsideFile, zodPath) + extraEntry, 'utf8');
   const manifest = {
     manifestVersion: '2',
     name,
@@ -170,6 +170,8 @@ function writeFixtureBundle(rootDir, name, names, outsideFile, zodPath) {
  * host instance in the process; the DATA_DIR and PLUGINS_ROOT set below are read when that copy's
  * modules load. Returns everything a suite needs; call
  * `cleanup()` in a `finally`.
+ *
+ * `options.extraEntry` is source appended to the entry of the routed and of the host-tier fixture.
  */
 function createRoutedDeployment(options = {}) {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), `mcpod-${options.label || 'routed'}-`));
@@ -188,8 +190,8 @@ function createRoutedDeployment(options = {}) {
   const routedRoot = path.join(builtinSrc, ROUTED_NAME);
   const hostRoot = path.join(builtinSrc, HOST_NAME);
   const unroutedTierRoot = path.join(builtinSrc, UNROUTED_TIER_NAME);
-  writeFixtureBundle(routedRoot, ROUTED_NAME, ROUTED, outsideFile, zodPath);
-  writeFixtureBundle(hostRoot, HOST_NAME, HOSTED, outsideFile, zodPath);
+  writeFixtureBundle(routedRoot, ROUTED_NAME, ROUTED, outsideFile, zodPath, options.extraEntry);
+  writeFixtureBundle(hostRoot, HOST_NAME, HOSTED, outsideFile, zodPath, options.extraEntry);
   writeFixtureBundle(unroutedTierRoot, UNROUTED_TIER_NAME, UNROUTED, outsideFile, zodPath);
 
   const dataDir = path.join(tempRoot, 'data');

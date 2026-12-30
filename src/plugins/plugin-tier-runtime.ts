@@ -31,6 +31,8 @@ import { SANDBOX_RECOVERY_TIMEOUT_MS } from '../sandbox/limits';
 import { SandboxSupervisor, type SandboxRestartResult } from '../sandbox/supervisor';
 import type { PluginCapabilityKind, PluginManifestV2 } from '../types';
 import { createLogger } from '../utils';
+import { logText } from '../utils/log-text';
+import { runDeactivationHook, type DeactivationHook } from './deactivation-hook';
 import { assertNoHostDependencies } from './host-dependencies';
 import {
   loadAndRegisterPlugin,
@@ -84,21 +86,55 @@ export interface TierRuntimeDeps {
 
 // --- the host tier ------------------------------------------------------------------------------
 
+/** The deactivation hooks of the plugins running in this process. An entry leaves when it is run. */
+const hostDeactivationHooks = new Map<string, DeactivationHook>();
+
+async function runHostHook(pluginId: string, hook: DeactivationHook): Promise<void> {
+  const failure = await runDeactivationHook(hook);
+  if (failure !== null) {
+    logger.warn('The deactivation hook of a plugin failed; the plugin is deactivated all the same', {
+      pluginId,
+      error: logText(failure),
+    });
+  }
+}
+
+/** Run the hook of every plugin in this process, all at once. For the shutdown of the server. */
+export async function runHostDeactivationHooks(): Promise<void> {
+  const hooks = [...hostDeactivationHooks];
+  hostDeactivationHooks.clear();
+  await Promise.all(hooks.map(([pluginId, hook]) => runHostHook(pluginId, hook)));
+}
+
 /**
- * In-process, exactly as before.
+ * In-process.
  *
- * Three bodies, and two of them are empty. `withdraw` is empty because the host's withdrawal IS
+ * `withdraw` runs the plugin's own hook and nothing else, because the host's withdrawal IS
  * `unregisterCaptured`, which the caller runs either way; `gate` is empty because the host's gate is
- * `gateOnServer` over the live registration handles, which the caller also runs either way. There
- * is no second mechanism hiding behind these — they exist so the caller has one shape to call.
+ * `gateOnServer` over the live registration handles, which the caller also runs either way.
  */
 const hostTierRuntime: TierRuntime = {
   tier: 'host',
-  produce: async ({ template, rootDir, manifest, isBuiltin, applied }) => ({
-    captured: (await loadAndRegisterPlugin(template, rootDir, manifest, { isBuiltin, applied })).captured,
-    registeredOnTemplate: true,
-  }),
-  withdraw: async () => {},
+  produce: async ({ template, pluginId, rootDir, manifest, isBuiltin, applied }) => {
+    const { captured, deactivationHook } = await loadAndRegisterPlugin(template, rootDir, manifest, {
+      isBuiltin,
+      applied,
+    });
+    if (deactivationHook) {
+      hostDeactivationHooks.set(pluginId, deactivationHook);
+    }
+    return { captured, registeredOnTemplate: true };
+  },
+  withdraw: async (pluginId: string) => {
+    const hook = hostDeactivationHooks.get(pluginId);
+    if (!hook || !hostDeactivationHooks.delete(pluginId)) {
+      return;
+    }
+    // The caller removes the registrations in the same turn, right after this call. Yielding first
+    // means that the hook runs when no new call can reach the plugin.
+    await Promise.resolve();
+    await runHostHook(pluginId, hook);
+  },
   gate: () => {},
 };
 
@@ -870,8 +906,11 @@ export async function stopPluginSandbox(): Promise<SandboxStopOutcome> {
   }
 
   // Whatever is left of the budget. At zero the bound wins immediately and the child is signalled
-  // rather than asked, which is the right answer for a shutdown that has already been patient.
-  const outcome = await reapSupervisor(sup, deadline - Date.now());
+  // rather than asked, which is the right answer for a shutdown that has already been patient. The
+  // deactivation hooks have a limit of their own, and take no time when no plugin has one.
+  const budget = deadline - Date.now();
+  await sup.runDeactivationHooks();
+  const outcome = await reapSupervisor(sup, budget);
   lastStopOutcome = { ...outcome, awaitedPendingSpawn, startedAt };
   return { ...lastStopOutcome };
 }
