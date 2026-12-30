@@ -64,7 +64,7 @@ function batchFor(hostId, toolName = 'mcp_od_probe') {
     // The asserter must name the tool this batch will be staged under: the host validator refuses
     // a claim that attributes itself to anything else, so a fixture cannot hardcode one spelling.
     asserter: `mcp-open-discovery/${toolName}`,
-    asserted_at: '2026-10-10T12:00:00.000Z',
+    asserted_at: new Date().toISOString(),
     drafts: [
       {
         type: 'observed',

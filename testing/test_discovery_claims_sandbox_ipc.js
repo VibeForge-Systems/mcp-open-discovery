@@ -59,6 +59,9 @@ async function check(label, fn) {
   }
 }
 
+// Now, because the host refuses a claim whose time is not the time of the call it came from.
+const OBSERVED_AT = new Date().toISOString();
+
 /** The claim the child emits, as a literal: no shared module carries it across. */
 const CHILD_CLAIM = {
   claim_id: 'fixture0000000000000000000000000a',
@@ -68,8 +71,8 @@ const CHILD_CLAIM = {
   value: true,
   asserter: `mcp-open-discovery/${TOOL_NAME}`,
   asserter_class: 'scanned',
-  asserted_at: '2026-10-10T12:00:00.000Z',
-  valid_from: '2026-10-10T12:00:00.000Z',
+  asserted_at: OBSERVED_AT,
+  valid_from: OBSERVED_AT,
   confidence: 0.9,
   evidence_ref: 'fixture:probe',
   status: 'provisional',
@@ -214,7 +217,10 @@ async function main() {
       assert.ok(staged, 'the batch did not reach the host sink');
       assert.equal(staged.claims.length, 1);
       assert.deepEqual(staged.contributors, [TOOL_NAME]);
-      assert.equal(staged.claims[0].claim_id, CHILD_CLAIM.claim_id);
+      // The child's id crosses the wire and is not used: the host sets its own.
+      assert.match(staged.claims[0].claim_id, /^[0-9a-f]{32}$/);
+      assert.notEqual(staged.claims[0].claim_id, CHILD_CLAIM.claim_id);
+      assert.deepEqual(staged.claims[0].subject, CHILD_CLAIM.subject);
     });
 
     await check('the seam flags are advertised on the routed tool too', async () => {

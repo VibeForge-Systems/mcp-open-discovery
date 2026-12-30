@@ -31,6 +31,7 @@ import {
   buildClaimBatch,
   type AliasKey,
   type ClaimDraft,
+  type ClaimSource,
   type DiscoveryClaimBatch,
 } from './discovery-claims';
 
@@ -155,6 +156,8 @@ export interface HostDiscoveryClaimInput {
   asserter: string;
   /** When we looked. Supplied by the caller so one call stamps one time across every claim. */
   assertedAt: string;
+  /** Set when the call, not the operator, named the Zabbix server. */
+  source?: ClaimSource;
 }
 
 /**
@@ -280,5 +283,10 @@ export function extractHostDiscoveryClaims(input: HostDiscoveryClaimInput): Disc
     }
   }
 
-  return buildClaimBatch({ asserter: input.asserter, asserted_at: input.assertedAt, drafts });
+  return buildClaimBatch({
+    asserter: input.asserter,
+    asserted_at: input.assertedAt,
+    drafts,
+    ...(input.source ? { source: input.source } : {}),
+  });
 }

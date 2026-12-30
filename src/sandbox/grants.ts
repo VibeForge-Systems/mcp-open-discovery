@@ -388,7 +388,7 @@ export const SHARED_TIER_PLUGIN_ENV_READS: Readonly<Record<string, readonly stri
   'openapi-bridge': Object.freeze(['OPENAPI_BRIDGE_CONFIG']),
   prompts: Object.freeze([]),
   proxmox: Object.freeze(['DATA_DIR', 'MCP_CREDS_KEY']),
-  zabbix: Object.freeze(['ZABBIX_BASE_URL', 'ZABBIX_PASSWORD', 'ZABBIX_USERNAME']),
+  zabbix: Object.freeze(['CLAIMS_ALLOW_CALLER_SOURCES', 'ZABBIX_BASE_URL', 'ZABBIX_PASSWORD', 'ZABBIX_USERNAME']),
 });
 
 /**

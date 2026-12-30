@@ -152,6 +152,7 @@ The claims layer deliberately does three things less than you might expect:
   thing.
 - **It never claims what it did not observe.** An unknown availability produces no claim.
 - **It sends nothing until `CLAIMS_ENABLED` is set.** Extraction and the preview are always local.
+  [Discovery claim export](docs/ENVIRONMENT_VARIABLES.md#discovery-claim-export) has the settings.
 
 ---
 

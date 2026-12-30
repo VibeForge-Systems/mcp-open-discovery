@@ -120,6 +120,19 @@ export interface AliasKey {
   scope?: string;
 }
 
+/**
+ * Where a claim's data came from, present ONLY when the caller of the tool chose the source.
+ *
+ * A claim without it was read from the source the operator configured. `configured` can only be
+ * false: a producer has no way to state that an unconfigured source is configured, and a consumer
+ * has one field to test. The host stages such a claim only when CLAIMS_ALLOW_CALLER_SOURCES is on.
+ */
+export interface ClaimSource {
+  /** Scheme, host and port. Never a path, a query or a user name. */
+  origin: string;
+  configured: false;
+}
+
 /** One provisional assertion about one entity. */
 export interface DiscoveryClaim {
   claim_id: string;
@@ -134,6 +147,7 @@ export interface DiscoveryClaim {
   confidence: number;
   evidence_ref: string;
   status: 'provisional';
+  source?: ClaimSource;
 }
 
 /**
@@ -351,6 +365,7 @@ export function claimId(parts: {
   predicate: string;
   value: unknown;
   asserted_at: string;
+  source?: ClaimSource;
 }): string {
   const keys = parts.subject
     .map((key) => `${key.name}=${key.value}@${key.scope ?? ''}`)
@@ -365,7 +380,11 @@ export function claimId(parts: {
     serializedValue = `unserializable:${typeof parts.value}`;
   }
   const bucket = parts.asserted_at.slice(0, 19);
-  return fingerprint(`${parts.asserter}\u0000${keys}\u0000${parts.predicate}\u0000${serializedValue}\u0000${bucket}`);
+  // Added only when present, so a claim from the configured source keeps the id it always had.
+  const source = parts.source ? `\u0000${parts.source.origin}` : '';
+  return fingerprint(
+    `${parts.asserter}\u0000${keys}\u0000${parts.predicate}\u0000${serializedValue}\u0000${bucket}${source}`,
+  );
 }
 
 /**
@@ -417,6 +436,8 @@ export function buildClaimBatch(input: {
   asserter: string;
   asserted_at: string;
   drafts: ClaimDraft[];
+  /** Set when the caller chose where the data was read from; see ClaimSource. */
+  source?: ClaimSource;
 }): DiscoveryClaimBatch {
   const claims: DiscoveryClaim[] = [];
   let dropped = 0;
@@ -438,6 +459,7 @@ export function buildClaimBatch(input: {
         predicate,
         value: draft.value,
         asserted_at: input.asserted_at,
+        ...(input.source ? { source: input.source } : {}),
       }),
       type: draft.type,
       subject,
@@ -450,6 +472,7 @@ export function buildClaimBatch(input: {
       confidence: draft.confidence,
       evidence_ref: draft.evidence_ref,
       status: 'provisional',
+      ...(input.source ? { source: input.source } : {}),
     });
   }
   return { v: CLAIM_BATCH_VERSION, claims, truncated: dropped > 0, dropped };

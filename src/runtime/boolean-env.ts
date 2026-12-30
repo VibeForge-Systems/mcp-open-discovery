@@ -173,6 +173,18 @@ export const BOOLEAN_ENV_FLAGS = {
 
   // --- Discovery-claim export (src/server.ts). On ships inventory off this host. ---
   CLAIMS_ENABLED: { read: () => process.env.CLAIMS_ENABLED, fallback: false, effect: 'relaxes-protection' },
+  // Export to a collector over plain http on a host other than loopback.
+  CLAIMS_ALLOW_INSECURE_HTTP: {
+    read: () => process.env.CLAIMS_ALLOW_INSECURE_HTTP,
+    fallback: false,
+    effect: 'relaxes-protection',
+  },
+  // Also read by the zabbix plugin: make claims from a server the caller named, marked as such.
+  CLAIMS_ALLOW_CALLER_SOURCES: {
+    read: () => process.env.CLAIMS_ALLOW_CALLER_SOURCES,
+    fallback: false,
+    effect: 'relaxes-protection',
+  },
 
   // --- AMQP transport (src/server.ts) ---
   AMQP_ENABLED: { read: () => process.env.AMQP_ENABLED, fallback: true, effect: 'operational' },

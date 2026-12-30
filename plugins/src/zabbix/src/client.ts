@@ -1,5 +1,5 @@
 import { boundedFetch, trimTrailingSlashes } from './bounded-fetch';
-import type { JsonRpcRequest, ZabbixClientConfig } from './types';
+import type { JsonRpcRequest, ResolvedZabbixConfig, ZabbixClientConfig } from './types';
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -224,6 +224,14 @@ export function normalisedBaseUrl(url: string, label: string): string {
   return `${normalisedOrigin(url, label)}${path}`;
 }
 
+function sameBaseUrl(left: string, right: string): boolean {
+  try {
+    return normalisedBaseUrl(left, 'baseUrl') === normalisedBaseUrl(right, 'base URL');
+  } catch {
+    return false;
+  }
+}
+
 /** The JSON-RPC endpoint the client posts to. */
 function endpointFor(baseUrl: string): string {
   return `${normalisedBaseUrl(baseUrl, 'base URL')}/api_jsonrpc.php`;
@@ -244,7 +252,7 @@ function endpointFor(baseUrl: string): string {
  *
  * Userinfo, a query, a fragment and trailing-dot hosts are refused everywhere.
  */
-export function resolveZabbixConfig(args: UnknownRecord): ZabbixClientConfig {
+export function resolveZabbixConfig(args: UnknownRecord): ResolvedZabbixConfig {
   const argUsername = typeof args.username === 'string' && args.username ? args.username : undefined;
   const argPassword = typeof args.password === 'string' && args.password ? args.password : undefined;
   const argBaseUrl = typeof args.baseUrl === 'string' && args.baseUrl ? args.baseUrl : undefined;
@@ -281,7 +289,10 @@ export function resolveZabbixConfig(args: UnknownRecord): ZabbixClientConfig {
     }
   }
 
-  return { baseUrl, username, password };
+  // Compared normalised, so naming the configured server in another spelling is not another server.
+  // An operator's malformed ZABBIX_BASE_URL names no server, so nothing the call names can equal it.
+  const callerChosen = argBaseUrl !== undefined && !sameBaseUrl(argBaseUrl, envBaseUrl);
+  return { baseUrl, username, password, callerChosen };
 }
 
 const MAX_CLIENTS = 32;
