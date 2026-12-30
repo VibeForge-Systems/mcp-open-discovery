@@ -162,10 +162,10 @@ export type PluginAuditEvent =
   | 'updated'
   | 'uninstalled'
   | 'activation_failed'
-  | 'signature_verified'
-  | 'signature_failed'
-  | 'hash_verified'
-  | 'hash_failed'
+  // An install that installed nothing: what it was given was refused.
+  | 'install_refused'
+  // Stands for entries removed to keep the log within PLUGIN_AUDIT_MAX_ROWS.
+  | 'log_summarised'
   | 'hot_swap_started'
   | 'hot_swap_completed'
   | 'hot_swap_failed'

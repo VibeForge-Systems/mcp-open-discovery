@@ -213,9 +213,27 @@ check('an id already in the store is never overwritten by a different PEM', () =
   const original = keypair();
   const replacement = keypair();
   fresh({ pem: original.pem, id: MARKETPLACE_ID });
-  reopen({ pem: replacement.pem, id: MARKETPLACE_ID });
+  const logged = capturingErrors(() => reopen({ pem: replacement.pem, id: MARKETPLACE_ID }));
+  assert.match(logged, new RegExp(`NOT seeded as trust anchor "${MARKETPLACE_ID}": the trust store holds another key`));
+  assert.ok(!logged.includes('BEGIN PUBLIC KEY'), 'the log names the id, not the key');
+  // CONTROL: the key that is stored already is no news.
+  assert.equal(
+    capturingErrors(() => reopen({ pem: original.pem, id: MARKETPLACE_ID })),
+    '',
+  );
   assert.equal(verifySignatures(manifest(signature(original.privateKey, MARKETPLACE_ID))).verified, true);
   assert.equal(verifySignatures(manifest(signature(replacement.privateKey, MARKETPLACE_ID))).verified, false);
+});
+
+check('a revoked key does not come back through the environment, under its id or another one', () => {
+  const k = keypair();
+  fresh({ pem: k.pem, id: MARKETPLACE_ID });
+  pluginDb.revokeTrustedKey(MARKETPLACE_ID, 'test');
+  const sameId = capturingErrors(() => reopen({ pem: k.pem, id: MARKETPLACE_ID }));
+  assert.match(sameId, /that key was revoked on this server, and stays revoked/);
+  const otherId = capturingErrors(() => reopen({ pem: k.pem, id: RETIRED_ID }));
+  assert.match(otherId, new RegExp(`revoked on this server, under the id "${MARKETPLACE_ID}"`));
+  assert.equal(pluginDb.getTrustedKeyRecord(RETIRED_ID), undefined);
 });
 
 console.log('the failure message names the id it looked for');

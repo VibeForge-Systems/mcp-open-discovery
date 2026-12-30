@@ -510,6 +510,43 @@ async function main() {
     assert.equal(res.structuredContent.policies.STRICT_CAPABILITIES, true);
   });
 
+  await check(
+    'both reports say whether an unsigned plugin can be installed from a URL, and what decides it',
+    async () => {
+      const both = async (overrides) => {
+        const report = await policies(overrides);
+        const listed = await withFlagsAsync(overrides, () =>
+          call(store, 'mcp_od_store_list_policies', { response_format: 'json' }),
+        );
+        return [report.structuredContent.policies, listed.structuredContent.flags];
+      };
+      const names = [
+        'PLUGIN_ALLOW_UNSIGNED_NETWORK',
+        'PLUGIN_ALLOW_NETWORK_AUTOACTIVATE',
+        'PLUGIN_REVERIFY_AT_ACTIVATION',
+        'MCP_ALLOW_RUNTIME_TRUST_ANCHOR',
+      ];
+      for (const stated of await both({})) {
+        assert.deepEqual(
+          [...names, 'unsignedUrlInstallPermitted'].map((name) => stated[name]),
+          Array(5).fill(false),
+        );
+      }
+      for (const stated of await both(Object.fromEntries(names.map((name) => [name, 'yes'])))) {
+        assert.deepEqual(
+          [...names, 'unsignedUrlInstallPermitted'].map((name) => stated[name]),
+          Array(5).fill(true),
+        );
+      }
+      for (const required of ['REQUIRE_SIGNATURES', 'PLUGIN_REQUIRE_SIGNED']) {
+        for (const stated of await both({ PLUGIN_ALLOW_UNSIGNED_NETWORK: 'on', [required]: '1' })) {
+          assert.equal(stated.PLUGIN_ALLOW_UNSIGNED_NETWORK, true);
+          assert.equal(stated.unsignedUrlInstallPermitted, false, `${required} wins`);
+        }
+      }
+    },
+  );
+
   await check('security_report refuses to state a policy it cannot read', async () => {
     const res = await policies({ REQUIRE_SIGNATURES: 'maybe' });
     assert.ok(isError(res), 'a report that guessed would state a policy nothing enforces');
@@ -535,7 +572,6 @@ async function main() {
     name: fixture,
     version: '1.0.0',
     manifest_json: JSON.stringify(manifest),
-    bundle_blob: Buffer.from(''),
     dist_hash: distHash,
     bundle_size_bytes: 0,
     signature_data: null,

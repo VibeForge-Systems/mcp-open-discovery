@@ -84,13 +84,18 @@ An unsigned URL install, which only `PLUGIN_ALLOW_UNSIGNED_NETWORK` allows, is l
 inactive for review unless `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is on. Activate it with
 `mcp_od_registry_activate` once you have reviewed it.
 
+An unsigned plugin that is not a built-in activates only while the server allows unsigned installs:
+`PLUGIN_ALLOW_UNSIGNED_NETWORK` on, and neither `REQUIRE_SIGNATURES` nor `PLUGIN_REQUIRE_SIGNED`.
+Otherwise it is refused with `PLUGIN_UNSIGNED`, at boot too. Install a signed release of it, or remove
+it.
+
 ## Stopping A Plugin
 
-| To                                        | Call                                                                     | What it does                                                                                                                                                                                                    |
-| ----------------------------------------- | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| stop serving a plugin, and keep it        | `mcp_od_registry_deactivate` with `plugin_id`                            | Removes its tools, resources and prompts from every connected session at once. An installed plugin stays inactive across restarts; a built-in that no release has replaced is activated again at the next boot. |
-| stop serving one tool, prompt or resource | `mcp_od_registry_disable_capability` with `plugin_id`, `name` and `kind` | Persists across restarts, for built-ins too. [The per-capability gate](SECURITY_MODEL.md#the-per-capability-gate) states what it covers. `mcp_od_registry_enable_capability` reverses it.                       |
-| uninstall                                 | `mcp_od_store_remove` with `pluginId`                                    | Removes the plugin's database rows and `<PLUGINS_ROOT>/.installed/<id>`, and nothing else.                                                                                                                      |
+| To                                        | Call                                                                     | What it does                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ----------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| stop serving a plugin, and keep it        | `mcp_od_registry_deactivate` with `plugin_id`                            | Removes its tools, resources and prompts from every connected session at once. An installed plugin stays inactive across restarts; a built-in that no release has replaced is activated again at the next boot.                                                                                                                                                                                                                  |
+| stop serving one tool, prompt or resource | `mcp_od_registry_disable_capability` with `plugin_id`, `name` and `kind` | Persists across restarts, for built-ins too. [The per-capability gate](SECURITY_MODEL.md#the-per-capability-gate) states what it covers. `mcp_od_registry_enable_capability` reverses it. A capability that its plugin does not register for a while, because a setting it needs is missing for example, is still off when it comes back. Removing the plugin forgets it, and the audit entry of the removal names what was off. |
+| uninstall                                 | `mcp_od_store_remove` with `pluginId`                                    | Removes the plugin's database rows and `<PLUGINS_ROOT>/.installed/<id>`, and nothing else.                                                                                                                                                                                                                                                                                                                                       |
 
 Built-ins cannot be uninstalled. `mcp_od_store_remove` on a built-in is refused
 (`Cannot uninstall built-in plugin: <id>`) before anything is withdrawn, so the built-in keeps
@@ -110,7 +115,8 @@ or its claim could not be written, in which case the next boot's sweep removes i
 `mcp_od_registry_update` takes `plugin_name` and the new release's `source`, and replaces the version
 that is serving. The new release carries a version that is not installed yet: the plugin id is
 `<name>@<version>`, so a source whose version is already installed fails at step 1 with
-`Plugin already installed: <id>`. The update runs in four steps:
+`Plugin already installed: <id>`. A source whose manifest names another plugin is refused before
+anything is withdrawn. The update runs in four steps:
 
 1. It downloads and checks the new version, and installs it without activating it. A failed download,
    signature check, hash or extraction stops here and changes nothing. Other operations on the plugin
@@ -172,7 +178,9 @@ switched off later on the release.
   `true` only when the recomputed `mcpod-dist-v2` value equals the declared one exactly, and both
   give a `code` when it does not: `DIST_HASH_MISMATCH`, a
   layout rule the tree on disk breaks, or `DIST_HASH_V1` for a plugin installed under the retired
-  `sha256:` format, which they list as `v1 dist hash: re-sign needed` and never compare. Both walk
+  `sha256:` format, which they list as `v1 dist hash: re-sign needed` and never compare. For a plugin
+  that is not a built-in, both also list under `issues` anything that sits beside `mcp-plugin.json` and
+  `dist/`, which no hash covers and activation refuses. Both walk
   `dist/` under the same limits as an install and an activation
   ([Plugin archive expansion limits](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits)), so
   a `dist/` over one of them fails the call with a refusal that names the variable.
@@ -181,12 +189,26 @@ switched off later on the release.
   lists `checksums not checked: dist/ refused` under `issues`.
 - **`mcp_od_store_security_report`** summarises every installed plugin: effective policies,
   `unsignedPlugins`, `pluginsWithUntrustedSigner` (signed under a key the trust store no longer
-  holds active), and the two lock-file counts below.
-- **`mcp_od_registry_audit_log`** with `plugin_id` returns that plugin's lifecycle history: install,
-  activation, deactivation, update, capability gates and uninstall, each with the caller who made
-  it and the outcome. The reclaim outcomes of uninstall and update never carry a path. A failure's
+  holds active), and the two lock-file counts below. Among the policies, `unsignedUrlInstallPermitted`
+  is the answer to whether a plugin nobody trusted has signed can be installed from a URL now.
+  `mcp_od_store_list_policies` shows it too.
+- **`mcp_od_registry_audit_log`** with `plugin_id` returns that plugin's lifecycle history, newest
+  first: install, activation, deactivation, update, capability gates and uninstall, each with the
+  caller who made it and the outcome. The plugin does not have to be installed any more. Without
+  `plugin_id` it returns the entries of every plugin. When there are more, the answer has
+  `next_before_id`: pass it as `before_id` to get the next page. The reclaim outcomes of uninstall and update never carry a path. A failure's
   `reason` is the underlying error message and can name one (see
   [Known limitations](../SECURITY.md#known-limitations)).
+
+**Refused installs** are in the log as `install_refused`, with the caller, the reason and a `code`.
+`source` is the origin of a URL or the last part of a path. `plugin_id` is `-` when the install failed
+before the server knew what the bundle was.
+
+**How much the log keeps.** The newest 10,000 entries ([`PLUGIN_AUDIT_MAX_ROWS`](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging)).
+Older ones are replaced by a single `log_summarised` entry with their number, by event, and the time
+they cover. Refused installs have a tenth of the log to themselves, so they cannot push out the rest.
+One entry's text is cut at 2 KiB. To keep everything, copy the table out of `plugin_store.db` from time
+to time.
 
 **Who an entry names.** An operation called over MCP is recorded under the caller's actor:
 `oauth:<sub>` for an OAuth caller whose token introspection named a subject,
@@ -232,15 +254,20 @@ directory of a built tree, with the same `DATA_DIR` or `PLUGIN_DB_PATH` the serv
 other database it revokes a key nothing reads. `mcp_od_registry_revoke_signing_key` does the same
 over MCP, on a server that set `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`.
 
-A key is revoked by id. If the same public key is trusted under another id, signatures naming that
-id still verify, so revoke every id it is held under. A revoked id stays revoked across restarts,
+A key is revoked by id. If the same public key is trusted under another id already, signatures naming
+that id still verify, so revoke every id it is held under. A revoked key cannot be added again under
+any id, by the tool or through `VIBEFORGE_PUBLIC_KEY_PEM`. A revoked id stays revoked across restarts,
 the one seeded from `VIBEFORGE_PUBLIC_KEY_ID` included, because the server never overwrites an id
 already in the trust store. The same holds for a key the server ships with, which stays revoked
-through an upgrade as well. To trust none of those without revoking them one by one, set
+through an upgrade as well. When the environment names a key that is not the one trusted under its id,
+the server logs an error at every start that names the id. To trust none of those without revoking them one by one, set
 `PLUGIN_TRUST_SHIPPED_KEYS=false`.
 
 Revocation decides what verifies from then on. Signatures are checked at install, so a plugin
-already installed under the key stays installed and keeps activating at boot.
+already installed under the key stays installed and keeps activating at boot. Each boot names the active
+ones in one `WARN` (`<n> active plugin(s) were installed under a signing key this server no longer
+trusts`). With `PLUGIN_REVERIFY_AT_ACTIVATION` on, the server refuses to activate them instead, with
+`PLUGIN_SIGNATURE_WITHDRAWN`, and lists them as `error`.
 `mcp_od_store_verify` lists its signer as revoked under `issues`, and the security report counts it
 under `pluginsWithUntrustedSigner`. Assess each one, and deactivate or remove what you no longer
 trust. To rotate the marketplace key rather than withdraw it, see `VIBEFORGE_PUBLIC_KEY_ID` in
@@ -263,9 +290,10 @@ revoked key, when, by whom and why.
   uninstall of the same plugin, and an install that activates, queue behind each other instead of
   failing.
 - **A claim left by a process that died.** It is broken as soon as its process is gone, when both
-  ran on the same host. After a container restart the host name changes and the old process cannot
-  be checked, so the claim is honoured for up to 15 minutes, and a claim file still being written is
-  honoured for a minute. Wait it out. Deleting a claim file under
+  ran on the same host. A claim whose process still runs is honoured however old it is. After a
+  container restart the old process cannot be checked, so the claim is honoured until nobody has
+  touched it for 15 minutes, and a claim file still being written is honoured for a minute. Wait it
+  out. Deleting a claim file under
   `<PLUGINS_ROOT>/.installed/.claims/` by hand can break an operation that is still running.
 - **An install that failed part way through copying**, a symbolic link refused at copy time among
   the causes, leaves its plugin row and a partial directory behind. An install is not transactional.

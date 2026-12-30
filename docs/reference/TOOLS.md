@@ -3290,10 +3290,10 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: f
 Parameters:
 
 - `key_id`: string, **required**; minLength `1`, maxLength `200`, pattern `^\P{Cc}*$`. Unique identifier for this key
-- `public_key_pem`: string, **required**. PEM-encoded public key
+- `public_key_pem`: string, **required**; minLength `1`, maxLength `16384`. PEM-encoded public key
 - `algorithm`: string; default `"Ed25519"`, one of `"Ed25519"`, `"RSA-SHA256"`, `"ECDSA-P256-SHA256"`. What the key signs with. The key has to be of that kind, or it is refused
-- `owner`: string, **required**. Organization or team that owns this key
-- `enterprise_id`: string. Enterprise identifier
+- `owner`: string, **required**; maxLength `200`, pattern `^\P{Cc}*$`. Organization or team that owns this key
+- `enterprise_id`: string; maxLength `200`, pattern `^\P{Cc}*$`. Enterprise identifier
 - `key_type`: string; default `"enterprise"`, one of `"vibeforge"`, `"enterprise"`. A label, copied to an installed plugin's signer\_type; it grants no extra trust. 'vibeforge' for the marketplace publishing key, 'enterprise' for an organisation's own
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -3313,6 +3313,8 @@ Parameters:
     },
     "public_key_pem": {
       "type": "string",
+      "minLength": 1,
+      "maxLength": 16384,
       "description": "PEM-encoded public key"
     },
     "algorithm": {
@@ -3323,11 +3325,15 @@ Parameters:
     },
     "owner": {
       "type": "string",
+      "maxLength": 200,
+      "pattern": "^\\P{Cc}*$",
       "description": "Organization or team that owns this key"
     },
     "enterprise_id": {
       "description": "Enterprise identifier",
-      "type": "string"
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^\\P{Cc}*$"
     },
     "key_type": {
       "default": "enterprise",
@@ -3361,14 +3367,15 @@ Parameters:
 
 ### `mcp_od_registry_audit_log`
 
-Retrieve the lifecycle audit log for a specific plugin.
+Retrieve the lifecycle audit log, newest first: of one plugin, or of all of them, with removed plugins and refused installs. Entries that were removed to keep the log within its size are counted in one log\_summarised entry.
 
 Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
 
 Parameters:
 
-- `plugin_id`: string, **required**; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. Plugin ID in format name@version
+- `plugin_id`: string; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. Plugin ID in format name@version, installed or not. Leave it out for every plugin, removed ones and refused installs included
 - `limit`: integer; default `20`, minimum `1`, maximum `100`. Number of log entries to return
+- `before_id`: integer; minimum `1`, maximum `9007199254740991`. Return entries older than this one: the next\_before\_id of the previous page
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -3380,10 +3387,10 @@ Parameters:
   "type": "object",
   "properties": {
     "plugin_id": {
+      "description": "Plugin ID in format name@version, installed or not. Leave it out for every plugin, removed ones and refused installs included",
       "type": "string",
       "maxLength": 165,
-      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$",
-      "description": "Plugin ID in format name@version"
+      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$"
     },
     "limit": {
       "default": 20,
@@ -3391,6 +3398,12 @@ Parameters:
       "type": "integer",
       "minimum": 1,
       "maximum": 100
+    },
+    "before_id": {
+      "description": "Return entries older than this one: the next_before_id of the previous page",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
     },
     "response_format": {
       "default": "markdown",
@@ -3415,7 +3428,6 @@ Parameters:
       "maxLength": 128
     }
   },
-  "required": ["plugin_id"],
   "$schema": "http://json-schema.org/draft-07/schema#"
 }
 ```

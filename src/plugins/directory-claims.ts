@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import fsSync from 'fs';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -97,11 +98,15 @@ const LINK_UNSUPPORTED = new Set(['ENOSYS', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'E
  */
 export const CLAIM_INCOMPLETE_GRACE_MS = 60 * 1000;
 
+/** How often a held claim's file is touched, so its age says when its holder was last there. */
+const CLAIM_REFRESH_MS = 60 * 1000;
+
 /**
- * How long a claim is honoured when its holder cannot be shown to be alive.
+ * How long a claim is honoured when its holder cannot be shown to be alive or dead.
  *
- * The pid check below is exact on the host that took the claim, and this age bound is the fallback
- * for the case it cannot answer: a container restart gives the new process a DIFFERENT
+ * A holder this process can identify is judged by whether it runs, however old its claim is. This age
+ * bound is the fallback for one it cannot. A live holder touches its claim every CLAIM_REFRESH_MS, so
+ * only a claim nobody is behind gets this old: a container restart gives the new process a DIFFERENT
  * os.hostname(), so a claim left by the dead container is unattributable and only time can retire
  * it. Deliberately far longer than any legitimate operation — the largest thing a claim spans is a
  * copy of PLUGIN_MAX_ARCHIVE_TOTAL_BYTES (256 MiB), seconds on any volume this runs on — because
@@ -115,6 +120,10 @@ export interface ClaimRecord {
   token: string;
   pid: number;
   hostname: string;
+  /** The kernel boot and pid namespace the pid belongs to. Empty where the system does not say. */
+  pidScope: string;
+  /** When that pid started, in the kernel's own units: a pid is used again, a pid and its start are not. */
+  pidStart: string;
   /** Human-readable, for the error a loser gets and for the journal. */
   operation: string;
   takenAt: string;
@@ -139,6 +148,24 @@ export class DirectoryClaimBusyError extends Error {
  * their record has a different token and we must leave it alone.
  */
 const heldTokens = new Map<string, string>();
+
+let refreshTimer: NodeJS.Timeout | null = null;
+
+/** Touch every claim this process holds from time to time, for as long as it holds one. */
+function keepClaimsFresh(): void {
+  refreshTimer ??= setInterval(() => {
+    if (heldTokens.size === 0 && refreshTimer) {
+      clearInterval(refreshTimer);
+      refreshTimer = null;
+      return;
+    }
+    const now = new Date();
+    for (const file of heldTokens.keys()) {
+      // A claim that is gone has nothing to keep fresh, and its holder finds out when it releases it.
+      fs.utimes(file, now, now).catch(() => undefined);
+    }
+  }, CLAIM_REFRESH_MS).unref();
+}
 
 function claimsDirectory(root: string): string {
   return path.join(path.resolve(root), CLAIMS_DIR_NAME);
@@ -170,6 +197,8 @@ async function readClaim(file: string): Promise<ClaimRecord | null> {
       token: parsed.token,
       pid: typeof parsed.pid === 'number' ? parsed.pid : -1,
       hostname: typeof parsed.hostname === 'string' ? parsed.hostname : '',
+      pidScope: typeof parsed.pidScope === 'string' ? parsed.pidScope : '',
+      pidStart: typeof parsed.pidStart === 'string' ? parsed.pidStart : '',
       operation: typeof parsed.operation === 'string' ? parsed.operation : 'an operation',
       takenAt: parsed.takenAt,
     };
@@ -206,6 +235,38 @@ function holderMayBeAlive(record: ClaimRecord): boolean {
   }
 }
 
+/** The boot of this kernel and the pid namespace of this process, or '' when either cannot be read. */
+function currentPidScope(): string {
+  try {
+    const boot = fsSync.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    return `${boot} ${fsSync.readlinkSync('/proc/self/ns/pid')}`;
+  } catch {
+    return '';
+  }
+}
+
+/** Field 22 of /proc/<pid>/stat, or '' when there is no such process or no /proc. */
+function pidStartTime(pid: number): string {
+  try {
+    const stat = fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    // Counted from the last ')': the command name before it may hold spaces and parentheses.
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Whether the holder runs, or null when that cannot be told: a claim from another host, container or
+ * boot, from a system without /proc, or from a release that did not record what this needs.
+ */
+function holderIsRunning(record: ClaimRecord): boolean | null {
+  if (!record.pidScope || !record.pidStart || record.pidScope !== currentPidScope()) {
+    return null;
+  }
+  return pidStartTime(record.pid) === record.pidStart;
+}
+
 /**
  * May this claim file be broken?
  *
@@ -224,8 +285,19 @@ async function isStaleClaim(file: string, record: ClaimRecord | null): Promise<b
       return true;
     }
   }
+  const running = holderIsRunning(record);
+  if (running !== null) {
+    return !running;
+  }
   const takenAt = Date.parse(record.takenAt);
-  if (!Number.isFinite(takenAt) || Date.now() - takenAt > CLAIM_STALE_AFTER_MS) {
+  if (!Number.isFinite(takenAt)) {
+    return true;
+  }
+  const touchedAt = await fs.stat(file).then(
+    (stats) => stats.mtimeMs,
+    () => 0,
+  );
+  if (Date.now() - Math.max(takenAt, touchedAt) > CLAIM_STALE_AFTER_MS) {
     return true;
   }
   return !holderMayBeAlive(record);
@@ -337,12 +409,15 @@ export async function acquireDirectoryClaim(root: string, name: string, operatio
       token: crypto.randomUUID(),
       pid: process.pid,
       hostname: os.hostname(),
+      pidScope: currentPidScope(),
+      pidStart: pidStartTime(process.pid),
       operation,
       takenAt: new Date().toISOString(),
     };
 
     if (await publishClaim(file, record)) {
       heldTokens.set(file, record.token);
+      keepClaimsFresh();
       return true;
     }
 

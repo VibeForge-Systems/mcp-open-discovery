@@ -114,8 +114,16 @@ export const UpdateInputShape = {
 } satisfies z.ZodRawShape;
 
 export const AuditLogInputShape = {
-  plugin_id: PluginIdSchema.describe('Plugin ID in format name@version'),
+  plugin_id: PluginIdSchema.optional().describe(
+    'Plugin ID in format name@version, installed or not. Leave it out for every plugin, removed ones and refused installs included',
+  ),
   limit: z.number().int().min(1).max(100).default(20).describe('Number of log entries to return'),
+  before_id: z
+    .number()
+    .int()
+    .min(1)
+    .optional()
+    .describe('Return entries older than this one: the next_before_id of the previous page'),
   response_format: ResponseFormatSchema,
 } satisfies z.ZodRawShape;
 
@@ -133,13 +141,22 @@ const TrustedKeyIdSchema = z
 
 export const SigningKeyInputShape = {
   key_id: TrustedKeyIdSchema.describe('Unique identifier for this key'),
-  public_key_pem: z.string().describe('PEM-encoded public key'),
+  public_key_pem: z.string().min(1).max(16384).describe('PEM-encoded public key'),
   algorithm: z
     .enum(['Ed25519', 'RSA-SHA256', 'ECDSA-P256-SHA256'])
     .default('Ed25519')
     .describe('What the key signs with. The key has to be of that kind, or it is refused'),
-  owner: z.string().describe('Organization or team that owns this key'),
-  enterprise_id: z.string().optional().describe('Enterprise identifier'),
+  owner: z
+    .string()
+    .max(200)
+    .regex(NO_CONTROL_CHARACTERS, 'owner may not contain control characters')
+    .describe('Organization or team that owns this key'),
+  enterprise_id: z
+    .string()
+    .max(200)
+    .regex(NO_CONTROL_CHARACTERS, 'enterprise_id may not contain control characters')
+    .optional()
+    .describe('Enterprise identifier'),
   // Recorded as given. This used to be hardcoded to 'enterprise' whatever the source published, so
   // a marketplace key added from its own GET /api/keys (key_type 'vibeforge') landed in the trust
   // store as a different type than its publisher said it was.
@@ -217,6 +234,8 @@ export interface CapabilityStateRecord {
 }
 
 export interface AuditEntry {
+  id: number;
+  plugin_id: string;
   event: string;
   actor: string;
   occurred_at: string;

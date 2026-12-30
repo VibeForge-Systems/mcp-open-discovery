@@ -37,7 +37,7 @@
 
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { execFileSync, spawn } = require('node:child_process');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -818,6 +818,60 @@ async function testStaleClaimsDoNotWedgeTheSweep() {
   console.log('  ok a dead holder’s claim is broken, a live holder’s claim is honoured, and neither accumulates');
 }
 
+/** Whether a claim is broken depends on whether its holder runs, not on how long it has been held. */
+async function testAClaimIsJudgedByItsHolder() {
+  const { env, installRoot } = freshWorkspace('mcpod-claim-holder-');
+  const { held, retaken } = await runChild(
+    `
+    const fs = require('fs');
+    const path = require('path');
+    const { spawnSync } = require('child_process');
+    const root = ${JSON.stringify(installRoot)};
+    const claims = require(${CLAIMS});
+    const file = (name) => path.join(root, '.claims', name + '.claim');
+    // Another process of the service trying to take the same name.
+    const contend = (name) => JSON.parse(spawnSync(process.execPath, ['-e',
+      'require(' + JSON.stringify(${CLAIMS}) + ').acquireDirectoryClaim(' + JSON.stringify(root) + ', ' +
+      JSON.stringify(name) + ", 'a second one').then((taken) => console.log(JSON.stringify(taken)))",
+    ], { encoding: 'utf8' }).stdout);
+    const rewrite = (name, change) => {
+      const record = { ...JSON.parse(fs.readFileSync(file(name), 'utf8')), ...change };
+      fs.writeFileSync(file(name), JSON.stringify(record));
+      const old = new Date(Date.now() - 3600_000);
+      fs.utimesSync(file(name), old, old);
+    };
+    (async () => {
+      for (const name of ['old@1.0.0', 'reused@1.0.0']) await claims.acquireDirectoryClaim(root, name, 'a first one');
+      rewrite('old@1.0.0', { takenAt: new Date(Date.now() - 3600_000).toISOString() });
+      // The pid of a process that runs, taken by one that started at another time.
+      rewrite('reused@1.0.0', { pidStart: '1' });
+      console.log(JSON.stringify({ held: contend('old@1.0.0'), retaken: contend('reused@1.0.0') }));
+    })();
+  `,
+    env,
+  );
+  assert.equal(held, false, 'an hour-old claim whose holder runs is still its holder’s');
+  // Without /proc the start of a process is not known, and such a claim waits for its age.
+  if (fs.existsSync('/proc/self/stat')) {
+    assert.equal(retaken, true, 'a pid that is in use again is not the holder');
+  }
+  console.log('  ok a claim is judged by whether its holder runs, not by its age or its bare pid');
+}
+
+/** The packaged-bundle check works in a directory it made, whatever already has the old fixed name. */
+function testTheValidatorMakesItsOwnDirectory() {
+  const temp = tempDir('mcpod-validator-');
+  fs.writeFileSync(path.join(temp, 'mcpod-typed-validation'), 'not ours');
+  const result = spawnSync(
+    process.execPath,
+    [path.join(REPO_ROOT, 'dist-ts', 'src', 'validate-typed-plugin-manager.js'), 'prompts'],
+    { encoding: 'utf8', env: { ...process.env, TMPDIR: temp }, timeout: 60_000 },
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readdirSync(temp), ['mcpod-typed-validation']);
+  console.log('  ok the packaged-bundle check works in a new directory of its own, and removes it');
+}
+
 // ---------------------------------------------------------------------------------------------
 // 8. A DEFERRED reclaim must be a deferral. update()'s `in-use` path stranded the directory FOREVER.
 // ---------------------------------------------------------------------------------------------
@@ -1201,6 +1255,8 @@ async function main() {
     await testStagingSweepDoesNotDestroyALiveImport();
     await testUninstallReclaimCannotDeleteAConcurrentInstall();
     await testStaleClaimsDoNotWedgeTheSweep();
+    await testAClaimIsJudgedByItsHolder();
+    testTheValidatorMakesItsOwnDirectory();
     await testDeferredUpdateReclaimIsNotAStrand();
     await testAClaimThatCannotBeWrittenDoesNotFailTheBoot();
     await testTheClaimIsHonouredWhileItIsBeingTaken();

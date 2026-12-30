@@ -8,6 +8,7 @@ import { appPath } from '../runtime/app-root';
 import { booleanEnv } from '../runtime/boolean-env';
 import type { PluginManifestV2, PluginPermissions } from '../types';
 import { assertManifestEntryInDist, parseDistHash, verifyDistHashString } from './integrity/dist-hash-v2';
+import { validatePluginRootOffThread } from './bundle-verifier';
 import { assertPluginRootLayout, computeDistHashDetailed } from './integrity/hash-utils';
 import { assertHostDependenciesSatisfiable, bindHostDependencies, isDeclaredHostDependency } from './host-dependencies';
 import { singleLine } from './manifest-validation';
@@ -327,6 +328,45 @@ function reconcileCapabilities(manifest: PluginManifestV2, captured: CapturedReg
   console.warn(message);
 }
 
+type ModuleLoad = (this: unknown, request: string, parent: NodeModule | undefined, isMain: boolean) => unknown;
+/** Throws when the plugin that owns `parentFile` may not require `request`. Ignores any other file. */
+type LoadCheck = (request: string, parentFile: string) => void;
+
+const activeLoadChecks = new Set<LoadCheck>();
+let restoreModuleLoad: (() => void) | null = null;
+
+/**
+ * Run `check` on every require() until the returned function is called.
+ *
+ * ONE PATCH, SHARED. Two activations can overlap, because createPlugin is awaited. When each saved and
+ * restored Module._load on its own, the one that finished last put back the other's patch, and that
+ * plugin's rules then applied for as long as the process ran.
+ */
+function guardModuleLoads(check: LoadCheck): () => void {
+  if (!restoreModuleLoad) {
+    const target = Module as unknown as { _load: ModuleLoad };
+    const originalLoad = target._load;
+    target._load = function patchedLoad(request, parent, isMain) {
+      const parentFile = parent?.filename ?? '';
+      for (const activeCheck of activeLoadChecks) {
+        activeCheck(request, parentFile);
+      }
+      return originalLoad.call(this, request, parent, isMain);
+    };
+    restoreModuleLoad = () => {
+      target._load = originalLoad;
+    };
+  }
+  activeLoadChecks.add(check);
+  return () => {
+    activeLoadChecks.delete(check);
+    if (activeLoadChecks.size === 0) {
+      restoreModuleLoad?.();
+      restoreModuleLoad = null;
+    }
+  };
+}
+
 /**
  * ADVISORY AUTHOR-TIME LINT, the second of two. NOT A SECURITY CONTROL.
  *
@@ -370,62 +410,52 @@ async function runCreatePluginWithRuntimeGuards(
   const externalAllowlist = new Set((manifest.externalDependencies ?? []).map((dependency) => dependency.name));
   const globalAllowlist = getGlobalDependencyAllowlist();
 
-  type ModuleLoad = (request: string, parent: NodeModule | undefined, isMain: boolean) => unknown;
-  const moduleWithPrivateLoad = Module as unknown as { _load: ModuleLoad };
-  const originalLoad = moduleWithPrivateLoad._load;
+  const checkLoad: LoadCheck = (request, parentFile) => {
+    if (!parentFile.startsWith(pluginRoot + path.sep)) {
+      return;
+    }
+    // Resolve to the restricted ROOT first. Comparing the raw specifier let fs/promises and
+    // node:fs straight through — see restrictedCoreModuleOf.
+    const restrictedRoot = restrictedCoreModuleOf(request);
+    if (restrictedRoot && !allowedRestrictedModules.has(restrictedRoot)) {
+      throw new Error(
+        `Plugin '${manifest.name}' attempted to require restricted core module '${request}' ` +
+          `(resolves to '${restrictedRoot}') without the matching permission`,
+      );
+    }
 
-  try {
-    moduleWithPrivateLoad._load = function patchedLoad(request, parent, isMain) {
-      const parentFile = parent?.filename ?? '';
-      if (parentFile.startsWith(pluginRoot)) {
-        // Resolve to the restricted ROOT first. Comparing the raw specifier let fs/promises and
-        // node:fs straight through — see restrictedCoreModuleOf.
-        const restrictedRoot = restrictedCoreModuleOf(request);
-        if (restrictedRoot && !allowedRestrictedModules.has(restrictedRoot)) {
-          throw new Error(
-            `Plugin '${manifest.name}' attempted to require restricted core module '${request}' ` +
-              `(resolves to '${restrictedRoot}') without the matching permission`,
-          );
-        }
+    if (/\.node$/i.test(request) && !allowNative) {
+      throw new Error(`Native addon requires are disabled (PLUGIN_ALLOW_NATIVE=false): ${request}`);
+    }
 
-        if (typeof request === 'string' && /\.node$/i.test(request) && !allowNative) {
-          throw new Error(`Native addon requires are disabled (PLUGIN_ALLOW_NATIVE=false): ${request}`);
-        }
-
-        // A declared host dependency is not an external runtime dependency: verifyPluginBundle has
-        // already checked it against the host's list, its version and PLUGIN_ALLOW_NATIVE, and the
-        // resolve hook in host-dependencies.ts hands back the host's own copy.
-        if (
-          typeof request === 'string' &&
-          !isCoreModule(request) &&
-          !isRelativeRequest(request) &&
-          !isDeclaredHostDependency(manifest, request)
-        ) {
-          if (!allowRuntimeDeps) {
-            throw new Error(`External dependency '${request}' denied (PLUGIN_ALLOW_RUNTIME_DEPS disabled)`);
-          }
-
-          if (policy !== 'external-allowed' && policy !== 'external-allowlist' && policy !== 'sandbox-required') {
-            throw new Error(`External dependency '${request}' denied by dependenciesPolicy='${policy}'`);
-          }
-
-          if ((policy === 'external-allowlist' || policy === 'sandbox-required') && !externalAllowlist.has(request)) {
-            throw new Error(`External dependency '${request}' not in manifest.externalDependencies allowlist`);
-          }
-
-          if (globalAllowlist && !globalAllowlist.has(request)) {
-            const message = `External dependency '${request}' not in global allowlist`;
-            if (strictIntegrity) {
-              throw new Error(message);
-            }
-            console.warn(`[Plugin Loader] ${message}`);
-          }
-        }
+    // A declared host dependency is not an external runtime dependency: verifyPluginBundle has
+    // already checked it against the host's list, its version and PLUGIN_ALLOW_NATIVE, and the
+    // resolve hook in host-dependencies.ts hands back the host's own copy.
+    if (!isCoreModule(request) && !isRelativeRequest(request) && !isDeclaredHostDependency(manifest, request)) {
+      if (!allowRuntimeDeps) {
+        throw new Error(`External dependency '${request}' denied (PLUGIN_ALLOW_RUNTIME_DEPS disabled)`);
       }
 
-      return originalLoad.call(this, request, parent, isMain);
-    };
+      if (policy !== 'external-allowed' && policy !== 'external-allowlist' && policy !== 'sandbox-required') {
+        throw new Error(`External dependency '${request}' denied by dependenciesPolicy='${policy}'`);
+      }
 
+      if ((policy === 'external-allowlist' || policy === 'sandbox-required') && !externalAllowlist.has(request)) {
+        throw new Error(`External dependency '${request}' not in manifest.externalDependencies allowlist`);
+      }
+
+      if (globalAllowlist && !globalAllowlist.has(request)) {
+        const message = `External dependency '${request}' not in global allowlist`;
+        if (strictIntegrity) {
+          throw new Error(message);
+        }
+        console.warn(`[Plugin Loader] ${message}`);
+      }
+    }
+  };
+
+  const release = guardModuleLoads(checkLoad);
+  try {
     // Hand the plugin the host modules THIS PROCESS HAS ALREADY LOADED, rather than letting it
     // require() them out of <cwd>/dist-ts at tool-call time. Those requires were what dragged
     // better-sqlite3 and the whole host build into marketplace's and registry-tools' permission
@@ -440,7 +470,7 @@ async function runCreatePluginWithRuntimeGuards(
     // whatever arrives, so the one-argument authoring API is unchanged either way.
     await createPlugin(proxy, hostServicesFor(rootDir, manifest));
   } finally {
-    moduleWithPrivateLoad._load = originalLoad;
+    release();
   }
 
   reconcileCapabilities(manifest, captured);
@@ -792,7 +822,28 @@ export function verifyPluginBundle(
   // and both mean not-a-builtin.
   options: { isBuiltin?: boolean | undefined } = {},
 ): string {
-  const distFiles = validatePluginRoot(rootDir, manifest, !options.isBuiltin);
+  return acceptPluginBundle(rootDir, manifest, options, validatePluginRoot(rootDir, manifest, !options.isBuiltin));
+}
+
+/** verifyPluginBundle for the in-process path, with the whole-tree part of it off the main thread. */
+async function verifyPluginBundleOffThread(
+  rootDir: string,
+  manifest: PluginManifestV2,
+  options: { isBuiltin?: boolean | undefined },
+): Promise<string> {
+  // A built-in is not hashed and its dist/ is small, so a thread would cost more than it saves.
+  if (options.isBuiltin) {
+    return verifyPluginBundle(rootDir, manifest, options);
+  }
+  return acceptPluginBundle(rootDir, manifest, options, await validatePluginRootOffThread(rootDir, manifest));
+}
+
+function acceptPluginBundle(
+  rootDir: string,
+  manifest: PluginManifestV2,
+  options: { isBuiltin?: boolean | undefined },
+  distFiles: ReadonlySet<string> | undefined,
+): string {
   // Before any of the plugin's code runs, and on both placements: a declared host dependency this
   // host cannot honour is refused here by name rather than as a require() failure at import.
   assertHostDependenciesSatisfiable(manifest, { isBuiltin: options.isBuiltin });
@@ -820,7 +871,7 @@ export function verifyPluginBundle(
  * tree with src/ and tsconfig.json beside dist/ — all four steps are skipped for them. The entry
  * rule, dependency policy and static scan always run.
  */
-function validatePluginRoot(
+export function validatePluginRoot(
   rootDir: string,
   manifest: PluginManifestV2,
   verifyHash = true,
@@ -1323,9 +1374,8 @@ export async function loadAndRegisterPlugin(
   // registered, so registrations made before a mid-apply throw are still
   // reversible by the caller that has to clean them up.
   const applied = options.applied ?? createAppliedRegistrations();
-  // Through verifyPluginBundle, not the two calls inline, so the host path and the sandbox path
-  // run byte-identical verification and cannot drift apart.
-  const entryPath = verifyPluginBundle(rootDir, manifest, { isBuiltin: options.isBuiltin });
+  // The same functions verifyPluginBundle runs for the sandbox path, so the two cannot drift apart.
+  const entryPath = await verifyPluginBundleOffThread(rootDir, manifest, { isBuiltin: options.isBuiltin });
   // After verification, before the entry is required: the entry's own top level is where a plugin
   // requires its host dependencies (memory-cmdb's store.ts does), and that runs inside the import.
   bindHostDependencies(rootDir, manifest);

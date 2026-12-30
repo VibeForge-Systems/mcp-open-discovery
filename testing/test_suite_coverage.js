@@ -344,6 +344,9 @@ const MUST_EXIST = [
   'test_install_source_bounds.js',
   'test_plugin_download_policy.js',
   'test_manifest_validation.js',
+  // What may run and what is recorded after the install. Nothing else notices when one of these rules goes.
+  'test_plugin_lifecycle_policy.js',
+  'test_revoked_signer_at_boot.js',
 ];
 
 /**

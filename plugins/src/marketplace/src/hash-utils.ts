@@ -283,3 +283,30 @@ export function computeDistHashDetailed(distDir: string): DetailedHashResult {
   const { hash, canonical, fileCount, totalBytes, records: ordered } = canonicalFromRecords(records);
   return { hash, fileCount, totalBytes, canonical, records: ordered, files: ordered.map((record) => record.path) };
 }
+
+/**
+ * What in a plugin's root the server refuses at activation: anything beside mcp-plugin.json and dist/,
+ * and either of the two missing or of the wrong kind. The rule is the host's assertPluginRootLayout
+ * (src/plugins/integrity/hash-utils.ts), reported here instead of thrown. Built-ins are not held to it:
+ * their root is a source tree.
+ */
+export function rootLayoutIssues(rootDir: string): string[] {
+  const names = fs.readdirSync(rootDir);
+  const issues: string[] = [];
+  const outside = names.filter((name) => name !== 'mcp-plugin.json' && name !== 'dist');
+  for (const name of outside.slice(0, MAX_LISTED_OUTSIDE)) {
+    issues.push(`${quoteForMessage(name)} sits beside dist/, where nothing is hashed or signed; activation refuses it`);
+  }
+  if (outside.length > MAX_LISTED_OUTSIDE) {
+    issues.push(`and ${outside.length - MAX_LISTED_OUTSIDE} more entries beside dist/`);
+  }
+  if (!names.includes('mcp-plugin.json') || !fs.lstatSync(path.join(rootDir, 'mcp-plugin.json')).isFile()) {
+    issues.push('mcp-plugin.json is missing from the plugin root, or is not a regular file; activation refuses it');
+  }
+  if (!names.includes('dist') || !fs.lstatSync(path.join(rootDir, 'dist')).isDirectory()) {
+    issues.push('dist is missing from the plugin root, or is not a directory; activation refuses it');
+  }
+  return issues;
+}
+
+const MAX_LISTED_OUTSIDE = 10;

@@ -131,6 +131,31 @@ check('a second revoke does not overwrite the original reason', () => {
   assert.equal(pluginDb.getTrustedKeyRecord('fixture-key-a').revoke_reason, 'leaked in fixture');
 });
 
+check('a key that cannot be used, or was revoked, is refused before anything is stored', () => {
+  const { publicKey } = crypto.generateKeyPairSync('ed25519');
+  const revokedPem = pluginDb.getTrustedKeyRecord('fixture-key-a').public_key_pem;
+  const rsa1024 = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey;
+  const pem = (key) => key.export({ type: 'spki', format: 'pem' }).toString();
+  const add = (public_key_pem, algorithm = 'Ed25519') =>
+    pluginDb.insertTrustedKey({
+      id: 'refused-key',
+      key_type: 'enterprise',
+      algorithm,
+      public_key_pem,
+      owner: 'fixture',
+      enterprise_id: null,
+      added_at: new Date().toISOString(),
+      added_by: 'fixture',
+    });
+  assert.throws(() => add(pem(rsa1024), 'RSA-SHA256'), /1024/);
+  assert.throws(() => add('not a key'), /public key/i);
+  assert.throws(() => add(revokedPem), /revoked on this server, under the id "fixture-key-a"\. Nothing was added/);
+  // The same key in another encoding of the text.
+  assert.throws(() => add(`\n${revokedPem.replace(/\n/g, '\r\n')}`), /fixture-key-a/);
+  assert.equal(pluginDb.getTrustedKeyRecord('refused-key'), undefined);
+  assert.doesNotThrow(() => add(pem(publicKey)), 'CONTROL: another key goes in');
+});
+
 try {
   fs.rmSync(dataDir, { recursive: true, force: true });
 } catch {}

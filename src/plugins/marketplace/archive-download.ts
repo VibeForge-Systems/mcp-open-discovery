@@ -7,7 +7,7 @@ import tls from 'tls';
 
 import { booleanEnv } from '../../runtime/boolean-env';
 import { createLogger } from '../../utils';
-import { downloadTimeoutMs, maxArchiveFileBytes, maxDownloadBytes } from '../integrity/archive-limits';
+import { auditMaxRows, downloadTimeoutMs, maxArchiveFileBytes, maxDownloadBytes } from '../integrity/archive-limits';
 import { installSourceRoots } from './install-source';
 
 /**
@@ -166,6 +166,7 @@ export function assertInstallSourceSettings(): void {
   maxDownloadBytes();
   maxArchiveFileBytes();
   downloadTimeoutMs();
+  auditMaxRows();
   privateDownloadHosts();
   installSourceRoots();
 }
@@ -415,7 +416,8 @@ export async function downloadPluginArchive(source: string): Promise<Buffer> {
     if (error instanceof DownloadError) {
       throw error;
     }
-    const detail = error instanceof Error ? error.message : String(error);
+    // It can name the host, and a host is as long as the caller makes it.
+    const detail = (error instanceof Error ? error.message : String(error)).slice(0, 200);
     const proxyHint =
       (process.env.HTTPS_PROXY || process.env.https_proxy) && !booleanEnv('PLUGIN_DOWNLOAD_USE_PROXY')
         ? ' A proxy is configured in the environment, and plugin downloads use it only with PLUGIN_DOWNLOAD_USE_PROXY=true.'

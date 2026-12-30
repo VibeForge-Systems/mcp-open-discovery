@@ -51,3 +51,5 @@ test_sign_plugin_tool.js
 test_install_source_bounds.js
 test_plugin_download_policy.js
 test_manifest_validation.js
+test_plugin_lifecycle_policy.js
+test_revoked_signer_at_boot.js

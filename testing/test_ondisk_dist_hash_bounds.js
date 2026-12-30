@@ -437,7 +437,6 @@ async function storeVerifyWithCounters(build, checksums, env = {}) {
       name: 'bounds-fixture',
       version: '1.0.0',
       manifest_json: JSON.stringify(manifest),
-      bundle_blob: Buffer.from(''),
       dist_hash: hash,
       bundle_size_bytes: 0,
       signature_data: null,
