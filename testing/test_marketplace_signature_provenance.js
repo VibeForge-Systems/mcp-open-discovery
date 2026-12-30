@@ -110,6 +110,7 @@ async function withInstalledPlugin({ dbSignature, lockFile }, fn) {
     fs.mkdirSync(distDir, { recursive: true });
     fs.writeFileSync(path.join(distDir, 'index.js'), 'module.exports = { createPlugin: async () => {} };\n');
     fs.writeFileSync(path.join(distDir, 'helper.js'), 'module.exports = 1;\n');
+    fs.writeFileSync(path.join(distDir, '..', 'mcp-plugin.json'), '{}');
 
     if (lockFile !== undefined) {
       fs.writeFileSync(
@@ -154,7 +155,6 @@ async function withInstalledPlugin({ dbSignature, lockFile }, fn) {
       name: 'sample-plugin',
       version: '1.0.0',
       manifest_json: JSON.stringify(manifest),
-      bundle_blob: Buffer.from(''),
       dist_hash: manifest.dist.hash,
       bundle_size_bytes: 0,
       signature_data: null,

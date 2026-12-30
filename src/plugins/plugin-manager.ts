@@ -24,6 +24,7 @@ import type {
 } from '../types';
 import {
   auditLog,
+  auditRefusedInstall,
   deleteExtractionRecords,
   copyDisabledCapabilities,
   deletePlugin,
@@ -1272,7 +1273,13 @@ export async function install(source: string, options: PluginInstallOptions = {}
   if (options.isBuiltin) {
     assertBuiltinInstallSource(source);
   }
-  const artifact = await loadInstallArtifact(source, options);
+  let artifact: InstalledArtifact;
+  try {
+    artifact = await loadInstallArtifact(source, options);
+  } catch (error) {
+    recordRefusedInstall(source, undefined, options, error);
+    throw error;
+  }
   try {
     if (options.isBuiltin) {
       assertBuiltinInstallSource(source, artifact.manifest);
@@ -1284,6 +1291,9 @@ export async function install(source: string, options: PluginInstallOptions = {}
       return await withPluginLifecycleClaim(artifact.manifest.name, () => performInstall(artifact, options));
     }
     return await performInstall(artifact, options);
+  } catch (error) {
+    recordRefusedInstall(source, artifact.manifest, options, error);
+    throw error;
   } finally {
     // Release the staging directory on EVERY path — success, refusal, or throw. Placed here, at
     // the end of the whole body, because the consumers are inside it: copyDirectory reads from
@@ -1299,12 +1309,108 @@ export async function install(source: string, options: PluginInstallOptions = {}
   }
 }
 
+/** Errors of an install whose failure is in the audit log already, as a failed activation. */
+const auditedInstallFailures = new WeakSet<object>();
+
+/** Where an install came from, without what may be private in it: a URL's origin, or a path's last part. */
+function describeInstallSource(source: string): string {
+  if (/^https?:\/\//i.test(source)) {
+    try {
+      return new URL(source).origin;
+    } catch {
+      return 'an unreadable URL';
+    }
+  }
+  return path.basename(source);
+}
+
+/** One audit entry for an install that did not happen, with who asked for it. Never throws. */
+function recordRefusedInstall(
+  source: string,
+  manifest: PluginManifestV2 | undefined,
+  options: PluginInstallOptions,
+  error: unknown,
+): void {
+  // A built-in that does not install is the boot's to report, and it does (plugin-registry).
+  if (options.isBuiltin || (error instanceof Object && auditedInstallFailures.has(error))) {
+    return;
+  }
+  const failure = describeActivationFailure(error, 'INSTALL_REFUSED');
+  try {
+    auditRefusedInstall(
+      manifest && { id: pluginId(manifest), name: manifest.name, version: manifest.version },
+      options.actor ?? 'system',
+      { source: describeInstallSource(source), code: failure.code, reason: failure.message },
+    );
+  } catch (auditError) {
+    logger.error('Could not write the audit entry of a refused install', {
+      error: describeActivationFailure(auditError).message,
+    });
+  }
+}
+
 async function releaseArtifact(artifact: InstalledArtifact): Promise<void> {
   await artifact.cleanup().catch((error: unknown) => {
     logger.warn('Failed to release plugin staging directory', {
       error: error instanceof Error ? error.message : String(error),
     });
   });
+}
+
+/** Whether this deployment lets a plugin run that no trusted key signed. */
+function unsignedPluginsPermitted(): boolean {
+  // Every name is read before any is used, so an unrecognised value of one is refused even when another
+  // has already decided.
+  const requireSignaturesPrimary = booleanEnv('REQUIRE_SIGNATURES');
+  const requireSignaturesAlias = booleanEnv('PLUGIN_REQUIRE_SIGNED');
+  const allowUnsignedNetwork = booleanEnv('PLUGIN_ALLOW_UNSIGNED_NETWORK');
+  return allowUnsignedNetwork && !requireSignaturesPrimary && !requireSignaturesAlias;
+}
+
+class PluginSignatureError extends Error {
+  constructor(
+    readonly code: 'PLUGIN_UNSIGNED' | 'PLUGIN_SIGNATURE_WITHDRAWN',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'PluginSignatureError';
+  }
+}
+
+/**
+ * Refuse to run an installed plugin that this deployment would not install today. Asked at every
+ * activation, boot included, before any of the plugin's code is read.
+ *
+ * What the row says decides, and by default nothing is checked again: a plugin installed under a key
+ * that has since been revoked still runs, and boot warns about it (warnAboutWithdrawnSigners).
+ * PLUGIN_REVERIFY_AT_ACTIVATION checks the stored manifest against the trust store as it is now, and
+ * then a signature that no longer holds is refused even where unsigned plugins are permitted: the
+ * operator took that key back.
+ */
+function assertSignatureAllowsActivation(plugin: PluginRecord): void {
+  if (plugin.is_builtin) {
+    return;
+  }
+  const reverify = booleanEnv('PLUGIN_REVERIFY_AT_ACTIVATION');
+  if (!plugin.signature_verified) {
+    if (!unsignedPluginsPermitted()) {
+      throw new PluginSignatureError(
+        'PLUGIN_UNSIGNED',
+        `${plugin.id} was installed without a verified signature, and this server does not run unsigned plugins. ` +
+          'Install a signed release, or set PLUGIN_ALLOW_UNSIGNED_NETWORK=true with REQUIRE_SIGNATURES off.',
+      );
+    }
+    return;
+  }
+  if (reverify) {
+    const status = verifySignatures(JSON.parse(plugin.manifest_json) as PluginManifestV2);
+    if (!status.verified) {
+      throw new PluginSignatureError(
+        'PLUGIN_SIGNATURE_WITHDRAWN',
+        `The signature of ${plugin.id} does not hold any more: ${status.error ?? 'no valid signature found'}`,
+      );
+    }
+  }
 }
 
 async function performInstall(
@@ -1321,13 +1427,7 @@ async function performInstall(
   }
 
   const signatureStatus = verifySignatures(manifest);
-  // Both names read before either is used, so an unrecognised alias is refused even when the other
-  // name is already on.
-  const requireSignaturesPrimary = booleanEnv('REQUIRE_SIGNATURES');
-  const requireSignaturesAlias = booleanEnv('PLUGIN_REQUIRE_SIGNED');
-  const envRequireSignatures = requireSignaturesPrimary || requireSignaturesAlias;
   const isNetwork = artifact.sourceType === 'marketplace' && artifact.sourceUrl !== null;
-  const allowUnsignedNetwork = booleanEnv('PLUGIN_ALLOW_UNSIGNED_NETWORK');
   // EVERY NON-BUILTIN INSTALL IS SIGNATURE-CHECKED. There is exactly one way to install a bundle
   // that does not verify, and the next line is all of it: a NETWORK source, on a deployment that
   // explicitly set PLUGIN_ALLOW_UNSIGNED_NETWORK and did not set REQUIRE_SIGNATURES /
@@ -1347,7 +1447,7 @@ async function performInstall(
   // plugin-registry.ts and never by anything a bundle can reach, and install() refuses it for any
   // source but a built-in's own directory (assertBuiltinInstallSource). verifySignatures still runs
   // for them and classifies the dist.hash first; its verdict is recorded, not enforced.
-  const unsignedInstallPermitted = isNetwork && allowUnsignedNetwork && !envRequireSignatures;
+  const unsignedInstallPermitted = isNetwork && unsignedPluginsPermitted();
   const requireSignatures = !options.isBuiltin && !unsignedInstallPermitted;
   if (requireSignatures && !signatureStatus.verified) {
     throw new Error(
@@ -1410,7 +1510,6 @@ async function performInstall(
       name: manifest.name,
       version: manifest.version,
       manifest_json: JSON.stringify(manifest),
-      bundle_blob: artifact.bundle,
       dist_hash: manifest.dist.hash,
       bundle_size_bytes: artifact.bundle.byteLength,
       signature_data: manifest.signatures ? JSON.stringify(manifest.signatures) : null,
@@ -1455,6 +1554,9 @@ async function performInstall(
       auditLog(id, manifest.name, manifest.version, 'activation_failed', options.actor ?? 'system', {
         reason: describeActivationFailure(error).message,
       });
+      if (error instanceof Object) {
+        auditedInstallFailures.add(error);
+      }
       throw error;
     }
   }
@@ -1725,6 +1827,8 @@ export async function activate(
     if (!plugin || !builtin) {
       return activateInner(pluginIdValue, options);
     }
+    // Before the built-in is withdrawn, not after.
+    assertSignatureAllowsActivation(plugin);
     auditLog(builtin.id, builtin.name, builtin.version, 'hot_swap_started', options.actor ?? 'system');
     const activated = await swapVersions(builtin, plugin, options, 'keep');
     return { ...activated, replacedVersion: builtin.id };
@@ -1972,6 +2076,7 @@ async function activateInner(
   if (!plugin) {
     throw pluginNotFound(pluginIdValue);
   }
+  assertSignatureAllowsActivation(plugin);
   const manifest = plugin.is_builtin
     ? (loadBuiltinManifest(plugin.name) ?? (JSON.parse(plugin.manifest_json) as PluginManifestV2))
     : (JSON.parse(plugin.manifest_json) as PluginManifestV2);
@@ -2208,6 +2313,14 @@ export async function update(
   let artifact: InstalledArtifact;
   try {
     artifact = await loadInstallArtifact(newSource, options);
+    if (artifact.manifest.name !== outgoing.name) {
+      const name = artifact.manifest.name;
+      await releaseArtifact(artifact);
+      throw new Error(
+        `This source is the plugin ${JSON.stringify(name)}, not ${JSON.stringify(outgoing.name)}, so nothing was ` +
+          `updated. To add ${JSON.stringify(name)}, install it.`,
+      );
+    }
   } catch (error) {
     auditUpdateInstallFailure(outgoing, actor, error);
     throw error;
@@ -2434,7 +2547,7 @@ async function swapVersions(
 
   auditLog(current.id, current.name, current.version, 'hot_swap_completed', options.actor ?? 'system', {
     previousVersion: previous.id,
-    // Read after the activation, so it names only what the new version has.
+    // Read after the activation. It can name one that the new version did not register: the switch is kept.
     keptDisabled: getDisabledCapabilities(current.id),
     // Outcome only, never the path: this column is returned verbatim by mcp_od_registry_audit_log.
     supersededExtractionReclaimed: supersededReclaimed,
@@ -2580,6 +2693,9 @@ async function uninstallInner(
   // deletePlugin takes it with it (explicitly, and again via ON DELETE CASCADE).
   const extractionPath = getCurrentExtraction(pluginIdValue)?.extraction_path;
 
+  // Read before the rows go: the audit entry is what is left of the operator's switches.
+  const switchedOff = getDisabledCapabilities(pluginIdValue);
+
   // Same shape as deactivate: start before the synchronous sweep, await after. See there.
   const withdrawal = tierRuntimeForActive(pluginIdValue).withdraw(pluginIdValue);
 
@@ -2600,6 +2716,7 @@ async function uninstallInner(
     // handed verbatim to any client that can call mcp_od_registry_audit_log, and an absolute
     // filesystem path is exactly the disclosure `error-message-leakage` is about.
     extractionReclaimed,
+    ...(Object.values(switchedOff).some((names: string[]) => names.length > 0) ? { switchedOff } : {}),
   });
   // Same as deactivate: publish from what was swept.
   await publishCapabilityListChanged(JSON.parse(plugin.manifest_json) as PluginManifestV2, removal.captured);

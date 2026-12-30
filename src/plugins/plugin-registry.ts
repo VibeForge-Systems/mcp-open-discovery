@@ -5,6 +5,7 @@ import path from 'path';
 import type { PluginLoaderResult, PluginManifestV2, PluginRegistryStats } from '../types';
 import {
   auditLog,
+  getActivePlugins,
   getActiveToolNames,
   getBootActivationPlugins,
   getDb,
@@ -12,6 +13,7 @@ import {
   getPlugin,
   getPromptCounts,
   getReleaseReplacingBuiltin,
+  getTrustedKeyRecord,
   refreshBuiltinRecord,
   setPluginLifecycleState,
 } from './db/plugin-db';
@@ -114,6 +116,40 @@ function logRetiredDistHashSummary(): void {
   }
 }
 
+/** Plugins named in the warning about withdrawn signers; any beyond this are counted. */
+const WITHDRAWN_SIGNER_LOG_LIMIT = 20;
+
+/**
+ * Say which plugins run although the key they were installed under is no longer trusted. Revoking a key
+ * does not stop what it signed unless PLUGIN_REVERIFY_AT_ACTIVATION is on, and an operator who revoked
+ * one needs to hear that. Read-only, and never stops a boot.
+ */
+function warnAboutWithdrawnSigners(): void {
+  try {
+    const affected = getActivePlugins()
+      .map((plugin) => getPlugin(plugin.id))
+      .filter((plugin) => plugin !== undefined && !plugin.is_builtin && Boolean(plugin.signature_verified))
+      .flatMap((plugin) => {
+        const key = plugin?.signer_key_id ? getTrustedKeyRecord(plugin.signer_key_id) : undefined;
+        return plugin && !key?.is_active
+          ? [{ id: plugin.id, signedBy: plugin.signer_key_id, key: key ? 'revoked' : 'not in the trust store' }]
+          : [];
+      });
+    if (affected.length === 0) {
+      return;
+    }
+    logger.warn(
+      `${affected.length} active plugin(s) were installed under a signing key this server no longer trusts, and ` +
+        'still run. Remove or update each one, or set PLUGIN_REVERIFY_AT_ACTIVATION=true to refuse them',
+      { plugins: affected.slice(0, WITHDRAWN_SIGNER_LOG_LIMIT) },
+    );
+  } catch (error) {
+    logger.warn('Could not check whether the signers of active plugins are still trusted', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 /** Boot activation failures logged one line each; any beyond this are counted in one more line. */
 const BOOT_FAILURE_LOG_LIMIT = 20;
 /**
@@ -197,6 +233,7 @@ export async function initialize(server: McpServer): Promise<PluginLoaderResult>
   }
 
   logBootActivationFailures(failed);
+  warnAboutWithdrawnSigners();
   refreshStats();
   initialized = true;
 

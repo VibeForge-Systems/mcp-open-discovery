@@ -18,11 +18,14 @@ const ABSOLUTE_PATH = /(?<![\w.~:/\\-])(?:file:\/\/)?(?:[A-Za-z]:)?[/\\][^\s'"`,
  * The text goes to the log, to the row's last_error and to the audit log, and the audit log is
  * returned to any client that can call mcp_od_registry_audit_log. So every absolute filesystem path
  * in it is replaced by `<path>`: an activation error can carry the install directory, and the
- * deployment's layout is not the client's to read.
+ * deployment's layout is not the client's to read. `unclassified` is the code for an error that has none.
  */
-export function describeActivationFailure(error: unknown): { code: string; message: string } {
+export function describeActivationFailure(
+  error: unknown,
+  unclassified = UNCLASSIFIED_ACTIVATION_CODE,
+): { code: string; message: string } {
   const ownCode = error !== null && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
-  const code = typeof ownCode === 'string' && ERROR_CODE_PATTERN.test(ownCode) ? ownCode : UNCLASSIFIED_ACTIVATION_CODE;
+  const code = typeof ownCode === 'string' && ERROR_CODE_PATTERN.test(ownCode) ? ownCode : unclassified;
   const text = (error instanceof Error ? error.message : String(error)).replace(ABSOLUTE_PATH, '<path>');
   const message = logText(text, FAILURE_MESSAGE_LIMIT);
   return { code, message: message || code };

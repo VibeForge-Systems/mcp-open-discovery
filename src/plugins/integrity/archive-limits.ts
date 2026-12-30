@@ -86,7 +86,7 @@ interface LimitSpec {
   fallback: number;
   /** Hard ceiling. An operator may loosen a limit; they may not remove it. */
   ceiling: number;
-  unit: 'bytes' | 'entries' | 'segments' | 'segment-bytes' | 'milliseconds';
+  unit: 'bytes' | 'entries' | 'segments' | 'segment-bytes' | 'milliseconds' | 'rows';
   note: string;
 }
 
@@ -135,6 +135,13 @@ const LIMIT_SPECS = {
     ceiling: 60 * 60 * 1000,
     unit: 'milliseconds',
     note: 'total time one plugin download may take, every redirect and the body included',
+  },
+  // Not an archive limit. It is here for the one strict reading of a number this table gives.
+  PLUGIN_AUDIT_MAX_ROWS: {
+    fallback: 10_000,
+    ceiling: 1_000_000,
+    unit: 'rows',
+    note: 'entries kept in the plugin audit log; older ones are counted in one summary entry',
   },
   PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: {
     fallback: 64 * 1024 * 1024,
@@ -247,6 +254,11 @@ export function maxDownloadBytes(): number {
 export function maxArchiveFileBytes(): number {
   const raw = process.env.PLUGIN_MAX_ARCHIVE_FILE_BYTES;
   return raw === undefined || raw.trim() === '' ? maxDownloadBytes() : parseLimit('PLUGIN_MAX_ARCHIVE_FILE_BYTES', raw);
+}
+
+/** Entries the plugin audit log keeps, the summary of older ones included. */
+export function auditMaxRows(): number {
+  return parseLimit('PLUGIN_AUDIT_MAX_ROWS', process.env.PLUGIN_AUDIT_MAX_ROWS);
 }
 
 /** Total time one plugin download may take. */

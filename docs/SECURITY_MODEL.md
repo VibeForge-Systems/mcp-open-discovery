@@ -250,6 +250,11 @@ code may do.
 - **A URL install on a deployment that set `PLUGIN_ALLOW_UNSIGNED_NETWORK`** and set neither
   `REQUIRE_SIGNATURES` nor `PLUGIN_REQUIRE_SIGNED`. Such an install needs no signature at all.
 
+The same rule holds when a plugin activates, at boot too: one that was installed unsigned and is not a
+built-in runs only while the server would allow that install. The signature of a signed plugin is not
+checked again, unless `PLUGIN_REVERIFY_AT_ACTIVATION` is on. Its files are: activation hashes `dist/`
+every time.
+
 A local directory or `.zip` is verified whatever the environment says
 (`testing/test_local_install_requires_signature.js`).
 [Plugin Policy And Packaging](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging) defines
@@ -283,6 +288,7 @@ signature is refused, and whoever can add a key decides what installs.
 - `mcp_od_registry_add_signing_key` and `mcp_od_registry_revoke_signing_key` are always listed and
   refuse to act unless `MCP_ALLOW_RUNTIME_TRUST_ANCHOR` is on. Leave it off and provision keys out
   of band, as [Installing A Plugin](PLUGIN_OPERATIONS.md#installing-a-plugin) describes.
+- A key that was revoked is not accepted again under another id.
 - `scripts/revoke-signing-key.js` withdraws a key on the host without it, and the read-only
   `mcp_od_registry_list_signing_keys` shows every key the store holds, revoked ones included.
 - Write access to the plugin database file is the same power as adding a key, and every plugin in
@@ -395,7 +401,7 @@ by nothing else.
 `mcp_od_registry_disable_capability` stops serving one named tool, prompt or fixed-URI resource
 while the rest of its plugin keeps running. The capability leaves the lists, calls to it are
 rejected on connected sessions and on later ones, and the decision persists across restarts, for
-built-in plugins too. `mcp_od_registry_enable_capability` reverses it, and
+built-in plugins too, and also while the plugin does not register that capability. `mcp_od_registry_enable_capability` reverses it, and
 `mcp_od_registry_deactivate` stops a whole plugin. For `net-utils`, `nmap` and `snmp`, which run
 external binaries, it is the one control the server itself offers over whether a tool can run
 ([why](PLUGIN_SANDBOXING.md#the-plugins-that-run-external-binaries-the-container--or-the-systemd-unit--is-the-boundary)).
@@ -479,8 +485,9 @@ about.
 
 ## The audit trail
 
-Plugin installs, activations, deactivations, updates, capability gates and uninstalls, and every
-change to the trust store, are recorded under the caller's actor.
+Plugin installs, refused ones included, activations, deactivations, updates, capability gates and
+uninstalls, and every change to the trust store, are recorded under the caller's actor. The plugin audit
+log keeps the newest 10,000 entries and a count of the older ones.
 [Who an entry names](PLUGIN_OPERATIONS.md#auditing-installed-plugins) defines the actors. An actor
 is only as specific as the transport's identity: over stdio, over AMQP, and over HTTP with OAuth
 off, every caller is `unauthenticated`, so the record says what happened and not who did it. The
