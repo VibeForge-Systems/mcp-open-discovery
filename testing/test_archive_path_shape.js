@@ -191,12 +191,12 @@ function testBuiltinsPassWithHeadroom() {
   // sets any maximum. zod's own tree, vendored by every bundle, now sets three of them:
   // prefixes 28 -> 14, longest name 67 -> 58 (zod/v4/core/json-schema-processors.d.cts). The fourth
   // is set by openapi-bridge: work 115605 -> 101859, then 101991 when the bridge gained two source
-  // files (spec-config and bounded-fetch).
+  // files (spec-config and bounded-fetch), then 102060 when it gained a third (markdown-text).
   assert.equal(worst.prefixes, 14, `builtin max distinct prefixes moved: ${worst.prefixes}`);
   // Before that, 207812 -> 207996 when better-sqlite3 went 12.8.0 -> 12.11.1 inside the same bundle.
   // A bundled dependency gaining files moves this; the headroom assertion below is what decides
   // whether that matters.
-  assert.equal(worst.work, 101991, `builtin max prefix-building work moved: ${worst.work}`);
+  assert.equal(worst.work, 102060, `builtin max prefix-building work moved: ${worst.work}`);
   assert.equal(worst.nameLength, 58, `builtin max entry-name length moved: ${worst.nameLength}`);
 
   assert.ok(maxArchivePathDepth() / worst.depth >= 8, 'depth default must keep at least 8x headroom over builtins');
