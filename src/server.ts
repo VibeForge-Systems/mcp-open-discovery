@@ -15,6 +15,7 @@ import {
   createOauthMiddlewareFactory,
   createProtectedResourceMetadataHandler,
   logTokenValidationPosture,
+  parseAllowedClientIds,
 } from './runtime/oauth';
 import { clearManagedTransports } from './runtime/transport-state';
 import {
@@ -176,6 +177,7 @@ export function createAppConfig(): AppConfig {
       // resourceServerUri: Keycloak omits the resource URI from `aud` unless an audience mapper is
       // configured, so inferring it would reject every real token. See validateAudience.
       audience: process.env.OAUTH_AUDIENCE || null,
+      allowedClientIds: parseAllowedClientIds(process.env.OAUTH_ALLOWED_CLIENT_IDS),
       // On by default — the issuer needs no upstream configuration and equals authorizationServer
       // by definition. Escape hatch for an AS whose introspection reports a different issuer form.
       validateIssuer: booleanEnv('OAUTH_VALIDATE_ISSUER'),

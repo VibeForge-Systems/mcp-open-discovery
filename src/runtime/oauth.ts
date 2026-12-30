@@ -138,6 +138,7 @@ export function logTokenValidationPosture(config: OAuthConfig): void {
   logger.info('OAuth token validation posture', {
     issuer: describeIssuerPosture(config),
     audience: config.audience ? `enforced (${config.audience})` : 'NOT CHECKED — set OAUTH_AUDIENCE to enable',
+    clients: config.allowedClientIds ? `only ${config.allowedClientIds.join(', ')}` : 'any',
     scope: 'enforced per endpoint',
   });
   if (config.validateIssuer && !config.authorizationServer) {
@@ -203,6 +204,33 @@ export function validateIssuer(tokenData: { iss?: string }, expected: string | n
     return true;
   }
   return tokenData.iss === expected;
+}
+
+/**
+ * OAUTH_ALLOWED_CLIENT_IDS: comma-separated, and null when unset or empty. A value that names nobody,
+ * such as a lone comma, stops the boot: read as "unset" it would accept every client, and the
+ * operator who wrote it asked for fewer.
+ */
+export function parseAllowedClientIds(raw: string | undefined): string[] | null {
+  if (!raw?.trim()) {
+    return null;
+  }
+  const ids = raw
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  if (ids.length === 0) {
+    throw new Error('OAUTH_ALLOWED_CLIENT_IDS names no client. List client ids, or leave it empty to accept any.');
+  }
+  return ids;
+}
+
+/**
+ * Was this token issued to a client the operator listed? RFC 7662 makes `client_id` optional, and a
+ * token without one is refused once a list is set, because nothing shows who holds it.
+ */
+export function validateClient(tokenData: { client_id?: string }, allowed: string[] | null): boolean {
+  return !allowed || (typeof tokenData.client_id === 'string' && allowed.includes(tokenData.client_id));
 }
 
 function generateWWWAuthenticateHeader(config: OAuthConfig, error?: string, errorDescription?: string): string {
@@ -460,6 +488,18 @@ export function createOauthMiddlewareFactory(
           generateWWWAuthenticateHeader(config, 'invalid_token', 'Token audience not accepted'),
         );
         response.status(401).json({ error: 'invalid_token', error_description: 'Token audience not accepted' });
+        return;
+      }
+
+      if (!validateClient(tokenData, config.allowedClientIds)) {
+        logger.warn('Rejecting a token issued to a client that is not in OAUTH_ALLOWED_CLIENT_IDS', {
+          received: tokenData.client_id ?? '<none>',
+        });
+        response.set(
+          'WWW-Authenticate',
+          generateWWWAuthenticateHeader(config, 'invalid_token', 'Token client not accepted'),
+        );
+        response.status(401).json({ error: 'invalid_token', error_description: 'Token client not accepted' });
         return;
       }
 

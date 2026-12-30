@@ -288,6 +288,7 @@ const MUST_EXIST = [
   // OAuth: the request-path authorization controls — clause (b)
   'test_oauth_scope_enforcement.js',
   'test_oauth_token_identity.js',
+  'test_keycloak_realm_access.js',
   // test_http_exposure_default.js pins the SHIPPED DEFAULT of what a bare launch exposes: stdio
   // only and a loopback bind outside a container, and the Host and Origin checks on that bind.
   // Clause (c): the old default had no local symptom. A desktop client's stdio launch worked, and

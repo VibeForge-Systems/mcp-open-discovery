@@ -17,6 +17,8 @@ export interface OAuthConfig {
    * src/runtime/oauth.ts for why that cannot simply default to resourceServerUri.
    */
   audience: string | null;
+  /** The only OAuth clients whose tokens are accepted. Null accepts a token issued to any client. */
+  allowedClientIds: string[] | null;
   /** Expected issuer. Defaults to authorizationServer, which is the same value by definition. */
   validateIssuer: boolean;
   tokenCacheTtl: number;
