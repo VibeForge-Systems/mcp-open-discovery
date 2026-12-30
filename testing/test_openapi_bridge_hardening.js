@@ -433,6 +433,36 @@ runChecks('test_openapi_bridge_hardening', [
     },
   ],
   [
+    'the search for a free name ends, and an operation that gets none is skipped with the reason',
+    () => {
+      const { freeName, registerSpecTools } = require(path.join(DIST, 'tool-factory.js'));
+      let asked = 0;
+      const everything = {
+        has: () => {
+          asked += 1;
+          if (asked > 5000) throw new Error('the search does not end');
+          return true;
+        },
+      };
+      assert.equal(freeName('pets_list', 64, everything, new Map()), null);
+      assert.ok(asked <= 1001, `${asked} names were tried`);
+
+      const taken = (count) => new Set(['pets_list', ...Array.from({ length: count }, (_, i) => `pets_list_${i + 1}`)]);
+      assert.equal(freeName('pets_list', 64, taken(999), new Map()), 'pets_list_1000');
+      // The next search goes on from there, so many operations of one name are not many searches.
+      const next = new Map([['pets_list', 1000]]);
+      assert.equal(freeName('pets_list', 64, taken(1000), next), 'pets_list_1001');
+      assert.equal(next.get('pets_list'), 1002);
+
+      const operation = { operationId: 'list', method: 'GET', path: '/pets', parameters: [] };
+      const parsed = { operations: [operation], skipped: [] };
+      const spec = { apiId: 'pets', file: 'x' };
+      assert.deepEqual(registerSpecTools({ registerTool() {} }, parsed, spec, taken(1000)), []);
+      assert.equal(parsed.skipped[0].operation, 'GET /pets');
+      assert.match(parsed.skipped[0].reason, /no name like pets_list is free/);
+    },
+  ],
+  [
     'a name that belongs to the server is not given out',
     async () => {
       const file = specFile(document({ '/a': { get: op('od_net_ping') }, '/b': { get: op('other') } }));

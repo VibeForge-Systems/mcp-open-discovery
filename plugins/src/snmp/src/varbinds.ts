@@ -127,11 +127,16 @@ function readValue(text: string): { type: string; value: string } {
 /**
  * Every value in the output, in order.
  *
- * `within` lists the subtrees that were asked for; a line outside all of them is not an answer and
- * is dropped. GETNEXT passes none, because its answer lies past what was asked. When the output was
- * cut off, the last value is incomplete and is dropped too.
+ * `within` lists the subtrees that were asked for; a value outside all of them is not an answer. It is
+ * left out and counted in `dropped`. GETNEXT passes none, because its answer lies past what was asked.
+ * When the output was cut off, the last value is incomplete and is left out too, which `truncated`
+ * already tells the reader.
  */
-export function parseVarbinds(output: string, within: readonly string[] | null, truncated = false): SnmpResponseItem[] {
+export function parseVarbinds(
+  output: string,
+  within: readonly string[] | null,
+  truncated = false,
+): { items: SnmpResponseItem[]; dropped: number } {
   const items: Array<{ oid: string; lines: string[] }> = [];
   let current: { oid: string; lines: string[] } | null = null;
   let inString = false;
@@ -160,11 +165,13 @@ export function parseVarbinds(output: string, within: readonly string[] | null, 
     items.pop();
   }
 
-  return items
-    .filter((item) => within === null || within.some((base) => isWithin(item.oid, base)))
-    .map((item) => {
+  const asked = items.filter((item) => within === null || within.some((base) => isWithin(item.oid, base)));
+  return {
+    dropped: items.length - asked.length,
+    items: asked.map((item) => {
       const hex = item.lines[0]?.startsWith('Hex-STRING:');
       const text = hex ? item.lines.map((line) => line.trim()).join(' ') : item.lines.join('\n');
       return { oid: item.oid, ...readValue(text) };
-    });
+    }),
+  };
 }

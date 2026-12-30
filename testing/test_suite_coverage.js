@@ -73,6 +73,10 @@ const NOT_GATED = {
     'dials a real RabbitMQ (the only file in testing/ that does); needs a broker and a server ' +
     'running AMQP (`TRANSPORT_MODE=http,amqp npm run docker:up:amqp`), so it cannot run on a bare ' +
     'checkout. CONTRIBUTING.md, "Tests that need a live service", says how to run it by hand.',
+  'test_snmp_container_live.js':
+    'runs Net-SNMP commands in a container through a real docker daemon, which a bare checkout and the ' +
+    'gate do not have. test_snmp_docker_exec.js covers the same code with a stand-in for docker. ' +
+    'CONTRIBUTING.md, "Tests that need a live service", says how to run it by hand.',
   'test_plugin_sandbox_escapes.js':
     'the sandbox SPECIFICATION rather than a passing suite — 11 of its 15 cases escape on the ' +
     "IN-PROCESS path, which is every plugin's path until plugin-manager routes activation through " +

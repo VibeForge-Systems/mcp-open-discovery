@@ -1,12 +1,11 @@
 import { runCommand } from './command';
 import { parseEnvFlag } from './env-flag';
-import { parseScanTarget } from './net-target';
+import { parseTargets } from './targets';
 import type { CommandExecutionResult } from './types';
 
 const SCAN_DEADLINE_MS = 600_000;
 /** Scans at the same moment. A scan can hold its place for the whole deadline, so more are refused. */
 const MAX_RUNNING_SCANS = 8;
-const MAX_TARGETS = 32;
 const DEFAULT_MAX_SCAN_ADDRESSES = 4096;
 
 let runningScans = 0;
@@ -29,26 +28,8 @@ function maxScanAddresses(): number {
  * The marker is a second layer. The first is that no accepted target can start with a hyphen.
  */
 function targetArguments(target: string): string[] {
-  const texts = target.split(/[\s,]+/).filter(Boolean);
-  if (texts.length === 0 || texts.length > MAX_TARGETS) {
-    throw new Error(`Give 1 to ${MAX_TARGETS} targets, separated by commas or spaces`);
-  }
-  let addresses = 0;
-  const families = new Set<number>();
-  for (const text of texts) {
-    const parsed = parseScanTarget(text);
-    if (!parsed) {
-      throw new Error(
-        `Invalid target ${JSON.stringify(text.slice(0, 80))}: use an IP address, a CIDR block, ` +
-          'an IPv4 range such as 192.168.1.10-20, or a hostname',
-      );
-    }
-    addresses += parsed.addresses;
-    if (parsed.family) families.add(parsed.family);
-  }
-  if (families.size > 1) {
-    throw new Error('One scan takes IPv4 or IPv6 targets, not both');
-  }
+  const targets = parseTargets(target);
+  const addresses = targets.reduce((total, parsed) => total + parsed.addresses, 0);
   const limit = maxScanAddresses();
   if (addresses > limit) {
     throw new Error(
@@ -56,7 +37,8 @@ function targetArguments(target: string): string[] {
         'Scan a smaller range, or raise MCP_OD_MAX_SCAN_ADDRESSES on the server.',
     );
   }
-  return [...(families.has(6) ? ['-6'] : []), '--', ...texts];
+  const ipv6 = targets.some(({ family }) => family === 6);
+  return [...(ipv6 ? ['-6'] : []), '--', ...targets.map(({ text }) => text)];
 }
 
 /** `80,443` or `1-1024`: ports from 1 to 65535, ranges in rising order. */
@@ -153,17 +135,16 @@ export async function runPingScan(args: PingScanArgs, signal?: AbortSignal): Pro
   return executeCommand(buildPingScanCommand(args), signal);
 }
 
-export async function runTcpSynScan(
-  args: {
-    target: string;
-    ports?: string;
-    fast_scan?: boolean;
-    timing_template?: number;
-    reason?: boolean;
-    open_only?: boolean;
-  },
-  signal?: AbortSignal,
-): Promise<CommandExecutionResult> {
+export interface TcpSynScanArgs {
+  target: string;
+  ports?: string;
+  fast_scan?: boolean;
+  timing_template?: number;
+  reason?: boolean;
+  open_only?: boolean;
+}
+
+export function buildTcpSynScanCommand(args: TcpSynScanArgs): string[] {
   const command = ['nmap', '-sS', '--privileged'];
   if (args.ports !== undefined) pushPorts(command, args.ports);
   if (args.fast_scan) command.push('-F');
@@ -171,39 +152,48 @@ export async function runTcpSynScan(
   if (args.reason) command.push('--reason');
   if (args.open_only) command.push('--open');
   command.push(...targetArguments(args.target));
-  return executeCommand(command, signal);
+  return command;
 }
 
-export async function runTcpConnectScan(
-  args: {
-    target: string;
-    ports?: string;
-    timing_template?: number;
-    reason?: boolean;
-    open_only?: boolean;
-  },
-  signal?: AbortSignal,
-): Promise<CommandExecutionResult> {
+export async function runTcpSynScan(args: TcpSynScanArgs, signal?: AbortSignal): Promise<CommandExecutionResult> {
+  return executeCommand(buildTcpSynScanCommand(args), signal);
+}
+
+export interface TcpConnectScanArgs {
+  target: string;
+  ports?: string;
+  timing_template?: number;
+  reason?: boolean;
+  open_only?: boolean;
+}
+
+export function buildTcpConnectScanCommand(args: TcpConnectScanArgs): string[] {
   const command = ['nmap', '-sT'];
   if (args.ports !== undefined) pushPorts(command, args.ports);
   pushTiming(command, args.timing_template);
   if (args.reason) command.push('--reason');
   if (args.open_only) command.push('--open');
   command.push(...targetArguments(args.target));
-  return executeCommand(command, signal);
+  return command;
 }
 
-export async function runUdpScan(
-  args: {
-    target: string;
-    ports?: string;
-    top_ports?: number;
-    timing_template?: number;
-    reason?: boolean;
-    open_only?: boolean;
-  },
+export async function runTcpConnectScan(
+  args: TcpConnectScanArgs,
   signal?: AbortSignal,
 ): Promise<CommandExecutionResult> {
+  return executeCommand(buildTcpConnectScanCommand(args), signal);
+}
+
+export interface UdpScanArgs {
+  target: string;
+  ports?: string;
+  top_ports?: number;
+  timing_template?: number;
+  reason?: boolean;
+  open_only?: boolean;
+}
+
+export function buildUdpScanCommand(args: UdpScanArgs): string[] {
   const command = ['nmap', '-sU', '--privileged'];
   if (args.ports !== undefined) pushPorts(command, args.ports);
   else if (args.top_ports) command.push('--top-ports', String(args.top_ports));
@@ -211,22 +201,25 @@ export async function runUdpScan(
   if (args.reason) command.push('--reason');
   if (args.open_only) command.push('--open');
   command.push(...targetArguments(args.target));
-  return executeCommand(command, signal);
+  return command;
 }
 
-export async function runVersionScan(
-  args: {
-    target: string;
-    ports?: string;
-    intensity?: number;
-    light_mode?: boolean;
-    all_ports?: boolean;
-    timing_template?: number;
-    reason?: boolean;
-    open_only?: boolean;
-  },
-  signal?: AbortSignal,
-): Promise<CommandExecutionResult> {
+export async function runUdpScan(args: UdpScanArgs, signal?: AbortSignal): Promise<CommandExecutionResult> {
+  return executeCommand(buildUdpScanCommand(args), signal);
+}
+
+export interface VersionScanArgs {
+  target: string;
+  ports?: string;
+  intensity?: number;
+  light_mode?: boolean;
+  all_ports?: boolean;
+  timing_template?: number;
+  reason?: boolean;
+  open_only?: boolean;
+}
+
+export function buildVersionScanCommand(args: VersionScanArgs): string[] {
   const command = ['nmap', '-sV'];
   if (args.ports !== undefined) pushPorts(command, args.ports);
   if (args.light_mode) command.push('--version-light');
@@ -236,5 +229,9 @@ export async function runVersionScan(
   if (args.reason) command.push('--reason');
   if (args.open_only) command.push('--open');
   command.push(...targetArguments(args.target));
-  return executeCommand(command, signal);
+  return command;
+}
+
+export async function runVersionScan(args: VersionScanArgs, signal?: AbortSignal): Promise<CommandExecutionResult> {
+  return executeCommand(buildVersionScanCommand(args), signal);
 }

@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
 import { signalFrom } from './command';
+import { fitResponse, maxResultBytes } from './result-limit';
 import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
   CloseSessionInputShape,
@@ -44,13 +45,44 @@ type ToolRegistration = {
 
 const TRUNCATED_NOTE = 'The device returned more than the server keeps. Ask for a smaller subtree.';
 
-/** The values as a list, or, when some are missing, as an object that says so. */
+/** The values as a list, or, when some are missing or were left out, as an object that says so. */
 function itemsResponse(result: SnmpItems, heading: string, format: ResponseFormat): ToolResponse {
-  if (!result.truncated) {
-    return buildTextResponse(result.items, `${heading}${JSON.stringify(result.items, null, 2)}`, format);
+  const { items, dropped } = result;
+  return fitResponse(items.length, (count): ToolResponse => {
+    const truncated = result.truncated || count < items.length;
+    if (!truncated && dropped === 0) {
+      return buildTextResponse(items, `${heading}${JSON.stringify(items, null, 2)}`, format);
+    }
+    const data = {
+      items: items.slice(0, count),
+      ...(truncated ? { truncated, note: TRUNCATED_NOTE } : {}),
+      ...(dropped > 0 ? { droppedVarbinds: dropped } : {}),
+    };
+    return buildTextResponse(data, `${heading}${JSON.stringify(data, null, 2)}`, format);
+  });
+}
+
+/**
+ * A result whose rows are at `path`, with as many of them as fit. `truncated` goes beside the rows,
+ * where the tools put it themselves when the device had more.
+ */
+function rowsResponse(data: object, path: string[], heading: string, format: ResponseFormat): ToolResponse {
+  const rows = path.reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key], data);
+  const entries = Object.entries(rows ?? {});
+  return fitResponse(entries.length, (count): ToolResponse => {
+    const kept = Array.isArray(rows) ? rows.slice(0, count) : Object.fromEntries(entries.slice(0, count));
+    const shown = count === entries.length ? data : withRows(data, path, kept);
+    return buildTextResponse(shown, `${heading}\n\n${JSON.stringify(shown, null, 2)}`, format);
+  });
+}
+
+function withRows(data: object, path: string[], kept: unknown): object {
+  const [key, ...rest] = path;
+  if (key === undefined) {
+    return { items: kept, truncated: true, note: TRUNCATED_NOTE };
   }
-  const data = { items: result.items, truncated: true, note: TRUNCATED_NOTE };
-  return buildTextResponse(data, `${heading}${JSON.stringify(data, null, 2)}`, format);
+  const inner = rest.length > 0 ? withRows((data as Record<string, object>)[key] ?? {}, rest, kept) : kept;
+  return { ...data, [key]: inner, ...(rest.length === 0 ? { truncated: true } : {}) };
 }
 
 const toolDefinitions: ToolRegistration[] = [
@@ -130,11 +162,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ oid, response_format, sessionId }, extra) => {
       try {
         const result = await snmpTable(sessionId, oid, signalFrom(extra));
-        return buildTextResponse(
-          result,
-          `SNMP TABLE results for OID ${oid}\n\n${JSON.stringify(result, null, 2)}`,
-          response_format,
-        );
+        return rowsResponse(result, ['table'], `SNMP TABLE results for OID ${oid}`, response_format);
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -148,11 +176,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ community, port, response_format, targetRange, timeout, version }, extra) => {
       try {
         const result = await snmpDiscover(targetRange, { community, port, timeout, version }, signalFrom(extra));
-        return buildTextResponse(
-          result,
-          `SNMP Discovery results for ${targetRange}\n\n${JSON.stringify(result, null, 2)}`,
-          response_format,
-        );
+        return rowsResponse(result, [], `SNMP Discovery results for ${targetRange}`, response_format);
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -166,11 +190,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ community, host, response_format, version }, extra) => {
       try {
         const result = await snmpDeviceInventory(host, { community, version }, signalFrom(extra));
-        return buildTextResponse(
-          result,
-          `Device inventory for ${host}\n\n${JSON.stringify(result, null, 2)}`,
-          response_format,
-        );
+        return rowsResponse(result, ['interfaces'], `Device inventory for ${host}`, response_format);
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -184,11 +204,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ community, host, response_format, version }, extra) => {
       try {
         const result = await snmpInterfaceDiscovery(host, { community, version }, signalFrom(extra));
-        return buildTextResponse(
-          result,
-          `Interface discovery for ${host}\n\n${JSON.stringify(result, null, 2)}`,
-          response_format,
-        );
+        return rowsResponse(result, ['interfaces'], `Interface discovery for ${host}`, response_format);
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -202,11 +218,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ community, host, response_format, version }, extra) => {
       try {
         const result = await snmpSystemHealthCheck(host, { community, version }, signalFrom(extra));
-        return buildTextResponse(
-          result,
-          `System health for ${host}\n\n${JSON.stringify(result, null, 2)}`,
-          response_format,
-        );
+        return rowsResponse(result, ['interfaces', 'list'], `System health for ${host}`, response_format);
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -225,11 +237,7 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ community, host, response_format, version }, extra) => {
       try {
         const result = await snmpServiceDiscovery(host, { community, version }, signalFrom(extra));
-        return buildTextResponse(
-          result,
-          `Service discovery for ${host}\n\n${JSON.stringify(result, null, 2)}`,
-          response_format,
-        );
+        return rowsResponse(result, ['services'], `Service discovery for ${host}`, response_format);
       } catch (error) {
         return buildErrorResponse(error);
       }
@@ -246,17 +254,32 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ community, networkRange, response_format, version }, extra) => {
       try {
         const result = await snmpNetworkTopologyMapper(networkRange, { community, version }, signalFrom(extra));
-        return buildTextResponse(
-          result,
-          `Network topology for ${networkRange}\n\n${JSON.stringify(result, null, 2)}`,
-          response_format,
-        );
+        return rowsResponse(result, ['nodes'], `Network topology for ${networkRange}`, response_format);
       } catch (error) {
         return buildErrorResponse(error);
       }
     },
   },
 ];
+
+/** The sessions hold community strings and keys, which must not outlast the plugin. */
+export function deactivatePlugin(): void {
+  clearSnmpSessions();
+}
+
+/** Tools that ask a device something. The setting is checked first, so a wrong one costs no request. */
+function withResultLimit(handler: ToolRegistration['handler']): ToolRegistration['handler'] {
+  return async (...args) => {
+    try {
+      maxResultBytes();
+    } catch (error) {
+      return buildErrorResponse(error);
+    }
+    return handler(...args);
+  };
+}
+
+const SESSION_TOOLS = new Set(['mcp_od_snmp_create_session', 'mcp_od_snmp_close_session']);
 
 export async function createPlugin(server: McpServer): Promise<void> {
   clearSnmpSessions();
@@ -268,7 +291,9 @@ export async function createPlugin(server: McpServer): Promise<void> {
         inputSchema: tool.inputSchema,
         annotations: tool.annotations,
       },
-      tool.handler as unknown as Parameters<typeof server.registerTool>[2],
+      (SESSION_TOOLS.has(tool.name) ? tool.handler : withResultLimit(tool.handler)) as unknown as Parameters<
+        typeof server.registerTool
+      >[2],
     );
   }
 }

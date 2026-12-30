@@ -86,7 +86,7 @@ Nmap network scanner — ping sweep, TCP SYN/connect/UDP port scans and service 
 - **Declared permissions:** `network`, `exec`
 - **External binaries:** `nmap`
 - **Credential store:** not used
-- **Environment variables read:** `MCP_OD_MAX_SCAN_ADDRESSES`, `MCP_OD_NMAP_ALLOW_T5`, _also names computed at run time_
+- **Environment variables read:** `MCP_OD_MAX_RESULT_BYTES`, `MCP_OD_MAX_SCAN_ADDRESSES`, `MCP_OD_NMAP_ALLOW_T5`, _also names computed at run time_
 - **Tools (5):** [`mcp_od_nmap_ping_scan`](TOOLS.md#mcp_od_nmap_ping_scan), [`mcp_od_nmap_tcp_connect_scan`](TOOLS.md#mcp_od_nmap_tcp_connect_scan), [`mcp_od_nmap_tcp_syn_scan`](TOOLS.md#mcp_od_nmap_tcp_syn_scan), [`mcp_od_nmap_udp_scan`](TOOLS.md#mcp_od_nmap_udp_scan), [`mcp_od_nmap_version_scan`](TOOLS.md#mcp_od_nmap_version_scan)
 
 ## `openapi-bridge`
@@ -154,7 +154,7 @@ SNMP v1/v2c/v3 agent discovery and polling — sessions, GET/WALK/TABLE, device 
 - **Declared permissions:** `network`, `exec`, `fsRead`
 - **External binaries:** `docker`, `snmpget`, `snmpgetnext`, `snmptable`, `snmptranslate`, `snmpwalk`, `where`, `which`
 - **Credential store:** not used
-- **Environment variables read:** `COMPOSE_PROJECT_NAME`, `MCP_OD_SNMP_DOCKER_CONTAINER`, `MCP_OD_SNMP_DOCKER_SERVICE`, `MCP_OD_SNMP_IN_CONTAINER`, `SNMP_DOCKER_CONTAINER`, _also names computed at run time_
+- **Environment variables read:** `COMPOSE_PROJECT_NAME`, `MCP_OD_MAX_RESULT_BYTES`, `MCP_OD_MAX_SNMP_DISCOVERY_ADDRESSES`, `MCP_OD_SNMP_DOCKER_CONTAINER`, `MCP_OD_SNMP_DOCKER_SERVICE`, `MCP_OD_SNMP_IN_CONTAINER`, `SNMP_DOCKER_CONTAINER`, _also names computed at run time_
 - **Tools (12):** [`mcp_od_snmp_close_session`](TOOLS.md#mcp_od_snmp_close_session), [`mcp_od_snmp_create_session`](TOOLS.md#mcp_od_snmp_create_session), [`mcp_od_snmp_device_inventory`](TOOLS.md#mcp_od_snmp_device_inventory), [`mcp_od_snmp_discover`](TOOLS.md#mcp_od_snmp_discover), [`mcp_od_snmp_get`](TOOLS.md#mcp_od_snmp_get), [`mcp_od_snmp_get_next`](TOOLS.md#mcp_od_snmp_get_next), [`mcp_od_snmp_interface_discovery`](TOOLS.md#mcp_od_snmp_interface_discovery), [`mcp_od_snmp_network_topology`](TOOLS.md#mcp_od_snmp_network_topology), [`mcp_od_snmp_service_discovery`](TOOLS.md#mcp_od_snmp_service_discovery), [`mcp_od_snmp_system_health`](TOOLS.md#mcp_od_snmp_system_health), [`mcp_od_snmp_table`](TOOLS.md#mcp_od_snmp_table), [`mcp_od_snmp_walk`](TOOLS.md#mcp_od_snmp_walk)
 
 ## `zabbix`
