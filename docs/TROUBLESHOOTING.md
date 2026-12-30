@@ -65,14 +65,9 @@ opens its plugin database with it during startup, so it stops there.
 npm rebuild better-sqlite3
 ```
 
-The systemd service runs `/usr/bin/node` from `/opt/mcp-open-discovery` as the `mcpod` account, so
-rebuild there as that account:
-
-```bash
-cd /opt/mcp-open-discovery
-sudo runuser -u mcpod -- env HOME=/var/lib/mcp-open-discovery npm rebuild better-sqlite3
-sudo systemctl restart mcp-open-discovery
-```
+Under systemd, run the installer again from your checkout with the options of the original install.
+It builds the application with the Node.js the service runs
+([Upgrading an Ubuntu install](OPERATIONS.md#ubuntu-with-systemd)).
 
 ### `dist directory missing for plugin <name>`
 

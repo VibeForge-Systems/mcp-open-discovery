@@ -477,3 +477,25 @@ that starts the server:
 On Linux and macOS a server without the flag still serves every plugin, and logs a warning that names
 it. **On Windows it starts without the plugins it would run in the sandbox**, `prompts` and
 `openapi-bridge` by default, until the flag is there.
+
+## The Ubuntu installer and push to deploy
+
+On an Ubuntu host, `/opt/mcp-open-discovery` belongs to root and the `mcpod` account only reads it.
+[Run the installer again](OPERATIONS.md#ubuntu-with-systemd) from a checkout of your own to move an
+existing host over: a release that arrives by `git push` alone does not. The run keeps `server.env`,
+the state and the broker, and ends by checking that `mcpod` can write nothing that root runs.
+
+On a host with [push to deploy](OPERATIONS.md#push-to-deploy), run
+`sudo ./scripts/deploy/setup-push-deploy.sh` from the same checkout as well. Until then the installed
+`od-deploy` keeps working, and gives the tree of each release it deploys back to `mcpod`.
+
+| If you                                                                     | Then                                                                                                                                                                                          |
+| -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| change files in `/opt/mcp-open-discovery` as `mcpod`                       | make the change in the checkout and run the installer                                                                                                                                         |
+| install a file git does not track in your checkout                         | `git add` it; it need not be committed. The server's settings belong in `server.env`, and its data in `DATA_DIR`                                                                              |
+| run the installer from `/opt/mcp-open-discovery`, or from a copy of it     | clone the repository somewhere else, as your own account or root, and run it there                                                                                                            |
+| rely on npm settings in root's environment or `~/.npmrc` during an install | put them in npm's global configuration file, the path `npm config get globalconfig` prints. `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` and `NODE_EXTRA_CA_CERTS` still come from the environment |
+| set `OD_*` variables for `od-deploy`                                       | put the same lines in [`/etc/mcp-open-discovery/od-deploy.conf`](OPERATIONS.md#push-to-deploy)                                                                                                |
+| deploy a tree that tracks symbolic links                                   | replace them with files; `od-deploy` refuses the tag, and no setting allows it                                                                                                                |
+| use the host's Net-SNMP tools with the MIB names the installer set up      | nothing at first: what an earlier installer wrote stays, and the run says how to go back to Ubuntu's `/etc/snmp/snmp.conf`. A new host needs `mibs +ALL` and the MIB files of its own         |
+| pull the compose images through a mirror                                   | the mirror has to serve the digests `docker/compose.yml` names. An [override file](INSTALL.md#overrides) can name other images                                                                |

@@ -52,3 +52,5 @@ test_app_version_matches_package.js
 test_http_session_limits.js
 test_keycloak_realm_access.js
 test_compose_publishes_loopback.js
+test_install_app_tree.js
+test_download_pins.js

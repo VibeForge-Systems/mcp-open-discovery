@@ -1,9 +1,11 @@
-FROM node:24-alpine AS builder
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS builder
 
 WORKDIR /workspace
 
 COPY package.json package-lock.json ./
 
+# better-sqlite3 is compiled against the headers the base image carries, so nothing but npm packages,
+# which package-lock.json pins by hash, and signed Alpine packages is downloaded here.
 RUN set -eux; \
     apk add --no-cache --virtual .build-deps \
         build-base \
@@ -14,7 +16,8 @@ RUN set -eux; \
         sqlite-dev \
         linux-headers; \
     ln -sf /usr/bin/python3 /usr/bin/python || true; \
-    npm_config_build_from_source=true npm ci --no-fund --no-audit
+    test -f /usr/local/include/node/node.h; \
+    npm_config_build_from_source=true npm_config_nodedir=/usr/local npm ci --no-fund --no-audit
 
 COPY tsconfig*.json ./
 # `npm run build` runs scripts/tsc-build.js and scripts/copy-build-assets.js; without them the
@@ -29,7 +32,11 @@ COPY tools/plugins/ ./tools/plugins/
 # so the image does not depend on plugin dist/ being present in the build context.
 RUN npm run build
 
-FROM node:24-alpine
+# The files scripts/lib/pins.env lists, each checked against its SHA-256. One that cannot be
+# downloaded is left out and the build goes on; one with other content ends it.
+RUN sh scripts/lib/fetch_mibs.sh /mibs
+
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
 
 LABEL org.opencontainers.image.title="MCP Open Discovery Server" \
     org.opencontainers.image.description="TypeScript-first MCP server and typed plugin platform from VibeForge Systems" \
@@ -61,17 +68,7 @@ RUN set -eux; \
 RUN mkdir -p /etc/snmp /usr/share/snmp/mibs \
     && echo 'mibs +ALL' > /etc/snmp/snmp.conf
 
-RUN for MIB in SNMPv2-MIB IF-MIB IP-MIB HOST-RESOURCES-MIB SNMP-FRAMEWORK-MIB; do \
-        echo "Downloading $MIB"; \
-        for i in 1 2 3; do \
-            wget -q --timeout=30 --tries=3 "https://raw.githubusercontent.com/librenms/librenms/master/mibs/${MIB}" -O "/usr/share/snmp/mibs/${MIB}" && break || true; \
-            echo "Retry $i for $MIB"; \
-            sleep 2; \
-        done; \
-        if [ ! -s "/usr/share/snmp/mibs/${MIB}" ]; then \
-            touch "/usr/share/snmp/mibs/${MIB}"; \
-        fi; \
-    done
+COPY --from=builder /mibs/ /usr/share/snmp/mibs/
 
 ENV NMAPDIR=/usr/share/nmap
 

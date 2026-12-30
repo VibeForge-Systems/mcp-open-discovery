@@ -60,7 +60,11 @@ jobs:
           node-version: '24'
           cache: 'npm'
 
-      - run: npm ci
+      # better-sqlite3 is compiled, against the headers of the Node.js set up above: its release
+      # publishes no checksum for the prebuilt binary its install script would download.
+      - run: npm_config_nodedir="$(node -p "path.resolve(process.execPath, '../..')")" npm ci
+        env:
+          npm_config_build_from_source: 'true'
 
       # Pinned external tools (gitleaks) are cached by the manifest's hash, so
       # a run only downloads when the pin changes. The gate fetches on a miss,

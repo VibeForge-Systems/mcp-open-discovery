@@ -20,7 +20,7 @@
 
 set -uo pipefail
 
-DEPLOY_BIN="${OD_DEPLOY_PUSH_BIN:-/usr/local/sbin/od-deploy-push}"
+DEPLOY_BIN=/usr/local/sbin/od-deploy-push
 
 tags=()
 while read -r _old new ref; do
