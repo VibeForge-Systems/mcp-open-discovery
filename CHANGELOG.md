@@ -504,6 +504,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version. hono, which the MCP SDK brings in, moves to 4.13.28 for
   [GHSA-fchq-xxfc-3c5m](https://github.com/advisories/GHSA-fchq-xxfc-3c5m) (low); this server does
   not use its AWS Lambda adapters.
+- **`docker/keycloak-master-realm.json` is gone.** Nothing used it, and importing an export of the
+  `master` realm would give a Keycloak the administrator setup of another one.
 
 ### Changed
 
