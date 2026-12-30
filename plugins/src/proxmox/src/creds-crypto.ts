@@ -39,6 +39,7 @@ export const CREDS_LOCK_PATH = path.join(DATA_DIR, 'mcp_creds_store.lock');
 // The fields whose values are encrypted at rest. In this module because key resolution after an
 // interrupted rotation has to know which values to test, and a second list would drift.
 export const CREDS_SECRET_FIELDS = ['password', 'apiKey', 'sshKey', 'oauthToken', 'certificate'] as const;
+export type CredsSecretField = (typeof CREDS_SECRET_FIELDS)[number];
 
 /**
  * Create DATA_DIR when it is missing, readable by this account only. A directory that is already
@@ -50,28 +51,37 @@ export function ensureDataDir(): void {
   }
 }
 
-// AES-256 needs exactly 32 bytes. Buffer.from(x, 'base64') NEVER throws — it discards
-// non-base64 characters and returns whatever it can — so a truncated value, or one that picked
-// up a trailing newline from a systemd EnvironmentFile, silently yields a wrong-length key.
-// Node then fails somewhere downstream with a message about the cipher rather than about the
-// key, which is a long way from telling the operator their key is malformed.
+// AES-256 needs exactly 32 bytes.
 const AES_256_KEY_BYTES = 32;
 
-// AES-256-CBC used a 16-byte IV. Named so the legacy read path can state what it expected
-// instead of letting Node reject the length with a message about the cipher.
-const CBC_IV_BYTES = 16;
+// 32 bytes in base64, in either alphabet. Buffer.from(x, 'base64') never throws: it drops what is not
+// base64 and returns the rest, so without this a damaged value would be used as some other key.
+const BASE64_KEY = /^[A-Za-z0-9+/_-]{43}=?$/;
+
+/**
+ * The key from MCP_CREDS_KEY, or undefined when it is not set. Throws on a value that is not exactly
+ * one key. White space around it is allowed, because an environment file often leaves some. The
+ * plugins call this when they start, so that a bad value is reported then and not at the first use.
+ */
+export function credsKeyFromEnvironment(): Buffer | undefined {
+  const value = process.env.MCP_CREDS_KEY;
+  if (!value) {
+    return undefined;
+  }
+  if (!BASE64_KEY.test(value.trim())) {
+    throw new Error(
+      `MCP_CREDS_KEY must be ${AES_256_KEY_BYTES} bytes base64-encoded and nothing else: 43 or 44 characters, ` +
+        `without quotes or spaces inside. This value has ${value.trim().length} characters and decoded to ` +
+        `${Buffer.from(value, 'base64').length} bytes. Generate one with: openssl rand -base64 32.`,
+    );
+  }
+  return Buffer.from(value.trim(), 'base64');
+}
 
 export function getCredsKey(): Buffer {
-  if (process.env.MCP_CREDS_KEY) {
-    const key = Buffer.from(process.env.MCP_CREDS_KEY, 'base64');
-    if (key.length !== AES_256_KEY_BYTES) {
-      throw new Error(
-        `MCP_CREDS_KEY must be ${AES_256_KEY_BYTES} bytes base64-encoded, but decoded to ` +
-          `${key.length}. Generate one with: openssl rand -base64 32. ` +
-          `(A trailing newline or a truncated copy decodes to the wrong length without error.)`,
-      );
-    }
-    return key;
+  const fromEnvironment = credsKeyFromEnvironment();
+  if (fromEnvironment) {
+    return fromEnvironment;
   }
 
   if (!fs.existsSync(CREDS_KEY_PATH)) {
@@ -86,7 +96,7 @@ export function getCredsKey(): Buffer {
  * Normally that is CREDS_KEY_PATH. While CREDS_KEY_NEXT_PATH exists a rotation is in flight or was
  * interrupted. The store on disk was written under the old key if the crash came before the
  * re-encrypted store replaced the old store, and under the new one after. The store itself says
- * which: every GCM value carries an authentication tag, and a tag that verifies under the new key
+ * which: every value carries an authentication tag, and a tag that verifies under the new key
  * cannot have been written under any other (a false verify is a 2^-128 event). So ONE value that
  * verifies under the new key proves the re-encrypted store landed. Requiring EVERY value to verify
  * would be wrong: a value that is damaged, or was written under the old key by a process outside
@@ -218,6 +228,7 @@ function publishExclusive(temp: string, target: string): boolean {
 // Every temporary this module creates is named <target><TEMP_MARKER><pid>-<random>, beside its
 // target, so a rename never crosses a filesystem and a crashed writer's debris can be found.
 const TEMP_MARKER = '.tmp-';
+const TEMP_NAME = /\.tmp-\d+-[0-9a-f]{12}$/;
 
 function writeTempFileSync(target: string, data: string | Buffer): string {
   const temp = `${target}${TEMP_MARKER}${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
@@ -305,6 +316,9 @@ export function writeFileAtomicSync(target: string, data: string | Buffer): void
  * cannot be understood is an error, and the only safe thing to do with it is refuse to proceed, so
  * a human looks at it before anything overwrites it. Every plugin that reads the store reads it
  * through here, so none of them can answer an unreadable store with an empty list.
+ *
+ * The file is in one of two formats; see the section on record protection. The store returned
+ * remembers which, and writeCredsStoreFile writes it back in the same one.
  */
 export function readCredsStoreFile<T extends object = Record<string, unknown>>(): T {
   if (!fs.existsSync(CREDS_STORE_PATH)) {
@@ -329,7 +343,9 @@ export function readCredsStoreFile<T extends object = Record<string, unknown>>()
   }
 
   try {
-    const parsed = JSON.parse(raw) as unknown;
+    const content = JSON.parse(raw) as unknown;
+    const bound = isBoundStoreFile(content);
+    const parsed = bound ? content[1] : content;
     // A JSON scalar or array parses fine and would then be indexed like a record, silently
     // behaving as an empty store — the same hole by another route.
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -337,9 +353,12 @@ export function readCredsStoreFile<T extends object = Record<string, unknown>>()
     }
     // No prototype, so an id such as constructor names a record or nothing, never something every
     // object inherits. Look records up with ownCredsEntry all the same.
-    const store = Object.assign(Object.create(null) as Record<string, unknown>, parsed);
-    for (const entry of Object.values(store)) {
-      adoptLegacyNotesMarkers(entry);
+    const store = Object.assign(bound ? newBoundCredsStore() : (Object.create(null) as object), parsed);
+    if (!bound) {
+      // The migration stores the settings as fields, and a bound record is used exactly as written.
+      for (const entry of Object.values(store)) {
+        adoptLegacyNotesMarkers(entry);
+      }
     }
     return store as T;
   } catch (error) {
@@ -470,59 +489,46 @@ export function pinNotesMarkers(entry: {
   return pinned;
 }
 
-/** Replace the store atomically. Call it only while holding the lock (withCredsLock). */
+/** Replace the store atomically, in its own format. Call it only while holding the lock (withCredsLock). */
 export function writeCredsStoreFile(store: object): void {
-  writeFileAtomicSync(CREDS_STORE_PATH, JSON.stringify(store, null, 2));
-}
-
-/** Every encrypted value in the store, as written: the input to key resolution. */
-function encryptedValues(store: object): string[] {
-  const values: string[] = [];
-  for (const entry of Object.values(store as Record<string, unknown>)) {
-    if (!entry || typeof entry !== 'object') {
-      continue;
-    }
-    for (const field of CREDS_SECRET_FIELDS) {
-      const value = (entry as Record<string, unknown>)[field];
-      if (typeof value === 'string' && value) {
-        values.push(value);
-      }
-    }
-  }
-  return values;
+  const content = isBoundCredsStore(store) ? [BOUND_STORE_FORMAT, store] : store;
+  writeFileAtomicSync(CREDS_STORE_PATH, JSON.stringify(content, null, 2));
 }
 
 /**
- * Did a rotation to `key` replace the store? True when at least one GCM value verifies under it.
- * Only a rotation to `key` writes values under `key`, so one authenticated value is proof; see
- * resolveCredsKeyFiles for why no stricter rule is safe. A store with no GCM value reads the same
- * under either key, and the answer false keeps the old one.
+ * Did a rotation to `key` replace the store? True when at least one value or record verifies under it.
+ * Only a rotation to `key` writes anything under `key`, so one is proof; see resolveCredsKeyFiles for
+ * why no stricter rule is safe. A store with nothing to verify reads the same under either key, and the
+ * answer false keeps the old one.
  */
 function rotatedStoreLanded(store: object, key: Buffer): boolean {
-  return encryptedValues(store).some((value) => {
-    if (!value.startsWith('gcm:')) {
-      return false;
-    }
-    try {
-      decryptWith(value, key);
-      return true;
-    } catch {
-      return false;
-    }
-  });
+  const records = credsEntries(store as Record<string, StoredRecord>);
+  if (isBoundCredsStore(store)) {
+    return records.some(([id, entry]) => credsRecordIsIntact(store, id, entry, key));
+  }
+  return records.some(([id, entry]) => secretFieldsOf(entry).some((field) => opens(store, id, entry, field, key)));
 }
 
 /** How many encrypted values in `store` do not decrypt under `key`. */
 function countUnreadable(store: object, key: Buffer): number {
   let unreadable = 0;
-  for (const value of encryptedValues(store)) {
-    try {
-      decryptWith(value, key);
-    } catch {
-      unreadable += 1;
-    }
+  for (const [id, entry] of credsEntries(store as Record<string, StoredRecord>)) {
+    unreadable += secretFieldsOf(entry).filter((field) => !opens(store, id, entry, field, key)).length;
   }
   return unreadable;
+}
+
+function secretFieldsOf(entry: StoredRecord): CredsSecretField[] {
+  return CREDS_SECRET_FIELDS.filter((field) => typeof entry[field] === 'string' && entry[field]);
+}
+
+function opens(store: object, id: string, entry: StoredRecord, field: CredsSecretField, key: Buffer): boolean {
+  try {
+    openCredsSecret(store, id, entry, field, key);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -538,8 +544,10 @@ export const CREDS_LOCK_WAIT_MS = 15 * 1000;
  * well under a second.
  */
 export const CREDS_LOCK_STALE_MS = 2 * 60 * 1000;
-/** A lock file with no readable record younger than this may be mid-publication; older is debris. */
+/** A lock file with no usable record younger than this may be mid-publication; older is debris. */
 export const CREDS_LOCK_INCOMPLETE_GRACE_MS = 5 * 1000;
+/** How far ahead of this clock the time in a lock record may be. Hosts sharing a store differ a little. */
+export const CREDS_LOCK_SKEW_MS = 5 * 1000;
 
 // Answers that mean the directory cannot take a lock at all: a read-only volume or a permission
 // grant without write. A reader then proceeds unlocked; a writer fails on its own write.
@@ -553,10 +561,6 @@ interface CredsLockRecord {
 }
 
 let lockDepth = 0;
-
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
 
 function readLockRecord(file: string): CredsLockRecord | null {
   try {
@@ -595,19 +599,26 @@ function holderMayBeAlive(record: CredsLockRecord): boolean | undefined {
  * free, and the next publish settles who gets it. Calling it stale would send the caller on to
  * rename whatever is at the path by then, which can be a lock another process has just taken. A file
  * that cannot be examined for any other reason has not been shown to be stale either.
+ *
+ * A record dated further ahead than CREDS_LOCK_SKEW_MS would never grow old, so its date is not used.
+ * The age of the file decides instead, as for a file with no record. It is not broken at once: another
+ * host whose clock is wrong may hold it, and no operation holds the lock for as long as the grace.
  */
 function lockIsStale(file: string, record: CredsLockRecord | null): boolean {
-  if (!record) {
+  const age = record ? Date.now() - record.takenAt : undefined;
+  if (age === undefined || age < -CREDS_LOCK_SKEW_MS) {
     try {
-      return Date.now() - fs.statSync(file).mtimeMs > CREDS_LOCK_INCOMPLETE_GRACE_MS;
+      // The file can be dated ahead as well. The distance counts, in either direction.
+      if (Math.abs(Date.now() - fs.statSync(file).mtimeMs) > CREDS_LOCK_INCOMPLETE_GRACE_MS) {
+        return true;
+      }
     } catch {
       return false;
     }
-  }
-  if (Date.now() - record.takenAt > CREDS_LOCK_STALE_MS) {
+  } else if (age > CREDS_LOCK_STALE_MS) {
     return true;
   }
-  return holderMayBeAlive(record) === false;
+  return record !== null && holderMayBeAlive(record) === false;
 }
 
 // A process breaking a stale lock holds <lock>.break-<id>, where <id> names the one record it may
@@ -703,47 +714,28 @@ function publishLockRecord(temp: string, file: string): boolean {
   }
 }
 
-/** Take the lock and return its token, or null when this directory cannot hold a lock at all. */
-function acquireCredsLock(): string | null {
+/** What one try for the lock came to. The token is null where the directory cannot hold a lock at all. */
+type LockAttempt = { token: string | null } | { retryNow: boolean };
+
+function tryCredsLock(): LockAttempt {
+  const record = newLockRecord();
+  let temp: string;
   try {
     ensureDataDir();
+    temp = writeTempFileSync(CREDS_LOCK_PATH, JSON.stringify(record));
   } catch (error) {
     if (LOCK_UNAVAILABLE.has((error as NodeJS.ErrnoException).code ?? '')) {
-      return null;
+      return { token: null };
     }
     throw error;
   }
-
-  const deadline = Date.now() + CREDS_LOCK_WAIT_MS;
-  for (let attempt = 0; ; attempt += 1) {
-    const record = newLockRecord();
-    let temp: string;
-    try {
-      temp = writeTempFileSync(CREDS_LOCK_PATH, JSON.stringify(record));
-    } catch (error) {
-      if (LOCK_UNAVAILABLE.has((error as NodeJS.ErrnoException).code ?? '')) {
-        return null;
-      }
-      throw error;
-    }
-    if (publishLockRecord(temp, CREDS_LOCK_PATH)) {
-      return record.token;
-    }
-
-    const holder = readLockRecord(CREDS_LOCK_PATH);
-    if (lockIsStale(CREDS_LOCK_PATH, holder) && breakStaleLock(CREDS_LOCK_PATH, holder)) {
-      continue;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `The credential store is locked by another process (lock file ${CREDS_LOCK_PATH}) and it ` +
-          `was not released within ${CREDS_LOCK_WAIT_MS / 1000}s. If no other process is using the ` +
-          `store, the lock is released automatically once it is ${CREDS_LOCK_STALE_MS / 1000}s old.`,
-      );
-    }
-    // Short and jittered, so waiting processes do not retry in step.
-    sleepSync(Math.min(5 + attempt * 5, 50) + crypto.randomInt(10));
+  if (publishLockRecord(temp, CREDS_LOCK_PATH)) {
+    return { token: record.token };
   }
+  const holder = readLockRecord(CREDS_LOCK_PATH);
+  return {
+    retryNow: lockIsStale(CREDS_LOCK_PATH, holder) && breakStaleLock(CREDS_LOCK_PATH, holder),
+  };
 }
 
 /** Remove the record at `file` if it is still the one `token` names. */
@@ -763,29 +755,61 @@ function releaseLockRecord(file: string, token: string): void {
  * a reader cannot pair a store with the key of a rotation it raced. Re-entrant within a process.
  * Where the directory cannot take a lock at all (read-only), `operation` runs unlocked: nothing can
  * write there either, and key resolution needs no write.
+ *
+ * Only the wait for another process is asynchronous. From the moment the lock is taken until it is
+ * released nothing here yields, and `operation` must not either: a second caller in this process would
+ * find a lock that names its own process and no operation running, which is what a crash leaves, and
+ * would break it. So the attempt and the operation are in one turn, and a promise is refused.
  */
-export function withCredsLock<T>(operation: () => T): T {
+export async function withCredsLock<T>(operation: () => T): Promise<T> {
   if (lockDepth > 0) {
-    lockDepth += 1;
-    try {
-      return operation();
-    } finally {
-      lockDepth -= 1;
-    }
+    return runLocked(operation);
   }
+  const deadline = Date.now() + CREDS_LOCK_WAIT_MS;
+  for (let attempt = 0; ; attempt += 1) {
+    const result = tryCredsLock();
+    if ('token' in result) {
+      const { token } = result;
+      try {
+        return runLocked(() => {
+          if (token !== null) {
+            finaliseInterruptedRotation();
+          }
+          return operation();
+        });
+      } finally {
+        if (token !== null) {
+          releaseLockRecord(CREDS_LOCK_PATH, token);
+        }
+      }
+    }
+    if (result.retryNow) {
+      continue;
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `The credential store is locked by another process (lock file ${CREDS_LOCK_PATH}) and it ` +
+          `was not released within ${CREDS_LOCK_WAIT_MS / 1000}s. If no other process is using the ` +
+          `store, the lock is released automatically once it is ${CREDS_LOCK_STALE_MS / 1000}s old.`,
+      );
+    }
+    // Short and jittered, so waiting processes do not retry in step.
+    const pause = Math.min(5 + attempt * 5, 50) + crypto.randomInt(10);
+    await new Promise((resolve) => setTimeout(resolve, pause));
+  }
+}
 
-  const token = acquireCredsLock();
+function runLocked<T>(operation: () => T): T {
   lockDepth += 1;
   try {
-    if (token !== null) {
-      finaliseInterruptedRotation();
+    const result = operation();
+    if (result instanceof Promise) {
+      result.catch(() => undefined);
+      throw new Error('An operation under the credential store lock must not be asynchronous');
     }
-    return operation();
+    return result;
   } finally {
     lockDepth -= 1;
-    if (token !== null) {
-      releaseLockRecord(CREDS_LOCK_PATH, token);
-    }
   }
 }
 
@@ -808,13 +832,13 @@ function removeCrashedTemporaries(): void {
   } catch {
     return;
   }
-  const prefixes = [CREDS_STORE_PATH, CREDS_KEY_PATH, CREDS_KEY_NEXT_PATH, CREDS_LOCK_PATH].map(
-    (file) => `${path.basename(file)}${TEMP_MARKER}`,
-  );
+  // By the start of the name and its end, because a preserved key or a backup of the store is written
+  // through a temporary too, and its name goes on after that of the file it was made from.
+  const names = [CREDS_STORE_PATH, CREDS_KEY_PATH, CREDS_LOCK_PATH].map((file) => path.basename(file));
   const breakPrefixes = ['.stale-', BREAK_MARKER].map((marker) => `${path.basename(CREDS_LOCK_PATH)}${marker}`);
   for (const entry of entries) {
     const file = path.join(DATA_DIR, entry);
-    if (prefixes.some((prefix) => entry.startsWith(prefix))) {
+    if (TEMP_NAME.test(entry) && names.some((name) => entry.startsWith(`${name}.`))) {
       removeQuietly(file);
     } else if (breakPrefixes.some((prefix) => entry.startsWith(prefix))) {
       try {
@@ -906,70 +930,205 @@ export function rotateCredsStoreKey(reencrypt: (oldKey: Buffer, newKey: Buffer) 
   fsyncDirectory(DATA_DIR);
 }
 
-// AES-256-GCM (authenticated) with a version prefix so ciphertext tampering is detected.
-// Format: gcm:<iv_b64>:<authTag_b64>:<ciphertext_b64>. Base64 contains no ':', so split is safe.
-export function encryptWith(text: string, key: Buffer): string {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  let encrypted = cipher.update(text, 'utf8', 'base64');
-  encrypted += cipher.final('base64');
-  const authTag = cipher.getAuthTag();
-  return `gcm:${iv.toString('base64')}:${authTag.toString('base64')}:${encrypted}`;
+// ---------------------------------------------------------------------------------------------
+// Record protection. The store has two formats, and every version of this module reads both.
+//
+//   plain   The file is an object of records. Each secret is gcm:<iv>:<tag>:<ciphertext>, which says
+//           that the value was written under this key, not which record it belongs to.
+//   bound   The file is an array: BOUND_STORE_FORMAT, then the object of records. Each secret is
+//           gcm2:<iv>:<tag>:<ciphertext> and is tied to its id, field and type. Each record has a mac
+//           over all of its fields and its id, so a change to any of them outside the server shows.
+//
+// A plain store stays plain until an operator runs the migration (scripts/creds-store.js), because
+// the plugins that share the store are installed one by one and an older one cannot read a bound store.
+// The bound file is an array for that reason: older versions refuse a store that is not an object, and
+// refuse it before they write.
+//
+// What the mac does not show: a record that was removed, or a whole record or file put back from an
+// older copy under the same key. Rotating the key makes older copies useless.
+// ---------------------------------------------------------------------------------------------
+
+const BOUND_STORE_FAMILY = 'mcp-od-creds-store/';
+export const BOUND_STORE_FORMAT = `${BOUND_STORE_FAMILY}2`;
+
+const boundStores = new WeakSet<object>();
+
+type StoredRecord = Record<string, unknown>;
+
+/** An empty store in the bound format. */
+export function newBoundCredsStore(): Record<string, never> {
+  const store = Object.create(null) as Record<string, never>;
+  boundStores.add(store);
+  return store;
 }
 
-export function encrypt(text: string): string {
-  return encryptWith(text, getCredsKey());
+/** Whether this store, from readCredsStoreFile or newBoundCredsStore, is in the bound format. */
+export function isBoundCredsStore(store: object): boolean {
+  return boundStores.has(store);
 }
 
-export function decryptWith(data: string, key: Buffer): string {
-  // New authenticated format.
-  if (data.startsWith('gcm:')) {
-    const [, ivB64, tagB64, ciphertext] = data.split(':');
-    if (!ivB64 || !tagB64 || ciphertext === undefined) {
-      throw new Error('Invalid encrypted data format');
-    }
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivB64, 'base64'));
-    decipher.setAuthTag(Buffer.from(tagB64, 'base64'));
-    let plain = decipher.update(ciphertext, 'base64', 'utf8');
-    plain += decipher.final('utf8'); // throws if the auth tag does not verify (tamper detected)
-    return plain;
+function isBoundStoreFile(content: unknown): content is [string, unknown] {
+  if (!Array.isArray(content) || typeof content[0] !== 'string' || !content[0].startsWith(BOUND_STORE_FAMILY)) {
+    return false;
   }
+  if (content[0] !== BOUND_STORE_FORMAT || content.length !== 2) {
+    throw new Error('it is in a format this version does not know, so a newer version wrote it');
+  }
+  return true;
+}
 
-  // Legacy AES-256-CBC format (iv_b64:ciphertext_b64) — read for back-compat; values are
-  // re-encrypted as GCM on the next write/rotate. No re-entry required.
-  //
-  // This branch used to be a CATCH-ALL: anything without a gcm: prefix was assumed to be CBC.
-  // Because Buffer.from(x, 'base64') never throws, a value in neither format decoded to some
-  // arbitrary length and createDecipheriv rejected it with Node's verbatim
-  // Invalid initialization vector — a message describing this fallback's assumption rather
-  // than the actual fault. So: validate the shape here and say what was actually wrong.
+const GCM_IV_BYTES = 12;
+const GCM_TAG_BYTES = 16;
+
+function sealGcm(prefix: string, text: string, key: Buffer, boundTo?: Buffer): string {
+  const iv = crypto.randomBytes(GCM_IV_BYTES);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: GCM_TAG_BYTES });
+  if (boundTo) {
+    cipher.setAAD(boundTo);
+  }
+  const encrypted = cipher.update(text, 'utf8', 'base64') + cipher.final('base64');
+  return [prefix, iv.toString('base64'), cipher.getAuthTag().toString('base64'), encrypted].join(':');
+}
+
+function openGcm(data: string, key: Buffer, boundTo?: Buffer): string {
+  // Base64 contains no colon, so split is safe.
+  const [, ivB64, tagB64, ciphertext, ...rest] = data.split(':');
+  if (!ivB64 || !tagB64 || ciphertext === undefined || rest.length > 0) {
+    throw new Error('Invalid encrypted data format');
+  }
+  const iv = Buffer.from(ivB64, 'base64');
+  const tag = Buffer.from(tagB64, 'base64');
+  if (iv.length !== GCM_IV_BYTES || tag.length !== GCM_TAG_BYTES) {
+    // A shorter tag would verify too, with less certainty the shorter it is.
+    throw new Error(
+      `Invalid encrypted data format: expected a ${GCM_IV_BYTES}-byte IV and a ${GCM_TAG_BYTES}-byte tag, ` +
+        `got ${iv.length} and ${tag.length}`,
+    );
+  }
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: GCM_TAG_BYTES });
+  if (boundTo) {
+    decipher.setAAD(boundTo);
+  }
+  decipher.setAuthTag(tag);
+  // final throws if the tag does not verify.
+  return decipher.update(ciphertext, 'base64', 'utf8') + decipher.final('utf8');
+}
+
+/** Encrypt one value of a plain store. */
+export function encryptWith(text: string, key: Buffer): string {
+  return sealGcm('gcm', text, key);
+}
+
+/** Decrypt one value of a plain store. */
+export function decryptWith(data: string, key: Buffer): string {
+  if (data.startsWith('gcm:')) {
+    return openGcm(data, key);
+  }
   const parts = data.split(':');
   if (parts.length < 2 || parts[0] === undefined) {
     throw new Error(
-      'Unrecognised credential format: expected `gcm:<iv>:<tag>:<ciphertext>` (current) or ' +
-        '`<iv>:<ciphertext>` (legacy CBC), but the value contains no separator. ' +
-        'This value was not written by this store.',
+      'Unrecognised credential format: expected `gcm:<iv>:<tag>:<ciphertext>`, but the value contains no ' +
+        'separator. This value was not written by this store.',
     );
   }
-  const iv = Buffer.from(parts[0], 'base64');
-  if (iv.length !== CBC_IV_BYTES) {
+  const ivBytes = Buffer.from(parts[0], 'base64').length;
+  if (parts.length === 2 && ivBytes === LEGACY_CBC_IV_BYTES) {
     throw new Error(
-      `Unrecognised credential format: no \`gcm:\` prefix, so this was read as legacy CBC, but ` +
-        `its first segment decodes to ${iv.length} bytes rather than ${CBC_IV_BYTES}. ` +
-        `The value is in neither supported format — it is not merely encrypted with a ` +
-        `different key, which would fail later with a decrypt error instead. Check that ` +
-        `DATA_DIR resolves to the same store this credential was written to.`,
+      'This value is in the format of an early version, which nothing protects against a change, so it is ' +
+        'read only when the store is migrated: node scripts/creds-store.js migrate. Entering the secret ' +
+        'again replaces it too.',
     );
   }
-  const encrypted = parts.slice(1).join(':');
-  const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
-  let plain = decipher.update(encrypted, 'base64', 'utf8');
-  plain += decipher.final('utf8');
-  return plain;
+  throw new Error(
+    `Unrecognised credential format: no \`gcm:\` prefix, and the first segment decodes to ${ivBytes} bytes. ` +
+      `It is not merely encrypted with a different key, which would fail later with a decrypt error ` +
+      `instead. Check that DATA_DIR resolves to the same store this credential was written to.`,
+  );
 }
 
-export function decrypt(data: string): string {
-  return decryptWith(data, getCredsKey());
+// Early versions wrote <iv>:<ciphertext> with AES-256-CBC and a 16-byte IV.
+const LEGACY_CBC_IV_BYTES = 16;
+
+/** What a secret of a bound store is tied to. JSON, so that no two different lists read the same. */
+function secretBinding(id: string, entry: object, field: CredsSecretField): Buffer {
+  return Buffer.from(JSON.stringify([BOUND_STORE_FORMAT, id, field, (entry as StoredRecord).type]));
+}
+
+/** Encrypt `text` for this field of this record, in the format of `store`. Seal the record afterwards. */
+export function sealCredsSecret(
+  store: object,
+  id: string,
+  entry: object,
+  field: CredsSecretField,
+  text: string,
+  key: Buffer = getCredsKey(),
+): string {
+  return isBoundCredsStore(store)
+    ? sealGcm('gcm2', text, key, secretBinding(id, entry, field))
+    : encryptWith(text, key);
+}
+
+/** Decrypt this field of this record; undefined when it holds none. In a bound store the mac is checked first. */
+export function openCredsSecret(
+  store: object,
+  id: string,
+  entry: object,
+  field: CredsSecretField,
+  key: Buffer = getCredsKey(),
+): string | undefined {
+  const value = (entry as StoredRecord)[field];
+  if (typeof value !== 'string' || !value) {
+    return undefined;
+  }
+  if (!isBoundCredsStore(store)) {
+    return decryptWith(value, key);
+  }
+  assertCredsRecordIntact(store, id, entry, key);
+  if (!value.startsWith('gcm2:')) {
+    throw new Error('Invalid encrypted data format: this store holds only gcm2 values');
+  }
+  return openGcm(value, key, secretBinding(id, entry, field));
+}
+
+/** The mac of a record: over its id and every field it has, in one order, under a key of its own. */
+function credsRecordMac(id: string, entry: object, key: Buffer): Buffer {
+  const fields = Object.entries(entry)
+    .filter(([name, value]) => name !== 'mac' && value !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  const macKey = Buffer.from(crypto.hkdfSync('sha256', key, '', 'mcp-od-creds record mac', 32));
+  return crypto
+    .createHmac('sha256', macKey)
+    .update(JSON.stringify([BOUND_STORE_FORMAT, id, fields]))
+    .digest();
+}
+
+/** Write the mac of a record that is complete. Every change to a record of a bound store ends with this. */
+export function sealCredsRecord(store: object, id: string, entry: object, key?: Buffer): void {
+  if (isBoundCredsStore(store)) {
+    (entry as StoredRecord).mac = credsRecordMac(id, entry, key ?? getCredsKey()).toString('base64');
+  }
+}
+
+/** Whether a record is as the server wrote it. A plain store cannot tell, and the answer is true. */
+export function credsRecordIsIntact(store: object, id: string, entry: object, key?: Buffer): boolean {
+  if (!isBoundCredsStore(store)) {
+    return true;
+  }
+  const { mac } = entry as StoredRecord;
+  const stated = Buffer.from(typeof mac === 'string' ? mac : '', 'base64');
+  const expected = credsRecordMac(id, entry, key ?? getCredsKey());
+  return stated.length === expected.length && crypto.timingSafeEqual(stated, expected);
+}
+
+/** Refuse a record that is not as the server wrote it. Call it before anything in the record is used. */
+export function assertCredsRecordIntact(store: object, id: string, entry: object, key?: Buffer): void {
+  if (!credsRecordIsIntact(store, id, entry, key)) {
+    throw new Error(
+      `Credential '${id.length > 128 ? `${id.slice(0, 128)}…` : id}' does not verify: it was changed outside the ` +
+        `server, or the store was written under another key. It is not used. Restore the store and its key from ` +
+        `a backup, or remove the credential and add it again.`,
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1049,26 +1208,27 @@ function rotateAuditLog(): void {
  * on without its line, and the failure goes to stderr. It never goes into a tool result,
  * which would tell whoever caused it that nothing is being recorded.
  *
- * Under the store lock, so that two processes cannot both rotate the file.
+ * Called inside withCredsLock, so that two processes cannot both rotate the file.
  */
 export function appendCredsAudit(entry: CredsAuditEntry): boolean {
   try {
-    withCredsLock(() => {
-      ensureDataDir();
-      rotateAuditLog();
-      const line: Record<string, unknown> = { timestamp: new Date().toISOString() };
-      for (const [name, value] of Object.entries(entry)) {
-        line[name] = boundAuditValue(value);
-      }
-      line.pid = process.pid;
-      const fd = fs.openSync(AUDIT_LOG_PATH, 'a', 0o600);
-      try {
-        closeAuditLogToOthers(fs.fstatSync(fd), (mode) => fs.fchmodSync(fd, mode));
-        fs.writeFileSync(fd, `${JSON.stringify(line)}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
-    });
+    if (lockDepth === 0) {
+      throw new Error('appendCredsAudit must run inside withCredsLock');
+    }
+    ensureDataDir();
+    rotateAuditLog();
+    const line: Record<string, unknown> = { timestamp: new Date().toISOString() };
+    for (const [name, value] of Object.entries(entry)) {
+      line[name] = boundAuditValue(value);
+    }
+    line.pid = process.pid;
+    const fd = fs.openSync(AUDIT_LOG_PATH, 'a', 0o600);
+    try {
+      closeAuditLogToOthers(fs.fstatSync(fd), (mode) => fs.fchmodSync(fd, mode));
+      fs.writeFileSync(fd, `${JSON.stringify(line)}\n`);
+    } finally {
+      fs.closeSync(fd);
+    }
     return true;
   } catch (error) {
     console.error(

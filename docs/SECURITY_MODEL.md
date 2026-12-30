@@ -514,8 +514,11 @@ external binaries, it is the one control the server itself offers over whether a
   credential is sent to, or turning `verify_ssl` off, needs every secret the record holds in the same
   call. That includes notes that add the word `proxmox` where the `url` names no port, because a
   Proxmox credential then uses port 8006. The Proxmox tools send a secret only to the host and port in the record, follow no redirect,
-  and do not choose between several Proxmox credentials. The rule covers what the tools do. Anyone
-  who can write to `DATA_DIR` can change a record's `url` directly.
+  and do not choose between several Proxmox credentials. The rule covers what the tools do. A
+  change to a record's `url` made in the file itself is noticed only once the store is
+  [migrated](OPERATIONS.md#protecting-the-credential-store-against-changes-on-disk): a record that does
+  not verify is then not used. This holds against someone who can write the file and does not have the
+  key, so not while the key file is in the same directory.
 - **Every use is audited first.** A reveal is written to `mcp_creds_audit.log` as `get-reveal`, and
   each Proxmox call as `use` with its destination, both with the caller's actor
   ([the audit trail](#the-audit-trail)). One whose line cannot be written is refused.

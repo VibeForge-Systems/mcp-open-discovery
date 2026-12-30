@@ -52,7 +52,7 @@ async function main() {
     const store = require(path.join(CREDS_DIST, 'store.js'));
 
     // Three postures an operator needs to tell apart at a glance.
-    store.addCredential({
+    await store.addCredential({
       id: 'verifying',
       type: 'password',
       password: 'p',
@@ -60,10 +60,16 @@ async function main() {
       verify_ssl: true,
       realm: 'pve',
     });
-    store.addCredential({ id: 'insecure', type: 'password', password: 'p', url: 'https://b:8006', verify_ssl: false });
-    store.addCredential({ id: 'legacy', type: 'password', password: 'p', url: 'https://c:8006' });
+    await store.addCredential({
+      id: 'insecure',
+      type: 'password',
+      password: 'p',
+      url: 'https://b:8006',
+      verify_ssl: false,
+    });
+    await store.addCredential({ id: 'legacy', type: 'password', password: 'p', url: 'https://c:8006' });
     // A Proxmox API token: identity in username, secret in apiKey, realm embedded in the identity.
-    store.addCredential({
+    await store.addCredential({
       id: 'token',
       type: 'apiKey',
       username: 'root@pam!mcp-readonly',

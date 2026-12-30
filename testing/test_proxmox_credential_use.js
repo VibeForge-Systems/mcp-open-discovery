@@ -31,7 +31,8 @@ const AUDIT = path.join(dataDir, 'mcp_creds_audit.log');
 
 const { captureTypedPlugin } = require('./helpers/typed_plugin_harness');
 const { listenEphemeral } = require('./helpers/ephemeral');
-const { encrypt } = require(path.join(PLUGIN_DIST, 'creds-crypto.js'));
+const { encryptWith, getCredsKey } = require(path.join(PLUGIN_DIST, 'creds-crypto.js'));
+const encrypt = (text) => encryptWith(text, getCredsKey());
 const client = require(path.join(PLUGIN_DIST, 'client.js'));
 
 // Every character here is one that some encoding writes differently.

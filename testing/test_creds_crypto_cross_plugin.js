@@ -62,7 +62,7 @@ function freshRequire(modulePath) {
   return require(modulePath);
 }
 
-function main() {
+async function main() {
   const plugins = pluginsVendoringCredsCrypto();
   assert.ok(
     plugins.length >= 2,
@@ -84,7 +84,7 @@ function main() {
       // Every copy must PRODUCE the current authenticated format. A copy still emitting legacy
       // CBC would interoperate with the others by accident today and break on the next change.
       for (const { name, mod } of mods) {
-        const value = mod.encrypt('probe');
+        const value = mod.encryptWith('probe', mod.getCredsKey());
         assert.ok(
           value.startsWith('gcm:'),
           `${name} does not emit the authenticated gcm: format — it wrote: ${value.slice(0, 12)}`,
@@ -95,11 +95,11 @@ function main() {
       // one-way incompatibility cannot hide behind a symmetric-looking pass.
       const secret = 'cross-plugin-round-trip-value';
       for (const writer of mods) {
-        const ciphertext = writer.mod.encrypt(secret);
+        const ciphertext = writer.mod.encryptWith(secret, writer.mod.getCredsKey());
         for (const reader of mods) {
           let plain;
           try {
-            plain = reader.mod.decrypt(ciphertext);
+            plain = reader.mod.decryptWith(ciphertext, reader.mod.getCredsKey());
           } catch (error) {
             assert.fail(
               `${reader.name} cannot decrypt what ${writer.name} wrote: ${error.message}. ` +
@@ -116,11 +116,11 @@ function main() {
     // End-to-end through the two REAL consumers, which is how the bug actually presented:
     // the credentials store writes a record, the proxmox client resolves and decrypts it.
     const e2eDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-xplugin-e2e-'));
-    withEnv(e2eDir, undefined, () => {
+    await withEnv(e2eDir, undefined, async () => {
       const store = freshRequire(path.join(PLUGINS_SRC, 'credentials', 'dist', 'store.js'));
       const client = freshRequire(path.join(PLUGINS_SRC, 'proxmox', 'dist', 'client.js'));
 
-      store.addCredential({
+      await store.addCredential({
         id: 'xplugin-probe',
         type: 'password',
         username: 'probe',
@@ -156,4 +156,7 @@ function main() {
   }
 }
 
-main();
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

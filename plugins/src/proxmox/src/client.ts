@@ -9,8 +9,9 @@ import { URL } from 'node:url';
 import {
   PROXMOX_PORT,
   appendCredsAudit,
+  assertCredsRecordIntact,
   credsEntries,
-  decrypt,
+  openCredsSecret,
   ownCredsEntry,
   readCredsStoreFile,
   saysProxmox,
@@ -142,7 +143,7 @@ interface ResolvedLogin {
  * Under the store lock, so the store and the key it is decrypted with are read as one consistent
  * pair even while the credentials plugin is rotating the key in another process.
  */
-function resolveLogin(credsId: string | undefined, request: string, actor: string): ResolvedLogin {
+function resolveLogin(credsId: string | undefined, request: string, actor: string): Promise<ResolvedLogin> {
   return withCredsLock(() => {
     let id = credsId;
     let type = 'unknown';
@@ -159,8 +160,11 @@ function resolveLogin(credsId: string | undefined, request: string, actor: strin
         outcome = 'not-found';
         throw new Error(`Credential '${shown(id)}' not found.`);
       }
+      outcome = 'unverified';
+      assertCredsRecordIntact(store, id, entry);
+      outcome = 'refused';
       type = entry.type;
-      return useEntry(id, entry, request, actor);
+      return useEntry(store, id, entry, request, actor);
     } catch (error) {
       appendCredsAudit({ action: 'use', id: id || 'NONE', type, actor, plugin: 'proxmox', outcome, request });
       throw error;
@@ -169,7 +173,13 @@ function resolveLogin(credsId: string | undefined, request: string, actor: strin
 }
 
 /** Record the use of this entry, and only then decrypt it. */
-function useEntry(id: string, entry: StoredCredentialEntry, request: string, actor: string): ResolvedLogin {
+function useEntry(
+  store: CredentialStore,
+  id: string,
+  entry: StoredCredentialEntry,
+  request: string,
+  actor: string,
+): ResolvedLogin {
   const result = describeLogin(id, entry);
   const audited = appendCredsAudit({
     action: 'use',
@@ -189,11 +199,15 @@ function useEntry(id: string, entry: StoredCredentialEntry, request: string, act
   }
 
   if (result.authMode === 'token') {
-    if (entry.apiKey) {
-      result.tokenSecret = decrypt(entry.apiKey);
+    const secret = openCredsSecret(store, id, entry, 'apiKey');
+    if (secret !== undefined) {
+      result.tokenSecret = secret;
     }
-  } else if (entry.password) {
-    result.password = decrypt(entry.password);
+  } else {
+    const secret = openCredsSecret(store, id, entry, 'password');
+    if (secret !== undefined) {
+      result.password = secret;
+    }
   }
 
   return {
@@ -568,7 +582,7 @@ function dropTicket(login: ResolvedLogin, ticket: ProxmoxTicket): void {
 export async function proxmoxApiRequest<T>(endpoint: string, credsId?: string, actor = 'unknown'): Promise<T> {
   // Checked first, so a refused endpoint costs no credential read, no login and no connection.
   const path = assertApiPath(endpoint);
-  const login = resolveLogin(credsId, path, actor);
+  const login = await resolveLogin(credsId, path, actor);
   const { credentials } = login;
   const deadlineAt = Date.now() + CALL_DEADLINE_MS;
 

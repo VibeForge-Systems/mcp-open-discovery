@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { ZodRawShape } from 'zod';
 
 import { actorFrom, type CallerExtra } from './caller';
+import { credsKeyFromEnvironment } from './creds-crypto';
 import { parseEnvFlag } from './env-flag';
 import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
@@ -75,7 +76,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: WriteAnnotations,
     handler: async (args, extra?: CallerExtra) => {
       try {
-        return buildJsonResponse(addCredential(args, actorFrom(extra)));
+        return buildJsonResponse(await addCredential(args, actorFrom(extra)));
       } catch (error) {
         return buildErrorResponse(error, 'Failed to add credential');
       }
@@ -89,7 +90,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ReadOnlyAnnotations,
     handler: async ({ response_format, id }, extra?: CallerExtra) => {
       try {
-        const result = getCredential(id, false, actorFrom(extra));
+        const result = await getCredential(id, false, actorFrom(extra));
         const markdown = [
           `## Credential: ${cell(result.id)}`,
           `- Type: ${cell(result.type)}`,
@@ -115,12 +116,13 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: ReadOnlyAnnotations,
     handler: async ({ response_format, type }, extra?: CallerExtra) => {
       try {
-        const result = listCredentials(type, actorFrom(extra));
+        const result = await listCredentials(type, actorFrom(extra));
         const rows = result.credentials.length
           ? result.credentials
-              .map(
-                (credential) =>
-                  `| ${cell(credential.id)} | ${cell(credential.type)} | ${cell(credential.username)} | ${cell(credential.url)} | ${describeRealm(credential.realm, credential.type)} | ${describeVerifySsl(credential.verify_ssl)} |`,
+              .map((credential) =>
+                credential.unverified
+                  ? `| ${cell(credential.id)} | ${cell(credential.type)} | _does not verify, not used_ | | | |`
+                  : `| ${cell(credential.id)} | ${cell(credential.type)} | ${cell(credential.username)} | ${cell(credential.url)} | ${describeRealm(credential.realm, credential.type)} | ${describeVerifySsl(credential.verify_ssl)} |`,
               )
               .join('\n')
           : '| | | | | | |';
@@ -140,7 +142,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: WriteAnnotations,
     handler: async (args, extra?: CallerExtra) => {
       try {
-        return buildJsonResponse(updateCredential(args, actorFrom(extra)));
+        return buildJsonResponse(await updateCredential(args, actorFrom(extra)));
       } catch (error) {
         return buildErrorResponse(error, 'Failed to update credential');
       }
@@ -153,7 +155,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: RemoveAnnotations,
     handler: async (args, extra?: CallerExtra) => {
       try {
-        return buildJsonResponse(removeCredential(args.id, actorFrom(extra)));
+        return buildJsonResponse(await removeCredential(args.id, actorFrom(extra)));
       } catch (error) {
         return buildErrorResponse(error, 'Failed to remove credential');
       }
@@ -166,7 +168,7 @@ const toolDefinitions: ToolRegistration[] = [
     annotations: WriteAnnotations,
     handler: async (_args, extra?: CallerExtra) => {
       try {
-        return buildJsonResponse(rotateKey(actorFrom(extra)));
+        return buildJsonResponse(await rotateKey(actorFrom(extra)));
       } catch (error) {
         return buildErrorResponse(error, 'Failed to rotate encryption key');
       }
@@ -187,7 +189,7 @@ const revealTool: ToolRegistration = {
   annotations: RevealAnnotations,
   handler: async ({ id }, extra?: CallerExtra) => {
     try {
-      return buildJsonResponse(getCredential(id, true, actorFrom(extra)));
+      return buildJsonResponse(await getCredential(id, true, actorFrom(extra)));
     } catch (error) {
       return buildErrorResponse(error, 'Failed to reveal credential');
     }
@@ -195,6 +197,7 @@ const revealTool: ToolRegistration = {
 };
 
 export async function createPlugin(server: McpServer): Promise<void> {
+  credsKeyFromEnvironment();
   const revealAllowed = parseEnvFlag('MCP_CREDS_ALLOW_REVEAL', process.env.MCP_CREDS_ALLOW_REVEAL, false);
   for (const tool of revealAllowed ? [...toolDefinitions, revealTool] : toolDefinitions) {
     server.registerTool(
