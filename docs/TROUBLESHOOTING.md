@@ -630,7 +630,8 @@ credential with `mcp_od_credentials_remove` and add it again.
 
 **Cause.** The credential store was migrated, and this plugin is too old to read it.
 
-**Fix.** Update the plugin. The two that read the store are `credentials` and `proxmox`
+**Fix.** Update the plugin. Do not move the store aside, as the rest of the message suggests: it holds
+your credentials. The two that read the store are `credentials` and `proxmox`
 ([Protecting the credential store against changes on disk](OPERATIONS.md#protecting-the-credential-store-against-changes-on-disk)).
 
 ### A client that was already connected does not see a new plugin's tools

@@ -509,6 +509,16 @@ function testSkew() {
     assertAllReadable(dir);
   });
 
+  check('with the backup put back, an older plugin reads and writes the store again', (dir) => {
+    seedBound(dir);
+    const [backup] = named(dir, '.backup-');
+    fs.copyFileSync(path.join(dir, backup), storePath(dir));
+    assertAllReadable(dir, before);
+    reaches(use(dir, oldClient(), 'proxmox-a'));
+    assert.equal(before(dir, ['updateCredential', { id: 'proxmox-a', notes: 'n' }])[0].error, undefined);
+    assertAllReadable(dir, now);
+  });
+
   check('nor does an older plugin touch a rotation of a bound store that was interrupted', (dir) => {
     seedBound(dir);
     const oldKey = fs.readFileSync(path.join(dir, KEY_FILE));

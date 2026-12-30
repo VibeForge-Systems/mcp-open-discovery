@@ -298,9 +298,17 @@ only where the field is unset, as before.
 
 ## The credential store
 
-Nothing changes in the store's format until you
-[migrate it](OPERATIONS.md#protecting-the-credential-store-against-changes-on-disk), which is worth doing
-once every plugin that reads the store is up to date. Two values that used to be accepted are not:
+The `credentials` and `proxmox` plugins read one store. An update does not change its format: the
+updated plugins write the format they find, so the two can be updated in any order, and one can stay on
+an older version.
+
+[Migrating the store](OPERATIONS.md#protecting-the-credential-store-against-changes-on-disk) to the format
+that shows changes made on disk is a separate step. It is safe once both plugins are up to date on every
+server that uses the store: the built-in ones by updating the server, and any you installed from an
+archive by updating that copy. On a migrated store an older plugin fails and changes nothing. Before you
+go back to an older server or plugin, put the backup of the store back, as the same page describes.
+
+Two values that used to be accepted are not:
 
 | If                                                                                        | Then                                                                                                                                                                                        |
 | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -393,8 +393,12 @@ replaces the store in one step. If it cannot read one of the secrets it changes 
 credential. Run again on a migrated store, it checks every record and changes nothing.
 
 A plugin that is too old for the bound format fails every credential operation with `expected a JSON
-object, got an array`, and changes nothing. To go back, stop the server and put the backup in place of
-`mcp_creds_store.json`.
+object, got an array`, and changes nothing. A `proxmox` plugin from before version 1.1.0 can say that the
+credential was not found instead.
+
+To go back, stop the server, put the backup in place of `mcp_creds_store.json`, with the same owner and
+mode `0600`, and start it. Credentials added or changed since the migration are not in the backup. It
+can only be read with the key it was made under, so go back before you rotate the key.
 
 The format does not show that a record was removed, or that a record or the whole file was put back
 from an older copy under the same key. Secrets that very early versions wrote with AES-256-CBC are read
