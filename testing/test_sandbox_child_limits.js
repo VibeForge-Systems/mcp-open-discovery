@@ -14,6 +14,8 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { monitorEventLoopDelay } = require('node:perf_hooks');
+const v8 = require('node:v8');
+const vm = require('node:vm');
 
 const { createScriptedSandbox, recordingLogger, REPO_ROOT } = require('./helpers/scripted_sandbox_child.js');
 const built = (...parts) => require(path.join(REPO_ROOT, 'dist-ts', 'src', ...parts));
@@ -47,6 +49,20 @@ async function withChild(script, body, options) {
   } finally {
     await sandbox.close();
   }
+}
+
+v8.setFlagsFromString('--expose-gc');
+const collectGarbage = vm.runInNewContext('gc');
+/**
+ * The memory this process still refers to. Not its resident size: that also counts what was let go and
+ * not yet collected, which depends on when the collector runs and so on how busy the machine is.
+ */
+function heldBytes() {
+  // Twice: buffers found dead by one collection are freed in the background, and the next waits for that.
+  collectGarbage();
+  collectGarbage();
+  const { heapUsed, external } = process.memoryUsage();
+  return heapUsed + external;
 }
 
 const advertising = (expression) =>
@@ -216,32 +232,35 @@ async function silence() {
 async function output() {
   await check('64 MiB without a newline and a million short lines stay within bounds', () =>
     withChild(
-      `${oneTool}handlers['tools/call'] = (_, reply) => {
-         const block = Buffer.alloc(${MIB}, 'x');
-         const lines = Buffer.from('short line\\n'.repeat(10000));
-         let step = 0;
+      // The first call writes the 64 MiB and the second the lines, so what is held can be read in between.
+      `${oneTool}let calls = 0;
+       handlers['tools/call'] = (_, reply) => {
+         const first = (calls += 1) === 1;
+         const block = first ? Buffer.alloc(${MIB}, 'x') : Buffer.from('short line\\n'.repeat(10000));
+         let left = first ? 64 : 100;
          const next = () => {
-           if (step === 164) return process.stderr.write('last\\n', () => reply({ content: [] }));
-           process.stderr.write(step++ < 64 ? block : lines, next);
+           if (left === 0) return process.stderr.write(first ? 'x' : 'last\\n', () => reply({ content: [] }));
+           left -= 1;
+           process.stderr.write(block, next);
          };
          next();
        };`,
       async ({ supervisor, logger }) => {
         const captured = await supervisor.activate('p', '/p');
-        global.gc?.();
-        const before = process.memoryUsage().rss;
-        let peak = before;
-        const sampler = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss)), 10);
         const delay = monitorEventLoopDelay({ resolution: 10 });
-        delay.enable();
         const started = Date.now();
-        await callTool(captured);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        delay.disable();
-        clearInterval(sampler);
+        const before = heldBytes();
+        for (const flood of ['64 MiB without a newline', 'a million short lines']) {
+          delay.enable();
+          const { isError } = await callTool(captured);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          delay.disable();
+          assert.ok(!isError, `the call that writes ${flood} failed`);
+          const held = (heldBytes() - before) / MIB;
+          assert.ok(held < 4, `the host holds ${held.toFixed(1)} MiB after ${flood}`);
+        }
         const forwarded = logger.lines.filter((line) => line.message.startsWith('[scripted] '));
         const windows = Math.ceil((Date.now() - started) / 10000) + 1;
-        assert.ok(peak - before < 48 * MIB, `the host grew by ${Math.round((peak - before) / MIB)} MiB`);
         assert.ok(delay.max / 1e6 < 500, `the host's event loop stood still for ${Math.round(delay.max / 1e6)} ms`);
         assert.ok(forwarded.length > 0 && forwarded.length <= (STDERR_MAX_LINES_PER_WINDOW + 1) * windows);
         assert.ok(forwarded.every((line) => line.message.length < STDERR_MAX_LINE_BYTES + 100));
