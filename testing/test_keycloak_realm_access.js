@@ -6,8 +6,8 @@
 // scope only to a user or service account that holds the role. The installer runs `provision`, then
 // `verify`, which registers a client the way a stranger would and tries to use it.
 //
-// Keycloak is a stub here that models the rules the script relies on; they were checked against
-// Keycloak 26.3.2 by hand. What is asserted, by running the script as the installer does:
+// Keycloak is a stub here that models the rules the script relies on. testing/test_keycloak_levels_live.js
+// checks them against Keycloak 26.3.2, by hand. What is asserted, by running the script as the installer does:
 //   1. on a realm as earlier installers left it, verify reports the opening and exits 1;
 //   2. provision closes it, for clients registered before as well, and verify then exits 0;
 //   3. the server's own client and the seeded user keep access, and others are named;
@@ -18,7 +18,10 @@
 //      realm trusts, whichever that is;
 //   8. secrets are not taken from the command line, and the check leaves no client behind;
 //   9. the installer runs both, and acts on what verify says;
-//  10. access tokens name the user, through one mapper however often provision runs.
+//  10. access tokens name the user, through one mapper however often provision runs;
+//  11. three roles carry the three permission levels, the first run gives mcp-admin to one user, and a
+//      run that has nothing to do writes nothing;
+//  12. mcp:admin reaches clients that exist without a consent they never gave.
 
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -31,16 +34,18 @@ const REPO = path.join(__dirname, '..');
 const SCRIPT = path.join(REPO, 'scripts', 'keycloak-realm.js');
 const REALM = 'mcp-open-discovery';
 const MCP = ['mcp:read', 'mcp:tools', 'mcp:resources'];
+const EVERY = [...MCP, 'profile', 'email', 'roles', 'web-origins', 'acr'];
 
 /** A realm as docker/keycloak-realm.json and the earlier installer left it: open to anyone. */
 function openRealm() {
   const role = (name) => ({ id: `role-${name}`, name });
   return {
     roles: [role('default-roles')],
-    defaultComposites: [],
-    scopes: [...MCP, 'profile', 'email', 'roles', 'web-origins', 'acr'].map((name) => ({
+    composites: {}, // by role name
+    scopes: EVERY.map((name) => ({
       id: `scope-${name}`,
       name,
+      attributes: { 'include.in.token.scope': 'true', 'display.on.consent.screen': 'true' },
       roles: [],
       mappers: [],
     })),
@@ -54,7 +59,7 @@ function openRealm() {
     clients: [
       { id: 'c-own', clientId: REALM, secret: 'own-secret', serviceAccountsEnabled: true, account: 'sa-own' },
       { id: 'c-old', clientId: 'registered-before', secret: 'old', serviceAccountsEnabled: true, account: 'sa-old' },
-    ],
+    ].map((client) => ({ ...client, defaultClientScopes: [...EVERY], optionalClientScopes: [] })),
     policies: [
       { id: 'p1', subType: 'anonymous', providerId: 'trusted-hosts', config: { 'trusted-hosts': ['old.example'] } },
       { id: 'p2', subType: 'anonymous', providerId: 'allowed-client-templates', config: {} },
@@ -67,11 +72,18 @@ function openRealm() {
   };
 }
 
+/** A role and everything inside it. */
+const expand = (realm, name) => [name, ...(realm.composites[name] ?? []).flatMap((inner) => expand(realm, inner))];
+
 function scopesFor(realm, client) {
   const account = realm.users.find((user) => user.id === client.account);
+  const held = account.roles.flatMap((role) => expand(realm, role));
   return realm.scopes
-    .filter((scope) => realm.defaults.includes(scope.name))
-    .filter((scope) => !scope.roles.length || scope.roles.some((role) => account.roles.includes(role)))
+    .filter((scope) => client.defaultClientScopes.includes(scope.name))
+    .filter(
+      (scope) =>
+        !scope.roles.length || scope.roles.flatMap((role) => expand(realm, role)).some((role) => held.includes(role)),
+    )
     .map((scope) => scope.name);
 }
 
@@ -104,6 +116,8 @@ function handle(realm, method, url, headers, body) {
       secret: 's',
       serviceAccountsEnabled: true,
       account: `sa-${n}`,
+      defaultClientScopes: [...realm.defaults],
+      optionalClientScopes: [],
     };
     realm.clients.push(client);
     return [201, { client_id: client.clientId, client_secret: 's' }];
@@ -124,8 +138,26 @@ function handle(realm, method, url, headers, body) {
     return [201];
   }
   if ((match = at.match(/^\/roles\/(.+)$/))) return named(match[1]) ? [200, named(match[1])] : [404];
-  if (at.startsWith('/roles-by-id/')) return [200, realm.defaultComposites.map(named)];
-  if (at === '/client-scopes') return [200, realm.scopes.map(({ id, name }) => ({ id, name }))];
+  if ((match = at.match(/^\/roles-by-id\/role-(.+)\/composites$/))) {
+    return [200, (realm.composites[match[1]] ?? []).map(named)];
+  }
+  if (at === '/client-scopes') {
+    if (method === 'GET') return [200, realm.scopes.map(({ id, name, attributes }) => ({ id, name, attributes }))];
+    realm.scopes.push({ ...json(), id: `scope-${json().name}`, roles: [], mappers: [] });
+    return [201];
+  }
+  if ((match = at.match(/^\/client-scopes\/([^/]+)$/))) {
+    const scope = realm.scopes.find((entry) => entry.id === match[1]);
+    if (method === 'PUT') scope.attributes = json().attributes;
+    return method === 'PUT' ? [204] : [200, { id: scope.id, name: scope.name, attributes: scope.attributes }];
+  }
+  if ((match = at.match(/^\/clients\/([^/]+)\/(default|optional)-client-scopes\/scope-(.+)$/))) {
+    const client = realm.clients.find((entry) => entry.id === match[1]);
+    const list = `${match[2]}ClientScopes`;
+    client[list] = client[list].filter((name) => name !== match[3]);
+    if (method === 'PUT') client[list].push(match[3]);
+    return [204];
+  }
   if ((match = at.match(/^\/client-scopes\/([^/]+)\/scope-mappings\/realm$/))) {
     const scope = realm.scopes.find((entry) => entry.id === match[1]);
     if (method === 'POST') scope.roles.push(...json().map((role) => role.name));
@@ -274,6 +306,142 @@ async function main() {
     assert.deepEqual(user.roles, ['default-roles']);
   });
 
+  const holders = (role) => realm.users.filter((user) => user.roles.includes(role)).map((user) => user.username);
+  const scope = (name) => realm.scopes.find((entry) => entry.name === name);
+
+  await check('three roles carry the levels, and the seeded user alone may manage', async () => {
+    const { code, err } = await provision('--grant-viewer', 'someone');
+    assert.equal(code, 0, err);
+    assert.deepEqual(scope('mcp:read').roles.sort(), ['mcp-access', 'mcp-admin', 'mcp-viewer']);
+    assert.deepEqual(scope('mcp:tools').roles.sort(), ['mcp-access', 'mcp-admin']);
+    assert.deepEqual(scope('mcp:resources').roles.sort(), ['mcp-access', 'mcp-admin']);
+    assert.deepEqual(scope('mcp:admin').roles, ['mcp-admin']);
+    assert.deepEqual(holders('mcp-admin'), ['mcpuser']);
+    assert.deepEqual(holders('mcp-viewer'), ['someone']);
+    assert.match(err, /OAUTH_SUPPORTED_SCOPES=mcp:read mcp:tools mcp:resources mcp:admin/);
+  });
+
+  await check('the first run gives mcp-admin to the user it is told to, and to nobody else', async () => {
+    assert.equal((await provision('--grant-admin', 'someone')).code, 0);
+    assert.deepEqual(holders('mcp-admin'), ['someone']);
+    assert.ok(rolesOf('mcpuser').includes('mcp-access'));
+    assert.equal((await provision()).code, 0);
+    assert.deepEqual(holders('mcp-admin'), ['someone']);
+    assert.equal((await provision('--grant-admin-client', 'registered-before')).code, 0);
+    assert.deepEqual(holders('mcp-admin'), ['someone', 'service-account-old']);
+  });
+
+  await check('a seeded user who is disabled or gone does not get mcp-admin, and the run says so', async () => {
+    realm.users[0].enabled = false;
+    const disabled = await provision();
+    assert.equal(disabled.code, 0, disabled.err);
+    assert.match(disabled.err, /'mcpuser' is disabled, so nobody may manage yet/);
+    assert.deepEqual(holders('mcp-admin'), []);
+    realm = openRealm();
+    realm.users.shift();
+    assert.match((await provision()).err, /no user 'mcpuser', so nobody may manage yet/);
+  });
+
+  await check(
+    'a realm that has the mcp-access gate gets the levels, and mcp-access is given to nobody again',
+    async () => {
+      realm.roles.push({ id: 'role-mcp-access', name: 'mcp-access' });
+      for (const name of MCP) scope(name).roles = ['mcp-access'];
+      assert.equal((await provision()).code, 0);
+      assert.deepEqual(holders('mcp-access'), []);
+      assert.deepEqual(holders('mcp-admin'), ['mcpuser']);
+    },
+  );
+
+  await check('a second run writes nothing, and does not give mcp-admin back', async () => {
+    await provision();
+    realm.writes = [];
+    assert.equal((await provision()).code, 0);
+    assert.deepEqual(realm.writes, []);
+    realm.users[0].roles = ['default-roles'];
+    assert.equal((await provision()).code, 0);
+    assert.deepEqual(holders('mcp-admin'), []);
+  });
+
+  await check('a run that fails before the manage gate can be finished by the next one', async () => {
+    realm.fail = (method, at) => method === 'POST' && at === '/client-scopes';
+    assert.equal((await provision()).code, 1);
+    realm.fail = null;
+    realm.users[0].roles = ['default-roles'];
+    assert.equal((await provision()).code, 0);
+    assert.deepEqual(holders('mcp-admin'), ['mcpuser']);
+  });
+
+  await check('every client with mcp:tools gets mcp:admin by default, once it needs no consent', async () => {
+    realm.scopes.push({ id: 'scope-mcp:admin', name: 'mcp:admin', attributes: {}, roles: [], mappers: [] });
+    const [own, before] = realm.clients;
+    before.defaultClientScopes = ['mcp:read'];
+    before.optionalClientScopes = ['mcp:tools', 'mcp:admin'];
+    const other = { id: 'c-other', clientId: 'other', defaultClientScopes: ['profile'], optionalClientScopes: [] };
+    realm.clients.push(other);
+    assert.equal((await provision()).code, 0);
+    assert.equal(scope('mcp:admin').attributes['display.on.consent.screen'], 'false');
+    assert.ok(own.defaultClientScopes.includes('mcp:admin'));
+    assert.deepEqual(before.defaultClientScopes, ['mcp:read', 'mcp:admin']);
+    assert.deepEqual(before.optionalClientScopes, ['mcp:tools']);
+    assert.deepEqual(other.defaultClientScopes, ['profile']);
+    assert.ok(realm.defaults.includes('mcp:admin'), 'clients that register later inherit it');
+    const consent = realm.writes.indexOf('PUT /client-scopes/scope-mcp:admin');
+    const added = realm.writes.findIndex((write) => write.startsWith('PUT /clients/'));
+    assert.ok(consent >= 0 && consent < added, 'off the consent screen before any client has it');
+  });
+
+  await check('the consent text of mcp:tools covers management, and an own text is kept', async () => {
+    const file = JSON.parse(fs.readFileSync(path.join(REPO, 'docker', 'keycloak-realm.json'), 'utf8'));
+    const seeded = file.clientScopes.find((entry) => entry.name === 'mcp:tools').attributes['consent.screen.text'];
+    assert.match(seeded, /also covers managing/);
+    await provision();
+    assert.equal(scope('mcp:tools').attributes['consent.screen.text'], seeded, 'the script and the realm file agree');
+    scope('mcp:tools').attributes['consent.screen.text'] = 'ours';
+    await provision();
+    assert.equal(scope('mcp:tools').attributes['consent.screen.text'], 'ours');
+  });
+
+  await check('a role inside mcp-admin is refused before anything is gated', async () => {
+    realm.roles.push({ id: 'role-mcp-admin', name: 'mcp-admin' }, { id: 'role-staff', name: 'staff' });
+    realm.composites = { 'mcp-admin': ['staff'], staff: ['mcp-access'] };
+    const { code, err } = await provision();
+    assert.equal(code, 1);
+    assert.match(err, /mcp-admin contains mcp-access/);
+    assert.deepEqual(scope('mcp:read').roles, []);
+    realm.composites = { 'mcp-admin': ['staff'] };
+    assert.equal((await provision()).code, 1);
+    realm.composites = { 'default-roles': ['staff'], staff: ['mcp-viewer'] };
+    assert.match((await provision()).err, /mcp-viewer is part of/);
+  });
+
+  await check('verify reports the levels, and they do not change its exit code', async () => {
+    realm.roles.push({ id: 'role-mcp-access', name: 'mcp-access' });
+    for (const name of MCP) scope(name).roles = ['mcp-access'];
+    const older = await run('verify');
+    assert.equal(older.code, 0, older.err);
+    assert.match(older.err, /does not issue mcp:admin yet/);
+    await provision('--grant-viewer', 'someone');
+    realm.clients[1].defaultClientScopes = ['mcp:tools'];
+    const now = await run('verify');
+    assert.equal(now.code, 0, now.err);
+    assert.match(now.err, /\(mcp-admin\): mcpuser$/m);
+    assert.match(now.err, /\(mcp-viewer\): someone$/m);
+    assert.match(now.err, /never issued mcp:admin: registered-before$/m);
+    realm.fail = (method, at) => at.endsWith('/composite');
+    const unread = await run('verify');
+    assert.equal(unread.code, 0, 'the answer to the question it asks stands');
+    assert.match(unread.err, /could not read who holds/);
+  });
+
+  await check('an mcp:admin scope that anyone gets is an opening too', async () => {
+    await provision();
+    scope('mcp:admin').roles = [];
+    const { code, err } = await run('verify');
+    assert.equal(code, 1);
+    assert.match(err, /got a token with mcp:admin/);
+  });
+
   await check('registration is opened only after the gate', async () => {
     realm.defaults = ['profile'];
     realm.fail = (method, at) => method === 'POST' && at.includes('scope-mcp:resources/scope-mappings');
@@ -317,11 +485,11 @@ async function main() {
 
   await check('a role that everyone holds is refused', async () => {
     realm.roles.push({ id: 'role-mcp-access', name: 'mcp-access' });
-    realm.defaultComposites = ['mcp-access'];
+    realm.composites['default-roles'] = ['mcp-access'];
     const composite = await provision();
     assert.equal(composite.code, 1);
     assert.match(composite.err, /every user/);
-    realm.defaultComposites = [];
+    realm.composites = {};
     realm.scopes[0].roles = ['default-roles'];
     assert.equal((await provision()).code, 1);
   });

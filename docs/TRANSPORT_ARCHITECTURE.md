@@ -417,8 +417,9 @@ read timeout shorter than 15 seconds still closes an idle stream between keepali
   report that a request arrived over HTTPS ([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)).
 - **Authentication on stdio and AMQP.** OAuth guards the HTTP `/mcp` route only
   ([OAuth Integration](#oauth-integration)). Whoever can launch the server over stdio, or publish to
-  the broker it consumes from, can call every tool; [Who can call tools](SECURITY_MODEL.md#who-can-call-tools)
-  covers each transport.
+  the broker it consumes from, is a caller: over stdio with every permission level, over AMQP with the one
+  `AMQP_MAX_LEVEL` sets, `use` by default.
+  [Who can call tools](SECURITY_MODEL.md#who-can-call-tools) covers each transport.
 
 ## Protocol Versions
 

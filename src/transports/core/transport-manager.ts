@@ -143,6 +143,7 @@ function createHttpConfig(config: AppConfig): HttpTransportConfig {
     allowedHosts: config.allowedHosts ?? null,
     allowedOrigins: config.allowedOrigins ?? null,
     allowUnauthenticated: config.allowUnauthenticated ?? false,
+    unauthenticatedLevel: config.toolLevels?.httpUnauthenticated ?? null,
     sessionLimits: config.sessionLimits,
     requestLimits: config.requestLimits,
   };

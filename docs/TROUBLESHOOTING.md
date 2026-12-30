@@ -518,12 +518,43 @@ Ubuntu installer writes the host list for a loopback `--bind` with `--public-url
 
 The `WWW-Authenticate` header carries `error="insufficient_scope"` and the advertised scopes.
 
-**Cause.** The token does not carry `mcp:read`, the one scope the server checks. In the shipped realm
-that usually means the user or service account lacks the `mcp-access` role.
+**Cause.** The token does not carry `mcp:read`, which every request needs. In the shipped realm
+that usually means the user or service account has none of the roles `mcp-viewer`, `mcp-access` and
+`mcp-admin`.
 
-**Fix.** Give it the role ([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)), then request a token with `mcp:read` ([Getting a token](OAUTH_DEPLOYMENT.md#getting-a-token)).
+**Fix.** Give it one ([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)), then request a token with `mcp:read` ([Getting a token](OAUTH_DEPLOYMENT.md#getting-a-token)).
 For clients that register themselves, the realm side is under
 [Realm default client scopes](KEYCLOAK_PRODUCTION.md#realm-default-client-scopes).
+
+### A tool answers `<tool> needs the permission "manage" (mcp:admin), and this caller has "use"`
+
+The result has `isError: true` and the code `insufficient_scope`. The same text comes with `use` and
+`mcp:tools`.
+
+**Cause.** The caller is accepted, and its [permission level](SECURITY_MODEL.md#who-can-call-tools) is
+below the one the tool needs. The text says what decides the level: the token, or a setting.
+
+**Fix.** With a token from the shipped realm, one of these:
+
+- The realm is older than the levels. Run `node scripts/keycloak-realm.js provision` once
+  ([Upgrading](UPGRADING.md#permission-levels)).
+- The account does not have the role. Give it with `provision --grant-admin NAME`
+  ([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)).
+- The account has the role, and the app registered without the scope. Run `provision` again, and have the
+  server advertise the scope ([Advertising `mcp:admin`](KEYCLOAK_PRODUCTION.md#advertising-mcpadmin)).
+
+`node scripts/keycloak-realm.js verify` tells them apart. The app has the new level when it next refreshes
+its token, within five minutes unless you raised the lifespan. With another provider, see
+[Scopes to issue from another authorization server](OAUTH_DEPLOYMENT.md#scopes-to-issue-from-another-authorization-server).
+Without OAuth, set `HTTP_UNAUTHENTICATED_LEVEL`, and for AMQP `AMQP_MAX_LEVEL`
+([Permission levels](ENVIRONMENT_VARIABLES.md#permission-levels)).
+
+### Signing in fails with `invalid_scope` after `mcp:admin` was added to `OAUTH_SUPPORTED_SCOPES`
+
+**Cause.** The realm, or the app's own client in it, does not have the scope the server now advertises.
+
+**Fix.** Run `node scripts/keycloak-realm.js provision`, which adds the scope to the realm and to every
+client that has `mcp:tools`, and sign in again.
 
 ### Startup warns `OAUTH_AUDIENCE is unset, so token audience is NOT validated.`
 
@@ -546,7 +577,7 @@ shows how to compare them). The message also names the setting that accepts toke
 
 ### The server exits with `Refusing to start: HTTP_HOST=<address> is not loopback and OAuth is off`
 
-**Cause.** With OAuth off, anyone who can reach the port can call every tool, so the server does not
+**Cause.** With OAuth off, anyone who can reach the port can call its tools, so the server does not
 start on such a bind unless the environment says it is intended. The image binds `0.0.0.0`, so
 `docker run` without OAuth stops here.
 

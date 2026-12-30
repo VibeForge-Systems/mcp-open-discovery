@@ -48,6 +48,7 @@ Manifest of an MCP Open Discovery plugin bundle: the mcp-plugin.json file beside
 | [`permissions.network`](#permissionsnetwork)                             | boolean                 | no                                          |
 | [`permissions.fsRead`](#permissionsfsread)                               | boolean                 | no                                          |
 | [`permissions.exec`](#permissionsexec)                                   | boolean                 | no                                          |
+| [`toolLevels`](#toollevels)                                              | object                  | no                                          |
 | [`externalDependencies`](#externaldependencies)                          | array of object         | no                                          |
 | [`externalDependencies[].name`](#externaldependenciesname)               | string (packageName)    | yes, in each item of `externalDependencies` |
 | [`externalDependencies[].version`](#externaldependenciesversion)         | string (semver)         | yes, in each item of `externalDependencies` |
@@ -283,6 +284,14 @@ The only filesystem permission, and its name is narrower than what it grants. It
 - **Required:** no
 
 Admits child\_process to the static scan and to the load-time module guard. No field admits dgram, which is also restricted, so this vocabulary cannot declare an intent to open a UDP socket.
+
+### `toolLevels`
+
+- **Type:** object
+- **Required:** no
+- **Constraints:** maxProperties `500`, property names: minLength `1`, maxLength `200`, other properties: string (one of `"look"`, `"use"`, `"manage"`)
+
+The permission level a tool needs of its caller, by tool name (docs/SECURITY\_MODEL.md, 'Who can call tools'). A tool of a plugin that is not built in needs use. manage raises one, for a tool that administers something. The field never lowers a level: look is ignored and logged. It does nothing in a built-in plugin, whose levels are in the server. A signature by a key the server ships with covers this field, as it covers the whole manifest; a signature by a key an operator added covers dist.hash alone. A server older than the permission levels ignores it.
 
 ### `externalDependencies`
 

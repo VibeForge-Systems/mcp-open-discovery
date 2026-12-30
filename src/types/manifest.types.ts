@@ -13,6 +13,12 @@ export interface PluginManifestV2 {
   dependencies?: string[];
   dist: PluginDist;
   permissions?: PluginPermissions;
+  /**
+   * The permission level a tool needs, by tool name. A plugin's tools need `use`; `manage` raises one.
+   * It cannot lower a level: `look` is ignored and logged (src/tool-levels/table.ts). Protected like the
+   * rest of the manifest and no better, so a bundle signed by an operator-added key can lose it.
+   */
+  toolLevels?: Record<string, 'look' | 'use' | 'manage'>;
   externalDependencies?: ExternalDependency[];
   hostDependencies?: HostDependency[];
   dependenciesPolicy?: DependenciesPolicy;

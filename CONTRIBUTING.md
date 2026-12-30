@@ -315,6 +315,16 @@ which defaults to that broker on `localhost:5672`. It is also where the AMQP con
 no pinned assertion reaches become testable; see item 4 under
 [§7 of the AMQP transport contract](docs/AMQP_SESSION_MODEL.md#7-what-must-be-true--status-and-where-each-clause-is-now-pinned).
 
+`testing/test_keycloak_levels_live.js` starts Keycloak in Docker, sets up a realm with the files of a
+release that had no permission levels, signs a person in to it, and upgrades it with this tree's
+`scripts/keycloak-realm.js`. Run it when you change that script, `docker/keycloak-realm.json`, the scopes
+the server advertises or the Keycloak version. It takes about half a minute once the image is there, and
+needs the full git history:
+
+```bash
+npm run build:ts && node testing/test_keycloak_levels_live.js
+```
+
 `testing/test_snmp_container_live.js` checks, with a real docker daemon, that an SNMP command which
 times out or is cancelled leaves no process in the container it ran in. Run it by hand when you change
 how the snmp plugin uses `docker exec`. It needs an image that has `sh`, `timeout`, `snmpget` and
