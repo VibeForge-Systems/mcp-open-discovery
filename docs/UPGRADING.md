@@ -385,3 +385,14 @@ upgrade if need be: the script needs only Node.js and works with any earlier ser
 
 Users who were given the role sign in again, or let their client refresh its token, to get a token
 that carries the scopes.
+
+### Naming the person in the audit trail
+
+A realm provisioned before this release issues access tokens without the user's ID, so the audit
+trail names only the client a person used, as `oauth-client:<clientId>`. Step 1 above adds a mapper
+for it, `mcp-subject`, on the `mcp:read` scope. If you have already set up the role with an earlier
+copy of the script, run step 1 once more. It changes nobody's access.
+
+Entries read `oauth:<user ID>` from each connection's next token on, with no new sign-in. Entries
+written before keep the client's ID. Anything you match on `oauth-client:` for a person has to match
+`oauth:` as well.

@@ -179,9 +179,13 @@ switched off later on the release.
 
 **Who an entry names.** An operation called over MCP is recorded under the caller's actor:
 `oauth:<sub>` for an OAuth caller whose token introspection named a subject,
-`oauth-client:<clientId>` for an OAuth caller with no subject (a client-credentials token),
-`oauth:unidentified` when introspection named neither, `unauthenticated` for a call over stdio,
-AMQP, or HTTP with OAuth off, and `unknown` when the handler was given no request context. What the
+`oauth-client:<clientId>` for an OAuth caller with no subject, `oauth:unidentified` when
+introspection named neither, `unauthenticated` for a call over stdio, AMQP, or HTTP with OAuth off,
+and `unknown` when the handler was given no request context. In Keycloak the subject is the user's
+ID, which the admin console shows on the user's page; for the client credentials grant it is the ID
+of the client's service account. A realm this project set up names it once
+`scripts/keycloak-realm.js provision` has added the mapper
+([Naming the person in the audit trail](UPGRADING.md#naming-the-person-in-the-audit-trail)). What the
 server does by itself, at boot or after a sandbox restart, is recorded as `system`,
 `system_startup` or `system_bootstrap`. At boot, a built-in whose stored row no longer matches the
 manifest in `plugins/src/<name>/` has its row rewritten and audited as `builtin_refreshed`, with

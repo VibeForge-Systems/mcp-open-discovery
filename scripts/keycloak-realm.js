@@ -24,6 +24,7 @@ const ACCESS_ROLE = 'mcp-access';
 const MCP_SCOPES = ['mcp:read', 'mcp:tools', 'mcp:resources'];
 const DEFAULT_SCOPES = [...MCP_SCOPES, 'profile', 'email', 'roles', 'web-origins', 'acr'];
 const AUDIENCE_MAPPER = 'mcp-audience';
+const SUBJECT_MAPPER = 'mcp-subject';
 const CHECK_CLIENT_NAME = 'mcp-registration-check';
 const REQUEST_TIMEOUT_MS = 30_000;
 const PAGE = 100;
@@ -256,6 +257,27 @@ async function setAudience(api, scopeId, audience) {
   ok(`audience mapper emits aud=${audience}`);
 }
 
+/**
+ * Have access tokens name the user. Keycloak puts `sub` in a signed-in user's access token only
+ * through a mapper, and no scope of this realm carries one. Without it the audit trail can name the
+ * client a change came through and not the person. On mcp:read, like the audience, so every token
+ * /mcp accepts has it, whichever client it was issued to and whenever that client registered.
+ */
+async function setSubject(api, scopeId) {
+  const path = `/client-scopes/${scopeId}/protocol-mappers/models`;
+  const present = async () => (await api.get(path)).some((mapper) => mapper.protocolMapper === 'oidc-sub-mapper');
+  if (!(await present())) {
+    await api.call('POST', path, {
+      name: SUBJECT_MAPPER,
+      protocol: 'openid-connect',
+      protocolMapper: 'oidc-sub-mapper',
+      config: { 'access.token.claim': 'true', 'introspection.token.claim': 'true' },
+    });
+    if (!(await present())) throw new Error('the subject mapper did not hold');
+  }
+  ok('access tokens name the user (sub), and so does the audit trail');
+}
+
 /** The policies Keycloak applies to a registration that comes without credentials. */
 async function anonymousPolicies(api) {
   const realm = await api.get('');
@@ -353,6 +375,7 @@ async function provision(options) {
   }
   ok('clients that register inherit the mcp: scopes');
   if (options.trustedHosts) await openRegistration(api, options.trustedHosts);
+  await setSubject(api, scopes.get('mcp:read').id);
 
   await reportWithoutAccess(api);
   // The one line on stdout, for the installer: which audience was read back.
