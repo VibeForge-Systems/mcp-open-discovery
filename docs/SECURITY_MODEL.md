@@ -17,16 +17,24 @@ HTTP routes that answer without a token whatever the transport's settings.
 
 ### The HTTP transport
 
-Outside a container, `HTTP_HOST` defaults to `127.0.0.1`; in one, to `0.0.0.0` (`createAppConfig`
-in `src/server.ts`). The image and `docker/compose.yml` set `0.0.0.0`, and
-`scripts/install_ubuntu.sh` sets `0.0.0.0` unless `--bind` names another address. OAuth is off
-unless `OAUTH_ENABLED` turns it on. On every interface with OAuth off, `/mcp` serves every tool to
-anyone who can reach the port.
+`HTTP_HOST` defaults to `127.0.0.1`, and to `0.0.0.0` in the image (`createAppConfig` in
+`src/server.ts`). `docker/compose.yml` sets `0.0.0.0` too and publishes the port on the host's
+loopback. `scripts/install_ubuntu.sh` binds loopback, or `0.0.0.0` with `--with-oauth`, unless
+`--bind` names another address. OAuth is off unless `OAUTH_ENABLED` turns it on.
+
+With OAuth off, `/mcp` serves every tool to anyone who can reach the port, so on a bind wider than
+loopback the server refuses to start unless `HTTP_ALLOW_UNAUTHENTICATED` is on
+(`src/transports/core/exposure.ts`). What decides is the address the socket bound. Compose sets the
+variable, because its published port is on loopback, and the installer writes it for an explicit
+`--bind` and for a host that already had an open bind. The image alone does not set it, so
+`docker run` without OAuth stops with an error that names it.
 
 With OAuth on, `/mcp` requires a bearer token that carries `mcp:read`
 (`startStreamableHttpTransport` in `src/transports/core/streamable-http-transport.ts`), and that
-one scope reaches every tool. While `OAUTH_AUDIENCE` is unset the token's audience is not checked,
-so a token the same authorization server minted for another resource is accepted.
+one scope reaches every tool. The token's issuer and audience are checked,
+and the server does not start until both are configured or their opt-outs are set. On every bind but
+loopback a request that did not arrive over HTTPS is refused before its token is read
+(`OAUTH_REQUIRE_HTTPS`).
 [What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)
 lists every check and what turns it on. In the installer's realm MCP clients register themselves, and
 a token carries `mcp:read` only when the user or service account behind it holds the `mcp-access` role
@@ -50,20 +58,22 @@ web server serves, such as a development server, a notebook, or `python -m http.
 downloads folder, can therefore call `/mcp` while OAuth is off. Set `HTTP_ALLOWED_ORIGINS` to the
 exact origins your browser clients use, or turn OAuth on, where such pages may be untrusted.
 
-On any other bind, such as `0.0.0.0` in a container, neither header is checked unless one of those
-variables is set, and CORS, preflight included, is answered with `Access-Control-Allow-Origin: *`
-(`setupCors` in `src/transports/core/streamable-http-transport.ts`). With OAuth off, a web page
-open in a browser that can reach the port can then call tools on `/mcp` and read the results.
-Wherever such a browser may open pages you do not trust, enable OAuth, or set
-`HTTP_ALLOWED_HOSTS` and `HTTP_ALLOWED_ORIGINS` to the names and origins your clients use.
+On any other bind, such as `0.0.0.0` in a container, `Host` is not checked unless
+`HTTP_ALLOWED_HOSTS` is set, and a request that carries an `Origin` header is refused with `403`,
+preflight included, unless `HTTP_ALLOWED_ORIGINS` lists that origin. Browsers send the header on
+cross-origin requests and on every `POST`; other MCP clients send none and are served as before. An
+allowed origin is echoed in `Access-Control-Allow-Origin`, which is `*` only when
+`HTTP_ALLOWED_ORIGINS` is (`setupCors` in `src/transports/core/streamable-http-transport.ts`). With
+that value and OAuth off, any web page open in a browser that can reach the port can call tools and
+read the results.
 [Not provided](TRANSPORT_ARCHITECTURE.md#not-provided) lists what else the transport does not
 check.
 
 ### Which transports start
 
 With `TRANSPORT_MODE` unset, the server picks its transports from its environment
-([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)): `http,amqp` in a container, and `stdio`
-everywhere else. An MCP client that launches the server over stdio therefore gets its stdio session
+([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)): `http,amqp` in this project's image, which
+sets `DOCKER_CONTAINER`, and `stdio` everywhere else, a toolbox or distrobox included. An MCP client that launches the server over stdio therefore gets its stdio session
 and nothing else; the server opens no HTTP port unless `TRANSPORT_MODE` names `http`. Setting
 `TRANSPORT_MODE=stdio` in the client's server entry, as [Connecting a client](CLIENTS.md#stdio)
 shows, states the same choice explicitly.
@@ -71,16 +81,21 @@ shows, states the same choice explicitly.
 ### Under Docker Compose
 
 `docker/compose.yml` and `docker/compose.amqp-smoke.yml` set `HTTP_HOST: 0.0.0.0` as a literal,
-with no `${...}` slot, and publish `6270:6270` on every host interface. An `HTTP_HOST` in
-`docker/.env` or the shell therefore changes nothing, and binding the server to loopback is not
-available there. Publish the port on the host's loopback from an override file
-([Overrides](INSTALL.md#overrides)), or enable OAuth.
+with no `${...}` slot, because a published port reaches nothing else. What limits who can reach the
+server is the address the port is published on, which is the host's `127.0.0.1`. That is why both
+files set `HTTP_ALLOW_UNAUTHENTICATED`.
+
+`MCP_PUBLISH_ADDRESS=0.0.0.0` in `docker/.env` publishes the port of `docker/compose.yml` to the
+network. Set `HTTP_ALLOW_UNAUTHENTICATED=false` with it, and the server then starts only with OAuth on
+([Docker Compose](OAUTH_DEPLOYMENT.md#docker-compose)). Other containers on the compose network reach
+the server whatever address is published.
 
 ### The AMQP transport
 
 OAuth covers the HTTP `/mcp` route only. The AMQP transport (`src/transports/amqp/amqp-transport.ts`)
 checks no token, so anyone who can publish to the broker the server consumes from can call every
-tool. The broker's accounts and its network reach are the access control; the `amqp` compose
+tool. The broker's accounts and its network reach are the access control, so the server does not start
+AMQP on the broker's built-in `guest` login unless `AMQP_ALLOW_GUEST_LOGIN` is on. The `amqp` compose
 profile's are under [Shipped default credentials](#shipped-default-credentials), and the Ubuntu
 installer's broker is under [What it sets up](INSTALL.md#what-it-sets-up).
 
@@ -360,7 +375,9 @@ the size, number and wording of what it sends are bounded
 - **Signals are not constrained.** The child runs as the server's account, so code in it can stop or
   suspend the server. It cannot open the server's debugger that way
   ([Signals](PLUGIN_SANDBOXING.md#signals)).
-- **Network is not enforced**, as the next section states.
+- **Network is not enforced**, as the next section states. The server refuses the child on its own `/mcp`,
+  which works on Linux and not through a proxy
+  ([There is no network permission](PLUGIN_SANDBOXING.md#there-is-no-network-permission)).
 
 ## Network is not enforced
 
@@ -445,22 +462,17 @@ permissions, volume or disk encryption, and backups.
 ## Shipped default credentials
 
 The files this repository ships set working logins, not placeholders.
-[Profiles](INSTALL.md#profiles) lists each one and where to set it. Two are reachable from the
-network as shipped:
+[Profiles](INSTALL.md#profiles) lists each one and where to set it. One is reachable from the network as
+shipped:
 
-- **The `amqp` profile's broker** accepts `mcp` / `discovery` (`RABBITMQ_DEFAULT_USER` and
-  `RABBITMQ_DEFAULT_PASS`) and publishes port `5672` on every host interface, and the server's
-  compose default `AMQP_URL` carries the same login. Once the server runs its AMQP
-  transport against that broker, anyone who reaches `5672` can call every tool. Replace the login
-  before the first start, or publish the port on loopback; [Profiles](INSTALL.md#profiles) says
-  how. `docker/compose.amqp-smoke.yml` writes the same login and
-  `AMQP_URL` as literals and publishes `5672` the same way, so a host that runs it needs `5672`
-  closed to every other machine.
 - **The `snmp` profile's agents** answer the read-only community `public`, and `snmp-agent-3` also
   `testcommunity`, on UDP `1161`, `2161` and `3161` on every host interface.
 
-The other logins listen on loopback or on no published port, so the host itself and every
-container on the compose network can use them: Keycloak's bootstrap admin `admin` / `admin`, the
+The other logins listen on loopback or on no published port, so the host itself and every container on
+the compose network can use them. The `amqp` profile's broker accepts `mcp` / `discovery`
+(`RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`), and once the server runs its AMQP transport
+against it, whoever logs in can call every tool. Replace that login before the first start, and always
+before setting `AMQP_PUBLISH_ADDRESS`. The rest are Keycloak's bootstrap admin `admin` / `admin`, the
 Zabbix frontend's `Admin` / `zabbix`, the RabbitMQ management UI's `mcp` / `discovery`, and the
 database passwords `change_me_dev_only`. Replace each before a profile holds anything you care
 about.

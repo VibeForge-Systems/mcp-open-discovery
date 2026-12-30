@@ -161,7 +161,7 @@ Two request shapes are served on `POST /mcp` (`handlePostRequest()`):
 
 Anything else is answered `400`; [Limits and errors](#limits-and-errors) lists what a client sees.
 
-**Host and Origin are checked first, on a loopback bind.** `startStreamableHttpTransport()` mounts
+**Host and Origin are checked first.** `startStreamableHttpTransport()` mounts
 the middleware from `createHttpRequestValidation()` (`src/transports/core/http-request-validation.ts`)
 ahead of the body parser, the CORS layer and every route, so a refused request is answered `403`
 before its body is read, without an `Access-Control-Allow-Origin` header, and without an MCP server
@@ -177,11 +177,12 @@ loopback bind like `127.0.0.1`; a request that met the middleware before that wo
   `StreamableHTTPServerTransport`. An `Origin` header, when present, must be an `http` or `https`
   origin naming one of the same hosts, on any port; `Origin: null` is refused. The SDK has no
   Origin middleware, so that one is local.
-- **Any other bind, such as `0.0.0.0` in the image.** Neither header is checked, because the server
-  is reached under names it cannot know: a published port, a proxy, a tunnel.
+- **Any other bind, such as `0.0.0.0` in the image.** `Host` is not checked, because the server is
+  reached under names it cannot know: a published port, a proxy, a tunnel. A request that carries an
+  `Origin` header is refused.
 - **`HTTP_ALLOWED_HOSTS` or `HTTP_ALLOWED_ORIGINS` set.** The list replaces the default for its
-  header, on any bind address, and `*` turns that check off. An unset origin list follows the host
-  list. [Host and Origin checks](ENVIRONMENT_VARIABLES.md#host-and-origin-checks) defines both.
+  header, on any bind address, and `*` turns that check off. An unset origin list follows the host list, and
+  `HTTP_ALLOWED_HOSTS=*` leaves the origin default in place. [Host and Origin checks](ENVIRONMENT_VARIABLES.md#host-and-origin-checks) defines both.
 
 The `HTTP transport listening` log line states what is checked, and each refusal is logged with the
 header it refused. `testing/test_http_exposure_default.js` (contract group) sends foreign and
@@ -347,12 +348,13 @@ that once, so a client that makes repeated calls should open one.
 ### Browser clients
 
 The CORS layer (`setupCors()` in `src/transports/core/streamable-http-transport.ts`) answers every
-request that passed the [Host and Origin checks](#http) with `Access-Control-Allow-Origin: *`, allows the `GET`, `POST`, `DELETE` and `OPTIONS`
+request whose `Origin` passed the [Host and Origin checks](#http) by echoing that origin in
+`Access-Control-Allow-Origin`, or with `*` when `HTTP_ALLOWED_ORIGINS` is `*`. It allows the `GET`, `POST`, `DELETE` and `OPTIONS`
 methods and the `Content-Type`, `mcp-session-id`, `last-event-id` and `Authorization` request
 headers, and answers every preflight `200`. It exposes no response headers, so a browser client on
 another origin cannot read `Mcp-Session-Id`, and `MCP-Protocol-Version` is not an allowed request
-header. Such a client can make one-shot requests only. On a loopback bind, the client's page must
-itself be served from a loopback origin, or its origin must be in `HTTP_ALLOWED_ORIGINS`.
+header. Such a client can make one-shot requests only. The client's origin must be in `HTTP_ALLOWED_ORIGINS`, or be a loopback origin when the server
+binds loopback.
 
 ### Responses are server-sent events
 
@@ -401,10 +403,8 @@ read timeout shorter than 15 seconds still closes an idle stream between keepali
   where such a limit goes.
 - **Stream resumability.** No event store is configured, so `Last-Event-ID` is not honoured, even
   though CORS allows the header. A message sent while a stream is down is lost.
-- **Origin and Host validation on a wide bind.** On a bind other than loopback neither header is
-  checked unless `HTTP_ALLOWED_HOSTS` or `HTTP_ALLOWED_ORIGINS` is set, and CORS answers `*`
-  ([HTTP](#http)). What that means for an exposed or browser-reachable server, and what an operator
-  does about it, is in [SECURITY_MODEL.md](SECURITY_MODEL.md#browsers-and-the-loopback-address).
+- **Host validation on a wide bind.** On a bind other than loopback `Host` is not checked unless
+  `HTTP_ALLOWED_HOSTS` is set ([HTTP](#http)). What a browser can do is in [SECURITY_MODEL.md](SECURITY_MODEL.md#browsers-and-the-loopback-address).
 - **TLS.** The HTTP transport listens on plain HTTP (`startStreamableHttpTransport()`). TLS is
   terminated in front of it, by a reverse proxy or a tunnel, and `TRUST_PROXY` says which hops may
   report that a request arrived over HTTPS ([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)).
@@ -435,29 +435,30 @@ direction fails the suite.
 
 ## Transport Auto-Selection
 
-If `TRANSPORT_MODE` is unset, the runtime chooses its transports from the environment: `http,amqp`
-in a container, and `stdio` everywhere else, whether or not standard input and output are a
+If `TRANSPORT_MODE` is unset, the runtime chooses its transports from the environment: `http,amqp` in
+the image, and `stdio` everywhere else, whether or not standard input and output are a
 terminal. An MCP client that launches the server over pipes therefore opens no HTTP port, and the
-HTTP host defaults to `127.0.0.1` outside a container and `0.0.0.0` in one (`createAppConfig()`).
+HTTP host defaults to `127.0.0.1` outside the image and `0.0.0.0` in it (`createAppConfig()`).
 [Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime) defines `TRANSPORT_MODE`, the default for each
 case and how a set value is parsed, and
-[Container auto-detection](ENVIRONMENT_VARIABLES.md#container-auto-detection) the variables that
-mark a container. The image sets `TRANSPORT_MODE=http` (`docker/Dockerfile`) and
+[Container auto-detection](ENVIRONMENT_VARIABLES.md#container-auto-detection) the variable that marks
+the image. The image sets `TRANSPORT_MODE=http` (`docker/Dockerfile`) and
 `docker/compose.yml` passes `${TRANSPORT_MODE:-http}`, so the container default does not apply to
 them; [What the container runs](INSTALL.md#what-the-container-runs) says how to add AMQP there. A
 value that names no valid transport fails the boot ([When startup fails](#when-startup-fails)).
 
 These defaults are implemented **twice**: once in `detectDefaultTransportModes()` (feeding
 `config.transportModes`) and once in `determineEnabledTransports()` (the fallback when
-`config.transportModes` is empty). `testing/test_http_exposure_default.js` checks both outside a
-container and in one.
+`config.transportModes` is empty). `testing/test_http_exposure_default.js` checks both outside
+the image and in it.
 
 ## Health Model
 
 `GET /health` is assembled by `buildHealthResponse()` (`src/transports/core/transport-manager.ts`);
 [Health checks](OPERATIONS.md#health-checks) lists every field and what it means.
 
-Its `oauth` field carries **only** `enabled`, `realm` and `protectedEndpoints`: a narrowed subset,
+Its `oauth` field carries **only** `enabled`, `realm` and `protectedEndpoints`, which is the MCP path while
+OAuth is on and empty while it is off: a narrowed subset,
 not the config object. `config.oauth` carries `clientId`, `clientSecret`, and
 `introspectionEndpoint`, which `res.json()` would serialise onto this **unauthenticated** endpoint;
 the comment in `buildHealthResponse()` warns against widening it. Besides being registered outside
@@ -481,6 +482,9 @@ Only the middleware depends on `config.oauth.enabled`. The runtime wires, in `se
 - `GET /.well-known/oauth-authorization-server`, always registered, which `302`-redirects to the
   configured authorization server's equivalent path and answers `404` when none is configured.
 
-`createOauthMiddlewareFactory()` (`src/runtime/oauth.ts`) never reads `config.protectedEndpoints`;
-what is protected is the mount point `config.mcpPath` plus the middleware's own skip set
-([`OAUTH_PROTECTED_ENDPOINTS`](ENVIRONMENT_VARIABLES.md#http-and-oauth)).
+What is protected is the mount point `config.mcpPath`. No setting adds another path.
+
+Before the transports start, `assertOAuthTokenChecks()` (`src/runtime/oauth.ts`) refuses OAuth without
+an audience or an issuer to check, and `assertHttpExposureAllowed()`
+(`src/transports/core/exposure.ts`) refuses a bind wider than loopback without OAuth. The transport
+runs the second again on the address its socket bound.

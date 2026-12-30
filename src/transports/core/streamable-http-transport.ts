@@ -12,10 +12,16 @@ import type {
   TransportStartResult,
 } from '../../types';
 import { sandboxStatus } from '../../plugins/plugin-tier-runtime';
+import { refuseSandboxPeers, warnIfSandboxCanCallServer } from '../../sandbox/loopback-guard';
 import { forgetSessionLevel } from '../../runtime/logging';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
 import { createLogger } from '../../utils/logger';
-import { createHttpRequestValidation, describeHttpRequestValidation } from './http-request-validation';
+import { assertHttpExposureAllowed } from './exposure';
+import {
+  createHttpRequestValidation,
+  describeHttpRequestValidation,
+  isLoopbackAddress,
+} from './http-request-validation';
 import { DEFAULT_HTTP_SESSION_LIMITS, SessionLimiter } from './session-limits';
 
 /** How long a connection is silent before the kernel starts asking whether its peer is still there. */
@@ -28,9 +34,16 @@ export interface HttpTransportRuntime {
   sessionLimiter: SessionLimiter;
 }
 
+/** Builds the OAuth middleware. `bindIsLoopback` is asked per request, once the socket is bound. */
+export type OAuthMiddlewareFactory = (options: {
+  requiredScope: string;
+  skipPaths: string[];
+  bindIsLoopback?: () => boolean;
+}) => express.RequestHandler;
+
 export interface StartHttpTransportOptions {
   getHealthResponse?: () => HealthResponse;
-  oauthMiddleware?: ((options: { requiredScope: string; skipPaths: string[] }) => express.RequestHandler) | null;
+  oauthMiddleware?: OAuthMiddlewareFactory | null;
   protectedResourceMetadataHandler?: express.RequestHandler | null;
   authorizationServer?: string | null;
 }
@@ -61,7 +74,7 @@ function defaultHealthResponse(): HealthResponse {
     oauth: {
       enabled: false,
       realm: APP_PACKAGE_NAME,
-      protectedEndpoints: ['/mcp'],
+      protectedEndpoints: [],
     },
     // The REAL sandbox status even in the fallback response. The registry above is empty because a
     // transport started without a health provider has no registry to report; the sandbox is a
@@ -71,12 +84,26 @@ function defaultHealthResponse(): HealthResponse {
   };
 }
 
-function setupCors(app: Express): void {
+/**
+ * Mounted after the Origin check, so an Origin header that gets here is an allowed one and is echoed
+ * exactly. `*` is sent only when HTTP_ALLOWED_ORIGINS is `*`, which the caller says with `anyOrigin`.
+ */
+function setupCors(app: Express, anyOrigin: boolean): void {
   app.use(express.json({ limit: '10mb' }));
   app.use((request, response, next) => {
-    response.header('Access-Control-Allow-Origin', '*');
-    response.header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-    response.header('Access-Control-Allow-Headers', 'Content-Type, mcp-session-id, last-event-id, Authorization');
+    const { origin } = request.headers;
+    if (anyOrigin) {
+      response.header('Access-Control-Allow-Origin', '*');
+    } else {
+      response.vary('Origin');
+      if (origin !== undefined) {
+        response.header('Access-Control-Allow-Origin', origin);
+      }
+    }
+    if (anyOrigin || origin !== undefined) {
+      response.header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      response.header('Access-Control-Allow-Headers', 'Content-Type, mcp-session-id, last-event-id, Authorization');
+    }
     if (request.method === 'OPTIONS') {
       response.sendStatus(200);
       return;
@@ -322,6 +349,7 @@ function setupRoutes(
   limiter: SessionLimiter,
   config: HttpTransportConfig,
   options: StartHttpTransportOptions,
+  bindIsLoopback: () => boolean,
 ): void {
   app.get(config.healthPath, (_request, response) => {
     response.json(options.getHealthResponse?.() ?? defaultHealthResponse());
@@ -361,7 +389,7 @@ function setupRoutes(
   });
 
   if (config.oauthEnabled && options.oauthMiddleware) {
-    app.use(config.mcpPath, options.oauthMiddleware({ requiredScope: 'mcp:read', skipPaths: [] }));
+    app.use(config.mcpPath, options.oauthMiddleware({ requiredScope: 'mcp:read', skipPaths: [], bindIsLoopback }));
   }
 
   app.post(config.mcpPath, async (request, response) => {
@@ -460,7 +488,7 @@ export async function startStreamableHttpTransport(
   const app = express();
 
   // Behind a TLS-terminating proxy (Cloudflare Tunnel, nginx) the origin hop is
-  // plain HTTP, so request.protocol is 'http' and the OAuth requireHttps check
+  // plain HTTP, so request.protocol is 'http' and OAuth's HTTPS check
   // rejects every request with 400. Express only honours X-Forwarded-Proto when
   // a trust setting is configured. Defaults to 'loopback' because the common
   // case is a tunnel daemon on the same host; set TRUST_PROXY to widen it, and
@@ -476,6 +504,7 @@ export async function startStreamableHttpTransport(
   // is decided once the socket is bound, from the address it bound.
   const requestValidation = createHttpRequestValidation(config);
   app.use(requestValidation.handler);
+  app.use(config.mcpPath, refuseSandboxPeers());
 
   // No prototype: a session id is looked up here straight from a request header, and `constructor`
   // or `toString` must be an unknown session rather than an inherited function.
@@ -487,14 +516,32 @@ export async function startStreamableHttpTransport(
     onIdleClosed: (closed, open) =>
       log('info', 'Closed idle HTTP sessions', { closed, open, idleTimeoutMs: limits.idleTimeoutMs }),
   });
-  setupCors(app);
-  setupRoutes(app, serverFactory, sessions, sessionLimiter, config, options);
+  setupCors(app, config.allowedOrigins?.includes('*') ?? false);
+  // Known once the socket is bound. Until then the answer is the stricter one.
+  let boundToLoopback = false;
+  setupRoutes(app, serverFactory, sessions, sessionLimiter, config, options, () => boundToLoopback);
   // LAST, after every route, so every error any of them raises reaches it.
   app.use(answerUnhandledError);
 
   const runtime = await new Promise<HttpTransportRuntime>((resolve, reject) => {
     const httpServer = app.listen(config.port, config.host, () => {
       const boundAddress = listeningAddressOf(httpServer, config.host);
+      boundToLoopback = isLoopbackAddress(boundAddress);
+      try {
+        // Checked on what mounts /mcp behind a token, not on the setting alone. No request has been
+        // served: the validation above answers 503 until it is decided, below.
+        assertHttpExposureAllowed({
+          host: config.host,
+          address: boundAddress,
+          authenticated: config.oauthEnabled && Boolean(options.oauthMiddleware),
+          allowUnauthenticated: config.allowUnauthenticated ?? false,
+        });
+      } catch (error) {
+        httpServer.close();
+        httpServer.closeAllConnections();
+        reject(error);
+        return;
+      }
       const policy = requestValidation.decide(boundAddress);
       log('info', 'HTTP transport listening', {
         host: config.host,
@@ -504,6 +551,7 @@ export async function startStreamableHttpTransport(
         sessionIdleTimeoutMs: limits.idleTimeoutMs,
         maxSessions: limits.maxSessions,
       });
+      warnIfSandboxCanCallServer(config.oauthEnabled);
       sessionLimiter.start();
       resolve({ app, server: httpServer, sessions, sessionLimiter });
     });

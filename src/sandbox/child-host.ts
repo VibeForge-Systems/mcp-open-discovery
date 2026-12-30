@@ -458,6 +458,11 @@ export async function main(): Promise<void> {
   transport.onclose = () => {
     process.exit(0);
   };
+  // The transport does not close on the end of its input, so a host that was killed would leave this
+  // process behind for as long as a plugin keeps a timer or a request open.
+  for (const event of ['end', 'close', 'error'] as const) {
+    process.stdin.on(event, () => process.exit(0));
+  }
 
   process.on('uncaughtException', (error: Error) => {
     console.error(`[${SANDBOX_SERVER_NAME}] uncaught: ${error.stack ?? error.message}`);

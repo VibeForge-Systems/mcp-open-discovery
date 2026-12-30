@@ -22,7 +22,6 @@ function buildConfig(modes) {
     oauth: {
       enabled: false,
       realm: 'test',
-      protectedEndpoints: [],
     },
   };
 }

@@ -240,8 +240,8 @@ and `where node` in a Windows command prompt ([stdio](CLIENTS.md#stdio)).
 ### A stdio server's log shows `"enabled":["stdio","http"]`
 
 **Cause.** `TRANSPORT_MODE` reaches the server with `http` in it, from the client's entry or from
-the environment the client passes on. With `TRANSPORT_MODE` unset, a server outside a container
-serves stdio only. With `http` added, each launch also binds the HTTP port, on `HTTP_HOST`. It then
+the environment the client passes on. With `TRANSPORT_MODE` unset, a server outside this
+project's image serves stdio only. With `http` added, each launch also binds the HTTP port, on `HTTP_HOST`. It then
 holds the port another server on the host needs, or, when that port is taken, logs
 `HTTP transport listening` without listening
 ([above](#the-log-says-http-transport-listening-but-another-process-answers-on-the-port)).
@@ -368,14 +368,15 @@ checks run.
 
 ### `400` `HTTPS required for OAuth protected resources`
 
-**Cause.** `NODE_ENV=production`, and the request reached the server as plain HTTP. Behind a
-TLS-terminating proxy, the server takes the scheme from `X-Forwarded-Proto` only when `TRUST_PROXY`
-trusts the proxy's address. The Ubuntu installer sets `NODE_ENV=production` when it is given
-`--public-url`.
+**Cause.** The request reached the server as plain HTTP. HTTPS is required on every bind but loopback,
+and anywhere with `OAUTH_REQUIRE_HTTPS=true`. Behind a TLS-terminating proxy, the server takes the
+scheme from `X-Forwarded-Proto` only when `TRUST_PROXY` trusts the proxy's address. On a loopback bind,
+a proxy that reports `X-Forwarded-Proto: http` gets this answer too.
 
 **Fix.** Have the proxy send `X-Forwarded-Proto: https`, and set `TRUST_PROXY` to cover its address
 when it runs on another host ([`TRUST_PROXY`](OAUTH_DEPLOYMENT.md#trust_proxy)). A client that
-speaks plain HTTP to the port directly is refused while `NODE_ENV=production`.
+speaks plain HTTP to the port directly is refused; `OAUTH_REQUIRE_HTTPS=false` accepts it, and its token
+then crosses the network in the clear.
 
 ### `401` `Bearer token required`
 
@@ -424,14 +425,16 @@ the two hosts' clocks agree.
 The log names both values:
 `Rejecting a token minted by an unexpected issuer {"expected":"<OAUTH_AUTHORIZATION_SERVER>","received":"<iss>"}`.
 
-**Cause.** The token's `iss` differs from `OAUTH_AUTHORIZATION_SERVER`. This happens when the
+**Cause.** The token's `iss` differs from `OAUTH_AUTHORIZATION_SERVER`, or the introspection response
+has none, which the log shows as `<none>`. This happens when the
 authorization server's public URL changes and `OAUTH_AUTHORIZATION_SERVER` keeps the old one, or
 when the token comes from another realm or server.
 
 **Fix.** Set `OAUTH_AUTHORIZATION_SERVER` to the issuer the authorization server publishes, and
 restart.
 [Changing a public URL or the authorization server](OAUTH_DEPLOYMENT.md#changing-a-public-url-or-the-authorization-server)
-shows how to compare the two.
+shows how to compare the two. For an authorization server that leaves `iss` out of its introspection
+response, set `OAUTH_ALLOW_MISSING_ISSUER=true`.
 
 ### `401` `Token audience not accepted`
 
@@ -447,7 +450,6 @@ missing or names another URL. When only some users or clients are refused, they 
 ([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)) and request a new token. For all of them,
 make the mapper and `OAUTH_AUDIENCE` name the same URL, and restart
 ([Changing a public URL or the authorization server](OAUTH_DEPLOYMENT.md#changing-a-public-url-or-the-authorization-server)).
-Unsetting `OAUTH_AUDIENCE` turns the audience check off.
 
 ### `401` `Token client not accepted`
 
@@ -467,7 +469,8 @@ The server logs `Refused an HTTP request whose Host header is not allowed` or th
 `Origin`, with the header it refused.
 
 **Cause.** The [Host and Origin checks](ENVIRONMENT_VARIABLES.md#host-and-origin-checks) refused the
-request. On a loopback bind, the default outside a container, the `Host` header must name
+request. On a bind wider than loopback, every request with an `Origin` header is refused until its
+origin is listed, and only browsers send one. On a loopback bind, the `Host` header must name
 `localhost`, `127.0.0.1` or `[::1]`, and a browser's `Origin` one of the same. A proxy or tunnel on
 the same host that forwards the public hostname in `Host`, such as `cloudflared` in front of
 `HTTP_HOST=127.0.0.1`, is refused, and so is a browser client served from another origin.
@@ -490,27 +493,46 @@ For clients that register themselves, the realm side is under
 
 ### Startup warns `OAUTH_AUDIENCE is unset, so token audience is NOT validated.`
 
-**Cause.** `OAUTH_AUDIENCE` is unset, so the server accepts tokens its authorization server issued
-for other resources. If `OAUTH_AUTHORIZATION_SERVER` is unset too, the issuer is not checked either,
-and the line before this one is the warning below.
+**Cause.** `OAUTH_ALLOW_ANY_AUDIENCE` is on and `OAUTH_AUDIENCE` is unset, so the server accepts tokens
+its authorization server issued for other resources.
 
-**Fix.** Set both, with an audience mapper that matches
-([What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)).
-The Docker Compose stack passes the container neither; add them in an override file
-([Docker Compose](OAUTH_DEPLOYMENT.md#docker-compose)).
+**Fix.** Set `OAUTH_AUDIENCE`, with an audience mapper that matches
+([What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)),
+and remove `OAUTH_ALLOW_ANY_AUDIENCE`.
 
-### Startup warns `OAUTH_AUTHORIZATION_SERVER is unset, so the token issuer is NOT validated.`
+### The server exits with `Refusing to start: OAUTH_ENABLED is on and a token check is not configured.`
 
-**Cause.** OAuth is on and `OAUTH_VALIDATE_ISSUER` is not turned off, but there is no issuer to
-compare `iss` with, so every token passes the issuer check. The `OAuth token validation posture`
-line reads `"issuer":"NOT CHECKED — set OAUTH_AUTHORIZATION_SERVER to enable"`.
+**Cause.** OAuth is on, and `OAUTH_AUDIENCE` or `OAUTH_AUTHORIZATION_SERVER` is unset or empty. The lines
+under the message say which. Earlier releases started, with a warning, and did not make that check.
 
-**Fix.** Set `OAUTH_AUTHORIZATION_SERVER` to the issuer the realm publishes
+**Fix.** Set the audience to the value the realm's mapper emits and the issuer to the one the realm
+publishes
 ([Changing a public URL or the authorization server](OAUTH_DEPLOYMENT.md#changing-a-public-url-or-the-authorization-server)
-shows how to compare them). The Docker Compose stack does not pass it; add it in an override file
-([Docker Compose](OAUTH_DEPLOYMENT.md#docker-compose)).
+shows how to compare them). The message also names the setting that accepts tokens without the check.
+
+### The server exits with `Refusing to start: HTTP_HOST=<address> is not loopback and OAuth is off`
+
+**Cause.** With OAuth off, anyone who can reach the port can call every tool, so the server does not
+start on such a bind unless the environment says it is intended. The image binds `0.0.0.0`, so
+`docker run` without OAuth stops here.
+
+**Fix.** Turn OAuth on ([OAuth deployment](OAUTH_DEPLOYMENT.md)), set `HTTP_HOST=127.0.0.1` outside a
+container, or set `HTTP_ALLOW_UNAUTHENTICATED=true` when something else limits who can reach the port.
+For `docker run`, publish the port on loopback with it:
+
+```bash
+docker run --rm -p 127.0.0.1:6270:6270 -e HTTP_ALLOW_UNAUTHENTICATED=true <image>
+```
 
 ## AMQP
+
+### The server exits with `Refusing to start: AMQP_URL is unset or uses the broker's built-in guest login`
+
+**Cause.** `TRANSPORT_MODE` names `amqp`, `AMQP_ENABLED` is on, and the login is `guest` or missing. The
+broker's accounts are the only access control on this transport.
+
+**Fix.** Create a broker account for the server and put it in `AMQP_URL`, or set `AMQP_ENABLED=false`. On
+a broker only this host can reach, `AMQP_ALLOW_GUEST_LOGIN=true` accepts it.
 
 ### `Transport startup complete` lists `amqp` under `failed` with `connect ECONNREFUSED <host>:<port>`
 
@@ -656,6 +678,23 @@ grant that does not cover the deployment's layout. They are followed by
 the server process, which removes the boundary, so use it only to get running while the cause is
 fixed ([Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier),
 [The tiers](PLUGIN_SANDBOXING.md#the-tiers--what-is-built-and-what-is-not)).
+
+### `The plugin sandbox is not restarted automatically` or `The plugin sandbox is not restarted again`
+
+**Cause.** The sandbox child exited while a call was waiting for it, broke a limit, or exited more than 3
+times in 10 minutes. Its plugins, `prompts` and `openapi-bridge` by default, stay listed, and every call
+to them reports an unknown outcome. The lines before it, marked `[shared]`, are what the child wrote.
+
+**Fix.** Call `mcp_od_registry_deactivate` and then `mcp_od_registry_activate` for one of these plugins,
+which brings the child back with all of them, or restart the server.
+
+### `OAuth is off and a plugin runs in the sandbox, which can call every tool of this server over HTTP`
+
+**Cause.** The server recognises requests of its sandbox child on Linux only
+([There is no network permission](PLUGIN_SANDBOXING.md#there-is-no-network-permission)), and this one
+runs on another system or cannot read `/proc`.
+
+**Fix.** Turn OAuth on ([its settings](ENVIRONMENT_VARIABLES.md#http-and-oauth)), or use stdio.
 
 ### `No plugin is run in the sandbox, because this process was started without --disable-sigusr1`
 

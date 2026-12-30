@@ -89,6 +89,8 @@ function runFailedBoot(dataDir) {
         // createMcpServer() has already spawned the sandbox child, which is the case under test.
         TRANSPORT_MODE: 'amqp',
         AMQP_ENABLED: 'true',
+        // A login of its own: the server refuses the broker's guest account before it gets this far.
+        AMQP_URL: 'amqp://lab:lab@127.0.0.1:1',
         AMQP_RECONNECT_DELAY: '100',
         DATA_DIR: dataDir,
         PLUGIN_DB_PATH: path.join(dataDir, 'plugin_store.db'),
