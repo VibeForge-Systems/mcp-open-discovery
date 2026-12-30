@@ -195,12 +195,24 @@ async function main() {
       }
     });
 
-    await check('a loopback bind serves plain HTTP, but not what a proxy says came over plain HTTP', async () => {
+    await check('a loopback bind serves plain HTTP, but not what a proxy passed on without saying https', async () => {
       const [plain, tls, forwarded] = (await serve({}, [PLAIN, VIA_TLS_PROXY, VIA_PLAIN_PROXY])).answers;
       assert.equal(plain.status, 200, plain.body);
       assert.equal(tls.status, 200, tls.body);
       assert.equal(forwarded.status, 400, forwarded.body);
       assert.equal(forwarded.introspections, 0);
+      // Proxies that name the client but not the scheme.
+      const silent = [
+        { 'X-Forwarded-For': '192.0.2.1' },
+        { 'X-Real-IP': '192.0.2.1' },
+        { Forwarded: 'for=192.0.2.1' },
+        { 'CF-Connecting-IP': '192.0.2.1' },
+      ];
+      const { answers } = await serve({}, [...silent, { ...silent[0], ...VIA_TLS_PROXY }]);
+      assert.deepEqual(
+        answers.map(({ status, introspections }) => [status, introspections]),
+        [...silent.map(() => [400, 0]), [200, 1]],
+      );
     });
 
     await check('OAUTH_REQUIRE_HTTPS decides either way when it is set', async () => {

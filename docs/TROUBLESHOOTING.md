@@ -396,7 +396,8 @@ checks run.
 **Cause.** The request reached the server as plain HTTP. HTTPS is required on every bind but loopback,
 and anywhere with `OAUTH_REQUIRE_HTTPS=true`. Behind a TLS-terminating proxy, the server takes the
 scheme from `X-Forwarded-Proto` only when `TRUST_PROXY` trusts the proxy's address. On a loopback bind,
-a proxy that reports `X-Forwarded-Proto: http` gets this answer too.
+a request that a proxy passed on gets this answer too unless the proxy says `X-Forwarded-Proto: https`.
+nginx does not send that header unless it is configured to.
 
 **Fix.** Have the proxy send `X-Forwarded-Proto: https`, and set `TRUST_PROXY` to cover its address
 when it runs on another host ([`TRUST_PROXY`](OAUTH_DEPLOYMENT.md#trust_proxy)). A client that

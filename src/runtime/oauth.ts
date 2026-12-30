@@ -2,6 +2,7 @@ import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import type { Request, RequestHandler, Response } from 'express';
 
 import type { OAuthConfig } from '../config';
+import { isForwarded } from '../transports/core/http-request-validation';
 import { createLogger } from '../utils';
 import { introspectToken, type OAuthIntrospectionResult } from './token-introspection';
 
@@ -152,8 +153,9 @@ export function assertOAuthTokenChecks(config: OAuthConfig, optOuts: { allowAnyA
  * Whether this request has to have arrived over HTTPS.
  *
  * OAUTH_REQUIRE_HTTPS decides when it is set. Unset, HTTPS is required on every bind but loopback,
- * where a bearer never leaves the host. A proxy on this host that reports a plain-HTTP client in
- * X-Forwarded-Proto is the exception: that token did cross a network in the clear.
+ * where a bearer never leaves the host. A request that a proxy on this host passed on is the
+ * exception: its token crossed a network, in the clear unless X-Forwarded-Proto says https. Not every
+ * proxy sends that header by default, so any forwarding header without it counts.
  */
 function httpsIsRequired(config: OAuthConfig, request: Request, bindIsLoopback: boolean): boolean {
   // `?? null` for callers that build the config by hand without the field: unset, not off.
@@ -166,7 +168,7 @@ function httpsIsRequired(config: OAuthConfig, request: Request, bindIsLoopback: 
   }
   const header = request.headers['x-forwarded-proto'];
   const forwarded = (Array.isArray(header) ? header[0] : header)?.split(',')[0]?.trim().toLowerCase();
-  return forwarded !== undefined && forwarded !== 'https';
+  return isForwarded(request) && forwarded !== 'https';
 }
 
 export function validateAudience(tokenData: { aud?: string | string[] }, expected: string | null): boolean {

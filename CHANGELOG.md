@@ -50,7 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `OAUTH_ALLOW_ANY_AUDIENCE=true` and `OAUTH_VALIDATE_ISSUER=false` waive them. A token without `iss`
     is refused unless `OAUTH_ALLOW_MISSING_ISSUER=true`.
   - With OAuth on, HTTPS is required on every bind but loopback, whatever `NODE_ENV` says.
-    `OAUTH_REQUIRE_HTTPS` decides it when set, and `false` accepts tokens over plain HTTP.
+    `OAUTH_REQUIRE_HTTPS` decides it when set, and `false` accepts tokens over plain HTTP. On a loopback
+    bind, a request that a proxy passed on needs `X-Forwarded-Proto: https`.
   - A request that carries an `Origin` header is refused on a bind wider than loopback unless
     `HTTP_ALLOWED_ORIGINS` lists the origin. `HTTP_ALLOWED_HOSTS=*` no longer turns the `Origin` check
     off, and `Access-Control-Allow-Origin` echoes the allowed origin. `HTTP_ALLOWED_ORIGINS=*`

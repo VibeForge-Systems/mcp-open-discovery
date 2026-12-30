@@ -1,25 +1,11 @@
 import type { IncomingMessage } from 'node:http';
 
 import type { AmqpErrorKind, AmqpStatus } from '../../types';
-import { isLoopbackAddress } from './http-request-validation';
+import { isForwarded, isLoopbackAddress } from './http-request-validation';
 
 /**
  * WHO IS SHOWN THE DETAILED /health BODY, AND WHAT MAY BE IN IT.
  */
-
-/** Set by proxies and tunnels to say whom they are asking for. */
-const FORWARDING_HEADERS = new Set([
-  'forwarded',
-  'via',
-  'x-real-ip',
-  'true-client-ip',
-  'cf-connecting-ip',
-  'cf-connecting-ipv6',
-]);
-
-function isForwarded(request: IncomingMessage): boolean {
-  return Object.keys(request.headers).some((name) => name.startsWith('x-forwarded-') || FORWARDING_HEADERS.has(name));
-}
 
 /**
  * Whether a process on this host sent the request for itself: a local monitor, the container's

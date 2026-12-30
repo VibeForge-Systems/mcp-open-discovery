@@ -792,19 +792,15 @@ function installerSnippet(from, to, variables, print) {
   assert.ok(start >= 0, `install_ubuntu.sh no longer contains: ${from}`);
   const end = installer.indexOf(to, start);
   assert.ok(end >= 0, `install_ubuntu.sh no longer contains: ${to}`);
-  const result = spawnSync(
-    'bash',
-    [
-      '-c',
+  const result = spawnSync('bash', ['-s', MERGE_LIB], {
+    encoding: 'utf8',
+    env: { ...process.env, ...variables },
+    input:
       `set -euo pipefail; . "$1"; warn() { :; }; hostname() { echo '192.0.2.10 192.0.2.11'; }\n` +
-        // The installer's own reader of the existing file, on a file this test wrote.
-        `existing_env_value() { env_merge_value_of "$ENV_FILE" "$1"; }\n` +
-        `${installer.slice(start, end + to.length)}\necho "\${${print}}"`,
-      'bash',
-      MERGE_LIB,
-    ],
-    { encoding: 'utf8', env: { ...process.env, ...variables } },
-  );
+      // The installer's own reader of the existing file, on a file this test wrote.
+      `existing_env_value() { env_merge_value_of "$ENV_FILE" "$1"; }\n` +
+      `${installer.slice(start, end + to.length)}\necho "\${${print}}"`,
+  });
   assert.strictEqual(result.status, 0, result.stderr);
   return result.stdout.trim();
 }
