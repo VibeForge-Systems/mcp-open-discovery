@@ -3,6 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { SetLevelRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 import type { AppConfig } from './config';
+import { assertInstallSourceSettings } from './plugins/marketplace/archive-download';
 import { bootstrapBuiltinPlugins, getStats, initialize } from './plugins/plugin-registry';
 import { configureDiscoveryClaims } from './discovery-claims/runtime';
 import { attachSessionServer, detachSessionServer } from './plugins/plugin-manager';
@@ -134,6 +135,8 @@ export function createAppConfig(): AppConfig {
   // built-in plugins read, not only the ones read below, so a value that is neither on nor off
   // stops the process here — before a port is bound, the sandbox child spawned or a plugin loaded.
   assertBooleanEnvFlags();
+  // The same for the limits and lists a plugin install reads.
+  assertInstallSourceSettings();
 
   const port = parseIntEnv(process.env.HTTP_PORT || process.env.PORT, 6270);
 

@@ -105,32 +105,6 @@ const CWD_ANCHOR_ALLOWLIST = [
     why: 'named in the "no built-in plugins" refusal so an operator can see it was NOT consulted',
   },
 
-  // --- plugins: host-build requires that survive only as no-injection fallbacks (PR #57) ---
-  {
-    file: 'plugins/src/marketplace/src/host-adapter.ts',
-    pattern: "process.cwd(), 'dist-ts', 'src', 'plugins', 'db', 'plugin-db.js'",
-    kind: 'app-tree-read-fallback',
-    why: 'require()d only when pluginDb was not injected; warns, then reaches into the host build',
-  },
-  {
-    file: 'plugins/src/marketplace/src/host-adapter.ts',
-    pattern: "process.cwd(), 'dist-ts', 'src', 'plugins', 'plugin-manager.js'",
-    kind: 'app-tree-read-fallback',
-    why: 'require()d only when pluginManager was not injected',
-  },
-  {
-    file: 'plugins/src/registry-tools/src/host-adapter.ts',
-    pattern: "process.cwd(), 'dist-ts', 'src', 'plugins', 'plugin-manager.js'",
-    kind: 'app-tree-read-fallback',
-    why: 'require()d only when pluginManager was not injected',
-  },
-  {
-    file: 'plugins/src/registry-tools/src/host-adapter.ts',
-    pattern: "process.cwd(), 'dist-ts', 'src', 'plugins', 'db', 'plugin-db.js'",
-    kind: 'app-tree-read-fallback',
-    why: 'require()d only when pluginDb was not injected',
-  },
-
   // --- cwd as the default for an env-overridable location: plugin bundles only ---
   //
   // These are unreachable from a server boot: startServer() publishes the resolved DATA_DIR and

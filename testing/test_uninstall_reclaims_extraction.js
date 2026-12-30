@@ -375,18 +375,34 @@ function testSymlinkedComponentEscapeIsRefused() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 4. THE CATASTROPHIC EDIT. A directory install BORROWS the operator's own directory.
+// 4. A directory install owns its copy and never the source. A row from an earlier release, which
+//    recorded the operator's own directory, is uninstalled without touching it.
 // ---------------------------------------------------------------------------------------------
+
+function testDirectoryInstallCopyIsReclaimed() {
+  const { env, installRoot } = freshWorkspace('mcpod-uninstall-copied-');
+  const source = writePluginDirectory(tempDir('mcpod-uninstall-copy-source-'), 'copied-probe');
+  const files = walkFiles(source).sort();
+
+  const result = installThenUninstall(source, env);
+
+  assert.equal(result.recorded, path.join(installRoot, 'copied-probe@1.0.0'), 'the copy is what is recorded');
+  assert.equal(fs.existsSync(result.recorded), false, 'uninstall removes the copy');
+  assert.equal(reclaimOutcome(result), 'removed');
+  assert.deepEqual(walkFiles(source).sort(), files, 'and leaves the source alone');
+
+  console.log('  ok uninstalling a directory install removes its copy and leaves the source');
+}
 
 function testDirectoryInstallSourceSurvivesUninstall() {
   const { env } = freshWorkspace('mcpod-uninstall-borrowed-');
   const source = writePluginDirectory(tempDir('mcpod-uninstall-source-'), 'borrowed-probe');
 
-  // No poisoning, no tampering: install() writes this path into extraction_path itself, because a
-  // directory source has no bundle to copy. An unchecked rm here deletes the operator's source.
-  const result = installThenUninstall(source, env);
+  // The row an earlier release wrote: extraction_path is the operator's source. An unchecked rm here
+  // deletes it.
+  const result = installThenUninstall(source, env, source);
 
-  assert.equal(result.recorded, source, `a directory install must record the source path, got ${result.recorded}`);
+  assert.equal(result.recorded, source, `the fixture must record the source path, got ${result.recorded}`);
   assert.equal(result.uninstalled, true, `uninstall must succeed: ${result.threw}`);
   assert.equal(
     fs.existsSync(path.join(source, 'mcp-plugin.json')),
@@ -436,6 +452,7 @@ function main() {
     testArchiveInstallDirectoryIsReclaimed();
     testPoisonedPathOutsideTheRootIsRefused();
     testSymlinkedComponentEscapeIsRefused();
+    testDirectoryInstallCopyIsReclaimed();
     testDirectoryInstallSourceSurvivesUninstall();
     testSymlinkedPluginsRootStillReclaims();
     console.log('PASS test_uninstall_reclaims_extraction');

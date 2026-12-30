@@ -11,12 +11,12 @@ import { assertContainedIn } from '../manifest-identity';
 // and what reclaims them.
 //
 // THE FINDING. Nothing in src/plugins/ contained a single fs.rm / rmSync / rmdir. Every
-// importPluginFromFile call created an mkdtemp and left it, on failure AND on success. Measured
+// archive import created an mkdtemp and left it, on failure AND on success. Measured
 // on this build: three REJECTED imports of a 16 KB hostile bundle left three mcpod-plugin-* dirs
 // and 12,601,081 bytes stranded (at a shrunk 8 MiB budget); a fourth, clean, SUCCEEDING import
 // left a fourth directory. At shipped defaults the amplification is ~16 KB of request in to up to
 // 256 MiB stranded per attempt, and it ACCUMULATES — N sequential rejected requests cost N x
-// 256 MiB. Separately, loadInstallArtifact's mcpod-remote-* download directory leaked on every
+// 256 MiB. Separately, a mcpod-remote-* download directory, which URL installs no longer make, leaked on every
 // remote install regardless of outcome.
 //
 // WHY STAGING LIVES UNDER DATA_DIR AND NOT os.tmpdir(). The systemd unit

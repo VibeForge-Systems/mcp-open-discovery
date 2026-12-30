@@ -41,6 +41,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const AdmZip = require('adm-zip');
+const { LOOPBACK_DOWNLOADS } = require('./helpers/loopback_downloads.js');
 
 const PLUGIN_NAME = 'update-probe';
 const TOOL_NAME = 'update_probe_version';
@@ -182,6 +183,7 @@ async function main() {
   process.env.DATA_DIR = dataDir;
   process.env.PLUGIN_DB_PATH = path.join(dataDir, 'plugin_store.db');
   process.env.PLUGINS_ROOT = pluginsRoot;
+  Object.assign(process.env, LOOPBACK_DOWNLOADS);
   delete process.env.REQUIRE_SIGNATURES;
   delete process.env.PLUGIN_REQUIRE_SIGNED;
   delete process.env.PLUGIN_ALLOW_UNSIGNED_NETWORK;

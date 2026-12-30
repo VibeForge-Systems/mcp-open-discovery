@@ -22,6 +22,14 @@ export const PLUGIN_NAME_PATTERN = /^[a-z0-9-_]+$/;
 export const PLUGIN_NAME_MAX_LENGTH = 100;
 export const PLUGIN_VERSION_PATTERN = /^\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$/;
 export const PLUGIN_VERSION_MAX_LENGTH = 64;
+/** The longest `<name>@<version>`. */
+export const PLUGIN_ID_MAX_LENGTH = PLUGIN_NAME_MAX_LENGTH + 1 + PLUGIN_VERSION_MAX_LENGTH;
+
+/** A refused value, quoted so control characters are escapes, and cut short. */
+function quoteValue(value: unknown): string {
+  const quoted = JSON.stringify(value) ?? 'undefined';
+  return quoted.length > 120 ? `${quoted.slice(0, 120)}…` : quoted;
+}
 
 /**
  * Reject a manifest whose identity fields are not what the published schema promises.
@@ -47,7 +55,7 @@ export function assertValidPluginIdentity(manifest: PluginManifestV2): void {
     !PLUGIN_NAME_PATTERN.test(name)
   ) {
     throw new Error(
-      `Invalid plugin manifest name: ${JSON.stringify(name)}. ` +
+      `Invalid plugin manifest name: ${quoteValue(name)}. ` +
         `Must match ${PLUGIN_NAME_PATTERN.source} and be 1-${PLUGIN_NAME_MAX_LENGTH} characters.`,
     );
   }
@@ -59,7 +67,7 @@ export function assertValidPluginIdentity(manifest: PluginManifestV2): void {
     !PLUGIN_VERSION_PATTERN.test(version)
   ) {
     throw new Error(
-      `Invalid plugin manifest version: ${JSON.stringify(version)}. ` +
+      `Invalid plugin manifest version: ${quoteValue(version)}. ` +
         `Must match ${PLUGIN_VERSION_PATTERN.source} and be at most ${PLUGIN_VERSION_MAX_LENGTH} characters.`,
     );
   }
