@@ -11,6 +11,7 @@ import { assertManifestEntryInDist, parseDistHash, verifyDistHashString } from '
 import { assertPluginRootLayout, computeDistHashDetailed } from './integrity/hash-utils';
 import { assertHostDependenciesSatisfiable, bindHostDependencies, isDeclaredHostDependency } from './host-dependencies';
 import { describePermissionDenial } from '../types/tool.types';
+import { logText } from '../utils/log-text';
 
 const RESTRICTED_MODULES = ['fs', 'child_process', 'net', 'dgram', 'tls', 'http', 'https', 'dns'] as const;
 
@@ -871,26 +872,21 @@ function extractCreatePlugin(
   return createPlugin;
 }
 
-/** Longest error text copied into a host log line. Bounded so one failure is one readable line. */
-const TOOL_ERROR_LOG_LIMIT = 300;
-
 /**
  * The error text as one bounded, single-line string.
  *
  * Upstream error text arrives with newlines in it (a rendered stack, a pasted response body), and a
- * multi-line log entry is a log entry no line-oriented tool can count.
+ * multi-line log entry is a log entry no line-oriented tool can count. The same goes for the fields of
+ * a denial, which a sandboxed plugin can fill in itself.
  */
-function summariseToolError(text: string): string {
-  const collapsed = text.replace(/\s+/g, ' ').trim();
-  return collapsed.length > TOOL_ERROR_LOG_LIMIT ? `${collapsed.slice(0, TOOL_ERROR_LOG_LIMIT)}…` : collapsed;
-}
+const summariseToolError = (text: string): string => logText(text);
 
 /** `denied` rendered for a log line. The response keeps the structured object; this is a copy. */
 function summariseDenial(denied: { code: string; permission?: string; resource?: string }): string {
   return (
-    ` [refused: ${denied.code}` +
-    `${denied.permission ? ` permission=${denied.permission}` : ''}` +
-    `${denied.resource ? ` resource=${denied.resource}` : ''}]`
+    ` [refused: ${logText(denied.code)}` +
+    `${denied.permission ? ` permission=${logText(denied.permission)}` : ''}` +
+    `${denied.resource ? ` resource=${logText(denied.resource)}` : ''}]`
   );
 }
 
@@ -1156,6 +1152,7 @@ function classifyRuntimeRefusals(toolName: string, handler: unknown): unknown {
     return handler;
   }
   const original = handler as (...args: unknown[]) => unknown;
+  const loggedName = logText(toolName);
   return async function classifyingHandler(this: unknown, ...args: unknown[]): Promise<unknown> {
     let result: unknown;
     try {
@@ -1166,7 +1163,7 @@ function classifyRuntimeRefusals(toolName: string, handler: unknown): unknown {
         // Rethrow UNCHANGED — but not unseen. Before this, an ordinary failure left the process
         // with the caller as its only witness, and the caller is not who operates the server.
         console.error(
-          `[Plugin Loader] Tool ${toolName} threw: ` +
+          `[Plugin Loader] Tool ${loggedName} threw: ` +
             summariseToolError(error instanceof Error ? error.message : String(error)),
         );
         throw error;
@@ -1174,9 +1171,9 @@ function classifyRuntimeRefusals(toolName: string, handler: unknown): unknown {
       // Log at the throw site. A refusal the operator cannot see is a refusal nobody can act on,
       // and the client-facing response alone is not somewhere anyone is watching.
       console.warn(
-        `[Plugin Loader] Tool ${toolName} was refused by the runtime: ${denied.code}` +
-          `${denied.permission ? ` permission=${denied.permission}` : ''}` +
-          `${denied.resource ? ` resource=${denied.resource}` : ''}`,
+        `[Plugin Loader] Tool ${loggedName} was refused by the runtime: ${logText(denied.code)}` +
+          `${denied.permission ? ` permission=${logText(denied.permission)}` : ''}` +
+          `${denied.resource ? ` resource=${logText(denied.resource)}` : ''}`,
       );
       const message = error instanceof Error ? error.message : String(error);
       const text =
@@ -1193,7 +1190,7 @@ function classifyRuntimeRefusals(toolName: string, handler: unknown): unknown {
 
     const failure = describeErrorResult(result);
     if (failure !== null) {
-      console.warn(`[Plugin Loader] Tool ${toolName} returned an error: ${failure}`);
+      console.warn(`[Plugin Loader] Tool ${loggedName} returned an error: ${failure}`);
     }
     return result;
   };

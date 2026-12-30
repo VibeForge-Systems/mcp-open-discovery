@@ -396,3 +396,20 @@ copy of the script, run step 1 once more. It changes nobody's access.
 Entries read `oauth:<user ID>` from each connection's next token on, with no new sign-in. Entries
 written before keep the client's ID. Anything you match on `oauth-client:` for a person has to match
 `oauth:` as well.
+
+## The `--disable-sigusr1` flag
+
+The server is started with `--disable-sigusr1`, so that a plugin in the sandbox child cannot open its
+debugger ([Signals](PLUGIN_SANDBOXING.md#signals)). The image and the `npm run start*` scripts carry
+the flag, and a rerun of `scripts/install_ubuntu.sh` writes it into the systemd unit.
+
+A start command of your own needs the flag in front of the path, for example in the entry of a client
+that starts the server:
+
+```json
+"args": ["--disable-sigusr1", "/path/to/mcp-open-discovery/dist-ts/src/main.js"]
+```
+
+On Linux and macOS a server without the flag still serves every plugin, and logs a warning that names
+it. **On Windows it starts without the plugins it would run in the sandbox**, `prompts` and
+`openapi-bridge` by default, until the flag is there.

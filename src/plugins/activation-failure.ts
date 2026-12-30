@@ -1,3 +1,5 @@
+import { logText } from '../utils/log-text';
+
 /** Longest error text kept from one activation failure. */
 const FAILURE_MESSAGE_LIMIT = 300;
 /** The code recorded for an error that carries no code of its own. */
@@ -21,10 +23,7 @@ const ABSOLUTE_PATH = /(?<![\w.~:/\\-])(?:file:\/\/)?(?:[A-Za-z]:)?[/\\][^\s'"`,
 export function describeActivationFailure(error: unknown): { code: string; message: string } {
   const ownCode = error !== null && typeof error === 'object' ? (error as { code?: unknown }).code : undefined;
   const code = typeof ownCode === 'string' && ERROR_CODE_PATTERN.test(ownCode) ? ownCode : UNCLASSIFIED_ACTIVATION_CODE;
-  const text = (error instanceof Error ? error.message : String(error))
-    .replace(ABSOLUTE_PATH, '<path>')
-    .replace(/\s+/g, ' ')
-    .trim();
-  const message = text.length > FAILURE_MESSAGE_LIMIT ? `${text.slice(0, FAILURE_MESSAGE_LIMIT)}…` : text;
+  const text = (error instanceof Error ? error.message : String(error)).replace(ABSOLUTE_PATH, '<path>');
+  const message = logText(text, FAILURE_MESSAGE_LIMIT);
   return { code, message: message || code };
 }

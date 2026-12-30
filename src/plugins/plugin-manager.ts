@@ -1434,6 +1434,11 @@ async function activatePluginCapabilities(
   const runtime = tierRuntimeFor(decision, {
     repoRoot: getDeploymentRoot(),
     builtinRootFor: findBuiltinPluginRoot,
+    manifestsExcept: (name) =>
+      getAllPlugins()
+        .filter((plugin) => plugin.name !== name)
+        .flatMap((plugin) => getPlugin(plugin.id) ?? [])
+        .map((plugin) => JSON.parse(plugin.manifest_json) as PluginManifestV2),
   });
 
   const applied = beginTracking(template, pluginIdValue);

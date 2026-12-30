@@ -268,6 +268,15 @@ const MUST_EXIST = [
   // .md advertise, and mutating all three of them at once used to leave 13/13 passing.
   'test_sandbox_routing_repairs.js',
   'test_sandbox_tier_resolution.js',
+  // What the CHILD can do to its host — clause (b), and defended by nothing else: every other sandbox
+  // suite runs a child that behaves. test_sandbox_advertisement_policy.js is the only one whose child
+  // advertises a name that is not its own, test_sandbox_child_limits.js the only one whose child
+  // sends too much, never answers or writes control characters, and test_debug_signal_guard.js the
+  // only one that signals the server from the child and looks for an open debugger. Without them the
+  // rest of the group stays green with each of those checks removed.
+  'test_sandbox_advertisement_policy.js',
+  'test_sandbox_child_limits.js',
+  'test_debug_signal_guard.js',
   'test_permission_denial_classification.js',
   'test_tool_error_logging.js',
   'test_host_helper_parity.js',

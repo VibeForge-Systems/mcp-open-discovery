@@ -24,7 +24,10 @@
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
+import { guardDebugSignal } from '../runtime/debug-signal';
+import { capabilityPolicyFor, type SandboxCapabilityPolicy } from '../sandbox/advertisement-policy';
 import { computeSharedTierGrants } from '../sandbox/grants';
+import { SANDBOX_RECOVERY_TIMEOUT_MS } from '../sandbox/limits';
 import { SandboxSupervisor, type SandboxRestartResult } from '../sandbox/supervisor';
 import type { PluginCapabilityKind, PluginManifestV2 } from '../types';
 import { createLogger } from '../utils';
@@ -75,6 +78,8 @@ export interface TierRuntimeDeps {
   repoRoot: string;
   /** The manager's OWN builtin resolver — see ensureSupervisor for why this is injected. */
   builtinRootFor: (pluginName: string) => string | null;
+  /** The manifests of the installed plugins that are not called this. */
+  manifestsExcept: (pluginName: string) => PluginManifestV2[];
 }
 
 // --- the host tier ------------------------------------------------------------------------------
@@ -445,6 +450,10 @@ async function ensureSupervisor(): Promise<SandboxSupervisor> {
     throw new Error('The shared sandbox tier was asked to produce before its deployment root was known');
   }
 
+  // Before the child exists, and on every path that creates the first one. A restart needs no second
+  // call: the guard is for the life of this process.
+  guardDebugSignal();
+
   const epoch = stopEpoch;
   const startup = (async () => {
     const created = new SandboxSupervisor({
@@ -498,16 +507,20 @@ async function ensureSupervisor(): Promise<SandboxSupervisor> {
  * schema bridge cannot reconstitute — strands that claim, and every later activation of the same
  * plugin is refused with 'already active in this sandbox'. The recovery is deactivate, never retry:
  * a retry would hit the same stranded claim.
+ *
+ * The recovery gets its own short time-out: this runs while the server boots, and a child that did not
+ * answer the activation will not answer this either.
  */
 async function sandboxActivate(
   sup: SandboxSupervisor,
   pluginId: string,
   rootDir: string,
+  policy: SandboxCapabilityPolicy,
 ): Promise<CapturedRegistrations> {
   try {
-    return await sup.activate(pluginId, rootDir);
+    return await sup.activate(pluginId, rootDir, policy);
   } catch (error) {
-    await sup.deactivate(pluginId).catch(() => undefined);
+    await sup.deactivate(pluginId, SANDBOX_RECOVERY_TIMEOUT_MS).catch(() => undefined);
     throw error;
   }
 }
@@ -523,8 +536,9 @@ const sharedSandboxRuntime: TierRuntime = {
     // that declares one would die inside the child on its first require, attributed to nothing.
     assertNoHostDependencies(manifest, 'the shared sandbox child');
 
+    const policy = capabilityPolicyFor(manifest, sharedDeps?.manifestsExcept(manifest.name) ?? []);
     const sup = await ensureSupervisor();
-    const captured = await sandboxActivate(sup, pluginId, rootDir);
+    const captured = await sandboxActivate(sup, pluginId, rootDir, policy);
     routedIds.add(pluginId);
     return { captured, registeredOnTemplate: false };
   },

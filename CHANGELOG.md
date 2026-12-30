@@ -119,6 +119,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **What the plugin sandbox child can do to the server is bounded.**
+  [Plugin sandboxing](docs/PLUGIN_SANDBOXING.md#limits-on-what-the-child-sends) lists the limits.
+  - A routed plugin registers only the capabilities its manifest declares or, for `openapi-bridge`,
+    tools with a prefix from `OPENAPI_BRIDGE_CONFIG`. Anything else fails its activation with
+    `ERR_SANDBOX_ADVERTISEMENT_REFUSED`.
+  - A signal from the child does not open the server's debugger. The image, the systemd unit, the
+    `npm run start*` scripts and the documented client entries start Node with `--disable-sigusr1`. A
+    server started without it ignores `SIGUSR1` and logs a warning; on Windows it starts without the
+    routed plugins until the flag is added.
+  - Protocol messages, results, capability lists, schemas and stderr output from the child have fixed
+    limits. A result over 20 MiB fails that call with `ERR_SANDBOX_RESULT_TOO_LARGE`.
+  - The server does not compile a `pattern` from a routed plugin's schema, so `tools/list` leaves it
+    out. The child still enforces it.
+  - A `sandbox` field in the `structuredContent` of a routed plugin's result arrives as
+    `sandbox_from_plugin`. Child text in the log and the audit trail is one line without control
+    characters, and an activation error in the child's words is marked as reported by it.
+  - The child can still stop or suspend the server with a signal, which
+    [Signals](docs/PLUGIN_SANDBOXING.md#signals) describes.
 - **Access to `/mcp` through the Keycloak realm is a role.** The realm issues the `mcp:` scopes, and the
   audience that comes with them, only to users and service accounts that hold the new realm role
   `mcp-access`. MCP clients still register themselves. **An existing realm has to be updated once, and
