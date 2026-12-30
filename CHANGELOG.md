@@ -162,9 +162,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the marketplace answers at.
   - A copy of `registry-tools` or `marketplace` that does not ship with the server no longer looks for
     the server's code in the working directory. Its tools answer with an error.
+- **On an Ubuntu host the application belongs to root, and root takes nothing from it.** An existing
+  host moves over with the next installer run.
+  [Upgrading](docs/UPGRADING.md#the-ubuntu-installer-and-push-to-deploy) lists who has to change
+  something, and the setting for it where there is one.
+  - `/opt/mcp-open-discovery` is owned by root (was `mcpod`), and the service only reads it.
+  - The installer installs the files git tracks (was the whole working tree, a `.env` and `data/`
+    included). It does not run from `/opt/mcp-open-discovery` or from files `mcpod` owns.
+  - The installer's build runs in a sandboxed systemd unit and takes no npm setting from the shell or
+    `~/.npmrc`. Proxy variables still reach it.
+  - `od-deploy` takes its settings from `/etc/mcp-open-discovery/od-deploy.conf` and no longer from
+    `OD_*` environment variables, and refuses a commit that tracks a symbolic link.
+  - The installer no longer writes `/etc/snmp/snmp.conf` or `/usr/share/snmp/mibs`. The MIB files are
+    the service's own, in `/usr/local/share/mcp-open-discovery/mibs`.
 
 ### Security
 
+- **What an install, an image build and CI download is pinned to its content.** Container images are
+  named by digest, `cloudflared`, the MIB files and the merge bar's gitleaks have a SHA-256 that is
+  checked before use, and better-sqlite3 is compiled instead of downloaded in the installer,
+  `od-deploy`, the image and CI. Dependabot raises images, actions and npm packages.
+  [What is pinned](docs/INSTALL.md#what-is-pinned) also lists what is not.
+- **The installer keeps secrets off command lines and out of readable files.** The broker password
+  goes to `rabbitmqctl` on standard input, and a file with secrets has mode `0600` or `0640` from the
+  moment it exists.
+- **The installer ends with a check of who can write what root runs**, which
+  `scripts/check_install_ownership.sh` repeats at any time.
 - **What the plugin sandbox child can do to the server is bounded.**
   [Plugin sandboxing](docs/PLUGIN_SANDBOXING.md#limits-on-what-the-child-sends) lists the limits.
   - A routed plugin registers only the capabilities its manifest declares or, for `openapi-bridge`,

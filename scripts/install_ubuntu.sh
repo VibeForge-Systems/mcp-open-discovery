@@ -9,7 +9,7 @@
 # containers use docker/compose.yml instead.
 #
 # Layout:
-#   /opt/mcp-open-discovery          application (read-only at runtime)
+#   /opt/mcp-open-discovery          application: root's, the service account reads it
 #   /var/lib/mcp-open-discovery      data dir, plugin store, plugin DB
 #   /etc/mcp-open-discovery          server.env (holds generated secrets, 0640)
 #
@@ -19,6 +19,10 @@
 # take the template values instead.
 
 set -euo pipefail
+
+# What this run creates is readable by everyone and writable by root, whatever the shell it was
+# started from says. Files that hold secrets are made under umask 077 (secret_file below).
+umask 022
 
 CYAN='\033[0;36m'
 YELLOW='\033[1;33m'
@@ -72,8 +76,9 @@ START_SERVICE=true
 # here. See ATTRIBUTION in scripts/lib/env_merge.sh.
 FLAGS_TYPED=()
 
-SNMP_MIBS=(SNMPv2-MIB IF-MIB IP-MIB HOST-RESOURCES-MIB SNMP-FRAMEWORK-MIB)
-MIB_BASE_URL="https://raw.githubusercontent.com/librenms/librenms/master/mibs"
+# The service's own MIB files. The unit names the directory, and no other user of Net-SNMP on the
+# host sees it.
+MIB_DIR="/usr/local/share/mcp-open-discovery/mibs"
 
 APT_PACKAGES=(
 	ca-certificates curl wget git rsync openssl
@@ -97,6 +102,7 @@ die()  { echo -e "${RED}error: $*${NC}" >&2; exit 1; }
 # silent, which is exactly how a benign `rabbitmqctl add_user` failure once ended
 # the run with no message, leaving the env file unwritten and the service never
 # restarted. Report where it happened before exiting.
+# shellcheck disable=SC2154 # status is assigned in the trap itself
 trap 'status=$?; echo -e "\n${RED}error: aborted at line ${LINENO}: ${BASH_COMMAND} (exit ${status})${NC}" >&2; echo -e "${GRAY}    nothing after this point ran — re-run once the cause is fixed${NC}" >&2' ERR
 
 usage() {
@@ -176,10 +182,82 @@ if [[ -z "$HTTP_BIND" ]]; then
 	if [[ "$WITH_OAUTH" == true ]]; then HTTP_BIND="0.0.0.0"; else HTTP_BIND="127.0.0.1"; fi
 fi
 
-# Run a command as the service account. runuser does not set HOME for a
-# non-login shell, and npm needs one for its cache.
-as_app_user() {
-	runuser -u "$APP_USER" -- env HOME="$DATA_DIR" "$@"
+# What this run leaves behind only while it runs. If it stops between moving the old application tree
+# out and the new one in, the old one goes back.
+WORK_DIR=""
+BUILD_ROOT=""
+env_stage=""
+cleanup() {
+	if [[ -n "$BUILD_ROOT" ]]; then
+		if [[ -d "${BUILD_ROOT}/previous" && ! -e "$APP_DIR" ]]; then
+			mv -- "${BUILD_ROOT}/previous" "$APP_DIR"
+		fi
+		rm -rf -- "$BUILD_ROOT"
+	fi
+	[[ -z "$WORK_DIR" ]] || rm -rf -- "$WORK_DIR"
+	[[ -z "$env_stage" ]] || rm -rf -- "$env_stage"
+}
+trap cleanup EXIT
+
+# Writes standard input to a file only root can read. It is written beside the target and renamed,
+# so at no moment does it have another mode or half its content.
+secret_file() {
+	local tmp
+	tmp="$(umask 077 && mktemp "$(dirname -- "$1")/.secret.XXXXXX")"
+	if ! cat >"$tmp" || ! mv -f -- "$tmp" "$1"; then
+		rm -f -- "$tmp"
+		return 1
+	fi
+}
+
+# Runs one build step in the tree being built ($1), as the service account, in a transient unit.
+#
+# npm ci runs the install scripts of every dependency. The unit is confined as the one od-deploy
+# builds in is (build_step in scripts/deploy/od-deploy.sh, which gives the reasons for each setting;
+# testing/test_install_app_tree.js keeps the two lists the same): the filesystem is read-only but for
+# the tree and a HOME made for this run, and the server's state and secrets are not there.
+#
+# The environment is systemd's own, so no npm setting comes from the shell this was started from. A
+# proxy and an extra CA certificate do, by name: systemd-run reads the values from its environment,
+# and they never appear on a command line.
+build_step() {
+	local tree="$1" name
+	shift
+	local -a pass=()
+	for name in HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy NODE_EXTRA_CA_CERTS; do
+		[[ -z "${!name:-}" ]] || pass+=("--setenv=${name}")
+	done
+	# better-sqlite3 is compiled here rather than downloaded: its release publishes no checksum for the
+	# prebuilt binary. With the headers of the installed Node.js present, nothing is fetched for it.
+	pass+=(--setenv=npm_config_build_from_source=true)
+	[[ ! -f /usr/include/node/node.h ]] || pass+=(--setenv=npm_config_nodedir=/usr)
+	systemd-run --quiet --wait --pipe --collect \
+		--uid="$APP_USER" --gid="$APP_USER" \
+		-p WorkingDirectory="$tree" \
+		--setenv=HOME="$BUILD_HOME" "${pass[@]}" \
+		-p ProtectSystem=strict \
+		-p ReadWritePaths="$tree" \
+		-p ReadWritePaths="$BUILD_HOME" \
+		-p InaccessiblePaths="$DATA_DIR" \
+		-p InaccessiblePaths="-${ENV_FILE}" \
+		-p ProtectHome=yes \
+		-p PrivateTmp=yes \
+		-p PrivateDevices=yes \
+		-p NoNewPrivileges=yes \
+		-p CapabilityBoundingSet= \
+		-p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK" \
+		-p RestrictNamespaces=yes \
+		-p RestrictSUIDSGID=yes \
+		-p RestrictRealtime=yes \
+		-p LockPersonality=yes \
+		-p SystemCallArchitectures=native \
+		-p ProtectKernelTunables=yes \
+		-p ProtectKernelModules=yes \
+		-p ProtectKernelLogs=yes \
+		-p ProtectControlGroups=yes \
+		-p ProtectClock=yes \
+		-p ProtectHostname=yes \
+		-- "$@" </dev/null
 }
 
 # Read a key back from an existing env file.
@@ -204,6 +282,13 @@ existing_env_value() {
 step "Preflight"
 
 [[ $EUID -eq 0 ]] || die "must run as root (use sudo)"
+
+# Root is about to run the files beside this one. Earlier releases gave the installed tree to the
+# service account, so a copy there is not one to run as root.
+if id -u "$APP_USER" &>/dev/null &&
+	[[ -n "$(find "$SCRIPT_DIR" "$(dirname -- "$SCRIPT_DIR")" -maxdepth 2 -user "$APP_USER" -print -quit)" ]]; then
+	die "the files in $(dirname -- "$SCRIPT_DIR") belong to ${APP_USER}, the service account. Run the installer from a checkout of your own"
+fi
 
 if [[ -r /etc/os-release ]]; then
 	# shellcheck disable=SC1091
@@ -313,29 +398,6 @@ else
 	warn "setcap on /usr/bin/nmap failed; SYN scans will fall back to TCP connect"
 fi
 
-# ---------------------------------------------------------------- snmp mibs --
-
-step "Configuring SNMP MIBs"
-
-mkdir -p /etc/snmp /usr/share/snmp/mibs
-echo 'mibs +ALL' > /etc/snmp/snmp.conf
-
-for mib in "${SNMP_MIBS[@]}"; do
-	target="/usr/share/snmp/mibs/${mib}"
-	if [[ -s "$target" ]]; then
-		info "${mib} already present"
-		continue
-	fi
-	if wget -q --timeout=30 --tries=3 "${MIB_BASE_URL}/${mib}" -O "$target"; then
-		info "fetched ${mib}"
-	else
-		# Match the container image: a missing MIB degrades output but must not
-		# abort the install.
-		rm -f "$target"
-		warn "could not fetch ${mib} — SNMP output will show numeric OIDs"
-	fi
-done
-
 # --------------------------------------------------------- account and dirs --
 
 step "Creating service account and directories"
@@ -349,69 +411,94 @@ fi
 
 # plugin-staging is where an archive unpacks before it is copied into place. Created here so it
 # exists with the right owner before the first install rather than being made at runtime.
-mkdir -p "$APP_DIR" "$DATA_DIR/plugins" "$DATA_DIR/plugin-staging" "$ENV_DIR"
+mkdir -p "$DATA_DIR/plugins" "$DATA_DIR/plugin-staging"
 chown -R "$APP_USER:$APP_USER" "$DATA_DIR"
 chmod 750 "$DATA_DIR"
-ok "prepared ${APP_DIR}, ${DATA_DIR}, ${ENV_DIR}"
+# Root's, whatever an earlier run under another umask left.
+install -d -m 755 -o root -g root "$ENV_DIR"
+ok "prepared ${DATA_DIR}, ${ENV_DIR}"
 
 # -------------------------------------------------------------------- source --
 
-step "Staging application source"
+step "Finding the application source"
 
-repo_root=""
+WORK_DIR="$(mktemp -d)"
+
+# Where this run takes the application from, and every script and setting root uses. It is never the
+# installed tree.
+source_root=""
 if [[ "$FORCE_CLONE" == false ]] \
 	&& git -C "$SCRIPT_DIR" rev-parse --show-toplevel &>/dev/null \
 	&& [[ -f "$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)/package.json" ]]; then
-	repo_root="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
-	info "installing from local checkout: ${repo_root}"
-fi
-
-if [[ "$repo_root" == "$APP_DIR" ]]; then
-	# Already running from the installed tree (a re-run in place). Nothing to
-	# stage — syncing a directory onto itself with --delete would be destructive.
-	info "already running from ${APP_DIR}; skipping staging"
-elif [[ -n "$repo_root" ]]; then
-	# --delete keeps the target a faithful mirror across re-runs; node_modules
-	# and build output are excluded so they are rebuilt natively on this host.
-	rsync -a --delete \
-		--exclude '.git' \
-		--exclude 'node_modules' \
-		--exclude 'dist-ts' \
-		--exclude 'plugins/src/*/dist' \
-		"${repo_root}/" "${APP_DIR}/"
-	ok "synced working copy to ${APP_DIR}"
+	source_root="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"
+	[[ "$(realpath -- "$source_root")" != "$(realpath -m -- "$APP_DIR")" ]] \
+		|| die "${APP_DIR} is where the application is installed, and this run replaces it. Move the checkout elsewhere and run the installer there"
+	info "installing from local checkout: ${source_root}"
 else
-	if [[ -d "${APP_DIR}/.git" ]]; then
-		info "refreshing existing clone at ${APP_DIR}"
-		git -C "$APP_DIR" remote set-url origin "$REPO_URL"
-		git -C "$APP_DIR" fetch --depth 1 origin "$REPO_REF"
-		git -C "$APP_DIR" checkout -f FETCH_HEAD
-	else
-		info "cloning ${REPO_URL} (${REPO_REF})"
-		# Remove the directory outright: `rm -rf dir/*` would leave dotfiles
-		# behind and git refuses to clone into a non-empty directory.
-		rm -rf "${APP_DIR:?}"
-		git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" "$APP_DIR"
-	fi
-	ok "source at $(git -C "$APP_DIR" rev-parse --short HEAD)"
+	info "fetching ${REPO_URL} (${REPO_REF})"
+	source_root="${WORK_DIR}/source"
+	git init -q "$source_root"
+	git -C "$source_root" fetch -q --depth 1 "$REPO_URL" "$REPO_REF"
+	git -C "$source_root" checkout -q --detach FETCH_HEAD
+	ok "source at $(git -C "$source_root" rev-parse --short HEAD)"
 fi
 
-chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+for lib in app_tree.sh env_merge.sh pins.env; do
+	[[ -f "${source_root}/scripts/lib/${lib}" ]] || die "missing scripts/lib/${lib} in ${source_root} (is the checkout complete?)"
+done
+# shellcheck source-path=SCRIPTDIR source=lib/app_tree.sh
+. "${source_root}/scripts/lib/app_tree.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/pins.env
+. "${source_root}/scripts/lib/pins.env"
 
 # --------------------------------------------------------------------- build --
 
-step "Installing dependencies and building"
+step "Building the application"
 
-cd "$APP_DIR"
+# Beside the live tree, so a build that fails changes nothing. The service account builds, in a
+# directory of root's, and what goes live is root's copy of the result.
+BUILD_ROOT="$(mktemp -d "${APP_DIR}.build.XXXXXX")"
+chmod 755 "$BUILD_ROOT"
+BUILD_HOME="${BUILD_ROOT}/home"
+build_tree="${BUILD_ROOT}/tree"
+new_tree="${BUILD_ROOT}/app"
+install -d -m 700 -o "$APP_USER" -g "$APP_USER" "$BUILD_HOME"
+install -d -m 755 -o "$APP_USER" -g "$APP_USER" "$build_tree"
+install -d -m 755 "$new_tree"
+app_tree_export "$source_root" "$build_tree" "${APP_USER}:${APP_USER}"
+ok "copied the files git tracks"
+
 info "npm ci (this compiles better-sqlite3 natively; may take a few minutes)"
-as_app_user npm ci --no-fund --no-audit
-as_app_user npm run build
+build_step "$build_tree" npm ci --no-fund --no-audit
+build_step "$build_tree" npm run build
 ok "built typed runtime and blessed plugins"
 
 # Drop dev-only dependencies from the deployed tree. This also removes the
 # eslint toolchain, which is where most of the audited advisories live.
-as_app_user npm prune --omit=dev
+build_step "$build_tree" npm prune --omit=dev
 ok "pruned dev dependencies"
+[[ -f "${build_tree}/dist-ts/src/main.js" ]] || die "the build produced no dist-ts/src/main.js"
+
+app_tree_take "$build_tree" "$new_tree"
+app_tree_export "$source_root" "$new_tree" root:root
+[[ ! -e "$APP_DIR" ]] || mv -- "$APP_DIR" "${BUILD_ROOT}/previous"
+mv -- "$new_tree" "$APP_DIR"
+ok "installed ${APP_DIR}, owned by root"
+
+# ---------------------------------------------------------------- snmp mibs --
+
+step "Installing SNMP MIBs for the service"
+
+install -d -m 755 -o root -g root "$(dirname -- "$MIB_DIR")" "$MIB_DIR"
+sh "${source_root}/scripts/lib/fetch_mibs.sh" "$MIB_DIR" \
+	|| warn "a MIB file was refused, as above. Its names are unknown to the snmp tools; numeric OIDs work"
+info "in ${MIB_DIR}, which only the service reads"
+if [[ -f /etc/snmp/snmp.conf && "$(</etc/snmp/snmp.conf)" == 'mibs +ALL' ]]; then
+	warn "/etc/snmp/snmp.conf holds only 'mibs +ALL', which earlier releases of this installer wrote"
+	warn "for every user of Net-SNMP on this host. The service no longer needs it. To go back to the"
+	warn "file Ubuntu ships: rm /etc/snmp/snmp.conf, then"
+	warn "apt-get install --reinstall -o Dpkg::Options::=--force-confmiss \$(dpkg -S /etc/snmp/snmp.conf | cut -d: -f1)"
+fi
 
 # ------------------------------------------------------------------- rabbitmq --
 
@@ -445,21 +532,23 @@ if [[ "$WITH_AMQP" == true ]]; then
 	# env file unwritten and the service never restarted.Each call is therefore
 	# checked explicitly and its output surfaced before aborting.
 	#
+	# The password goes in on standard input: every account can read a command line.
+	#
 	# `list_users` is parsed without --formatter json: the flag is not carried by
 	# every rabbitmq-server build, and a formatter mismatch silently sent an
 	# existing user down the add_user path.
 	rabbit_out=""
 	if rabbit_out="$(rabbitmqctl list_users 2>&1)" && grep -qE "^${AMQP_USER}[[:space:]]" <<<"$rabbit_out"; then
-		if ! rabbit_out="$(rabbitmqctl change_password "$AMQP_USER" "$amqp_password" 2>&1)"; then
+		if ! rabbit_out="$(rabbitmqctl change_password "$AMQP_USER" <<<"$amqp_password" 2>&1)"; then
 			warn "rabbitmqctl change_password failed:"
 			warn "  ${rabbit_out}"
 			die "could not update the AMQP password for '${AMQP_USER}'"
 		fi
 		info "updated the password for existing broker user '${AMQP_USER}'"
-	elif ! rabbit_out="$(rabbitmqctl add_user "$AMQP_USER" "$amqp_password" 2>&1)"; then
+	elif ! rabbit_out="$(rabbitmqctl add_user "$AMQP_USER" <<<"$amqp_password" 2>&1)"; then
 		if grep -qi 'already exists' <<<"$rabbit_out"; then
 			# The listing check missed it; recover rather than abort.
-			if ! rabbit_out="$(rabbitmqctl change_password "$AMQP_USER" "$amqp_password" 2>&1)"; then
+			if ! rabbit_out="$(rabbitmqctl change_password "$AMQP_USER" <<<"$amqp_password" 2>&1)"; then
 				warn "  ${rabbit_out}"
 				die "user '${AMQP_USER}' exists but its password could not be updated"
 			fi
@@ -517,6 +606,7 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	# address space" and nothing starts. Collect the pools already in use and
 	# pick a free /24 rather than failing.
 	if [[ -z "$DOCKER_SUBNET_PREFIX" ]]; then
+		# shellcheck disable=SC2046 # one argument per network id is what is wanted
 		in_use="$(docker network inspect $(docker network ls -q) \
 			--format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null | tr ' ' '\n' | grep -v '^$' || true)"
 		for candidate in 10.253.0 10.199.0 10.198.0 172.31.240 192.168.243; do
@@ -609,8 +699,7 @@ if [[ "$WITH_OAUTH" == true ]]; then
 		printf 'KEYCLOAK_DB_PASSWORD=%s\n' "$keycloak_db_password"
 		printf 'MCP_REALM_USER_PASSWORD=%s\n' "$realm_user_password"
 		printf 'MCP_OAUTH_CLIENT_SECRET=%s\n' "$oauth_client_secret"
-	} > "${ENV_DIR}/keycloak-admin.env"
-	chmod 600 "${ENV_DIR}/keycloak-admin.env"
+	} | secret_file "${ENV_DIR}/keycloak-admin.env"
 
 	# Start only the keycloak service. A bare `--profile oauth up` would also
 	# start mcp-server in a container, which would fight the systemd instance
@@ -629,8 +718,7 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	# use change_me_dev_only for the database. Written before `up` so the same
 	# values drive both this run and any later manual command.
 	compose_env="${APP_DIR}/docker/.env"
-	umask 077
-	cat > "$compose_env" <<-ENVEOF
+	secret_file "$compose_env" <<-ENVEOF
 		# Generated by scripts/install_ubuntu.sh — contains secrets, mode 0600.
 		# Consumed automatically by docker compose in this directory.
 		MCP_NETWORK_PREFIX=${DOCKER_SUBNET_PREFIX}
@@ -641,8 +729,6 @@ if [[ "$WITH_OAUTH" == true ]]; then
 		MCP_OAUTH_CLIENT_SECRET=${oauth_client_secret}
 		MCP_REALM_USER_PASSWORD=${realm_user_password}
 	ENVEOF
-	umask 022
-	chmod 600 "$compose_env"
 	info "wrote ${compose_env} (0600) so compose is usable without this script"
 
 	MCP_OAUTH_CLIENT_SECRET="$oauth_client_secret" \
@@ -683,9 +769,7 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	# --import-realm is a no-op once the realm exists: a JSON-only change would
 	# fix fresh installs and leave every existing one to be fixed by hand.
 	#
-	# This run's own copy first: APP_DIR belongs to the service account.
-	realm_script="${SCRIPT_DIR}/keycloak-realm.js"
-	[[ -f "$realm_script" ]] || realm_script="${APP_DIR}/scripts/keycloak-realm.js"
+	realm_script="${APP_DIR}/scripts/keycloak-realm.js"
 	[[ -f "$realm_script" ]] || die "missing ${realm_script} (is the checkout complete?)"
 	realm_args=(--keycloak-url "http://127.0.0.1:${KEYCLOAK_PORT}" --realm "$KEYCLOAK_REALM"
 		--client-id "$OAUTH_CLIENT_ID" --dcr-trusted-hosts "$DCR_TRUSTED_HOSTS")
@@ -729,13 +813,17 @@ if [[ "$WITH_TUNNEL" == true ]]; then
 
 	if ! command -v cloudflared &>/dev/null; then
 		arch="$(dpkg --print-architecture)"
-		deb="/tmp/cloudflared-${arch}.deb"
-		if curl -fsSL --max-time 60 \
-			"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${arch}.deb" -o "$deb"; then
-			apt-get install -y -qq "$deb"
-			rm -f "$deb"
+		sum_name="CLOUDFLARED_SHA256_${arch^^}"
+		deb="${WORK_DIR}/cloudflared.deb"
+		if [[ -z "${!sum_name:-}" ]]; then
+			warn "no pinned cloudflared for ${arch}; install it manually"
+		elif ! curl -fsSL --max-time 60 -o "$deb" \
+			"https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-${arch}.deb"; then
+			warn "could not download cloudflared ${CLOUDFLARED_VERSION} for ${arch}; install it manually"
+		elif ! sha256sum -c >/dev/null 2>&1 <<<"${!sum_name}  ${deb}"; then
+			die "the cloudflared ${CLOUDFLARED_VERSION} package for ${arch} does not match its pinned SHA-256; nothing of it was installed"
 		else
-			warn "could not download cloudflared for ${arch}; install it manually"
+			apt-get install -y -qq "$deb"
 		fi
 	fi
 
@@ -821,14 +909,11 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	warn "  OAUTH_REQUIRE_HTTPS=false in ${ENV_FILE} accepts it, on a network you trust"
 fi
 
-template="${APP_DIR}/scripts/server.env.template"
+template="${source_root}/scripts/server.env.template"
 [[ -f "$template" ]] || die "missing ${template} (is the checkout complete?)"
 
-# Sourced from APP_DIR rather than SCRIPT_DIR, for the same reason the template
-# is read from there: this script can be run detached from a checkout, and the
-# staged tree is the one guaranteed to be present and to match the template.
-env_merge_lib="${APP_DIR}/scripts/lib/env_merge.sh"
-[[ -f "$env_merge_lib" ]] || die "missing ${env_merge_lib} (is the checkout complete?)"
+# From the source this run installs, like the template, so that the two match.
+env_merge_lib="${source_root}/scripts/lib/env_merge.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/env_merge.sh
 . "$env_merge_lib"
 
@@ -904,6 +989,7 @@ fi
 # it 0700, so the rendered secrets are not readable in the window before the
 # move.
 env_stage="$(mktemp -d "${ENV_DIR}/.install.XXXXXX")"
+umask 077
 
 {
 	echo "# Generated by scripts/install_ubuntu.sh on $(date -Is)."
@@ -1013,6 +1099,8 @@ chown root:"$APP_USER" "${env_stage}/merged"
 chmod 640 "${env_stage}/merged"
 mv -f "${env_stage}/merged" "$ENV_FILE"
 rm -rf "${env_stage:?}"
+env_stage=""
+umask 022
 ok "wrote environment (root:${APP_USER}, mode 0640)"
 
 # ------------------------------------------------------------------ systemd --
@@ -1081,7 +1169,7 @@ CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 # NoNewPrivileges=yes, and verify a SYN scan still succeeds before trusting
 # the override.
 
-# The application tree is read-only at runtime; all writes go to DATA_DIR.
+# The application tree is root's and read-only here; all writes go to DATA_DIR.
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
@@ -1167,6 +1255,11 @@ MemoryMax=1G
 # off tmpfs removed the accidental cleanup PrivateTmp used to provide.
 Environment=PLUGIN_STAGING_DIR=${DATA_DIR}/plugin-staging
 
+# The MIB files the snmp tools look names up in, added to the ones Net-SNMP finds by itself. Set here
+# and not in /etc/snmp/snmp.conf, which every user of Net-SNMP on the host reads.
+Environment=MIBDIRS=+${MIB_DIR}
+Environment=MIBS=+ALL
+
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=${SERVICE_NAME}
@@ -1175,6 +1268,8 @@ SyslogIdentifier=${SERVICE_NAME}
 WantedBy=multi-user.target
 EOF
 
+chown root:root "$UNIT_FILE"
+chmod 644 "$UNIT_FILE"
 systemctl daemon-reload
 ok "installed ${UNIT_FILE}"
 
@@ -1229,6 +1324,14 @@ if [[ "$WITH_OAUTH" == true ]]; then
 		warn "server until this passes: node ${realm_script} verify"
 	fi
 fi
+
+step "Checking who can write what root runs"
+
+if ! writable="$("${APP_DIR}/scripts/check_install_ownership.sh")"; then
+	echo "$writable" >&2
+	die "${APP_USER} can write the files above, which root reads or runs"
+fi
+ok "nothing root runs or reads as configuration is writable by ${APP_USER}"
 
 step "Done"
 echo -e "  Service   ${CYAN}systemctl status ${SERVICE_NAME}${NC}"

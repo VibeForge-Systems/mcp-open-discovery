@@ -49,7 +49,7 @@ services:
       amqp-smoke-network:
 
   rabbitmq:
-    image: rabbitmq:3.13-management
+    image: rabbitmq:3.13-management@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69
     ports:
       - '127.0.0.1:5672:5672'
       # Management UI: loopback only. Same reasoning as the main stack — the

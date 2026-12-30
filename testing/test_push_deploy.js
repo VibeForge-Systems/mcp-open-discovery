@@ -16,11 +16,14 @@
 //     starts it, instead of leaving the host down and saying nothing changed;
 //   - whatever a build left running as the service account is ended before root copies or moves
 //     what that account owns;
+//   - nothing the caller exports changes a path, an account or a command, and root writes nothing
+//     through a link the pushed tree brings;
+//   - a tree that goes live is root's, and the service account can only read it;
 //   - the one command the deploy account may run as root, od-deploy-push, grants "deploy a tag"
 //     and nothing else, and the sudoers rule is one every sudo accepts.
 //
-// HOW. The script is bash, so it is run as bash, against a temporary directory: every path it
-// touches is a variable, and the commands that need root or systemd (systemctl, systemd-run,
+// HOW. The script is run as it is on a host, against a temporary directory: every path it touches is a
+// setting, given with --config, and the commands that need root or systemd (systemctl, systemd-run,
 // runuser, curl, npm, sudo, pkill, pgrep) are stubs on PATH. pkill and pgrep MUST be: the test runs od-deploy
 // with its own account as the service account, and the real pkill would end this process. git, rsync, flock, tar and ssh-keygen are the real
 // ones. The stubs model the two things the rollback promise is about: `systemctl start` appends a
@@ -64,8 +67,11 @@ function must(cmd, args, options) {
 
 const STUBS = path.join(TMP, 'stubs');
 fs.mkdirSync(STUBS);
+// od-deploy drops its caller's environment, so what a stub needs to know is in a file it reads.
+const STUB_VARS = path.join(STUBS, 'vars');
+const STUB_HEAD = `#!/usr/bin/env bash\n[[ ! -f '${STUB_VARS}' ]] || . '${STUB_VARS}'\n`;
 function stub(name, body) {
-  fs.writeFileSync(path.join(STUBS, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(STUBS, name), `${STUB_HEAD}${body}\n`, { mode: 0o755 });
 }
 // runuser -u <user> -- <command...>
 stub('runuser', '[[ -n "${STUB_CALLS:-}" ]] && echo "$*" >>"$STUB_CALLS.runuser"\nshift 3\nexec "$@"');
@@ -94,6 +100,9 @@ stub(
   ].join('\n'),
 );
 stub('pgrep', 'exit 1');
+// The real one, recorded: a run without root can only give files to itself.
+const REAL_CHOWN = must('sh', ['-c', 'command -v chown']);
+stub('chown', `echo "$* after $(tail -n 1 "$STUB_CALLS" 2>/dev/null)" >>"$STUB_CALLS.chown"\nexec ${REAL_CHOWN} "$@"`);
 // The service listens where STUB_LISTEN says (6270 on loopback unless a check moves it), and curl
 // records every URL it is asked for: a health check aimed anywhere else is refused, as a closed
 // port would refuse it.
@@ -238,7 +247,6 @@ function sandbox() {
     ...BASE_ENV,
     PATH: `${STUBS}${path.delimiter}${BASE_ENV.PATH}`,
     STUB_CALLS: dirs.calls,
-    OD_DEPLOY_ALLOW_NONROOT: '1',
     OD_DEPLOY_REPO: BARE,
     OD_DEPLOY_USER: os.userInfo().username,
     OD_APP_USER: os.userInfo().username,
@@ -258,8 +266,20 @@ function sandbox() {
   return dirs;
 }
 
-function deploy(box, args, extraEnv = {}) {
-  const result = sh('bash', [OD_DEPLOY, ...args], { env: { ...box.envVars, ...extraEnv } });
+const shellQuote = (value) => `'${String(value).replace(/'/g, "'\\''")}'`;
+/** The od-deploy.conf for these settings, and the stubs' variables. */
+function configure(box, extra = {}) {
+  const { PATH, ...vars } = { ...box.envVars, ...extra };
+  const own = Object.entries(vars).filter(([name]) => /^(OD|STUB|FAIL)_/.test(name));
+  fs.writeFileSync(STUB_VARS, own.map(([name, value]) => `export ${name}=${shellQuote(value)}\n`).join(''));
+  const file = path.join(box.root, 'od-deploy.conf');
+  const settings = own.filter(([name]) => name.startsWith('OD_')).map(([name, value]) => `${name}=${value}\n`);
+  fs.writeFileSync(file, `# settings of this test\n\n${settings.join('')}OD_PATH=${PATH}\n`, { mode: 0o600 });
+  return file;
+}
+
+function deploy(box, args, extra = {}, env = BASE_ENV) {
+  const result = sh(OD_DEPLOY, ['--config', configure(box, extra), ...args], { env });
   return { status: result.status, output: `${result.stdout}${result.stderr}` };
 }
 
@@ -281,8 +301,19 @@ const REAL_RSYNC = must('sh', ['-c', 'command -v rsync']);
 const REAL_MV = must('sh', ['-c', 'command -v mv']);
 function failing(name, body) {
   const dir = fs.mkdtempSync(path.join(TMP, `failing-${name}-`));
-  fs.writeFileSync(path.join(dir, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, name), `${STUB_HEAD}${body}\n`, { mode: 0o755 });
   return (box) => ({ PATH: `${dir}${path.delimiter}${box.envVars.PATH}` });
+}
+
+/** A copy of a script with the one line that holds this fixed path changed to another. */
+function withPath(script, fixed, other) {
+  const lines = read(script).split('\n');
+  const at = lines.flatMap((line, i) => (new RegExp(`^[A-Z_]+=${fixed}$`).test(line) ? [i] : []));
+  assert.strictEqual(at.length, 1, `${path.basename(script)} names ${fixed} once, as a constant`);
+  lines[at[0]] = lines[at[0]].replace(fixed, other);
+  const copy = path.join(fs.mkdtempSync(path.join(TMP, 'copy-')), path.basename(script));
+  fs.writeFileSync(copy, lines.join('\n'), { mode: 0o755 });
+  return copy;
 }
 
 let checks = 0;
@@ -367,6 +398,9 @@ check('each build step runs as the service account in a sandboxed transient unit
     '-p',
     `WorkingDirectory=${tree}`,
     `--setenv=HOME=${home}`,
+    // The SQLite addon is compiled: nobody publishes a checksum for the prebuilt one.
+    '--setenv=npm_config_build_from_source=true',
+    ...(fs.existsSync('/usr/include/node/node.h') ? ['--setenv=npm_config_nodedir=/usr'] : []),
     // Read-only, but for the tree being built and the build's own home, which holds npm's cache.
     '-p',
     'ProtectSystem=strict',
@@ -958,13 +992,172 @@ check('the lock is in a directory of the account that deploys, and opening it tr
   assert.ok(!fs.existsSync(path.join(elsewhere, 'lock')), 'nothing was created through the link');
 });
 
+check('nothing the caller exports changes what a deploy reads, writes or runs', () => {
+  const box = sandbox();
+  const planted = path.join(TMP, 'planted');
+  fs.mkdirSync(planted);
+  const ran = path.join(TMP, 'planted-ran');
+  for (const name of ['git', 'systemctl', 'runuser', 'npm', 'find', 'date']) {
+    fs.writeFileSync(path.join(planted, name), `#!/bin/sh\necho ${name} >>'${ran}'\nexit 1\n`, { mode: 0o755 });
+  }
+  fs.writeFileSync(path.join(planted, 'bash-env'), `echo BASH_ENV >>'${ran}'\n`);
+  const elsewhere = Object.fromEntries(
+    Object.keys(box.envVars)
+      .filter((name) => name.startsWith('OD_'))
+      .map((name) => [name, path.join(planted, 'elsewhere', name)]),
+  );
+  const result = deploy(
+    box,
+    ['v1.0.1'],
+    {},
+    {
+      ...BASE_ENV,
+      ...elsewhere,
+      OD_HEALTH_URL: 'http://192.0.2.1/health',
+      OD_KEEP: 'x',
+      PATH: `${planted}${path.delimiter}${BASE_ENV.PATH}`,
+      BASH_ENV: path.join(planted, 'bash-env'),
+      'BASH_FUNC_stat%%': `() { echo function >>'${ran}'; }`,
+      GIT_DIR: planted,
+      TMPDIR: planted,
+    },
+  );
+  assert.strictEqual(result.status, 0, result.output);
+  assert.strictEqual(revision(box), commits['v1.0.1']);
+  assert.ok(!fs.existsSync(ran), `ran from the caller's environment: ${fs.existsSync(ran) && read(ran)}`);
+  assert.ok(!fs.existsSync(path.join(planted, 'elsewhere')), 'a path came from the environment');
+
+  // CONTROL: the same names in the file do count.
+  const kept = sandbox();
+  assert.match(deploy(kept, ['v1.0.1'], { OD_KEEP: 'x' }).output, /OD_KEEP must be a whole number/);
+  // The default PATH and paths are what a host has: no setting in the environment is looked at.
+  const text = read(OD_DEPLOY);
+  assert.match(text, /^#!\/bin\/bash -p\n/);
+  assert.match(text, /^CONFIG=\/etc\/mcp-open-discovery\/od-deploy\.conf$/m);
+});
+
+check('the settings file is refused unless it is a plain file only its owner can write', () => {
+  const run = (box, file) => sh(OD_DEPLOY, ['--config', file, 'v1.0.1'], { env: BASE_ENV });
+  const box = sandbox();
+  const file = configure(box);
+  const refused = (path_, why) => {
+    const result = run(box, path_);
+    assert.strictEqual(result.status, 1, `${result.stdout}${result.stderr}`);
+    assert.match(result.stderr, why);
+    assert.strictEqual(revision(box), 'initial');
+    assert.deepStrictEqual(calls(box), []);
+  };
+  fs.chmodSync(file, 0o620);
+  refused(file, /nobody else can write/);
+  fs.chmodSync(file, 0o600);
+  const link = path.join(box.root, 'link.conf');
+  fs.symlinkSync(file, link);
+  refused(link, /must be a regular file/);
+  refused(path.join(box.root, 'absent.conf'), /no such file/);
+  for (const line of ['OD_UNKNOWN=1', 'PATH=/tmp', 'OD_KEEP', '$(id)=1']) {
+    fs.writeFileSync(file, `${line}\n`);
+    refused(file, /not a setting/);
+  }
+  // A value is text: nothing in it is run or expanded.
+  const ran = path.join(TMP, 'config-ran');
+  const literal = sandbox();
+  assert.match(deploy(literal, ['v1.0.1'], { OD_KEEP: `$(touch ${ran})` }).output, /must be a whole number/);
+  assert.ok(!fs.existsSync(ran));
+});
+
+// A tagged tree is what a pusher chose. A tracked link must not decide where something else writes.
+check('a tree with a symbolic link, or a directory named REVISION, is refused before it is unpacked', () => {
+  const source = path.join(TMP, 'links');
+  must('git', ['clone', '--quiet', WORK, source]);
+  const victim = path.join(TMP, 'victim');
+  const inside = (...args) =>
+    must('git', ['-C', source, '-c', 'user.name=f', '-c', 'user.email=f@example.invalid', ...args]);
+  // Each on main, on top of the healthy v1.0.1.
+  const tagged = (tag, change) => {
+    inside('checkout', '--quiet', '-B', 'main', commits['v1.0.1']);
+    change();
+    inside('add', '-A', '-f');
+    inside('commit', '--quiet', '-m', tag);
+    inside('tag', tag);
+    const bare = path.join(TMP, `${tag}.git`);
+    must('git', ['clone', '--quiet', '--bare', source, bare]);
+    return { OD_DEPLOY_REPO: bare };
+  };
+  const link = (target, name) => () => {
+    fs.mkdirSync(path.dirname(path.join(source, name)), { recursive: true });
+    fs.symlinkSync(target, path.join(source, name));
+  };
+  for (const [tag, change, why] of [
+    ['v2.0.0', link(victim, 'REVISION'), /tracks a symbolic link, which a release may not: REVISION/],
+    ['v2.0.1', link('../../../../victim', 'a/b'), /tracks a symbolic link, which a release may not: a\/b/],
+    ['v2.0.2', link('package.json', 'REVISION'), /tracks a symbolic link/],
+    [
+      'v2.0.3',
+      () => (fs.mkdirSync(path.join(source, 'REVISION')), fs.writeFileSync(path.join(source, 'REVISION/x'), '')),
+      /tracks a directory named REVISION/,
+    ],
+  ]) {
+    fs.writeFileSync(victim, 'kept\n');
+    const box = sandbox();
+    const result = deploy(box, [tag], tagged(tag, change));
+    assert.strictEqual(result.status, 1, `${tag}:\n${result.output}`);
+    assert.match(result.output, why, tag);
+    assert.strictEqual(read(victim), 'kept\n', `${tag} was written through`);
+    assert.strictEqual(revision(box), 'initial');
+    assert.deepStrictEqual(calls(box), []);
+    assert.deepStrictEqual(beside(box, 'new-'), [], 'nothing was unpacked');
+  }
+  // CONTROL: a tracked REVISION file deploys, and then says the commit.
+  const fine = tagged('v2.0.4', () => {
+    fs.writeFileSync(path.join(source, 'REVISION'), 'mine\n');
+  });
+  const box = sandbox();
+  const result = deploy(box, ['v2.0.4'], fine);
+  assert.strictEqual(result.status, 0, result.output);
+  assert.strictEqual(revision(box), inside('rev-parse', 'v2.0.4^{commit}'));
+  // And the account that unpacked the tree is the one that writes it.
+  assert.match(read(`${box.calls}.runuser`), /^-u \S+ -- tee -- \S+\.new-[0-9a-f]+\/REVISION$/m);
+});
+
+check('a tree goes live owned by root, readable by all and writable by nobody else', () => {
+  const box = sandbox();
+  // The tree a first deploy replaces, as an earlier installer left it, with a file of secrets.
+  fs.chmodSync(path.join(box.app, 'package.json'), 0o666);
+  assert.strictEqual(deploy(box, ['v1.0.0']).status, 0);
+  nextSecond();
+  const sloppy = failing(
+    'npm',
+    'mkdir -p dist-ts/src; echo built >dist-ts/src/main.js; chmod 0666 dist-ts/src/main.js; chmod 0777 dist-ts; echo x >own; chmod 0600 own; echo x >suid; chmod 4755 suid',
+  );
+  const result = deploy(box, ['v1.0.1'], sloppy(box));
+  assert.strictEqual(result.status, 0, result.output);
+  const mode = (name) => (fs.statSync(path.join(box.app, name)).mode & 0o7777).toString(8);
+  assert.deepStrictEqual(['dist-ts/src/main.js', 'dist-ts', 'own', 'suid'].map(mode), ['644', '755', '644', '755']);
+  // Given to the account od-deploy runs as, after the service and its account's processes ended and
+  // before it starts again.
+  const self = `${os.userInfo().uid}:${os.userInfo().gid}`;
+  assert.match(
+    read(`${box.calls}.chown`),
+    new RegExp(`^-h ${self} \\S+\\.new-[0-9a-f]+[^\\n]* after stop mcp-open-discovery$`, 'm'),
+  );
+
+  // A rollback does the same for the tree it puts back.
+  const [previous] = beside(box, 'prev-');
+  fs.chmodSync(path.join(previous, 'package.json'), 0o666);
+  nextSecond();
+  assert.strictEqual(deploy(box, ['--rollback']).status, 0);
+  assert.strictEqual(mode('package.json'), '644');
+});
+
 check('od-deploy-push passes one release tag to od-deploy, and nothing else', () => {
   const record = path.join(TMP, 'push-calls');
   const fake = path.join(STUBS, 'fake-od-deploy-for-push');
   fs.writeFileSync(fake, `#!/usr/bin/env bash\necho "$#:$*" >>"${record}"\nexit 7\n`, { mode: 0o755 });
+  const wrapper = withPath(PUSH, '/usr/local/sbin/od-deploy', fake);
   const run = (args) => {
     fs.rmSync(record, { force: true });
-    const result = sh('bash', [PUSH, ...args], { env: { ...BASE_ENV, OD_DEPLOY_BIN: fake } });
+    // The variable that once named the command is not looked at.
+    const result = sh(wrapper, args, { env: { ...BASE_ENV, OD_DEPLOY_BIN: '/bin/false' } });
     return { status: result.status, passed: fs.existsSync(record) ? read(record).trim() : null };
   };
   // The tag goes through as the only argument, and od-deploy's status comes back.
@@ -994,6 +1187,9 @@ check('the sudoers rule has no argument pattern', () => {
   assert.ok(rule, 'setup-push-deploy.sh no longer writes the rule this test knows');
   assert.strictEqual(rule[1], '%s ALL=(root) NOPASSWD: %s\\n');
   assert.match(setup, /printf '%s ALL=\(root\) NOPASSWD: %s\\n' "\$DEPLOY_USER" "\$PUSH_BIN"/);
+  // The command is one absolute path, and the account's environment is not kept for it.
+  assert.match(setup, /^PUSH_BIN="\/usr\/local\/sbin\/od-deploy-push"$/m);
+  assert.match(setup, /printf 'Defaults:%s env_reset\\n' "\$DEPLOY_USER"/);
   assert.match(setup, /od-deploy-push\.sh" "\$PUSH_BIN"/, 'the wrapper is installed');
   // And the hook runs that same path.
   assert.match(read(HOOK), /\/usr\/local\/sbin\/od-deploy-push\b/);
@@ -1005,16 +1201,16 @@ check('the hook starts a deploy for one pushed release tag, and for nothing else
   fs.writeFileSync(fake, `#!/usr/bin/env bash\necho "$*" >>"${record}"\nexit "\${FAKE_STATUS:-0}"\n`, {
     mode: 0o755,
   });
+  const hook = withPath(HOOK, '/usr/local/sbin/od-deploy-push', fake);
   const zero = '0'.repeat(40);
   const id = commits['v1.0.1'];
   function push(lines, status = '0') {
     fs.rmSync(record, { force: true });
-    const result = sh('bash', [HOOK], {
+    const result = sh(hook, [], {
       input: lines.map((line) => `${line}\n`).join(''),
       env: {
         ...BASE_ENV,
         PATH: `${STUBS}${path.delimiter}${BASE_ENV.PATH}`,
-        OD_DEPLOY_PUSH_BIN: fake,
         FAKE_STATUS: status,
       },
     });
