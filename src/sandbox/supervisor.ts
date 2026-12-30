@@ -63,6 +63,7 @@ import {
   SANDBOX_MAX_RESULT_BYTES,
   jsonExceeds,
 } from './limits';
+import { registerSandboxChild } from './loopback-guard';
 import {
   SANDBOX_ACTIVATE_METHOD,
   SANDBOX_CAPABILITY_WITHHELD_CODE,
@@ -266,6 +267,11 @@ export interface SandboxSupervisorOptions {
    */
   computeGrants?: () => SandboxGrantSet;
   /**
+   * Called when a running child exits that nobody stopped. `idle` says that no request was waiting for
+   * it and that this host did not end it for breaking a limit.
+   */
+  onUnexpectedExit?: (exit: { idle: boolean }) => void;
+  /**
    * The environment the child's is FILTERED FROM. A source, NOT the child's environment.
    *
    * NAMED `envSource` AND NOT `env`, WHICH IS THE POINT OF THE NAME. It was `env` and it meant what
@@ -365,6 +371,12 @@ function gateKey(pluginId: string, kind: SandboxCapabilityKind, name: string): s
   return `${pluginId}\u0000${kind}\u0000${name}`;
 }
 
+/** The abort signal in the request context the SDK gives a handler. */
+function signalOf(extra: unknown): AbortSignal | undefined {
+  const signal = (extra as { signal?: unknown } | undefined)?.signal;
+  return signal instanceof AbortSignal ? signal : undefined;
+}
+
 /** The SDK client's own time-out, as opposed to an error the child sent. */
 function isRequestTimeout(error: unknown): boolean {
   return (
@@ -443,6 +455,9 @@ export class SandboxSupervisor {
    */
   private readonly childListChangedDropped: SandboxChildListChangedCounts = { tools: 0, resources: 0, prompts: 0 };
   private alive = false;
+  /** Requests to the child whose callers are still waiting. */
+  private pendingRequests = 0;
+  private readonly onUnexpectedExit: SandboxSupervisorOptions['onUnexpectedExit'];
   /**
    * Whether the child's handles were successfully unreffed. See detachChildFromEventLoop.
    *
@@ -469,6 +484,7 @@ export class SandboxSupervisor {
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.logger = options.logger ?? createLogger('SANDBOX');
     this.extraNodeArgs = options.extraNodeArgs ?? [];
+    this.onUnexpectedExit = options.onUnexpectedExit;
     this.computeGrants = options.computeGrants ?? (() => computeSharedTierGrants({ repoRoot }));
   }
 
@@ -572,6 +588,11 @@ export class SandboxSupervisor {
           sandbox: this.name,
           activePlugins: this.activePluginIds,
         });
+        // Only for a child that had started and that nobody asked to stop: `stop()` drops the client
+        // before it closes it, and a start that fails has not set it yet.
+        if (this.client === client) {
+          this.onUnexpectedExit?.({ idle: this.pendingRequests === 0 && !this.hostStop });
+        }
       }
     };
 
@@ -608,6 +629,10 @@ export class SandboxSupervisor {
     this.transport = transport;
     this.grantSet = grants;
     this.alive = true;
+    // Before the first activation, which is what runs plugin code in this child.
+    if (transport.pid !== null) {
+      registerSandboxChild(transport.pid);
+    }
 
     this.detachChildFromEventLoop(transport);
     if (!attachedEarly) {
@@ -812,10 +837,12 @@ export class SandboxSupervisor {
     const client = this.requireClient(`sandbox/activate ${pluginId}`);
     let result: SandboxActivateResult;
     try {
-      result = await client.request(
-        { method: SANDBOX_ACTIVATE_METHOD, params: { pluginId, rootDir } },
-        SandboxActivateResultSchema,
-        { timeout: this.requestTimeoutMs },
+      result = await this.inFlight(
+        client.request(
+          { method: SANDBOX_ACTIVATE_METHOD, params: { pluginId, rootDir } },
+          SandboxActivateResultSchema,
+          { timeout: this.requestTimeoutMs },
+        ),
       );
     } catch (error) {
       throw this.activationFailure(pluginId, error);
@@ -1008,7 +1035,13 @@ export class SandboxSupervisor {
     const previous = new Map(this.active);
     await this.stop();
     this.active = new Map();
-    await this.start();
+    try {
+      await this.start();
+    } catch (error) {
+      // Still the plugins to bring back, for whoever restarts the sandbox next.
+      this.active = previous;
+      throw error;
+    }
 
     const reactivated: string[] = [];
     const failed: Array<{ pluginId: string; reason: string }> = [];
@@ -1150,8 +1183,8 @@ export class SandboxSupervisor {
       // always read its first argument as arguments would receive the request context instead —
       // and forward it to the child as the tool's arguments.
       const handler = inputSchema
-        ? (args: unknown) => this.callTool(pluginId, tool.name, args)
-        : () => this.callTool(pluginId, tool.name, undefined);
+        ? (args: unknown, extra: unknown) => this.callTool(pluginId, tool.name, args, signalOf(extra))
+        : (extra: unknown) => this.callTool(pluginId, tool.name, undefined, signalOf(extra));
       captured.tools.push({ name: tool.name, config, handler });
     }
 
@@ -1164,7 +1197,7 @@ export class SandboxSupervisor {
           name: resource.name,
           uriOrTemplate: resource.uri,
           metadata,
-          reader: (uri: URL) => this.readResource(pluginId, resource.name, uri),
+          reader: (uri: URL, extra: unknown) => this.readResource(pluginId, resource.name, uri, signalOf(extra)),
         });
         continue;
       }
@@ -1176,7 +1209,8 @@ export class SandboxSupervisor {
           name: resource.name,
           uriOrTemplate: new ResourceTemplate(resource.uriTemplate, { list: undefined }),
           metadata,
-          reader: (uri: URL) => this.readResource(pluginId, resource.name, uri),
+          reader: (uri: URL, _variables: unknown, extra: unknown) =>
+            this.readResource(pluginId, resource.name, uri, signalOf(extra)),
         });
         continue;
       }
@@ -1202,8 +1236,8 @@ export class SandboxSupervisor {
         config.argsSchema = argsSchema;
       }
       const handler = argsSchema
-        ? (args: unknown) => this.getPrompt(pluginId, prompt.name, args)
-        : () => this.getPrompt(pluginId, prompt.name, undefined);
+        ? (args: unknown, extra: unknown) => this.getPrompt(pluginId, prompt.name, args, signalOf(extra))
+        : (extra: unknown) => this.getPrompt(pluginId, prompt.name, undefined, signalOf(extra));
       captured.prompts.push({ name: prompt.name, config, handler });
     }
 
@@ -1245,6 +1279,21 @@ export class SandboxSupervisor {
     return result;
   }
 
+  /** The limits on one proxied call: this supervisor's time-out, and the caller's own cancellation. */
+  private requestOptions(signal: AbortSignal | undefined): { timeout: number; signal?: AbortSignal } {
+    return { timeout: this.requestTimeoutMs, ...(signal ? { signal } : {}) };
+  }
+
+  /** Count a request to the child for as long as its caller waits for it. */
+  private async inFlight<T>(request: Promise<T>): Promise<T> {
+    this.pendingRequests += 1;
+    try {
+      return await request;
+    } finally {
+      this.pendingRequests -= 1;
+    }
+  }
+
   /**
    * One proxied `tools/call`.
    *
@@ -1252,7 +1301,7 @@ export class SandboxSupervisor {
    * the old one would keep every already-replayed session pointed at a dead pipe, and the failure
    * would look like "the sandbox is down" forever rather than "the sandbox restarted".
    */
-  private async callTool(pluginId: string, toolName: string, args: unknown): Promise<unknown> {
+  private async callTool(pluginId: string, toolName: string, args: unknown, signal?: AbortSignal): Promise<unknown> {
     // THE GATE IS READ BEFORE THE CONNECTION, not after. A withheld capability must report that it
     // was withheld even while the sandbox is down: "the host refused" is the precise and larger
     // fact, and "the sandbox died" would send an operator to restart a process that would still
@@ -1274,10 +1323,10 @@ export class SandboxSupervisor {
       return buildSandboxOutcomeUnknownResult(this.name, toolName);
     }
     try {
-      const result = await client.callTool(
-        { name: toolName, arguments: args as Record<string, unknown> | undefined },
-        undefined,
-        { timeout: this.requestTimeoutMs },
+      const result = await this.inFlight(
+        client.callTool({ name: toolName, arguments: args as Record<string, unknown> | undefined }, undefined, {
+          ...this.requestOptions(signal),
+        }),
       );
       return this.admitToolResult(toolName, result);
     } catch (error) {
@@ -1291,7 +1340,7 @@ export class SandboxSupervisor {
     }
   }
 
-  private async readResource(pluginId: string, resourceName: string, uri: URL): Promise<unknown> {
+  private async readResource(pluginId: string, resourceName: string, uri: URL, signal?: AbortSignal): Promise<unknown> {
     const withheld = this.withholdReason(pluginId, 'resource', resourceName);
     if (withheld) {
       this.refused(pluginId, 'resource', resourceName, withheld);
@@ -1303,7 +1352,7 @@ export class SandboxSupervisor {
       throw new SandboxOutcomeUnknownError(this.name, `resources/read ${uri.href}`);
     }
     try {
-      const result = await client.readResource({ uri: uri.href }, { timeout: this.requestTimeoutMs });
+      const result = await this.inFlight(client.readResource({ uri: uri.href }, this.requestOptions(signal)));
       return this.admitContent(`resources/read ${uri.href}`, result);
     } catch (error) {
       if (this.childDiedUnder(generation, error)) {
@@ -1313,7 +1362,7 @@ export class SandboxSupervisor {
     }
   }
 
-  private async getPrompt(pluginId: string, promptName: string, args: unknown): Promise<unknown> {
+  private async getPrompt(pluginId: string, promptName: string, args: unknown, signal?: AbortSignal): Promise<unknown> {
     const withheld = this.withholdReason(pluginId, 'prompt', promptName);
     if (withheld) {
       this.refused(pluginId, 'prompt', promptName, withheld);
@@ -1325,9 +1374,11 @@ export class SandboxSupervisor {
       throw new SandboxOutcomeUnknownError(this.name, `prompts/get ${promptName}`);
     }
     try {
-      const result = await client.getPrompt(
-        { name: promptName, arguments: args as Record<string, string> | undefined },
-        { timeout: this.requestTimeoutMs },
+      const result = await this.inFlight(
+        client.getPrompt(
+          { name: promptName, arguments: args as Record<string, string> | undefined },
+          this.requestOptions(signal),
+        ),
       );
       return this.admitContent(`prompts/get ${promptName}`, result);
     } catch (error) {

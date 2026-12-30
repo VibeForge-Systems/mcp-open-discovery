@@ -918,6 +918,12 @@ export function computeSharedTierGrants(options: ComputeGrantsOptions): SandboxG
     // a directory wide enough to cover any future spec; widening it here would undo that.
     addPath(derived, filePath, false);
   }
+  // Checked with every symlink spelling in the set: Node reads * in a grant as a wildcard, so one of
+  // these would grant more than the file it names.
+  const wildcard = [...derived].find((granted) => granted.includes('*'));
+  if (wildcard !== undefined) {
+    throw new Error(`The sandbox cannot be granted the file ${wildcard}, because its path contains *`);
+  }
 
   const written = new Set<string>();
   for (const filePath of options.writePaths ?? []) {

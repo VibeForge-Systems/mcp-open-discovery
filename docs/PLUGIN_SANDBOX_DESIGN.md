@@ -141,9 +141,9 @@ it for a refusal would grant a permission to fix a process that died.
 `childDiedUnder` decides that the child died under a call from any of three signals: the supervisor
 is no longer alive (the SDK runs `onclose` before it rejects pending requests), the spawn generation
 moved (the call outlived a restart), or the error is the SDK's `ConnectionClosed`. A call made while
-the child is down gets the same outcome. Not retried also means not respawned: a crashed sandbox
-stays down, its plugins stay listed, and every call to them answers `ERR_SANDBOX_OUTCOME_UNKNOWN`
-until something restarts it (§4.3).
+the child is down gets the same outcome. A sandbox
+that died under a call is not respawned either: it stays down, its plugins stay listed, and every call to
+them answers `ERR_SANDBOX_OUTCOME_UNKNOWN` until something restarts it (§4.3).
 
 **A call that times out is reported differently.** Every request to the child carries the
 supervisor's `requestTimeoutMs`, which defaults to `DEFAULT_REQUEST_TIMEOUT_MS` (60 seconds);
@@ -352,12 +352,16 @@ sees, and how to run such a plugin.
 ### 4.3 Crash detection and restart
 
 The pipe closing is the signal; there is no heartbeat. In the host, the SDK's `onclose` marks the
-supervisor not alive and pending calls settle as in §3.5. In the child, `transport.onclose` exits 0
-and an uncaught exception exits 1, so a child never lingers in an unknown state.
+supervisor not alive and pending calls settle as in §3.5. In the child, the end of its
+input exits 0 and an uncaught exception exits 1, so a child never lingers in an unknown state.
 
-There is no automatic respawn and no backoff, so there is no crash loop to guard against (§3.5).
+A child that exits with no request pending is restarted automatically (`onSandboxExit` in
+`src/plugins/plugin-tier-runtime.ts`), after a second and at most `AUTO_RESTART_LIMIT` times in ten
+minutes, failed attempts included. One that died under a request is not: that request may be what ended
+it, and its outcome is unknown (§3.5). Nor is one that the host killed for breaking a limit.
+
 Two paths restart a child, both through `restart()`, never `start()`: the crashed branch of
-`ensureSupervisor`, when the next activation of a routed plugin finds a dead child, and
+`ensureSupervisor`, taken by the automatic restart and by the next activation of a routed plugin, and
 `refreshSandboxGrants()` through `ensureGrantsCurrent()` (§4.2). `restart()` spawns a new child,
 re-issues `sandbox/activate` for every plugin that was active, and returns `reactivated`, `failed`
 and `capabilitiesChanged`. A restart is not transparent: calls in flight have already reported an
