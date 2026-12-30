@@ -173,6 +173,7 @@ async function main() {
   await check('a refused install leaves one audit entry: who, where from and why', async () => {
     const refused = () => db.getAuditLog(null, 1000).filter((entry) => entry.event === 'install_refused');
     const actor = 'oauth:installer';
+    const forged = [{ alg: 'Ed25519', keyId: store.KEY_ID, signature: Buffer.alloc(64, 1).toString('base64') }];
     const cases = [
       [writeZip({ name: 'refused-a', manifest: UNSIGNED }), 'refused-a@1.0.0', 'plugin.zip'],
       [
@@ -180,6 +181,7 @@ async function main() {
         '-',
         'plugin.zip',
       ],
+      [writeZip({ name: 'refused-d', manifest: { signatures: forged } }), 'refused-d@1.0.0', 'plugin.zip'],
       ['/no/such/place/missing.zip', '-', 'missing.zip'],
     ];
     for (const [source, id, shown] of cases) {

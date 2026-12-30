@@ -34,6 +34,11 @@ const path = require('node:path');
 // value, because verifySignatures refuses a retired sha256:<hex> one before any key is consulted.
 const DIST_HASH = 'mcpod-dist-v2:' + 'a'.repeat(64);
 
+// A 1024-bit RSA public key, which is too short to be trusted. Its modulus is all ones: it is nobody's key.
+const RSA_1024_PUBLIC_KEY = crypto
+  .createPublicKey({ key: { kty: 'RSA', n: Buffer.alloc(128, 255).toString('base64url'), e: 'AQAB' }, format: 'jwk' })
+  .export({ type: 'spki', format: 'pem' });
+
 let failures = 0;
 function check(name, fn) {
   try {
@@ -134,7 +139,6 @@ check('a second revoke does not overwrite the original reason', () => {
 check('a key that cannot be used, or was revoked, is refused before anything is stored', () => {
   const { publicKey } = crypto.generateKeyPairSync('ed25519');
   const revokedPem = pluginDb.getTrustedKeyRecord('fixture-key-a').public_key_pem;
-  const rsa1024 = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey;
   const pem = (key) => key.export({ type: 'spki', format: 'pem' }).toString();
   const add = (public_key_pem, algorithm = 'Ed25519') =>
     pluginDb.insertTrustedKey({
@@ -147,7 +151,7 @@ check('a key that cannot be used, or was revoked, is refused before anything is 
       added_at: new Date().toISOString(),
       added_by: 'fixture',
     });
-  assert.throws(() => add(pem(rsa1024), 'RSA-SHA256'), /1024/);
+  assert.throws(() => add(RSA_1024_PUBLIC_KEY, 'RSA-SHA256'), /1024/);
   assert.throws(() => add('not a key'), /public key/i);
   assert.throws(() => add(revokedPem), /revoked on this server, under the id "fixture-key-a"\. Nothing was added/);
   // The same key in another encoding of the text.
