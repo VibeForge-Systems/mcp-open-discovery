@@ -785,8 +785,8 @@ function testLoopbackBindBehindAPublicUrlListsItsHostname(dir) {
   );
 }
 
-/** Run a piece of the installer, cut out of the file so the test follows it, with variables preset. */
-function installerSnippet(from, to, preset, print) {
+/** Run a piece of the installer, cut out of the file so the test follows it, with these variables set. */
+function installerSnippet(from, to, variables, print) {
   const installer = fs.readFileSync(INSTALLER, 'utf8');
   const start = installer.indexOf(from);
   assert.ok(start >= 0, `install_ubuntu.sh no longer contains: ${from}`);
@@ -796,14 +796,14 @@ function installerSnippet(from, to, preset, print) {
     'bash',
     [
       '-c',
-      `set -euo pipefail; . "$1"; warn() { :; }\n` +
+      `set -euo pipefail; . "$1"; warn() { :; }; hostname() { echo '192.0.2.10 192.0.2.11'; }\n` +
         // The installer's own reader of the existing file, on a file this test wrote.
-        `existing_env_value() { env_merge_value_of "$ENV_FILE" "$1"; }\n${preset}\n` +
+        `existing_env_value() { env_merge_value_of "$ENV_FILE" "$1"; }\n` +
         `${installer.slice(start, end + to.length)}\necho "\${${print}}"`,
       'bash',
       MERGE_LIB,
     ],
-    { encoding: 'utf8' },
+    { encoding: 'utf8', env: { ...process.env, ...variables } },
   );
   assert.strictEqual(result.status, 0, result.stderr);
   return result.stdout.trim();
@@ -815,7 +815,7 @@ function installerSnippet(from, to, preset, print) {
 // holds an open bind keeps it, with the setting that says so written beside it.
 function testOpenBindIsWrittenDown(dir) {
   const bind = (oauth, given = '') =>
-    installerSnippet('if [[ -z "$HTTP_BIND" ]]; then', '\nfi', `WITH_OAUTH=${oauth}; HTTP_BIND=${given}`, 'HTTP_BIND');
+    installerSnippet('if [[ -z "$HTTP_BIND" ]]; then', '\nfi', { WITH_OAUTH: oauth, HTTP_BIND: given }, 'HTTP_BIND');
   assert.strictEqual(bind('false'), '127.0.0.1', 'a fresh install without OAuth must bind loopback');
   assert.strictEqual(bind('true'), '0.0.0.0');
   assert.strictEqual(bind('false', '0.0.0.0'), '0.0.0.0', '--bind decides when it is given');
@@ -827,7 +827,7 @@ function testOpenBindIsWrittenDown(dir) {
     return installerSnippet(
       'effective_bind="$HTTP_BIND"',
       'allow_unauthenticated="$(env_render_allow_unauthenticated "$effective_bind" "$effective_oauth")"',
-      `ENV_FILE='${file}'; OVERWRITE_ENV=false; PUBLIC_URL=; HTTP_BIND=${thisRun.bind}; oauth_enabled=${thisRun.oauth}`,
+      { ENV_FILE: file, OVERWRITE_ENV: 'false', PUBLIC_URL: '', HTTP_BIND: thisRun.bind, oauth_enabled: thisRun.oauth },
       'allow_unauthenticated',
     );
   };
@@ -861,7 +861,7 @@ function testOauthInstallAlwaysHasAnAudience(dir) {
     return installerSnippet(
       'audience="$PUBLIC_URL"',
       'audience_args=(--audience "$audience")',
-      `ENV_FILE='${file}'; PUBLIC_URL='${publicUrl}'; HTTP_PORT=6270; hostname() { echo '192.0.2.10 192.0.2.11'; }`,
+      { ENV_FILE: file, PUBLIC_URL: publicUrl, HTTP_PORT: '6270' },
       'audience_args[1]',
     );
   };
