@@ -1,9 +1,12 @@
 import type { ToolCallGuard } from '../plugins/plugin-loader';
+import { createLogger } from '../utils';
 import { RESULT_TYPE_COMPLETE } from '../types/tool.types';
 import { actorFrom } from './actor';
 import type { CallerLevel, CallerLevelSource } from './caller';
 import { LEVEL_SCOPES, levelIncludes, type ToolLevel } from './levels';
 import type { RequiredLevel } from './table';
+
+const logger = createLogger('TOOL_LEVELS');
 
 /** A refused call. Never the arguments: they can hold a secret. */
 export interface RefusedCall {
@@ -58,6 +61,24 @@ export function refusalText({ toolName, needed, caller }: Omit<RefusedCall, 'act
   );
 }
 
+/** The tools already logged as uncheckable, per activation: every session registers them again. */
+const reportedUncheckable = new WeakMap<RequiredLevel, Set<string>>();
+
+/**
+ * Stands in for a handler that is not a function. The SDK also takes an object with `createTask`, and
+ * would call that past the check, so such a tool is refused for every level.
+ */
+function refuseUncheckable(toolName: string, requiredLevel: RequiredLevel): () => Promise<unknown> {
+  const error = `${toolName} cannot run: its handler is not a function, and this server can check the permission of no other kind.`;
+  const reported = reportedUncheckable.get(requiredLevel) ?? new Set<string>();
+  if (!reported.has(toolName)) {
+    reportedUncheckable.set(requiredLevel, reported.add(toolName));
+    logger.warn('A tool is refused for every caller, because its handler is not a function', { tool: toolName });
+  }
+  return () =>
+    Promise.resolve({ resultType: RESULT_TYPE_COMPLETE, isError: true, content: [{ type: 'text', text: error }] });
+}
+
 /**
  * The check in front of every tool handler of one plugin on one session server.
  *
@@ -72,7 +93,7 @@ export function createToolCallGuard(
 ): ToolCallGuard {
   return (toolName, handler, takesArguments) => {
     if (typeof handler !== 'function') {
-      return handler;
+      return refuseUncheckable(toolName, requiredLevel);
     }
     const original = handler as (...args: unknown[]) => unknown;
     return async function levelCheckedHandler(this: unknown, ...args: unknown[]): Promise<unknown> {

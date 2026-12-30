@@ -47,6 +47,7 @@ async function connect(level) {
       const result = await client.callTool({ name, arguments: {} });
       return result.structuredContent?.required_level ?? null;
     },
+    call: (name) => client.callTool({ name, arguments: {} }),
     close: async () => {
       await client.close();
       manager.detachSessionServer(server);
@@ -184,6 +185,29 @@ async function main() {
     const log = said.join('');
     assert.match(log, /graded_lowered, which is lower than use, so that is ignored/);
     assert.match(log, /gives a level to graded_missing, which it does not register/);
+  });
+
+  await check('a tool whose handler is not a function is refused for every level, and logged once', async () => {
+    const said = [];
+    const write = process.stderr.write;
+    process.stderr.write = (chunk, ...rest) => said.push(String(chunk)) && write.call(process.stderr, chunk, ...rest);
+    try {
+      const code = `exports.createPlugin = async (server) => {
+        server.registerTool('tasked', { description: 'tasked' }, { createTask() {} });
+      };`;
+      const { pluginId } = await manager.install(writeZip({ name: 'tasked', code }));
+      await manager.activate(pluginId);
+      for (const level of ['look', 'manage', 'manage']) {
+        const session = await connect(level);
+        const { isError, content } = await session.call('tasked');
+        assert.equal(isError, true);
+        assert.match(content[0].text, /tasked cannot run: its handler is not a function/);
+        await session.close();
+      }
+    } finally {
+      process.stderr.write = write;
+    }
+    assert.equal(said.join('').split('its handler is not a function').length - 1, 1, 'one line for three sessions');
   });
 
   await check('a level the manifest schema does not know is refused at install', async () => {

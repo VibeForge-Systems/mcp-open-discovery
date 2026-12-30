@@ -60,6 +60,9 @@ The SDK calls a tool handler as `(args, extra)` when the tool registers an `inpu
 `(extra)` when it does not. [Tool Input Schemas](#tool-input-schemas) says what form the schema
 takes.
 
+A handler has to be a function. The server refuses every call of a tool registered with an object, such as
+the SDK's task handlers, because it cannot check who may call one, and it logs a warning.
+
 ### What Happens When It Settles
 
 When `createPlugin` returns, or its promise resolves, the server applies what was recorded. In the
