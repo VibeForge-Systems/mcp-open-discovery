@@ -83,6 +83,19 @@ states what that means for every tier, and
 [The `permissions` block is a declaration](SECURITY_MODEL.md#the-permissions-block-is-a-declaration)
 what `permissions.network` does instead.
 
+**The child cannot use the server it runs under.** The server's own port is on the network the child can
+reach, and with `OAUTH_ENABLED=false` the server asks no caller for a token. So the HTTP transport asks
+the kernel which process holds the other end of a connection, and answers `/mcp` with 403 when it is the
+sandbox child (`refuseSandboxPeers` in `src/sandbox/loopback-guard.ts`). Other local clients need no
+token, as before. `testing/test_sandbox_loopback_refused.js` pins both.
+
+- **This needs Linux**, for `/proc`. On another system, or when `/proc` cannot be read, code in the child
+  can call every tool of a server that has OAuth off. The server warns about it at start-up. Set
+  `OAUTH_ENABLED=true` there: the child holds no token.
+- **It does not see through another process.** A request that the child sends to a reverse proxy, a tunnel
+  or a published container port in front of the server arrives as that process's connection. With OAuth
+  off, let such a proxy authenticate its callers, or keep it out of the child's reach.
+
 ### A symlink inside a granted directory reads through it
 
 `--allow-fs-read` matches the path a call asks for against the granted patterns lexically, and
@@ -455,9 +468,16 @@ together, and the compose service sets no memory limit. Each request the host se
 out after 60 seconds (`DEFAULT_REQUEST_TIMEOUT_MS` in `src/sandbox/supervisor.ts`), and the caller
 then receives an ordinary error while the handler may still be running in the child
 ([§3.5](PLUGIN_SANDBOX_DESIGN.md#35-in-flight-calls-when-the-child-dies-and-calls-that-time-out)). A
-child that exits is not respawned automatically: its plugins stay listed and every call to them
-reports an unknown outcome until the next activation of a routed plugin restarts it
+caller that cancels a call cancels it in the child too.
+
+A child that exits while no call is waiting for it is started again after a second, at most 3 times in
+10 minutes. After an exit under a call, after the server ended it for breaking a limit, and past those 3
+times it stays down: its plugins stay listed, and every call to them reports an unknown outcome until a
+routed plugin is deactivated and activated again
 ([§4.3](PLUGIN_SANDBOX_DESIGN.md#43-crash-detection-and-restart)).
+
+The child exits when its server is gone, also when the server was killed. Code that never returns to the
+event loop keeps it from noticing; the systemd unit and the container end such a process with the server.
 
 <!-- measured-figures: sandbox-rss -->
 

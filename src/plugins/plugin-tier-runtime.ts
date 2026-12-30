@@ -393,6 +393,78 @@ export class SandboxShutdownError extends Error {
   }
 }
 
+/** How long after an exit the child is started again. */
+const AUTO_RESTART_DELAY_MS = 1000;
+/** Automatic starts per window, failed ones included. After that the child stays down as described below. */
+export const AUTO_RESTART_LIMIT = 3;
+const AUTO_RESTART_WINDOW_MS = 10 * 60 * 1000;
+
+let autoRestarts: number[] = [];
+let autoRestartTimer: ReturnType<typeof setTimeout> | null = null;
+
+/**
+ * Bring a child back that exited while nobody was waiting for it.
+ *
+ * NOT AFTER AN EXIT THAT A CALL WAS WAITING ON. That call may be what ended the child, its outcome is
+ * unknown, and a sandbox that is back at once invites the caller to send it again. Bounded, so that a
+ * plugin that crashes on its own timer cannot keep the host spawning processes. A child that stays
+ * down comes back with the next activation of a routed plugin, as it always did.
+ */
+function onSandboxExit({ idle }: { idle: boolean }): void {
+  if (!idle) {
+    logger.warn(
+      'The plugin sandbox is not restarted automatically, because a call was in flight or it broke a limit. ' +
+        'Deactivate and activate one of its plugins to restart it',
+      { plugins: [...routedIds] },
+    );
+    return;
+  }
+  scheduleAutoRestart();
+}
+
+function scheduleAutoRestart(): void {
+  if (sandboxShutdown || autoRestartTimer) {
+    return;
+  }
+  const now = Date.now();
+  autoRestarts = autoRestarts.filter((startedAt) => now - startedAt < AUTO_RESTART_WINDOW_MS);
+  if (autoRestarts.length >= AUTO_RESTART_LIMIT) {
+    logger.error(
+      `The plugin sandbox is not restarted again: ${AUTO_RESTART_LIMIT} automatic restarts in ` +
+        `${AUTO_RESTART_WINDOW_MS / 60000} minutes. Deactivate and activate one of its plugins to restart it`,
+      { plugins: [...routedIds] },
+    );
+    return;
+  }
+  autoRestarts.push(now);
+  autoRestartTimer = setTimeout(() => {
+    autoRestartTimer = null;
+    if (sandboxShutdown || routedIds.size === 0 || !supervisor || supervisor.running) {
+      return;
+    }
+    logger.info('Restarting the plugin sandbox, which exited with no call in flight', {
+      attempt: autoRestarts.length,
+      limit: AUTO_RESTART_LIMIT,
+    });
+    ensureSupervisor().catch((error: unknown) => {
+      logger.error('The plugin sandbox could not be restarted', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      scheduleAutoRestart();
+    });
+  }, AUTO_RESTART_DELAY_MS);
+  // A host with nothing else to do may exit.
+  autoRestartTimer.unref();
+}
+
+function cancelAutoRestart(): void {
+  if (autoRestartTimer) {
+    clearTimeout(autoRestartTimer);
+    autoRestartTimer = null;
+  }
+  autoRestarts = [];
+}
+
 async function ensureSupervisor(): Promise<SandboxSupervisor> {
   // THE FIRST LINE, AND ABOVE THE `supervisorStartup` join. A caller that arrives after the reap
   // must not be handed a spawn, must not join one, and must not start one — see `sandboxShutdown`.
@@ -472,6 +544,7 @@ async function ensureSupervisor(): Promise<SandboxSupervisor> {
           resolvePluginRoot: deps.builtinRootFor,
           plugins: routedPluginNames(),
         }),
+      onUnexpectedExit: onSandboxExit,
     });
     await created.start();
     // The fence, checked BEFORE the module handle is assigned. A shutdown that ran during the spawn
@@ -743,6 +816,7 @@ export async function stopPluginSandbox(): Promise<SandboxStopOutcome> {
   // Latched here, alongside the epoch and before anything else, for the same reason the epoch is:
   // from this instant no path may bring a child up. See `sandboxShutdown`.
   sandboxShutdown = true;
+  cancelAutoRestart();
 
   const sup = supervisor;
   supervisor = null;

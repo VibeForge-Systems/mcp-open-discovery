@@ -17,7 +17,11 @@ const SpecConfigSchema = z
   .object({
     apiId: z.string().min(1, 'spec.apiId is required'),
     url: z.string().optional(),
-    file: z.string().optional(),
+    // The path becomes a read grant of the sandbox child, where Node reads * as a wildcard.
+    file: z
+      .string()
+      .refine((file) => !file.includes('*'), 'spec.file must not contain *')
+      .optional(),
   })
   .passthrough()
   .refine((s) => typeof s.url === 'string' || typeof s.file === 'string', {
