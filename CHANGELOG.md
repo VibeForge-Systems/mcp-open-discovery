@@ -562,8 +562,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **With `LOG_LEVEL` unset, clients are sent log notifications from `info` up**, as documented. `debug`
-  ones were sent too.
 - Claims staged while `mcp_od_claims_assert` waits for the collector stay staged. They were removed
   with the ones that had been sent. The report says how many claims were accepted, rejected and remain.
 - A batch of discovery claims that outgrows the staging area keeps what it has. All of it was dropped.
@@ -699,6 +697,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   regular expression that backtracks quadratically on a long run of slashes not at the end of the
   string; 100,000 of them took about 4 s. The server's own `MARKETPLACE_URL` is operator
   configuration, but the class is exported, so a caller could pass it untrusted input.
+- **With `LOG_LEVEL` unset, clients are sent log notifications from `info` up**, as documented. `debug`
+  ones were sent too.
 
 ### Added
 
