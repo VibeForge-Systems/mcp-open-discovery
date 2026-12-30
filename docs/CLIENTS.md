@@ -71,10 +71,9 @@ Where the entry goes depends on the client:
 
 The entry follows these rules:
 
-- **Set `TRANSPORT_MODE` to `stdio`.** Unset, a server outside a container serves stdio only, so
-  the line states the default. It also keeps the server on stdio where the default is different: a
-  client that itself runs in a container, such as a toolbox that sets `container`, would otherwise
-  start the server on HTTP and AMQP and never answer on stdio.
+- **Set `TRANSPORT_MODE` to `stdio`.** Unset, a server outside this project's image serves stdio only,
+  so the line states the default. It also keeps the server on stdio when the environment the client
+  passes on names another transport.
   [`TRANSPORT_MODE`](ENVIRONMENT_VARIABLES.md#core-runtime) lists the values.
 - **Launch `node` on `dist-ts/src/main.js`, not an npm script.** Standard output carries JSON-RPC
   and nothing else, and npm prints its script banner there; `npm run start:stdio` also compiles the

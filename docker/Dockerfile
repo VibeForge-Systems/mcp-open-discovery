@@ -98,6 +98,9 @@ RUN npm prune --omit=dev \
 
 ENV DOCKER_CONTAINER=true
 ENV HTTP_PORT=6270
+# Every interface, because a published port reaches nothing else. With OAuth off
+# the server refuses to start on it until HTTP_ALLOW_UNAUTHENTICATED=true, which
+# is left to whoever runs the image: only they know where the port is published.
 ENV HTTP_HOST=0.0.0.0
 ENV TRANSPORT_MODE=http
 ENV PLUGINS_ROOT=/home/mcpuser/plugins

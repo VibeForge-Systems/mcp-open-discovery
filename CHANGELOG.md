@@ -30,15 +30,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A launch outside a container serves stdio only, on a loopback HTTP host, and a loopback bind
   checks `Host` and `Origin`.** With `TRANSPORT_MODE` unset, the server outside a container serves
   `stdio` (was `stdio,http` without a terminal), and `HTTP_HOST` defaults to `127.0.0.1` there (was
-  `0.0.0.0`). A container keeps `http,amqp` on `0.0.0.0`. On a loopback bind the HTTP transport
+  `0.0.0.0`). The image keeps `http,amqp` on `0.0.0.0`. On a loopback bind the HTTP transport
   answers `403` to a request whose `Host` or `Origin` names a host other than `localhost`,
   `127.0.0.1` or `[::1]`, which closes DNS rebinding. The new `HTTP_ALLOWED_HOSTS` and
-  `HTTP_ALLOWED_ORIGINS` replace those lists on any bind. A deployment that sets `TRANSPORT_MODE`
-  and a non-loopback `HTTP_HOST`, as the image, compose and the installer's default do, is
-  unaffected. Loopback is the address the socket bound, so `127.1` or a name that resolves to
+  `HTTP_ALLOWED_ORIGINS` replace those lists on any bind. Loopback is the address the socket bound, so `127.1` or a name that resolves to
   loopback counts. The Ubuntu installer writes `HTTP_ALLOWED_HOSTS` for a loopback `--bind` with
   `--public-url`. [Upgrading](docs/UPGRADING.md#the-bare-launch-defaults-and-the-host-and-origin-checks)
   lists who has to change something.
+- **The server does not start open, or with a token check left off, unless a setting says so.**
+  [Upgrading](docs/UPGRADING.md#who-can-reach-the-server-and-how-a-token-arrives) lists each deployment
+  this changes and the setting that restores the old behaviour.
+  - With OAuth off, a bind wider than loopback needs `HTTP_ALLOW_UNAUTHENTICATED=true`. The image binds
+    `0.0.0.0` and does not set it, so `docker run` without OAuth stops with an error that names it.
+  - `docker/compose.yml` publishes ports `6270` and `5672` on `127.0.0.1` (was every interface).
+    `MCP_PUBLISH_ADDRESS` and `AMQP_PUBLISH_ADDRESS` publish them elsewhere.
+  - The Ubuntu installer binds `127.0.0.1` without `--with-oauth` (was `0.0.0.0`). A re-run keeps the
+    bind `server.env` has.
+  - With OAuth on, `OAUTH_AUDIENCE` and `OAUTH_AUTHORIZATION_SERVER` are required.
+    `OAUTH_ALLOW_ANY_AUDIENCE=true` and `OAUTH_VALIDATE_ISSUER=false` waive them. A token without `iss`
+    is refused unless `OAUTH_ALLOW_MISSING_ISSUER=true`.
+  - With OAuth on, HTTPS is required on every bind but loopback, whatever `NODE_ENV` says.
+    `OAUTH_REQUIRE_HTTPS` decides it when set, and `false` accepts tokens over plain HTTP.
+  - A request that carries an `Origin` header is refused on a bind wider than loopback unless
+    `HTTP_ALLOWED_ORIGINS` lists the origin. `HTTP_ALLOWED_HOSTS=*` no longer turns the `Origin` check
+    off, and `Access-Control-Allow-Origin` echoes the allowed origin. `HTTP_ALLOWED_ORIGINS=*`
+    accepts any origin and answers `*`.
+  - AMQP does not start on the broker's `guest` login unless `AMQP_ALLOW_GUEST_LOGIN=true`.
+  - Only the image's own `DOCKER_CONTAINER` selects the container defaults. In a toolbox, a distrobox or
+    another image, a server without `TRANSPORT_MODE` serves stdio only.
+  - `OAUTH_PROTECTED_ENDPOINTS` is gone. It changed what `/health` reported and protected nothing;
+    `oauth.protectedEndpoints` now lists the path that needs a token, and is empty with OAuth off.
 - **The plugin manifest schema's `$id`** is
   `https://www.mcp-open-discovery.org/schemas/mcp-plugin.schema.v2.json` (was on
   `mcp-open-discovery.io`), and the project website serves the schema at that URL. Manifests

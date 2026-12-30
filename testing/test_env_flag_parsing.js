@@ -34,6 +34,9 @@ process.chdir(REPO);
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'env-flag-parsing-'));
 process.env.DATA_DIR = dataDir;
 process.env.PLUGIN_DB_PATH = path.join(dataDir, 'plugin_store.db');
+// What createAppConfig requires once OAUTH_ENABLED is on (test_oauth_start_checks.js).
+process.env.OAUTH_AUDIENCE = 'https://mcp.example.com';
+process.env.OAUTH_AUTHORIZATION_SERVER = 'https://auth.example.com/realms/mcp';
 
 const CANONICAL = path.join(REPO, 'plugins', 'scripts', 'env-flag-canonical.ts');
 const HOST_TWIN = path.join(REPO, 'src', 'runtime', 'env-flag.ts');
@@ -41,7 +44,7 @@ const REGISTRY_SOURCE = path.join(REPO, 'src', 'runtime', 'boolean-env.ts');
 const PLUGINS_SRC = path.join(REPO, 'plugins', 'src');
 
 const { parseEnvFlag, EnvFlagError } = require('../dist-ts/src/runtime/env-flag.js');
-const { BOOLEAN_ENV_FLAGS, booleanEnv } = require('../dist-ts/src/runtime/boolean-env.js');
+const { BOOLEAN_ENV_FLAGS, booleanEnv, optionalBooleanEnv } = require('../dist-ts/src/runtime/boolean-env.js');
 const { createAppConfig } = require('../dist-ts/src/server.js');
 
 const FLAG_NAMES = Object.keys(BOOLEAN_ENV_FLAGS);
@@ -275,7 +278,8 @@ async function main() {
     const total = (text.match(/\bparseEnvFlag\(/g) || []).length;
     if (total !== parsed.length) unparsedCalls.push(`${rel}: ${total - parsed.length} call(s)`);
     for (const m of parsed) callSites.push({ rel, name: m[1], read: m[2], fallback: m[3] === 'true' });
-    for (const m of text.matchAll(/\bbooleanEnv\('([A-Z][A-Z0-9_]+)'\)/g)) hostTableReads.add(m[1]);
+    for (const m of text.matchAll(/\b(?:booleanEnv|optionalBooleanEnv)\('([A-Z][A-Z0-9_]+)'\)/g))
+      hostTableReads.add(m[1]);
   }
 
   await check('every plugin parseEnvFlag call names one variable twice, in the boot table, with its default', () => {
@@ -347,6 +351,14 @@ async function main() {
       assert.equal(config({ OAUTH_ENABLED: value }).oauth.enabled, true, `OAUTH_ENABLED=${shown(value)}`);
     }
     assert.equal(config({ OAUTH_ENABLED: 'true' }).oauth.enabled, true, 'CONTROL: the one spelling that always worked');
+  });
+
+  await check('optionalBooleanEnv tells unset and empty from a choice, and refuses what it cannot read', () => {
+    const read = (value) => withFlags({ OAUTH_REQUIRE_HTTPS: value }, () => optionalBooleanEnv('OAUTH_REQUIRE_HTTPS'));
+    for (const value of DEFAULTED) assert.equal(read(value), null, shown(value));
+    for (const value of ON) assert.equal(read(value), true, shown(value));
+    for (const value of OFF) assert.equal(read(value), false, shown(value));
+    assert.throws(() => read('maybe'), /OAUTH_REQUIRE_HTTPS="maybe"/);
   });
 
   await check('OAUTH_ENABLED off spellings, empty and unset all leave it off', () => {

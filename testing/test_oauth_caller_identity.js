@@ -131,7 +131,6 @@ async function main() {
     const secured = await startProbeServer({
       enabled: true,
       realm: 'caller-identity-realm',
-      protectedEndpoints: ['/mcp'],
       supportedScopes: ['mcp:read', 'mcp:tools'],
       authorizationServer: null,
       introspectionEndpoint: `http://127.0.0.1:${stub.port}/introspect`,
@@ -173,7 +172,7 @@ async function main() {
     });
 
     // ---- OAuth off -------------------------------------------------------------------------------
-    const open = await startProbeServer({ enabled: false, protectedEndpoints: [], supportedScopes: [] });
+    const open = await startProbeServer({ enabled: false, supportedScopes: [] });
     servers.push(open);
     const unchecked = await post(open.port, { Authorization: `Bearer ${BEARER}`, Cookie: `session=${BEARER}` });
     check(

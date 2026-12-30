@@ -63,6 +63,7 @@ const PLACEHOLDERS = {
   HTTP_PORT: '6270',
   HTTP_BIND: '127.0.0.1',
   HTTP_ALLOWED_HOSTS: '',
+  HTTP_ALLOW_UNAUTHENTICATED: '',
   DATA_DIR: '/var/lib/mcp-open-discovery',
   APP_DIR: '/opt/mcp-open-discovery',
   MCP_CREDS_KEY: 'SYNTHETIC-NOT-A-REAL-KEY+aa/bb==',
@@ -784,6 +785,92 @@ function testLoopbackBindBehindAPublicUrlListsItsHostname(dir) {
   );
 }
 
+/** Run a piece of the installer, cut out of the file so the test follows it, with variables preset. */
+function installerSnippet(from, to, preset, print) {
+  const installer = fs.readFileSync(INSTALLER, 'utf8');
+  const start = installer.indexOf(from);
+  assert.ok(start >= 0, `install_ubuntu.sh no longer contains: ${from}`);
+  const end = installer.indexOf(to, start);
+  assert.ok(end >= 0, `install_ubuntu.sh no longer contains: ${to}`);
+  const result = spawnSync(
+    'bash',
+    [
+      '-c',
+      `set -euo pipefail; . "$1"; warn() { :; }\n` +
+        // The installer's own reader of the existing file, on a file this test wrote.
+        `existing_env_value() { env_merge_value_of "$ENV_FILE" "$1"; }\n${preset}\n` +
+        `${installer.slice(start, end + to.length)}\necho "\${${print}}"`,
+      'bash',
+      MERGE_LIB,
+    ],
+    { encoding: 'utf8' },
+  );
+  assert.strictEqual(result.status, 0, result.stderr);
+  return result.stdout.trim();
+}
+
+// The server does not start on a bind wider than loopback with OAuth off unless
+// HTTP_ALLOW_UNAUTHENTICATED is on. A fresh install therefore binds loopback
+// unless it was given --with-oauth or --bind, and a host whose env file already
+// holds an open bind keeps it, with the setting that says so written beside it.
+function testOpenBindIsWrittenDown(dir) {
+  const bind = (oauth, given = '') =>
+    installerSnippet('if [[ -z "$HTTP_BIND" ]]; then', '\nfi', `WITH_OAUTH=${oauth}; HTTP_BIND=${given}`, 'HTTP_BIND');
+  assert.strictEqual(bind('false'), '127.0.0.1', 'a fresh install without OAuth must bind loopback');
+  assert.strictEqual(bind('true'), '0.0.0.0');
+  assert.strictEqual(bind('false', '0.0.0.0'), '0.0.0.0', '--bind decides when it is given');
+  assert.strictEqual(bind('true', '127.0.0.1'), '127.0.0.1');
+
+  const acknowledged = (existing, thisRun) => {
+    const file = path.join(dir, 'existing.env');
+    fs.writeFileSync(file, existing);
+    return installerSnippet(
+      'effective_bind="$HTTP_BIND"',
+      'allow_unauthenticated="$(env_render_allow_unauthenticated "$effective_bind" "$effective_oauth")"',
+      `ENV_FILE='${file}'; OVERWRITE_ENV=false; PUBLIC_URL=; HTTP_BIND=${thisRun.bind}; oauth_enabled=${thisRun.oauth}`,
+      'allow_unauthenticated',
+    );
+  };
+  for (const [existing, thisRun, want] of [
+    ['', { bind: '127.0.0.1', oauth: 'false' }, ''],
+    ['', { bind: 'localhost', oauth: 'false' }, ''],
+    ['', { bind: '0.0.0.0', oauth: 'false' }, 'true'],
+    ['', { bind: '0.0.0.0', oauth: 'true' }, ''],
+    // A re-run of a host installed with the old default.
+    ['HTTP_HOST=0.0.0.0\nOAUTH_ENABLED=false\n', { bind: '127.0.0.1', oauth: 'false' }, 'true'],
+    ['HTTP_HOST=0.0.0.0\nOAUTH_ENABLED=true\n', { bind: '127.0.0.1', oauth: 'false' }, ''],
+    // --with-oauth does not turn on an OAUTH_ENABLED the file holds as false.
+    ['HTTP_HOST=0.0.0.0\nOAUTH_ENABLED=false\n', { bind: '0.0.0.0', oauth: 'true' }, 'true'],
+  ]) {
+    assert.strictEqual(acknowledged(existing, thisRun), want, `${JSON.stringify(existing)} ${JSON.stringify(thisRun)}`);
+  }
+
+  // The operator's own value wins, off included.
+  const edited = render({ HTTP_ALLOW_UNAUTHENTICATED: 'false' });
+  const merged = mergeInBash(dir, render({ HTTP_ALLOW_UNAUTHENTICATED: 'true' }), edited).merged;
+  assert.strictEqual(parseEnv(merged).get('HTTP_ALLOW_UNAUTHENTICATED'), 'false');
+}
+
+// With OAuth on the server does not start without OAUTH_AUDIENCE. --public-url
+// names it as before; without one the installer keeps what the host already
+// uses, and only a host with neither gets the address its metadata advertises.
+function testOauthInstallAlwaysHasAnAudience(dir) {
+  const audience = (publicUrl, existing) => {
+    const file = path.join(dir, 'audience.env');
+    fs.writeFileSync(file, existing);
+    return installerSnippet(
+      'audience="$PUBLIC_URL"',
+      'audience_args=(--audience "$audience")',
+      `ENV_FILE='${file}'; PUBLIC_URL='${publicUrl}'; HTTP_PORT=6270; hostname() { echo '192.0.2.10 192.0.2.11'; }`,
+      'audience_args[1]',
+    );
+  };
+  const used = 'OAUTH_AUDIENCE=https://used.example.com\n';
+  assert.strictEqual(audience('https://mcp.example.com', used), 'https://mcp.example.com');
+  assert.strictEqual(audience('', used), 'https://used.example.com');
+  assert.strictEqual(audience('', 'OAUTH_AUDIENCE=\n'), 'http://192.0.2.10:6270');
+}
+
 function main() {
   assert.ok(fs.existsSync(MERGE_LIB), `missing ${MERGE_LIB}`);
 
@@ -798,6 +885,8 @@ function main() {
     testFlagDivergenceNamesKeyAndBothValues(dir);
     testSecretValuesAreNeverPrinted(dir);
     testInstallerUsesTheMerge();
+    testOpenBindIsWrittenDown(dir);
+    testOauthInstallAlwaysHasAnAudience(dir);
     testInstallerNamesRealKeysForItsFlags();
     testLoopbackBindBehindAPublicUrlListsItsHostname(dir);
   } finally {

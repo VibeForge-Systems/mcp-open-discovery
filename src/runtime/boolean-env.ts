@@ -51,6 +51,37 @@ export const BOOLEAN_ENV_FLAGS = {
     fallback: false,
     effect: 'relaxes-protection',
   },
+  // Start with OAuth on and OAUTH_AUDIENCE unset, accepting a token issued for any resource.
+  OAUTH_ALLOW_ANY_AUDIENCE: {
+    read: () => process.env.OAUTH_ALLOW_ANY_AUDIENCE,
+    fallback: false,
+    effect: 'relaxes-protection',
+  },
+  // Accept a token whose introspection response has no `iss`, which RFC 7662 makes optional.
+  OAUTH_ALLOW_MISSING_ISSUER: {
+    read: () => process.env.OAUTH_ALLOW_MISSING_ISSUER,
+    fallback: false,
+    effect: 'relaxes-protection',
+  },
+  // Read with optionalBooleanEnv: unset, the bind address decides (httpsIsRequired in
+  // src/runtime/oauth.ts). The fallback here is what an unset value means on a wide bind.
+  OAUTH_REQUIRE_HTTPS: {
+    read: () => process.env.OAUTH_REQUIRE_HTTPS,
+    fallback: true,
+    effect: 'enables-protection',
+  },
+
+  // --- Who may reach a transport without signing in (src/server.ts) ---
+  HTTP_ALLOW_UNAUTHENTICATED: {
+    read: () => process.env.HTTP_ALLOW_UNAUTHENTICATED,
+    fallback: false,
+    effect: 'relaxes-protection',
+  },
+  AMQP_ALLOW_GUEST_LOGIN: {
+    read: () => process.env.AMQP_ALLOW_GUEST_LOGIN,
+    fallback: false,
+    effect: 'relaxes-protection',
+  },
 
   // --- Plugin trust and loading (src/plugins/plugin-manager.ts, src/plugins/plugin-loader.ts) ---
   REQUIRE_SIGNATURES: { read: () => process.env.REQUIRE_SIGNATURES, fallback: false, effect: 'enables-protection' },
@@ -143,6 +174,14 @@ export type BooleanEnvName = keyof typeof BOOLEAN_ENV_FLAGS;
 export function booleanEnv(name: BooleanEnvName): boolean {
   const spec: BooleanEnvSpec = BOOLEAN_ENV_FLAGS[name];
   return parseEnvFlag(name, spec.read(), spec.fallback);
+}
+
+/**
+ * The same, for a flag whose default is decided elsewhere: null when it is unset or empty, so the
+ * caller can tell an operator's choice from none.
+ */
+export function optionalBooleanEnv(name: BooleanEnvName): boolean | null {
+  return BOOLEAN_ENV_FLAGS[name].read()?.trim() ? booleanEnv(name) : null;
 }
 
 const EFFECT_PHRASE: Record<BooleanEnvEffect, string> = {

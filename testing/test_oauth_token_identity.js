@@ -18,8 +18,9 @@
 //   AUDIENCE does. Keycloak does NOT put the resource URI in `aud` unless an audience mapper is
 //   configured; by default `aud` is `account`. Defaulting this to resourceServerUri would have
 //   rejected every real token and taken the server off the air — a worse outcome than the gap.
-//   So it is opt-in, and scripts/install_ubuntu.sh provisions the matching mapper and verifies it
-//   by read-back before the installer sets OAUTH_AUDIENCE at all.
+//   So the operator names it, and createAppConfig refuses OAuth without it unless
+//   OAUTH_ALLOW_ANY_AUDIENCE is on (test_oauth_start_checks.js). scripts/install_ubuntu.sh
+//   provisions the matching mapper and verifies it by read-back before it sets OAUTH_AUDIENCE.
 
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -42,8 +43,7 @@ const AUDIENCE = 'https://mcp.example.com';
 
 function main() {
   check('audience is NOT checked when unconfigured — no silent lockout', () => {
-    // The whole reason this is opt-in. An unset value must accept everything, including tokens
-    // with no aud at all, or merely upgrading would 401 every request.
+    // What OAUTH_ALLOW_ANY_AUDIENCE runs with: everything, tokens with no aud at all included.
     assert.equal(oauth.validateAudience({ aud: 'account' }, null), true);
     assert.equal(oauth.validateAudience({}, null), true);
   });
@@ -73,11 +73,13 @@ function main() {
     assert.equal(oauth.validateIssuer({ iss: 'https://evil.example.com/realms/mcp' }, ISSUER, true), false);
   });
 
-  check('an ABSENT issuer is tolerated, deliberately and narrowly', () => {
-    // RFC 7662 makes iss OPTIONAL in an introspection response, so failing closed on absence
-    // would break a conformant AS that simply omits it. PRESENT-and-WRONG is the attack, and
-    // that is refused above.
-    assert.equal(oauth.validateIssuer({}, ISSUER, true), true);
+  check('an ABSENT issuer is refused unless the operator allows it', () => {
+    // RFC 7662 makes iss OPTIONAL in an introspection response, so an authorization server may omit
+    // it. OAUTH_ALLOW_MISSING_ISSUER is for that server, and accepts absence only.
+    assert.equal(oauth.validateIssuer({}, ISSUER, true), false);
+    assert.equal(oauth.validateIssuer({ iss: '' }, ISSUER, true), false);
+    assert.equal(oauth.validateIssuer({}, ISSUER, true, true), true);
+    assert.equal(oauth.validateIssuer({ iss: 'https://auth.example.com/realms/other' }, ISSUER, true, true), false);
   });
 
   check('issuer validation can be switched off without touching anything else', () => {
@@ -102,7 +104,6 @@ function main() {
       oauth.logTokenValidationPosture({
         enabled: true,
         realm: 'r',
-        protectedEndpoints: ['/mcp'],
         supportedScopes: ['mcp:read'],
         authorizationServer: ISSUER,
         introspectionEndpoint: 'http://127.0.0.1/introspect',
@@ -139,7 +140,6 @@ function main() {
       oauth.logTokenValidationPosture({
         enabled: true,
         realm: 'r',
-        protectedEndpoints: ['/mcp'],
         supportedScopes: ['mcp:read'],
         authorizationServer: ISSUER,
         introspectionEndpoint: 'http://127.0.0.1/introspect',
@@ -176,7 +176,6 @@ function main() {
       oauth.logTokenValidationPosture({
         enabled: true,
         realm: 'r',
-        protectedEndpoints: ['/mcp'],
         supportedScopes: ['mcp:read'],
         authorizationServer: ISSUER,
         introspectionEndpoint: 'http://127.0.0.1/introspect',

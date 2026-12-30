@@ -154,8 +154,9 @@ Each step downloads from the hosts listed for it.
    ```
 
    `start:http` sets `TRANSPORT_MODE=http` and, unless it is already set, `HTTP_PORT=6270`. Outside
-   a container `HTTP_HOST` defaults to `127.0.0.1`, and `HTTP_HOST=0.0.0.0` binds every interface
-   instead (see [Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)). [Windows](#windows) gives
+   the image `HTTP_HOST` defaults to `127.0.0.1`. `HTTP_HOST=0.0.0.0` binds every interface instead,
+   which needs OAuth or `HTTP_ALLOW_UNAUTHENTICATED=true`
+   (see [Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)). [Windows](#windows) gives
    the forms other shells take. The server runs in the foreground until Ctrl-C stops it.
 
    Port 6270 has to be free. When another process holds it, the server logs
@@ -242,11 +243,13 @@ can run the same commands directly.
 
 ### What the container runs
 
-- **HTTP only, on every interface.** The image sets `TRANSPORT_MODE=http` and compose passes
+- **HTTP only, published on loopback.** The image sets `TRANSPORT_MODE=http` and compose passes
   `${TRANSPORT_MODE:-http}`, so the container never serves stdio, and serves AMQP only when
-  `TRANSPORT_MODE=http,amqp` is set. Compose sets `HTTP_HOST=0.0.0.0` inside the container and
-  publishes `6270:6270` on every host interface, so an `HTTP_HOST` in your shell has no effect;
-  [Overrides](#overrides) shows how to publish the port on loopback. Leave `HTTP_PORT` at `6270`;
+  `TRANSPORT_MODE=http,amqp` is set. Compose sets `HTTP_HOST=0.0.0.0` inside the container, so an
+  `HTTP_HOST` in your shell has no effect, and publishes the port on `127.0.0.1` of the host.
+  `MCP_PUBLISH_ADDRESS=0.0.0.0` in `docker/.env` publishes it on every interface: turn OAuth on
+  first, and set `HTTP_ALLOW_UNAUTHENTICATED=false`, so that the server never runs open there
+  ([Under Docker Compose](SECURITY_MODEL.md#under-docker-compose)). Leave `HTTP_PORT` at `6270`;
   [Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime) says why.
 - **State in two named volumes.** `mcp_data` holds `DATA_DIR` (`/home/mcpuser/app/data`) and
   `mcp_plugins` holds `PLUGINS_ROOT` (`/home/mcpuser/plugins`). Compose prefixes volume names with
@@ -265,8 +268,8 @@ is named. The profiles stand up services to discover against, on one machine.
 
 | Profile  | Services                                                                                                             | Host ports                                                                               | Start with                                                    |
 | -------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| none     | `mcp-server`                                                                                                         | `6270`                                                                                   | `npm run docker:up`                                           |
-| `amqp`   | `rabbitmq`                                                                                                           | `5672`; the management UI on `127.0.0.1:15672` under `/rabbitmq/`                        | `npm run docker:up:amqp`                                      |
+| none     | `mcp-server`                                                                                                         | `127.0.0.1:6270`                                                                         | `npm run docker:up`                                           |
+| `amqp`   | `rabbitmq`                                                                                                           | `127.0.0.1:5672`; the management UI on `127.0.0.1:15672` under `/rabbitmq/`              | `npm run docker:up:amqp`                                      |
 | `oauth`  | `keycloak`, `postgres-keycloak`                                                                                      | Keycloak on `127.0.0.1:8081`                                                             | `npm run docker:up:oauth`                                     |
 | `snmp`   | `snmp-agent-1`, `snmp-agent-2`, `snmp-agent-3`                                                                       | UDP `1161`, `2161`, `3161`                                                               | `docker compose -f docker/compose.yml --profile snmp up -d`   |
 | `zabbix` | `zabbix-server`, `zabbix-web`, `zabbix-agent`, `zabbix-agent-2`, `postgres-zabbix`, `nginx-test`, `zabbix-bootstrap` | `10050`, `10051`, `10052`, `8888`; the frontend on `127.0.0.1:8080` and `127.0.0.1:8443` | `docker compose -f docker/compose.yml --profile zabbix up -d` |
@@ -284,10 +287,10 @@ A profile does not change what the server does. It stays HTTP-only with OAuth of
 
 - **`amqp`.** RabbitMQ 3.13 with the management plugin. It ships the login `mcp` / `discovery`
   (`RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`), and the server's compose default `AMQP_URL`
-  is `amqp://mcp:discovery@rabbitmq:5672`. Port `5672` is published on every interface
-  ([Shipped default credentials](SECURITY_MODEL.md#shipped-default-credentials) says what that
-  exposes). Before the first start, set both in `docker/.env` with `AMQP_URL` to match, or publish
-  the port on loopback ([Overrides](#overrides)). To run the server's AMQP transport against it:
+  is `amqp://mcp:discovery@rabbitmq:5672`. Port `5672` is published on loopback, and
+  `AMQP_PUBLISH_ADDRESS` publishes it elsewhere. Whoever logs in to the broker can call every tool
+  ([The AMQP transport](SECURITY_MODEL.md#the-amqp-transport)), so before the first start set both in
+  `docker/.env` with `AMQP_URL` to match. To run the server's AMQP transport against it:
 
   ```bash
   TRANSPORT_MODE=http,amqp npm run docker:up:amqp
@@ -304,9 +307,8 @@ A profile does not change what the server does. It stays HTTP-only with OAuth of
   Set all of these in `docker/.env` before the first start, and set the server's
   `OAUTH_CLIENT_SECRET` to the value of `MCP_OAUTH_CLIENT_SECRET` (compose ships `change_me`), since
   the server presents that secret when it introspects a token. With `OAUTH_ENABLED=true` the server
-  then checks tokens, but compose passes it no `OAUTH_AUTHORIZATION_SERVER`, `OAUTH_AUDIENCE` or
-  `OAUTH_RESOURCE_SERVER_URI`; [Docker Compose](OAUTH_DEPLOYMENT.md#docker-compose) in the OAuth
-  guide adds them with an override file. [Keycloak in production mode](KEYCLOAK_PRODUCTION.md)
+  does not start until `OAUTH_AUTHORIZATION_SERVER` and `OAUTH_AUDIENCE` are set too;
+  [Docker Compose](OAUTH_DEPLOYMENT.md#docker-compose) in the OAuth guide lists every value. [Keycloak in production mode](KEYCLOAK_PRODUCTION.md)
   covers the Keycloak side, including its slow first start.
 - **`snmp`.** Three Net-SNMP agents answering the read-only community `public`; `snmp-agent-3` also
   answers `testcommunity`. The server container reaches them by service name on the compose
@@ -335,20 +337,16 @@ variable.
 ### Overrides
 
 Compose merges a second file over `docker/compose.yml`. Name it `docker/docker-compose.override.yml`,
-which `.gitignore` ignores. This one publishes the server and the broker on loopback only and passes
-the server one more variable:
+which `.gitignore` ignores. This one publishes the server on one address of the host and passes the
+server one more variable:
 
 ```yaml
 services:
   mcp-server:
     ports: !override
-      - '127.0.0.1:6270:6270'
+      - '192.0.2.10:6270:6270'
     environment:
       MARKETPLACE_URL: https://marketplace.example.com
-  rabbitmq:
-    ports: !override
-      - '127.0.0.1:5672:5672'
-      - '127.0.0.1:15672:15672'
 ```
 
 `!override`, which needs Compose 2.24.4 or later, replaces the `ports` list; without it Compose adds
@@ -390,11 +388,10 @@ written for Ubuntu 26.04 LTS. On another distribution it warns and carries on, a
 1. Clone the repository onto the host, as in step 1 of [From source](#from-source). Install `git`
    first if the host has none.
 
-2. Run the installer as root. With no options it binds every interface with OAuth off, and warns
-   that it does. For a host without OAuth, bind to loopback:
+2. Run the installer as root. With no options it binds loopback with OAuth off.
 
    ```bash
-   sudo ./scripts/install_ubuntu.sh --bind 127.0.0.1
+   sudo ./scripts/install_ubuntu.sh
    ```
 
    For OAuth, follow [OAuth deployment](OAUTH_DEPLOYMENT.md#install) instead, which runs the
@@ -432,14 +429,14 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
 | `--repo URL`                | Repository to clone                                                                                                                                                                     | `https://github.com/VibeForge-Systems/mcp-open-discovery.git` |
 | `--ref REF`                 | Branch or tag to check out                                                                                                                                                              | `main`                                                        |
 | `--port N`                  | HTTP listen port                                                                                                                                                                        | `6270`                                                        |
-| `--bind ADDR`               | HTTP bind address                                                                                                                                                                       | `0.0.0.0`                                                     |
+| `--bind ADDR`               | HTTP bind address. Other than loopback without `--with-oauth`, it also writes `HTTP_ALLOW_UNAUTHENTICATED=true`                                                                         | `127.0.0.1`, or `0.0.0.0` with `--with-oauth`                 |
 | `--with-oauth`              | Install Keycloak (Docker) and enforce OAuth on `/mcp`                                                                                                                                   | off                                                           |
 | `--with-tunnel`             | Install `cloudflared` for outbound-only exposure; it prints the commands that finish the tunnel                                                                                         | off                                                           |
 | `--public-url URL`          | Public URL clients reach; sets `OAUTH_RESOURCE_SERVER_URI`                                                                                                                              | none                                                          |
 | `--keycloak-public-url URL` | Keycloak's URL as its clients reach it; sets `KC_HOSTNAME` and the advertised `OAUTH_AUTHORIZATION_SERVER`. Keycloak does not start without it ([Install](OAUTH_DEPLOYMENT.md#install)) | none                                                          |
 | `--docker-subnet-prefix P`  | `/24` prefix for the compose network, such as `10.199.0`                                                                                                                                | chosen automatically when the default collides                |
 | `--dcr-trusted-hosts H,H`   | Hosts whose redirect URIs may register OAuth clients                                                                                                                                    | `claude.ai`                                                   |
-| `--node-env ENV`            | `production` enforces HTTPS on OAuth endpoints                                                                                                                                          | `production` with `--public-url`, otherwise `development`     |
+| `--node-env ENV`            | The value of `NODE_ENV`. It does not decide whether OAuth requires HTTPS; `OAUTH_REQUIRE_HTTPS` does                                                                                    | `production` with `--public-url`, otherwise `development`     |
 | `--no-amqp`                 | Skip the RabbitMQ install and disable the AMQP transport                                                                                                                                | off                                                           |
 | `--overwrite-env`           | Rewrite `/etc/mcp-open-discovery/server.env` from the template, discarding settings edited by hand                                                                                      | off                                                           |
 | `--no-start`                | Install the unit but leave it stopped and disabled                                                                                                                                      | off                                                           |

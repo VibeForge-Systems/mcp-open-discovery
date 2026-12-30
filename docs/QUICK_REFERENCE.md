@@ -30,7 +30,7 @@ to run `npm run build`.
 
 ## Ubuntu With systemd
 
-- install: `sudo ./scripts/install_ubuntu.sh`; add `--with-oauth` and `--keycloak-public-url` for a local Keycloak with OAuth enforced ([OAuth deployment](OAUTH_DEPLOYMENT.md#install)), or `--bind 127.0.0.1` for loopback only; `--help` lists every option
+- install: `sudo ./scripts/install_ubuntu.sh`; add `--with-oauth` and `--keycloak-public-url` for a local Keycloak with OAuth enforced ([OAuth deployment](OAUTH_DEPLOYMENT.md#install)); without it the server binds loopback; `--help` lists every option
 - service: `systemctl status mcp-open-discovery`
 - logs: `journalctl -u mcp-open-discovery -f`
 - configuration: `/etc/mcp-open-discovery/server.env`, which the installer writes
@@ -118,4 +118,4 @@ Then, for day-to-day work:
 
 ## Important Caveat
 
-The HTTP transport closes a session unused for an hour, and answers `404` to a request that still carries its id. It has no `Last-Event-ID` resumability and no Origin validation, and it answers CORS with `Access-Control-Allow-Origin: *`. [HTTP Client Compatibility](TRANSPORT_ARCHITECTURE.md#http-client-compatibility) covers what a client does get; read the operator responsibilities in [SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities) before exposing the port.
+The HTTP transport closes a session unused for an hour, and answers `404` to a request that still carries its id. It has no `Last-Event-ID` resumability. A browser client needs its origin in `HTTP_ALLOWED_ORIGINS`, unless client and server are both on loopback. [HTTP Client Compatibility](TRANSPORT_ARCHITECTURE.md#http-client-compatibility) covers what a client does get; read the operator responsibilities in [SECURITY.md](../SECURITY.md#security-model-and-operator-responsibilities) before exposing the port.

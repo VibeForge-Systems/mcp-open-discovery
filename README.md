@@ -61,10 +61,10 @@ curl -s http://127.0.0.1:6270/health
 
 - **`npm run build` compiles the runtime and the built-in plugins.**
   [From source](docs/INSTALL.md#from-source) says when to run it again.
-- **The server listens on loopback.** Outside a container `HTTP_HOST` defaults to `127.0.0.1`, and
+- **The server listens on loopback.** Outside the image `HTTP_HOST` defaults to `127.0.0.1`, and
   the server refuses a request whose `Host` or `Origin` names another host. OAuth is off by
-  default, so see [Deploying it](#deploying-it) before you set a wider `HTTP_HOST` or the server is
-  reachable from a network you do not fully control.
+  default, and with it off the server does not start on a wider `HTTP_HOST` unless you say so; see
+  [Deploying it](#deploying-it) first.
 - **Port 6270 has to be free.** When another process holds it, `npm run start:http` logs that it is
   listening and then returns to the prompt; [From source](docs/INSTALL.md#from-source) says how to
   check the port and pick another.
@@ -284,9 +284,10 @@ and upgrading.
 
 **Before it leaves your desk:**
 
-- **Exposure.** Both the compose file and the installer expose port `6270` on every interface by
-  default, with OAuth off and no `Host` or `Origin` check. A bare `npm start` or stdio launch opens
-  no HTTP port, and `npm run start:http` binds loopback.
+- **Exposure.** Compose publishes port `6270` on loopback, the installer binds loopback without
+  `--with-oauth`, and so does `npm run start:http`. A bare `npm start` or stdio launch opens no HTTP
+  port. With OAuth off, the server refuses to start on a wider bind until
+  `HTTP_ALLOW_UNAUTHENTICATED` is set.
 - **Who can reach it.** Anyone who reaches `/mcp` can run every tool on this page. That includes
   the tools that use your stored credentials, and installing any plugin your trust store accepts.
 - **Turn OAuth on.** Use [docs/OAUTH_DEPLOYMENT.md](docs/OAUTH_DEPLOYMENT.md), with

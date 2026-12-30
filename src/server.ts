@@ -9,9 +9,10 @@ import { attachSessionServer, detachSessionServer } from './plugins/plugin-manag
 import { stopPluginSandbox, type SandboxStopOutcome } from './plugins/plugin-tier-runtime';
 import { pinRuntimeRoots, resolveDataDir, resolvePluginsRoot } from './runtime/app-root';
 import { APP_DESCRIPTION, APP_PACKAGE_NAME, APP_VERSION } from './runtime/metadata';
-import { assertBooleanEnvFlags, booleanEnv } from './runtime/boolean-env';
+import { assertBooleanEnvFlags, booleanEnv, optionalBooleanEnv } from './runtime/boolean-env';
 import { createSetLevelHandler, logAndNotify } from './runtime/logging';
 import {
+  assertOAuthTokenChecks,
   createOauthMiddlewareFactory,
   createProtectedResourceMetadataHandler,
   logTokenValidationPosture,
@@ -24,6 +25,7 @@ import {
   stopConfiguredTransports,
   type ManagedTransports,
 } from './transports';
+import { assertAmqpLoginAllowed, assertHttpExposureAllowed, lookupBindAddress } from './transports/core/exposure';
 import { parseAllowedHosts, parseAllowedOrigins } from './transports/core/http-request-validation';
 import { DEFAULT_HTTP_SESSION_LIMITS, parseSessionLimit } from './transports/core/session-limits';
 import { createLogger } from './utils';
@@ -64,13 +66,13 @@ export function getLastShutdownTrace(): ShutdownTrace | null {
 const logger = createLogger('SERVER');
 
 /**
- * The transports to serve when TRANSPORT_MODE is unset: HTTP and AMQP in a container, stdio
- * everywhere else.
+ * The transports to serve when TRANSPORT_MODE is unset: HTTP and AMQP in this project's image,
+ * stdio everywhere else.
  *
- * STDIO ALONE OUTSIDE A CONTAINER, terminal or not. A desktop MCP client launches its servers with
+ * STDIO ALONE OUTSIDE THE IMAGE, terminal or not. A desktop MCP client launches its servers with
  * stdin and stdout on pipes, and this used to answer that launch with stdio AND HTTP, so every
  * client that started the server without setting TRANSPORT_MODE also opened :6270, on every
- * interface and with OAuth off. A process that wants HTTP outside a container says so with
+ * interface and with OAuth off. A process that wants HTTP outside the image says so with
  * TRANSPORT_MODE, as `npm run start:http`, the installer and the image all do.
  */
 function detectDefaultTransportModes(): Array<'stdio' | 'http' | 'amqp'> {
@@ -137,15 +139,17 @@ export function createAppConfig(): AppConfig {
 
   const port = parseIntEnv(process.env.HTTP_PORT || process.env.PORT, 6270);
 
-  return {
+  const config: AppConfig = {
     nodeEnv: process.env.NODE_ENV || 'development',
     transportModes: detectDefaultTransportModes(),
     port,
-    // Loopback outside a container. Inside one, 0.0.0.0 is the only bind a published port reaches,
-    // and the image and docker/compose.yml set it explicitly anyway.
+    // Loopback outside the image. Inside it, 0.0.0.0 is the only bind a published port reaches, and
+    // the image and docker/compose.yml set it explicitly anyway. Serving it with OAuth off needs
+    // HTTP_ALLOW_UNAUTHENTICATED: see assertHttpExposureAllowed.
     host: process.env.HTTP_HOST || (isContainerEnvironment() ? '0.0.0.0' : '127.0.0.1'),
     allowedHosts: parseAllowedHosts(process.env.HTTP_ALLOWED_HOSTS),
     allowedOrigins: parseAllowedOrigins(process.env.HTTP_ALLOWED_ORIGINS),
+    allowUnauthenticated: booleanEnv('HTTP_ALLOW_UNAUTHENTICATED'),
     sessionLimits: {
       idleTimeoutMs: parseSessionLimit(
         process.env.HTTP_SESSION_IDLE_TIMEOUT_MS,
@@ -164,7 +168,6 @@ export function createAppConfig(): AppConfig {
     oauth: {
       enabled: booleanEnv('OAUTH_ENABLED'),
       realm: process.env.OAUTH_REALM || 'mcp-open-discovery',
-      protectedEndpoints: (process.env.OAUTH_PROTECTED_ENDPOINTS || '/mcp').split(',').map((entry) => entry.trim()),
       supportedScopes: (process.env.OAUTH_SUPPORTED_SCOPES || 'mcp:read mcp:tools mcp:resources')
         .split(' ')
         .filter(Boolean),
@@ -173,7 +176,7 @@ export function createAppConfig(): AppConfig {
       clientId: process.env.OAUTH_CLIENT_ID || null,
       clientSecret: process.env.OAUTH_CLIENT_SECRET || null,
       resourceServerUri: process.env.OAUTH_RESOURCE_SERVER_URI || `http://localhost:${port}`,
-      // UNSET means the audience is not checked. It deliberately does NOT default to
+      // Required while OAuth is on (assertOAuthTokenChecks). It deliberately does NOT default to
       // resourceServerUri: Keycloak omits the resource URI from `aud` unless an audience mapper is
       // configured, so inferring it would reject every real token. See validateAudience.
       audience: process.env.OAUTH_AUDIENCE || null,
@@ -181,8 +184,9 @@ export function createAppConfig(): AppConfig {
       // On by default — the issuer needs no upstream configuration and equals authorizationServer
       // by definition. Escape hatch for an AS whose introspection reports a different issuer form.
       validateIssuer: booleanEnv('OAUTH_VALIDATE_ISSUER'),
+      allowMissingIssuer: booleanEnv('OAUTH_ALLOW_MISSING_ISSUER'),
       tokenCacheTtl: parseIntEnv(process.env.OAUTH_TOKEN_CACHE_TTL, 300),
-      requireHttps: process.env.NODE_ENV === 'production',
+      requireHttps: optionalBooleanEnv('OAUTH_REQUIRE_HTTPS'),
     },
     amqp: {
       enabled: booleanEnv('AMQP_ENABLED'),
@@ -216,6 +220,12 @@ export function createAppConfig(): AppConfig {
       exportTimeoutMs: parseIntEnv(process.env.CLAIMS_EXPORT_TIMEOUT_MS, 10000),
     },
   };
+
+  assertOAuthTokenChecks(config.oauth, { allowAnyAudience: booleanEnv('OAUTH_ALLOW_ANY_AUDIENCE') });
+  if (config.transportModes.includes('amqp') && config.amqp.enabled) {
+    assertAmqpLoginAllowed(config.amqp.url, booleanEnv('AMQP_ALLOW_GUEST_LOGIN'));
+  }
+  return config;
 }
 
 function buildServerShell(): McpServer {
@@ -292,6 +302,21 @@ export async function startServer(config: AppConfig = createAppConfig()): Promis
   server: McpServer;
   stats: ReturnType<typeof getStats>;
 }> {
+  // BEFORE the sandbox child is spawned or a plugin loads, so a refusal is the first thing in the
+  // log. The transport checks again from the address its socket bound, which is what counts; a name
+  // that does not resolve is left for the bind itself to report.
+  if (config.transportModes.includes('http')) {
+    const address = await lookupBindAddress(config.host);
+    if (address !== null) {
+      assertHttpExposureAllowed({
+        host: config.host,
+        address,
+        authenticated: config.oauth.enabled,
+        allowUnauthenticated: config.allowUnauthenticated ?? false,
+      });
+    }
+  }
+
   // BEFORE anything activates a plugin: see pinRuntimeRoots for why the host publishes these two
   // defaults into its own environment. The roots are logged because "which directory did it read?"
   // is the first question for a server that started without its plugins, and the answer used to

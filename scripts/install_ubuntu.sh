@@ -40,7 +40,9 @@ UNIT_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 REPO_URL="https://github.com/VibeForge-Systems/mcp-open-discovery.git"
 REPO_REF="main"
 HTTP_PORT="6270"
-HTTP_BIND="0.0.0.0"
+# Empty until the options are read: every interface with --with-oauth, loopback
+# without it, unless --bind names an address.
+HTTP_BIND=""
 AMQP_USER="mcp"
 
 # Keycloak is reached over loopback from this host; the compose service publishes
@@ -101,18 +103,18 @@ usage() {
 	echo -e "${CYAN}MCP Open Discovery — Ubuntu bare-metal installer${NC}"
 	echo
 	echo "Usage:"
-	echo "  sudo ./scripts/install_ubuntu.sh                    # install from this checkout"
+	echo "  sudo ./scripts/install_ubuntu.sh                    # from this checkout, loopback only"
 	echo "  sudo ./scripts/install_ubuntu.sh --with-oauth       # + local Keycloak, OAuth enforced"
 	echo "  sudo ./scripts/install_ubuntu.sh --with-oauth --with-tunnel \\"
 	echo "       --public-url https://mcp.example.com          # + cloudflared, no inbound ports"
-	echo "  sudo ./scripts/install_ubuntu.sh --bind 127.0.0.1   # loopback only"
 	echo
 	echo "Options:"
 	echo "  --clone            Clone from GitHub even when run inside a checkout"
 	echo "  --repo URL         Repository to clone (default: ${REPO_URL})"
 	echo "  --ref REF          Branch or tag to check out (default: ${REPO_REF})"
 	echo "  --port N           HTTP listen port (default: ${HTTP_PORT})"
-	echo "  --bind ADDR        HTTP bind address (default: ${HTTP_BIND})"
+	echo "  --bind ADDR        HTTP bind address (default: 127.0.0.1, or 0.0.0.0 with"
+	echo "                     --with-oauth)"
 	echo "  --with-oauth       Install Keycloak (Docker) and enforce OAuth on /mcp."
 	echo "                     Users and services need the realm role mcp-access."
 	echo "  --with-tunnel      Install cloudflared for outbound-only exposure"
@@ -120,8 +122,9 @@ usage() {
 	echo "  --docker-subnet-prefix P"
 	echo "                     /24 prefix for the compose network, e.g. 10.199.0."
 	echo "                     Auto-selected if the default collides."
-	echo "  --node-env ENV     production enforces HTTPS on OAuth endpoints. Defaults to"
-	echo "                     production when --public-url is set, development otherwise."
+	echo "  --node-env ENV     Value of NODE_ENV. Defaults to production when --public-url"
+	echo "                     is set, development otherwise. It does not decide whether"
+	echo "                     OAuth requires HTTPS; OAUTH_REQUIRE_HTTPS does."
 	echo "  --dcr-trusted-hosts H,H"
 	echo "                     Hosts whose redirect URIs may register OAuth clients."
 	echo "                     Registering gives no access by itself"
@@ -138,8 +141,9 @@ usage() {
 	echo "  --no-start         Install the unit but leave it stopped and disabled"
 	echo "  -h, --help         Show this help"
 	echo
-	echo "Security note: the default bind is 0.0.0.0. Without --with-oauth the /mcp"
-	echo "endpoint is unauthenticated on every interface — pair it with a firewall."
+	echo "Security note: without --with-oauth, /mcp serves every tool to anyone who can"
+	echo "reach the port. --bind with an address other than loopback then also writes"
+	echo "HTTP_ALLOW_UNAUTHENTICATED=true — pair it with a firewall."
 }
 
 while [[ $# -gt 0 ]]; do
@@ -167,6 +171,10 @@ while [[ $# -gt 0 ]]; do
 		*)          die "unknown option: $1 (try --help)" ;;
 	esac
 done
+
+if [[ -z "$HTTP_BIND" ]]; then
+	if [[ "$WITH_OAUTH" == true ]]; then HTTP_BIND="0.0.0.0"; else HTTP_BIND="127.0.0.1"; fi
+fi
 
 # Run a command as the service account. runuser does not set HOME for a
 # non-login shell, and npm needs one for its cache.
@@ -202,12 +210,6 @@ if [[ -r /etc/os-release ]]; then
 	. /etc/os-release
 	[[ "${ID:-}" == "ubuntu" ]] || warn "designed for Ubuntu; found '${ID:-unknown}' — continuing anyway"
 	info "host: ${PRETTY_NAME:-unknown}"
-fi
-
-if [[ "$HTTP_BIND" != "127.0.0.1" && "$HTTP_BIND" != "localhost" && "$WITH_OAUTH" == false ]]; then
-	warn "binding to ${HTTP_BIND} with OAuth DISABLED: /mcp will be reachable and"
-	warn "unauthenticated on every interface of this host."
-	warn "Re-run with --with-oauth, or firewall port ${HTTP_PORT} to trusted sources."
 fi
 
 if [[ "$WITH_OAUTH" == true && -z "$PUBLIC_URL" ]]; then
@@ -687,8 +689,13 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	[[ -f "$realm_script" ]] || die "missing ${realm_script} (is the checkout complete?)"
 	realm_args=(--keycloak-url "http://127.0.0.1:${KEYCLOAK_PORT}" --realm "$KEYCLOAK_REALM"
 		--client-id "$OAUTH_CLIENT_ID" --dcr-trusted-hosts "$DCR_TRUSTED_HOSTS")
-	audience_args=()
-	[[ -z "$PUBLIC_URL" ]] || audience_args=(--audience "$PUBLIC_URL")
+	# The server does not start with OAuth on and no audience, so one is always
+	# provisioned: the public URL, else the one this host already uses, else the
+	# address the metadata advertises.
+	audience="$PUBLIC_URL"
+	[[ -n "$audience" ]] || audience="$(existing_env_value OAUTH_AUDIENCE)"
+	[[ -n "$audience" ]] || audience="http://$(hostname -I | awk '{print $1}'):${HTTP_PORT}"
+	audience_args=(--audience "$audience")
 
 	# A failure does not stop the install here: the check after the service has
 	# started decides whether the result is safe.
@@ -699,6 +706,7 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	else
 		warn "realm provisioning did not finish. MCP clients may fail to connect, and"
 		warn "OAUTH_AUDIENCE is left unset if ${ENV_FILE} does not set it already."
+		warn "The server does not start with OAuth on until it is set."
 	fi
 
 	if [[ -n "$KEYCLOAK_PUBLIC_URL" ]]; then
@@ -762,8 +770,9 @@ if [[ "$WITH_AMQP" == true ]]; then
 else
 	transport_mode="http"
 	amqp_enabled="false"
-	# Unused while AMQP_ENABLED=false, but kept valid so flipping the flag
-	# leaves a working default behind.
+	# Unused while AMQP_ENABLED=false. It names no login, so turning the flag on
+	# stops the server until one is added (AMQP_ALLOW_GUEST_LOGIN in
+	# docs/ENVIRONMENT_VARIABLES.md).
 	amqp_url="amqp://127.0.0.1:5672"
 fi
 
@@ -796,9 +805,8 @@ else
 	oauth_resource_server_uri="http://$(hostname -I | awk '{print $1}'):${HTTP_PORT}"
 fi
 
-# A public URL means the server is reached through TLS, so requireHttps should
-# be on. Without one it is a local/LAN install where enforcing it would reject
-# every plain-HTTP client. --node-env overrides either way.
+# NODE_ENV has no say in whether OAuth requires HTTPS. OAUTH_REQUIRE_HTTPS does,
+# and it is left empty, which requires it on every bind but loopback.
 if [[ -z "$NODE_ENV_VALUE" ]]; then
 	if [[ -n "$PUBLIC_URL" ]]; then
 		NODE_ENV_VALUE="production"
@@ -806,10 +814,11 @@ if [[ -z "$NODE_ENV_VALUE" ]]; then
 		NODE_ENV_VALUE="development"
 	fi
 fi
-if [[ "$NODE_ENV_VALUE" == "production" ]]; then
-	info "NODE_ENV=production: OAuth endpoints will require HTTPS"
+if [[ "$WITH_OAUTH" == true ]]; then
+	info "OAuth requires HTTPS on every bind but loopback:"
 	info "  proxied requests satisfy this via X-Forwarded-Proto (TRUST_PROXY=loopback)"
-	warn "  a client speaking plain HTTP directly to this host will be refused with 400"
+	warn "  a client speaking plain HTTP directly to this host will be refused with 400."
+	warn "  OAUTH_REQUIRE_HTTPS=false in ${ENV_FILE} accepts it, on a network you trust"
 fi
 
 template="${APP_DIR}/scripts/server.env.template"
@@ -841,6 +850,21 @@ if [[ -n "$allowed_hosts" ]]; then
 	info "loopback bind behind ${PUBLIC_URL}: HTTP_ALLOWED_HOSTS=${allowed_hosts}"
 fi
 
+# The server refuses a bind wider than loopback with OAuth off unless this is
+# true (env_render_allow_unauthenticated in scripts/lib/env_merge.sh). Judged,
+# like the hosts above, on what the server will run with, so a host installed
+# with an open bind keeps it, and says so in its env file.
+effective_oauth="$oauth_enabled"
+if [[ "$OVERWRITE_ENV" != true && -n "$(existing_env_value OAUTH_ENABLED)" ]]; then
+	effective_oauth="$(existing_env_value OAUTH_ENABLED)"
+fi
+allow_unauthenticated="$(env_render_allow_unauthenticated "$effective_bind" "$effective_oauth")"
+if [[ "$allow_unauthenticated" == true ]]; then
+	warn "binding to ${effective_bind} with OAuth OFF: anyone who can reach port ${HTTP_PORT}"
+	warn "can call every tool. HTTP_ALLOW_UNAUTHENTICATED=true in ${ENV_FILE} records"
+	warn "that. Firewall the port to trusted sources, turn OAuth on, or set HTTP_HOST=127.0.0.1."
+fi
+
 # Substituted with bash parameter expansion rather than sed: the generated
 # base64 key contains '/' and '+', which would otherwise need escaping.
 rendered="$(<"$template")"
@@ -849,6 +873,7 @@ rendered="${rendered//\{\{NODE_ENV\}\}/$NODE_ENV_VALUE}"
 rendered="${rendered//\{\{HTTP_PORT\}\}/$HTTP_PORT}"
 rendered="${rendered//\{\{HTTP_BIND\}\}/$HTTP_BIND}"
 rendered="${rendered//\{\{HTTP_ALLOWED_HOSTS\}\}/$allowed_hosts}"
+rendered="${rendered//\{\{HTTP_ALLOW_UNAUTHENTICATED\}\}/$allow_unauthenticated}"
 rendered="${rendered//\{\{DATA_DIR\}\}/$DATA_DIR}"
 rendered="${rendered//\{\{APP_DIR\}\}/$APP_DIR}"
 rendered="${rendered//\{\{MCP_CREDS_KEY\}\}/$creds_key}"
@@ -856,12 +881,12 @@ rendered="${rendered//\{\{AMQP_ENABLED\}\}/$amqp_enabled}"
 rendered="${rendered//\{\{AMQP_URL\}\}/$amqp_url}"
 rendered="${rendered//\{\{OAUTH_ENABLED\}\}/$oauth_enabled}"
 rendered="${rendered//\{\{OAUTH_RESOURCE_SERVER_URI\}\}/$oauth_resource_server_uri}"
-# Audience enforcement is enabled ONLY when the mapper above was verified by read-back. Setting it
-# on an unverified mapper would 401 every request, and the operator would be debugging this server
-# rather than Keycloak. An empty value disables the check and is the safe default.
+# The audience is written ONLY when the mapper above was verified by read-back. Setting it on an
+# unverified mapper would 401 every request, and the operator would be debugging this server rather
+# than Keycloak. Left empty with OAuth on, the server does not start and its error names it.
 oauth_audience=""
-if [[ "${verified_audience:-}" == "${PUBLIC_URL:-}" && -n "${PUBLIC_URL:-}" ]]; then
-	oauth_audience="${PUBLIC_URL}"
+if [[ -n "${verified_audience:-}" && "$verified_audience" == "${audience:-}" ]]; then
+	oauth_audience="$verified_audience"
 fi
 rendered="${rendered//\{\{OAUTH_AUDIENCE\}\}/$oauth_audience}"
 rendered="${rendered//\{\{OAUTH_VALIDATE_ISSUER\}\}/true}"
@@ -970,6 +995,17 @@ else
 			OAUTH_RESOURCE_SERVER_URI:--public-url \
 			OAUTH_AUDIENCE:--public-url \
 		)
+	fi
+fi
+
+# An env file from before the audience was required can hold it empty, and the
+# merge keeps that. Said here, because the restart below then fails.
+merged_oauth="$(env_merge_value_of "${env_stage}/merged" OAUTH_ENABLED)"
+if [[ "${merged_oauth,,}" =~ ^(1|true|yes|on)$ ]]; then
+	if [[ -z "$(env_merge_value_of "${env_stage}/merged" OAUTH_AUDIENCE)" &&
+		-z "$(env_merge_value_of "${env_stage}/merged" OAUTH_ALLOW_ANY_AUDIENCE)" ]]; then
+		warn "OAUTH_AUDIENCE is empty in ${ENV_FILE}, and the server does not start with"
+		warn "OAuth on without it.${oauth_audience:+ The realm now emits ${oauth_audience}: set OAUTH_AUDIENCE to that.}"
 	fi
 fi
 
