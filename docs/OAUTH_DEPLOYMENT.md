@@ -216,12 +216,12 @@ Publishing Keycloak needs the route allowlist in
 
 Because `cloudflared` reaches the server over loopback, `--bind 127.0.0.1` is
 enough for tunnel-only exposure **of the HTTP transport**. It does not close the
-LAN surface on its own. The AMQP transport is on by default, the installer's
-broker listens on every interface
-([What it sets up](INSTALL.md#what-it-sets-up)), and MCP sessions over AMQP are
-gated by the broker account, not by OAuth, which guards HTTP `/mcp` only. For a
-tunnel-only host, pass `--no-amqp`, or bind RabbitMQ to loopback and firewall
-port 5672. With `--with-oauth` the installer defaults `--bind` to `0.0.0.0`. A LAN client then needs a
+LAN surface on its own. The AMQP transport is on by default, and MCP sessions over
+AMQP are gated by the broker account, not by OAuth, which guards HTTP `/mcp` only.
+A broker the installer brings listens on loopback; one that was there keeps its
+listener, and the run warns when other machines reach it
+([AMQP clients on other machines](INSTALL.md#amqp-clients-on-other-machines)). A
+tunnel-only host that needs no AMQP can pass `--no-amqp`. With `--with-oauth` the installer defaults `--bind` to `0.0.0.0`. A LAN client then needs a
 TLS-terminating proxy, or `OAUTH_REQUIRE_HTTPS=false` in `server.env`, which sends its token over the
 LAN in the clear.
 

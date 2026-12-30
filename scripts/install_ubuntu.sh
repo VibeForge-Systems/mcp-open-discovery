@@ -48,6 +48,13 @@ HTTP_PORT="6270"
 # without it, unless --bind names an address.
 HTTP_BIND=""
 AMQP_USER="mcp"
+# Where RabbitMQ accepts other machines. Empty until --amqp-bind names an address: a broker this run
+# installs then listens on loopback, and one that was there keeps the listener it has.
+AMQP_BIND=""
+AMQP_TLS_CERT=""
+AMQP_TLS_KEY=""
+BROKER_CONF="/etc/rabbitmq/conf.d/10-mcp-open-discovery.conf"
+BROKER_TLS_DIR="/etc/rabbitmq/mcp-open-discovery-tls"
 
 # Keycloak is reached over loopback from this host; the compose service publishes
 # 8081 and imports docker/keycloak-realm.json, which defines this client and the
@@ -141,6 +148,12 @@ usage() {
 	echo "                     obtain tokens. Sets KC_HOSTNAME and the advertised"
 	echo "                     OAUTH_AUTHORIZATION_SERVER. Omit to keep it loopback-only."
 	echo "  --no-amqp          Skip RabbitMQ install and disable the AMQP transport"
+	echo "  --amqp-bind ADDR   IPv4 address on which RabbitMQ accepts other machines, or 0.0.0.0"
+	echo "                     (default: loopback only on a new broker; an existing broker"
+	echo "                     keeps its listener). In plaintext on 5672, unless with:"
+	echo "  --amqp-tls-cert FILE, --amqp-tls-key FILE"
+	echo "                     PEM certificate and key. Other machines then connect with TLS"
+	echo "                     on 5671, and 5672 stays on loopback."
 	echo "  --overwrite-env    Rewrite ${ENV_FILE} from the template,"
 	echo "                     DISCARDING settings edited by hand. Off by default: a"
 	echo "                     re-run keeps every key already in that file, so the"
@@ -148,7 +161,7 @@ usage() {
 	echo "  --no-start         Install the unit but leave it stopped and disabled"
 	echo "  -h, --help         Show this help"
 	echo
-	echo "Security note: without --with-oauth, /mcp serves every tool to anyone who can"
+	echo "Security note: without --with-oauth, /mcp serves its tools to anyone who can"
 	echo "reach the port. --bind with an address other than loopback then also writes"
 	echo "HTTP_ALLOW_UNAUTHENTICATED=true — pair it with a firewall."
 }
@@ -172,6 +185,9 @@ while [[ $# -gt 0 ]]; do
 		--dcr-trusted-hosts) DCR_TRUSTED_HOSTS="${2:?--dcr-trusted-hosts needs a comma-separated host list}"; shift 2 ;;
 		--node-env) NODE_ENV_VALUE="${2:?--node-env needs production or development}"; shift 2 ;;
 		--no-amqp)  WITH_AMQP=false; shift ;;
+		--amqp-bind) AMQP_BIND="${2:?--amqp-bind needs an IPv4 address}"; shift 2 ;;
+		--amqp-tls-cert) AMQP_TLS_CERT="${2:?--amqp-tls-cert needs a file}"; shift 2 ;;
+		--amqp-tls-key) AMQP_TLS_KEY="${2:?--amqp-tls-key needs a file}"; shift 2 ;;
 		--overwrite-env) OVERWRITE_ENV=true; shift ;;
 		--no-start) START_SERVICE=false; shift ;;
 		-h|--help)  usage; exit 0 ;;
@@ -291,6 +307,17 @@ if id -u "$APP_USER" &>/dev/null &&
 	die "the files in $(dirname -- "$SCRIPT_DIR") belong to ${APP_USER}, the service account. Run the installer from a checkout of your own"
 fi
 
+if [[ -n "${AMQP_BIND}${AMQP_TLS_CERT}${AMQP_TLS_KEY}" ]]; then
+	[[ "$WITH_AMQP" == true ]] || die "--no-amqp installs no broker, so the --amqp options have nothing to set"
+	[[ "$AMQP_BIND" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] \
+		|| die "--amqp-bind needs an IPv4 address of this host, or 0.0.0.0; the TLS options need --amqp-bind"
+	[[ -n "$AMQP_TLS_CERT" && -n "$AMQP_TLS_KEY" || -z "${AMQP_TLS_CERT}${AMQP_TLS_KEY}" ]] \
+		|| die "--amqp-tls-cert and --amqp-tls-key go together"
+	for file in "$AMQP_TLS_CERT" "$AMQP_TLS_KEY"; do
+		[[ -z "$file" || -s "$file" ]] || die "no such file, or empty: ${file}"
+	done
+fi
+
 if [[ -r /etc/os-release ]]; then
 	# shellcheck disable=SC1091
 	. /etc/os-release
@@ -391,12 +418,17 @@ if ! ENGINES_FALLBACK='^22.15.0 || >=24' node -e '
 	die "node ${node_version} does not satisfy package.json engines.node (^22.15.0 || >=24)"
 fi
 
-# nmap's SYN scan (-sS --privileged) needs raw sockets. File capabilities let
-# the unprivileged service account run it without setuid root.
-if setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap 2>/dev/null; then
-	ok "granted raw-socket capabilities to /usr/bin/nmap"
-else
-	warn "setcap on /usr/bin/nmap failed; SYN scans will fall back to TCP connect"
+# nmap's raw-socket scans take their rights from the service unit (AmbientCapabilities), so only what
+# the service starts has them. Earlier releases gave them to the binary, and with it to every account
+# on the host; take that grant back. One that names other capabilities is not this installer's.
+nmap_caps="$(getcap /usr/bin/nmap 2>/dev/null || true)"
+if [[ "$nmap_caps" == *cap_net_bind_service,cap_net_admin,cap_net_raw[=+]*eip ]]; then
+	setcap -r /usr/bin/nmap || die "could not remove the capabilities an earlier release gave /usr/bin/nmap"
+	ok "removed the raw-socket capabilities from /usr/bin/nmap; the service has its own"
+elif [[ -n "$nmap_caps" ]]; then
+	warn "/usr/bin/nmap has file capabilities this installer did not set, for every account on the host:"
+	warn "  ${nmap_caps}"
+	warn "The service does not need them. To remove them: setcap -r /usr/bin/nmap"
 fi
 
 # --------------------------------------------------------- account and dirs --
@@ -444,11 +476,13 @@ else
 	ok "source at $(git -C "$source_root" rev-parse --short HEAD)"
 fi
 
-for lib in app_tree.sh env_merge.sh pins.env; do
+for lib in app_tree.sh broker.sh env_merge.sh pins.env; do
 	[[ -f "${source_root}/scripts/lib/${lib}" ]] || die "missing scripts/lib/${lib} in ${source_root} (is the checkout complete?)"
 done
 # shellcheck source-path=SCRIPTDIR source=lib/app_tree.sh
 . "${source_root}/scripts/lib/app_tree.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/broker.sh
+. "${source_root}/scripts/lib/broker.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/pins.env
 . "${source_root}/scripts/lib/pins.env"
 
@@ -505,11 +539,37 @@ fi
 # ------------------------------------------------------------------- rabbitmq --
 
 amqp_password=""
+broker_is_new=false
 if [[ "$WITH_AMQP" == true ]]; then
 	step "Provisioning RabbitMQ"
 
+	[[ "$(dpkg-query -W -f='${db:Status-Status}' rabbitmq-server 2>/dev/null || true)" == installed ]] \
+		|| broker_is_new=true
+
+	# On loopback before the package is there, because installing it starts the broker. A broker that
+	# was there keeps the listener it has, unless --amqp-bind says otherwise.
+	if [[ "$broker_is_new" == true ]]; then
+		install -d -m 755 "$(dirname -- "$BROKER_CONF")"
+		broker_listener_conf 127.0.0.1 "" >"${WORK_DIR}/broker.conf"
+		install -m 644 "${WORK_DIR}/broker.conf" "$BROKER_CONF"
+	fi
+
 	apt-get install -y -qq rabbitmq-server
 	systemctl enable --now rabbitmq-server
+
+	if [[ -n "$AMQP_BIND" ]]; then
+		broker_tls=""
+		if [[ -n "$AMQP_TLS_CERT" ]]; then
+			broker_tls="$BROKER_TLS_DIR"
+			install -d -m 750 -o root -g rabbitmq "$BROKER_TLS_DIR"
+			install -m 640 -o root -g rabbitmq "$AMQP_TLS_CERT" "${BROKER_TLS_DIR}/cert.pem"
+			install -m 640 -o root -g rabbitmq "$AMQP_TLS_KEY" "${BROKER_TLS_DIR}/key.pem"
+		fi
+		install -d -m 755 "$(dirname -- "$BROKER_CONF")"
+		broker_listener_conf "$AMQP_BIND" "$broker_tls" >"${WORK_DIR}/broker.conf"
+		install -m 644 "${WORK_DIR}/broker.conf" "$BROKER_CONF"
+		systemctl restart rabbitmq-server
+	fi
 
 	# Wait for the broker to accept control commands before configuring it.
 	for _ in {1..30}; do
@@ -568,6 +628,17 @@ if [[ "$WITH_AMQP" == true ]]; then
 		die "could not grant vhost permissions to '${AMQP_USER}'"
 	fi
 	ok "configured broker user '${AMQP_USER}' on vhost /"
+
+	# RabbitMQ creates guest, an administrator with a published password, on its first start. On a
+	# broker that was there it may be in use, so there the run only says so.
+	guest_url="$(existing_env_value AMQP_URL)"
+	if [[ "$broker_is_new" == true && "$guest_url" != amqp*://guest:* ]]; then
+		if ! rabbit_out="$(rabbitmqctl delete_user guest 2>&1)" && broker_has_guest; then
+			warn "  ${rabbit_out}"
+			die "could not delete the broker's account guest"
+		fi
+		ok "deleted the broker's account guest"
+	fi
 else
 	step "Skipping RabbitMQ (--no-amqp)"
 fi
@@ -948,7 +1019,7 @@ fi
 allow_unauthenticated="$(env_render_allow_unauthenticated "$effective_bind" "$effective_oauth")"
 if [[ "$allow_unauthenticated" == true ]]; then
 	warn "binding to ${effective_bind} with OAuth OFF: anyone who can reach port ${HTTP_PORT}"
-	warn "can call every tool. HTTP_ALLOW_UNAUTHENTICATED=true in ${ENV_FILE} records"
+	warn "can call its tools. HTTP_ALLOW_UNAUTHENTICATED=true in ${ENV_FILE} records"
 	warn "that. Firewall the port to trusted sources, turn OAuth on, or set HTTP_HOST=127.0.0.1."
 fi
 
@@ -1147,40 +1218,20 @@ RestartSec=5
 # letting those plugins do their one job: spawn nmap, snmpwalk, ping and
 # friends, and open the sockets those tools need.
 
-# nmap needs raw sockets. Ambient capabilities hand CAP_NET_RAW/CAP_NET_ADMIN
-# to every child without setuid; the installer additionally setcaps
-# /usr/bin/nmap, and both grants are bounded by CapabilityBoundingSet. Keep
-# the setcap list inside the bounding set: a file capability the bounding set
-# masks makes execve of nmap fail with EPERM outright (the +e effective bit
-# turns "insufficient caps" into an exec error), which surfaces as every scan
-# tool failing. Keep AmbientCapabilities a subset too, or the unit refuses to
-# start. testing/test_exec_boundary_parity.js pins both pairings.
+# The raw-socket scans of nmap need CAP_NET_RAW and CAP_NET_ADMIN. AmbientCapabilities hands both to
+# the server and to every program it starts, and to nothing else on the host: /usr/bin/nmap has no
+# file capability of its own. Keep the list inside CapabilityBoundingSet, or the unit does not start.
+# testing/test_exec_boundary_parity.js pins the pair.
 AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN
 
-# NoNewPrivileges stays unset, but not for the reason an earlier revision
-# gave. Two facts, so the next hardening pass does not re-litigate blind:
-#  - The seccomp-backed options below do NOT switch no_new_privs on for a
-#    system service: PID 1 is privileged and installs the filters with
-#    CAP_SYS_ADMIN (systemd context_has_no_new_privileges gates the
-#    implication on manager privilege). The unprivileged per-user manager is
-#    the case that implies it — measured on systemd 259: a transient USER
-#    unit gets NoNewPrivs:1 from LockPersonality alone. Either way, a live
-#    deployment of this unit runs SYN scans successfully, so adding the
-#    options below does not change what nmap can do.
-#  - Explicit NoNewPrivileges=yes makes the kernel refuse the file-capability
-#    elevation on /usr/bin/nmap ("file capabilities will not add to the
-#    permitted set"). The AmbientCapabilities line should keep
-#    CAP_NET_RAW/CAP_NET_ADMIN alive through the intersection the kernel
-#    applies instead, but that interaction is subtle and unverified on a real
-#    deployment, so this unit does not bet SYN scans on it.
-# What NNP would add — no setuid binary can raise privileges from here — is
-# mostly delivered already: the bounding set caps ANY elevation, setuid-root
-# included, at the three network capabilities, RestrictSUIDSGID blocks
-# creating new setuid files, and ProtectSystem=strict keeps the system tree
-# unwritable. An operator who wants it anyway: systemctl edit, add
-# NoNewPrivileges=yes, and verify a SYN scan still succeeds before trusting
-# the override.
+# No setuid program and no file capability adds a right from here on. Ambient capabilities are kept
+# across it, which SYN, UDP and ping scans, ping, arp and the snmp tools were run under to confirm.
+# Do not go back to file capabilities on /usr/bin/nmap: this line makes the kernel ignore them.
+NoNewPrivileges=yes
+
+# What the server and its tools create is the service account's alone.
+UMask=0077
 
 # The application tree is root's and read-only here; all writes go to DATA_DIR.
 ProtectSystem=strict
@@ -1258,6 +1309,9 @@ RestrictRealtime=yes
 # 3.3 x the new cap plus 60 MB. At that variable's own 512 MiB ceiling the peak
 # would be ~1.7 GB and this 1G limit would kill legitimate installs.
 MemoryMax=1G
+# The server runs about a dozen threads and each tool call a few processes. A runaway one ends here
+# and not at the host's limit.
+TasksMax=512
 
 # Plugin archives unpack HERE, not in /tmp. PrivateTmp=yes above gives this unit
 # a private tmpfs — RAM — so staging there means a 256 MiB archive is 256 MiB of
@@ -1336,6 +1390,34 @@ if [[ "$WITH_OAUTH" == true ]]; then
 		warn "could not check whether an unapproved client is refused. Do not publish this"
 		warn "server until this passes: node ${realm_script} verify"
 	fi
+fi
+
+if [[ "$WITH_AMQP" == true ]]; then
+	step "Checking who can reach the broker"
+
+	exposed="$(broker_exposed_addresses 5672)" || die "could not list what listens on port 5672"
+	guest_status=0
+	broker_has_guest || guest_status=$?
+	[[ "$guest_status" -ne 2 ]] || die "the broker did not list its accounts"
+	if [[ "$broker_is_new" == true ]]; then
+		[[ "$guest_status" -eq 1 || "$guest_url" == amqp*://guest:* ]] || die "the broker still has the account guest"
+		if [[ -z "$AMQP_BIND" || -n "$AMQP_TLS_CERT" ]]; then
+			[[ -z "$exposed" ]] || die "the broker accepts plaintext connections on ${exposed//$'\n'/, }, not only on loopback"
+		fi
+	fi
+	if [[ "$guest_status" -eq 0 ]]; then
+		warn "the broker has the account guest, an administrator with a published password."
+		warn "If nothing uses it: rabbitmqctl delete_user guest"
+	fi
+	if [[ -n "$exposed" ]]; then
+		warn "the broker accepts plaintext connections from other machines, on ${exposed//$'\n'/, } port 5672."
+		warn "Whoever holds a broker login can call the server's tools. If only this host uses it, run this"
+		warn "again with --amqp-bind 127.0.0.1, or give --amqp-bind a certificate"
+	else
+		ok "port 5672 is on loopback"
+	fi
+	[[ -z "$AMQP_TLS_CERT" ]] || [[ -n "$(broker_exposed_addresses 5671)" ]] || broker_is_loopback "$AMQP_BIND" \
+		|| die "the broker does not listen for TLS on ${AMQP_BIND} port 5671; see journalctl -u rabbitmq-server"
 fi
 
 step "Checking who can write what root runs"

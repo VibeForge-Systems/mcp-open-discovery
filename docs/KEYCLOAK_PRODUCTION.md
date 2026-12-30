@@ -7,6 +7,38 @@ provisioning the realm, its secrets, backing it up, upgrading it, keeping its ad
 unpublished, and onboarding MCP clients. What the MCP server does with the tokens is in
 [OAuth deployment](OAUTH_DEPLOYMENT.md).
 
+## Before real use
+
+The shipped files start a lab. Change these before other people or machines depend on the realm:
+
+- **Every secret under [Passwords](#passwords)**, before the first start. The compose defaults for the
+  bootstrap admin and the database are published. The Ubuntu installer generates all four.
+- **`KEYCLOAK_PUBLIC_URL`** to the `https` address clients use, behind a proxy that publishes only
+  [the allowlisted routes](#publish-an-allowlist-not-a-blocklist).
+- **The seeded `mcpuser`**. Create an account per person, give each the role it needs, one of
+  them `mcp-admin` ([Who gets access](#who-gets-access)), and disable or delete this one.
+- **The bootstrap admin**. Create a named admin with a second factor, and stop using `admin`.
+- **[Backups](#backup-and-restore)** of the database and of the file that holds the secrets.
+- **Brute-force protection** is on with Keycloak's own thresholds. Review them for your users under
+  Realm settings, Security defenses.
+
+A realm that exists already is not changed by a new release of the realm file. To give one the two
+settings a new realm has, sign in as in step 3 of
+[Running the realm with compose alone](#running-the-realm-with-compose-alone), then:
+
+```bash
+curl -fsS -X PUT "$api" -H "Authorization: Bearer $admin_token" \
+  -H 'Content-Type: application/json' -d '{"bruteForceProtected":true}'
+id=$(curl -fsS -H "Authorization: Bearer $admin_token" "$api/clients?clientId=mcp-open-discovery" | jq -r '.[0].id')
+curl -fsS -H "Authorization: Bearer $admin_token" "$api/clients/$id" \
+  | jq '.directAccessGrantsEnabled=false' \
+  | curl -fsS -X PUT "$api/clients/$id" -H "Authorization: Bearer $admin_token" \
+      -H 'Content-Type: application/json' -d @-
+```
+
+Leave the client's standard flow as it is when people sign in through it, as ServiceNow's
+Authorization Code setup does.
+
 ## What the shipped files configure
 
 | Item                        | Setting                                                                                                                                                                                                                                                                                                                                                                                                            | Set in                                                |
@@ -20,15 +52,15 @@ unpublished, and onboarding MCP clients. What the MCP server does with the token
 | Port                        | `127.0.0.1:8081` on the host to `8080` in the container; the health check reads `/health/ready` on `9000` inside it                                                                                                                                                                                                                                                                                                | `docker/compose.yml`                                  |
 | Bootstrap admin             | `KEYCLOAK_ADMIN_USER` / `KEYCLOAK_ADMIN_PASSWORD`, applied only when the database is first created; [Profiles](INSTALL.md#profiles) gives the shipped login                                                                                                                                                                                                                                                        | `docker/compose.yml`                                  |
 | Realm                       | `mcp-open-discovery`, imported from `docker/keycloak-realm.json`, mounted as `mcp-open-discovery-realm.json`                                                                                                                                                                                                                                                                                                       | `docker/compose.yml`                                  |
-| Client `mcp-open-discovery` | confidential, secret `${MCP_OAUTH_CLIENT_SECRET}`; standard flow, direct access grants and service accounts on; redirect URI `http://localhost:6270/*`; default client scopes `web-origins`, `acr`, `profile`, `roles`, `email`, `mcp:read`, `mcp:tools`, `mcp:resources`                                                                                                                                          | `docker/keycloak-realm.json`                          |
+| Client `mcp-open-discovery` | confidential, secret `${MCP_OAUTH_CLIENT_SECRET}`; service accounts on, standard flow and direct access grants off, no redirect URI; default client scopes `web-origins`, `acr`, `profile`, `roles`, `email`, `mcp:read`, `mcp:tools`, `mcp:resources`                                                                                                                                                             | `docker/keycloak-realm.json`                          |
 | Client scopes               | the eight above, and no `offline_access`                                                                                                                                                                                                                                                                                                                                                                           | `docker/keycloak-realm.json`                          |
 | User                        | `mcpuser`, password `${MCP_REALM_USER_PASSWORD}`                                                                                                                                                                                                                                                                                                                                                                   | `docker/keycloak-realm.json`                          |
 | Added after import          | the roles `mcp-viewer`, `mcp-access` and `mcp-admin`, the client scope `mcp:admin`, the mapping of the `mcp:` scopes to the roles, the realm default client scopes, the `mcp-subject` mapper on `mcp:read`, the `mcp-audience` mapper beside it (with `--public-url`), the Trusted Hosts policy, and no Allowed Client Scopes policy ([MCP client onboarding](#mcp-client-onboarding-dynamic-client-registration)) | `scripts/keycloak-realm.js`, which the installer runs |
 
 The realm file's `${MCP_OAUTH_CLIENT_SECRET}` and `${MCP_REALM_USER_PASSWORD}`
 are resolved from the container environment at import
-(`-Dkeycloak.import.replace-placeholders=true`), so both must be set before the
-first start.
+(`-Dkeycloak.import.replace-placeholders=true`). The container stops with a message that names the
+variable while either is empty.
 
 `--import-realm` imports the realm only when the database does not hold it yet. Once it exists,
 neither a restart nor a changed `docker/keycloak-realm.json` touches it, so changes to a running
@@ -53,8 +85,8 @@ COPY --from=builder /opt/keycloak/ /opt/keycloak/
 ```
 
 Then change the service's `command:` to `start --optimized --import-realm`. Keep
-the image's own `kc.sh` entrypoint: Compose appends `command:` to `ENTRYPOINT`,
-so an entrypoint that already says `start --optimized` would be handed a second
+the service's `entrypoint:`, which checks the two secrets and runs `kc.sh` with `command:` as its
+arguments, so an entrypoint that already says `start --optimized` would be handed a second
 `start`. `docker/compose.yml` names the image by tag and digest; use both in the `FROM` lines, and keep
 them in step with it; 26.0 and 26.1 fail
 realm import at startup with "Session not bound to a realm".

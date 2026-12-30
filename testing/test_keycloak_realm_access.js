@@ -331,6 +331,17 @@ async function main() {
     assert.deepEqual(holders('mcp-admin'), ['someone', 'service-account-old']);
   });
 
+  await check('a seeded user who is disabled or gone does not get mcp-admin, and the run says so', async () => {
+    realm.users[0].enabled = false;
+    const disabled = await provision();
+    assert.equal(disabled.code, 0, disabled.err);
+    assert.match(disabled.err, /'mcpuser' is disabled, so nobody may manage yet/);
+    assert.deepEqual(holders('mcp-admin'), []);
+    realm = openRealm();
+    realm.users.shift();
+    assert.match((await provision()).err, /no user 'mcpuser', so nobody may manage yet/);
+  });
+
   await check(
     'a realm that has the mcp-access gate gets the levels, and mcp-access is given to nobody again',
     async () => {

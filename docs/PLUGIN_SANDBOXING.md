@@ -245,8 +245,8 @@ on a bare host, which has no container, the systemd unit that `scripts/install_u
 each one sets, the unit's ambient capabilities included, and what stays reachable inside it. Treat an
 edit to either file as a security change.
 
-The pairings that keep these plugins working inside those walls, the file capabilities on `nmap`
-against the container's `cap_add` and the unit's bounding set, and the unit's address-family list
+The pairings that keep these plugins working inside those walls, the file capabilities on the image's
+`nmap` against the container's `cap_add`, the unit's ambient capabilities against its bounding set, and the unit's address-family list
 against what libpcap and `getifaddrs` open, are pinned by `testing/test_exec_boundary_parity.js`.
 Each one fails at tool-call time on a deployed host, not at commit time, when it drifts.
 

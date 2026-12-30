@@ -535,8 +535,12 @@ async function provision(options) {
   }
   const setsUpManage = !(await gatedBy(ADMIN_ROLE, [ADMIN_SCOPE]));
   if (setsUpManage && !options.grantUsers.some(([role]) => role === ADMIN_ROLE)) {
-    if (!(await grantUser(api, roles.get(ADMIN_ROLE), SEEDED_USER))) {
-      warn(`the realm has no user '${SEEDED_USER}' to give ${ADMIN_ROLE}. Name one with --grant-admin NAME`);
+    const [seeded] = await api.get(`/users?username=${SEEDED_USER}&exact=true`);
+    if (!seeded || seeded.enabled === false) {
+      const reason = seeded ? `the user '${SEEDED_USER}' is disabled` : `the realm has no user '${SEEDED_USER}'`;
+      warn(`${reason}, so nobody may manage yet. Name an account with --grant-admin NAME`);
+    } else {
+      await grantUser(api, roles.get(ADMIN_ROLE), SEEDED_USER);
     }
   }
   for (const [role, username] of options.grantUsers) {

@@ -1,6 +1,7 @@
 {
   "realm": "mcp-open-discovery",
   "enabled": true,
+  "bruteForceProtected": true,
   "users": [
     {
       "username": "mcpuser",
@@ -26,19 +27,18 @@
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
       "secret": "${MCP_OAUTH_CLIENT_SECRET}",
-      "redirectUris": ["http://localhost:6270/*"],
-      "webOrigins": ["http://localhost:6270"],
-      "standardFlowEnabled": true,
+      "redirectUris": [],
+      "webOrigins": [],
+      "standardFlowEnabled": false,
       "implicitFlowEnabled": false,
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": true,
       "publicClient": false,
       "protocol": "openid-connect",
       "attributes": {
         "oidc.ciba.grant.enabled": "false",
         "client.secret.creation.time": "1733850000",
-        "backchannel.logout.session.required": "true",
-        "post.logout.redirect.uris": "+"
+        "backchannel.logout.session.required": "true"
       },
       "defaultClientScopes": [
         "web-origins",

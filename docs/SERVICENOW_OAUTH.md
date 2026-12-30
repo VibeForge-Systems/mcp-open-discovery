@@ -124,8 +124,8 @@ refresh token at all.
 ### The redirect URI, for Authorization Code
 
 Add `https://<instance>.service-now.com/oauth_redirect.do` to the client's Valid
-Redirect URIs. The shipped realm carries only `http://localhost:6270/*`, so this
-is a required step and not a default.
+Redirect URIs, and turn on its Standard flow. The shipped realm has neither, so
+this is a required step and not a default.
 
 Verify it without leaving the terminal — a registered URI renders the login page,
 an unregistered one does not:
