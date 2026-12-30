@@ -231,28 +231,28 @@ async function cancellation() {
   }
 }
 
+const HOST = `
+const path = require('node:path');
+const [repoRoot, root] = process.argv.slice(1);
+const built = (name) => require(path.join(repoRoot, 'dist-ts', 'src', 'sandbox', name));
+const { SandboxSupervisor } = built('supervisor.js');
+const { computeSharedTierGrants } = built('grants.js');
+(async () => {
+  const supervisor = new SandboxSupervisor({ repoRoot, computeGrants: () => computeSharedTierGrants({
+    repoRoot, plugins: ['p'], resolvePluginRoot: () => root, derivedFsReads: [], derivedAuthEnvVars: [],
+  }) });
+  await supervisor.start();
+  const captured = await supervisor.activate('p', root);
+  captured.tools.find((tool) => tool.name === 'busy').handler({}).catch(() => {});
+  setTimeout(() => console.log('pid=' + supervisor.pid), 300);
+  setInterval(() => {}, 1000);
+})();
+`;
+
 async function killedHost() {
   await check('a host that is killed leaves no child behind, also one that a plugin keeps busy', async () => {
     const root = writePlugin();
-    const host = spawn(
-      process.execPath,
-      [
-        '-e',
-        `const { SandboxSupervisor } = require(${JSON.stringify(built('sandbox', 'supervisor.js'))});
-         const { computeSharedTierGrants } = require(${JSON.stringify(built('sandbox', 'grants.js'))});
-         const root = ${JSON.stringify(root)};
-         (async () => {
-           const supervisor = new SandboxSupervisor({ repoRoot: ${JSON.stringify(REPO_ROOT)}, computeGrants: () => computeSharedTierGrants({
-             repoRoot: ${JSON.stringify(REPO_ROOT)}, plugins: ['p'], resolvePluginRoot: () => root, derivedFsReads: [], derivedAuthEnvVars: [] }) });
-           await supervisor.start();
-           const captured = await supervisor.activate('p', root);
-           captured.tools.find((tool) => tool.name === 'busy').handler({}).catch(() => {});
-           setTimeout(() => console.log('pid=' + supervisor.pid), 300);
-           setInterval(() => {}, 1000);
-         })();`,
-      ],
-      { stdio: ['ignore', 'pipe', 'ignore'] },
-    );
+    const host = spawn(process.execPath, ['-e', HOST, REPO_ROOT, root], { stdio: ['ignore', 'pipe', 'ignore'] });
     let pid = 0;
     try {
       let output = '';

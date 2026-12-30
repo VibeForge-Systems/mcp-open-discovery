@@ -79,10 +79,13 @@ module.exports.createPlugin = (server) => {
 };
 `;
 
+const LOCAL_CLIENT = `${SEND}
+const [host, port, how] = process.argv.slice(1);
+send(host, Number(port), how).then((status) => console.log(status));`;
+
 const localClient = (host, port, how) =>
   new Promise((resolve, reject) => {
-    const source = `${SEND}\nsend(${JSON.stringify(host)}, ${port}, ${JSON.stringify(how)}).then((status) => console.log(status));`;
-    execFile(process.execPath, ['-e', source], { timeout: 30000 }, (error, stdout) =>
+    execFile(process.execPath, ['-e', LOCAL_CLIENT, host, String(port), how], { timeout: 30000 }, (error, stdout) =>
       error ? reject(error) : resolve(Number(stdout)),
     );
   });
