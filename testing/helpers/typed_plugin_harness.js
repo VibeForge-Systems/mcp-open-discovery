@@ -16,7 +16,8 @@ function resolvePluginEntry(pluginName) {
   return path.resolve(__dirname, '..', '..', 'dist-ts', 'plugins', 'src', pluginName, 'src', 'index.js');
 }
 
-async function captureTypedPlugin(pluginName) {
+/** `services` is what the loader hands a built-in that works on the host's own modules. */
+async function captureTypedPlugin(pluginName, services) {
   const entry = resolvePluginEntry(pluginName);
   if (!fs.existsSync(entry)) {
     throw new Error(`Typed plugin build not found for ${pluginName}. Run npm run build:ts first.`);
@@ -75,7 +76,7 @@ async function captureTypedPlugin(pluginName) {
     },
   };
 
-  await plugin.createPlugin(server);
+  await plugin.createPlugin(server, services);
 
   return {
     pluginName,

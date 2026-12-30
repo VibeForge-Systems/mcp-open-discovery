@@ -547,14 +547,14 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: f
 
 Parameters:
 
-- `url`: string; format `uri`. HTTP(S) URL to plugin zip
-- `filePath`: string. Local path to plugin zip
-- `pluginId`: string. Explicit plugin ID override
+- `url`: string; maxLength `4096`, format `uri`. HTTPS URL to plugin zip (http only when the operator allows it)
+- `filePath`: string; maxLength `4096`. Local path to plugin zip
+- `pluginId`: string; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. The plugin ID the archive must have
 - `autoLoad`: boolean; default `false`. Activate automatically after install
-- `checksum`: string. Expected checksum of the payload
-- `checksumAlgorithm`: string. Checksum algorithm (default sha256)
-- `signature`: string. Base64 signature for payload
-- `publicKey`: string. PEM public key for signature verification
+- `checksum`: string; maxLength `200`. Expected checksum of the payload
+- `checksumAlgorithm`: string; one of `"sha256"`, `"sha512"`. Checksum algorithm (default sha256)
+- `signature`: string; maxLength `16384`. Base64 signature for payload
+- `publicKey`: string; maxLength `16384`. PEM public key for signature verification
 - `signatureAlgorithm`: string. Signature algorithm
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -566,17 +566,21 @@ Parameters:
   "type": "object",
   "properties": {
     "url": {
-      "description": "HTTP(S) URL to plugin zip",
+      "description": "HTTPS URL to plugin zip (http only when the operator allows it)",
       "type": "string",
+      "maxLength": 4096,
       "format": "uri"
     },
     "filePath": {
       "description": "Local path to plugin zip",
-      "type": "string"
+      "type": "string",
+      "maxLength": 4096
     },
     "pluginId": {
-      "description": "Explicit plugin ID override",
-      "type": "string"
+      "description": "The plugin ID the archive must have",
+      "type": "string",
+      "maxLength": 165,
+      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$"
     },
     "autoLoad": {
       "default": false,
@@ -585,19 +589,23 @@ Parameters:
     },
     "checksum": {
       "description": "Expected checksum of the payload",
-      "type": "string"
+      "type": "string",
+      "maxLength": 200
     },
     "checksumAlgorithm": {
       "description": "Checksum algorithm (default sha256)",
-      "type": "string"
+      "type": "string",
+      "enum": ["sha256", "sha512"]
     },
     "signature": {
       "description": "Base64 signature for payload",
-      "type": "string"
+      "type": "string",
+      "maxLength": 16384
     },
     "publicKey": {
       "description": "PEM public key for signature verification",
-      "type": "string"
+      "type": "string",
+      "maxLength": 16384
     },
     "signatureAlgorithm": {
       "description": "Signature algorithm",
@@ -728,7 +736,7 @@ Annotations: `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: tr
 
 Parameters:
 
-- `pluginId`: string, **required**. Plugin ID (name@version) to remove
+- `pluginId`: string, **required**; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. Plugin ID (name@version) to remove
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
 <details>
@@ -740,6 +748,8 @@ Parameters:
   "properties": {
     "pluginId": {
       "type": "string",
+      "maxLength": 165,
+      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$",
       "description": "Plugin ID (name@version) to remove"
     },
     "dry_run": {
@@ -774,7 +784,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `pluginId`: string, **required**. Plugin ID (name@version)
+- `pluginId`: string, **required**; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. Plugin ID (name@version)
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -787,6 +797,8 @@ Parameters:
   "properties": {
     "pluginId": {
       "type": "string",
+      "maxLength": 165,
+      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$",
       "description": "Plugin ID (name@version)"
     },
     "response_format": {
@@ -931,7 +943,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `pluginId`: string, **required**. Plugin ID (name@version)
+- `pluginId`: string, **required**; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. Plugin ID (name@version)
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -944,6 +956,8 @@ Parameters:
   "properties": {
     "pluginId": {
       "type": "string",
+      "maxLength": 165,
+      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$",
       "description": "Plugin ID (name@version)"
     },
     "response_format": {
@@ -984,7 +998,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `pluginId`: string, **required**. Plugin ID (name@version)
+- `pluginId`: string, **required**; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. Plugin ID (name@version)
 - `strictIntegrity`: boolean. Enforce coverage=all checksum requirement
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -998,6 +1012,8 @@ Parameters:
   "properties": {
     "pluginId": {
       "type": "string",
+      "maxLength": 165,
+      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$",
       "description": "Plugin ID (name@version)"
     },
     "strictIntegrity": {
@@ -3225,7 +3241,7 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: f
 
 Parameters:
 
-- `plugin_id`: string, **required**. Plugin ID in format name@version
+- `plugin_id`: string, **required**; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. Plugin ID in format name@version
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
 <details>
@@ -3237,6 +3253,8 @@ Parameters:
   "properties": {
     "plugin_id": {
       "type": "string",
+      "maxLength": 165,
+      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$",
       "description": "Plugin ID in format name@version"
     },
     "dry_run": {
@@ -3349,7 +3367,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: tr
 
 Parameters:
 
-- `plugin_id`: string, **required**. Plugin ID in format name@version
+- `plugin_id`: string, **required**; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. Plugin ID in format name@version
 - `limit`: integer; default `20`, minimum `1`, maximum `100`. Number of log entries to return
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -3363,6 +3381,8 @@ Parameters:
   "properties": {
     "plugin_id": {
       "type": "string",
+      "maxLength": 165,
+      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$",
       "description": "Plugin ID in format name@version"
     },
     "limit": {
@@ -3410,7 +3430,7 @@ Annotations: `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: tr
 
 Parameters:
 
-- `plugin_id`: string, **required**. Plugin ID in format name@version
+- `plugin_id`: string, **required**; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. Plugin ID in format name@version
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
 <details>
@@ -3422,6 +3442,8 @@ Parameters:
   "properties": {
     "plugin_id": {
       "type": "string",
+      "maxLength": 165,
+      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$",
       "description": "Plugin ID in format name@version"
     },
     "dry_run": {
@@ -3456,8 +3478,8 @@ Annotations: `readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: tr
 
 Parameters:
 
-- `plugin_id`: string, **required**. Plugin ID in format name@version
-- `name`: string, **required**. Exact name of the capability, as registered
+- `plugin_id`: string, **required**; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. Plugin ID in format name@version
+- `name`: string, **required**; minLength `1`, maxLength `1024`. Exact name of the capability, as registered
 - `kind`: string; default `"tool"`, one of `"tool"`, `"resource"`, `"prompt"`. Which kind of capability the name refers to
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -3471,10 +3493,14 @@ Parameters:
   "properties": {
     "plugin_id": {
       "type": "string",
+      "maxLength": 165,
+      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$",
       "description": "Plugin ID in format name@version"
     },
     "name": {
       "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
       "description": "Exact name of the capability, as registered"
     },
     "kind": {
@@ -3521,8 +3547,8 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: f
 
 Parameters:
 
-- `plugin_id`: string, **required**. Plugin ID in format name@version
-- `name`: string, **required**. Exact name of the capability, as registered
+- `plugin_id`: string, **required**; maxLength `165`, pattern `^[a-z0-9-_]+@\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$`. Plugin ID in format name@version
+- `name`: string, **required**; minLength `1`, maxLength `1024`. Exact name of the capability, as registered
 - `kind`: string; default `"tool"`, one of `"tool"`, `"resource"`, `"prompt"`. Which kind of capability the name refers to
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
@@ -3536,10 +3562,14 @@ Parameters:
   "properties": {
     "plugin_id": {
       "type": "string",
+      "maxLength": 165,
+      "pattern": "^[a-z0-9-_]+@\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z-.]+)?$",
       "description": "Plugin ID in format name@version"
     },
     "name": {
       "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
       "description": "Exact name of the capability, as registered"
     },
     "kind": {
@@ -3586,7 +3616,7 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: f
 
 Parameters:
 
-- `source`: string, **required**. Marketplace URL or local file path to plugin zip
+- `source`: string, **required**; minLength `1`, maxLength `4096`. Marketplace URL or local file path to plugin zip
 - `auto_activate`: boolean; default `false`. Automatically activate after install
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
@@ -3599,6 +3629,8 @@ Parameters:
   "properties": {
     "source": {
       "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
       "description": "Marketplace URL or local file path to plugin zip"
     },
     "auto_activate": {
@@ -3871,8 +3903,8 @@ Annotations: `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: f
 
 Parameters:
 
-- `plugin_name`: string, **required**. Plugin name without version
-- `source`: string, **required**. Marketplace URL or local file path to new version zip
+- `plugin_name`: string, **required**; maxLength `100`, pattern `^[a-z0-9-_]+$`. Plugin name without version
+- `source`: string, **required**; minLength `1`, maxLength `4096`. Marketplace URL or local file path to new version zip
 - `dry_run`, `batch_id`, `action_id`: the [discovery-claim flags](#discovery-claim-flags).
 
 <details>
@@ -3884,10 +3916,14 @@ Parameters:
   "properties": {
     "plugin_name": {
       "type": "string",
+      "maxLength": 100,
+      "pattern": "^[a-z0-9-_]+$",
       "description": "Plugin name without version"
     },
     "source": {
       "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
       "description": "Marketplace URL or local file path to new version zip"
     },
     "dry_run": {

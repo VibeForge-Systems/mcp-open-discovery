@@ -91,7 +91,10 @@ async function main() {
     seed(db, { id: 'sleeping@1.0.0', name: 'sleeping', tools: ['s_tool'], state: 'inactive' });
     assert.equal(db.setCapabilityRowEnabled('gated@1.0.0', 'tool', 'g_off', false), true, 'fixture: gate one tool');
 
-    const plugin = await captureTypedPlugin('registry-tools');
+    const plugin = await captureTypedPlugin('registry-tools', {
+      pluginManager: require(path.join(REPO, 'dist-ts', 'src', 'plugins', 'plugin-manager.js')),
+      pluginDb: db,
+    });
     const list = plugin.tools.find((tool) => tool.name === 'mcp_od_registry_list_plugins');
     assert.ok(list, 'mcp_od_registry_list_plugins must be registered');
 

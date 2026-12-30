@@ -1,6 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
-
 import type { AuditEntry, CapabilityStateRecord, MarketplacePlugin, PluginSummaryRecord } from './types';
 
 type UnknownRecord = Record<string, unknown>;
@@ -43,17 +40,9 @@ type TypedPluginDb = {
 };
 
 /**
- * Host services supplied by the loader, in preference to reaching into the host build.
- *
- * WHY THIS EXISTS. Both getPluginManager() and getPluginDb() below used to require() straight out
- * of <cwd>/dist-ts at TOOL-CALL time. That drags better-sqlite3, bindings, axios, the database and
- * schema.sql into this plugin's permission budget — which is the entire reason registry-tools
- * measured as needing --allow-addons plus read access to <REPO>/node_modules AND <REPO>/dist-ts,
- * a grant so broad that the sandbox boundary is decorative before the addon bypass even matters.
- *
- * The addon requirement was therefore INHERITED, not intrinsic: this plugin does not use a native
- * addon, it borrows one by reaching for the host's module. Injecting the already-loaded host
- * objects removes the require, and with it the reason for both grants.
+ * The host modules this plugin works on, supplied by the loader and by nothing else. This plugin never
+ * looks for them itself: a path to require() would be a guess about where the host is, and the
+ * modules bring the host's native addon and database into this plugin's permission budget.
  */
 export interface HostServices {
   pluginManager: unknown;
@@ -67,35 +56,16 @@ export function setHostServices(services: HostServices | undefined): void {
   injectedServices = services ?? null;
 }
 
-let warnedAboutFallback = false;
-
-/**
- * The require() path is kept ONLY so a plugin loaded without injection (older host, a test
- * harness calling createPlugin(server) with one argument) still works rather than failing
- * mysteriously. It warns, once, because a silent fallback would quietly restore the wide
- * permission budget this change exists to remove — and a sandbox that is wide only sometimes,
- * for reasons nobody can see, is worse than one that is honestly wide.
- */
-function resolveTypedModule<T>(injected: unknown, modulePath: string): T {
-  // Injected wins. The projections below are applied either way, so injecting the RAW host module
-  // (not an already-projected object) keeps exactly one place that knows the host's row shape.
-  if (injected) {
-    return injected as T;
-  }
-  if (!warnedAboutFallback) {
-    warnedAboutFallback = true;
-    console.warn(
-      `[registry-tools] Host services were not injected; falling back to require(${modulePath}). ` +
-        `This restores the need for --allow-addons and read access to the host build.`,
-    );
-  }
-  if (!fs.existsSync(modulePath)) {
+/** An injected host module, or a refusal that says why there is none. */
+function requireHostService<T>(service: keyof HostServices): T {
+  const injected = injectedServices?.[service];
+  if (!injected) {
     throw new Error(
-      `Unable to locate typed host module at ${modulePath}. Build the typed host before loading this plugin.`,
+      `registry-tools was not given the host's ${service}, so this tool cannot run. The server supplies it only to ` +
+        'the copy that ships with it; use that one.',
     );
   }
-
-  return require(modulePath) as T;
+  return injected as T;
 }
 
 function normalizeBoolean(value: unknown): boolean {
@@ -107,8 +77,7 @@ function toUnknownRecord(value: unknown): UnknownRecord {
 }
 
 export function getPluginManager(): TypedPluginManager {
-  const typedPath = path.join(process.cwd(), 'dist-ts', 'src', 'plugins', 'plugin-manager.js');
-  const module = resolveTypedModule<TypedPluginManager>(injectedServices?.pluginManager, typedPath);
+  const module = requireHostService<TypedPluginManager>('pluginManager');
 
   return {
     list(filter?: { state?: string }): PluginSummaryRecord[] {
@@ -148,6 +117,5 @@ export function getPluginManager(): TypedPluginManager {
 }
 
 export function getPluginDb(): TypedPluginDb {
-  const typedPath = path.join(process.cwd(), 'dist-ts', 'src', 'plugins', 'db', 'plugin-db.js');
-  return resolveTypedModule<TypedPluginDb>(injectedServices?.pluginDb, typedPath);
+  return requireHostService<TypedPluginDb>('pluginDb');
 }

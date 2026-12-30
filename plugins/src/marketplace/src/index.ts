@@ -11,6 +11,7 @@ import { computeDistHashDetailed, type DetailedHashResult } from './hash-utils';
 import { getPluginDb, getPluginManager, setHostServices } from './host-adapter';
 import type { HostServices } from './host-adapter';
 import { describeInstallLock, inspectInstallLock } from './install-lock';
+import { tableCell } from './markdown-text';
 import { assertContainedIn } from './path-safety';
 import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
@@ -193,7 +194,7 @@ function signerNoLongerTrusted(verdict: ReturnType<typeof databaseSignatureVerdi
 function toMarkdownTable(headers: string[], rows: string[][]): string {
   const header = `| ${headers.join(' | ')} |`;
   const divider = `|${headers.map(() => '---').join('|')}|`;
-  const body = rows.map((row) => `| ${row.join(' | ')} |`).join('\n');
+  const body = rows.map((row) => `| ${row.map((cell) => tableCell(cell)).join(' | ')} |`).join('\n');
   return [header, divider, body].filter(Boolean).join('\n');
 }
 
@@ -341,7 +342,12 @@ const toolDefinitions: ToolRegistration[] = [
           totalBytesActual: check.walked?.totalBytes ?? null,
         };
 
-        const checksumEntries = plugin.manifest.dist.checksums?.files ?? [];
+        const listed = plugin.manifest.dist.checksums?.files ?? [];
+        const checksumEntries: unknown[] = Array.isArray(listed) ? listed : [];
+        if (!Array.isArray(listed)) {
+          issues.push('dist.checksums.files is not a list');
+        }
+        let malformedEntries = 0;
         const seen = new Set<string>();
         const mismatches: Array<Record<string, string>> = [];
         // EACH LISTED FILE IS COMPARED WITH THE WALK'S OWN RECORD OF IT, and no file is opened
@@ -354,10 +360,12 @@ const toolDefinitions: ToolRegistration[] = [
           issues.push('checksums not checked: dist/ refused');
         }
         for (const entry of check.walked ? checksumEntries : []) {
-          if (!entry.path || !entry.sha256) {
+          const { path: entryPath, sha256: entrySha256 } = (entry ?? {}) as { path?: unknown; sha256?: unknown };
+          if (typeof entryPath !== 'string' || typeof entrySha256 !== 'string' || !entryPath || !entrySha256) {
+            malformedEntries += 1;
             continue;
           }
-          const normalizedPath = entry.path.replace(/^dist\//, '').replace(/^\.\//, '');
+          const normalizedPath = entryPath.replace(/^dist\//, '').replace(/^\.\//, '');
           // NORMALISATION IS NOT CONTAINMENT. Stripping a `dist/` or `./` prefix does nothing to
           // `dist/../../../../../../etc/passwd`, and a checksum path is unsigned manifest input. So
           // every path is contained in dist/ before it is looked up, and an escaping path is
@@ -367,20 +375,25 @@ const toolDefinitions: ToolRegistration[] = [
           try {
             absolutePath = assertContainedIn(distDir, path.join(distDir, normalizedPath), 'Checksum path');
           } catch {
-            issues.push(`Checksum path escapes dist/: ${entry.path}`);
+            issues.push(`Checksum path escapes dist/: ${entryPath}`);
             continue;
           }
           // The walk records each file under its validated names joined by '/'.
           const walkedPath = path.relative(distDir, absolutePath).split(path.sep).join('/');
           const actualHash = walkedDigests.get(walkedPath);
           if (actualHash === undefined) {
-            issues.push(`Checksum path missing: ${entry.path}`);
+            issues.push(`Checksum path missing: ${entryPath}`);
             continue;
           }
-          if (actualHash !== entry.sha256.toLowerCase()) {
-            mismatches.push({ path: entry.path, declared: entry.sha256, actual: actualHash });
+          if (actualHash !== entrySha256.toLowerCase()) {
+            mismatches.push({ path: entryPath, declared: entrySha256, actual: actualHash });
           }
           seen.add(walkedPath);
+        }
+        if (malformedEntries > 0) {
+          issues.push(
+            `${malformedEntries} checksum entries are malformed: each needs a path and a sha256, both strings`,
+          );
         }
         report.checksums = {
           checked: check.walked !== null,
@@ -634,9 +647,8 @@ const toolDefinitions: ToolRegistration[] = [
 ];
 
 /**
- * `services` is OPTIONAL so the authoring API is unchanged: createPlugin(server) still works, and
- * the other nine builtins are untouched. When the loader supplies it, this plugin stops reaching
- * into the host build at tool-call time — which is what removes its --allow-addons requirement.
+ * `services` is OPTIONAL so the authoring API is unchanged: createPlugin(server) still registers every
+ * tool. Without it, each tool that needs the host answers with an error saying so.
  */
 export async function createPlugin(server: McpServer, services?: HostServices): Promise<void> {
   setHostServices(services);
