@@ -49,6 +49,7 @@ export interface PluginInstallOptions {
   autoActivate?: boolean | undefined;
   pluginId?: string | undefined;
   checksum?: string | undefined;
+  /** sha256 or sha512. Without it, the checksum's own prefix decides, and sha256 when it has none. */
   checksumAlgorithm?: string | undefined;
   signature?: string | undefined;
   publicKey?: string | undefined;

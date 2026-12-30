@@ -40,6 +40,8 @@ const { importPluginFromFile } = require('../dist-ts/src/plugins/marketplace/loc
 const { buildRawZip } = require('./helpers/raw-zip.js');
 
 const MIB = 1024 * 1024;
+const { LOOPBACK_DOWNLOADS } = require('./helpers/loopback_downloads.js');
+
 const REPO_ROOT = path.join(__dirname, '..');
 
 const tempRoots = [];
@@ -405,10 +407,8 @@ async function testRepeatedFailuresAndSuccessBothClean() {
 // ---------------------------------------------------------------------------------------------
 
 function testDirectoryInstallDoesNotDeleteItsSource() {
-  // A valid plugin directory OUTSIDE any staging root, installed as a directory source. If
-  // cleanup were wired to artifact.extractedPath rather than to an ownership-carrying closure,
-  // this rm -rf's the operator's own directory — and the extraction record points AT IT, so the
-  // plugin would then fail to load forever after.
+  // A valid plugin directory OUTSIDE any staging root, installed as a directory source. The server
+  // copies it, so what cleanup removes is the staged copy and never the operator's own directory.
   const { staging, env } = freshWorkspace('mcpod-dirinstall-');
   const source = writePluginDirectory(tempDir('mcpod-plugin-source-'));
   const before = walkFiles(source)
@@ -439,23 +439,25 @@ function testDirectoryInstallDoesNotDeleteItsSource() {
     .sort();
   assert.deepEqual(after, before, 'every file in the source directory must survive install');
 
-  // (b) ...and the extraction record still resolves to it, which is what makes (a) load-bearing:
-  // this directory IS where the plugin executes from.
-  assert.equal(
-    result.extractionPath && fs.realpathSync(result.extractionPath),
-    fs.realpathSync(source),
-    'a directory install records the SOURCE as its extraction root — deleting it breaks every later load',
+  // (b) ...and what is recorded, and runs, is a whole copy under the install root.
+  assert.equal(result.extractionPath, path.join(env.PLUGINS_ROOT, '.installed', result.pluginId));
+  assert.deepEqual(
+    walkFiles(result.extractionPath)
+      .map((file) => path.relative(result.extractionPath, file))
+      .sort(),
+    before,
+    'the installed copy must hold every file of the source',
   );
 
-  // (c) no staging directory was created or left behind for a directory install.
-  assert.deepEqual(stagingDirs(staging), [], 'a directory install stages nothing');
+  // (c) the staged copy is gone.
+  assert.deepEqual(stagingDirs(staging), [], 'a directory install leaves nothing staged');
 
-  console.log('  ok directory install leaves its source intact and still recorded as the extraction root');
+  console.log('  ok directory install leaves its source intact and runs from its own copy');
 }
 
 function testDirectoryInstallSurvivesAFailingInstall() {
   // Same assertion on the THROW path. install() fails after loadInstallArtifact has already
-  // returned the borrowed path — here via the "Plugin already installed" branch, which is reached
+  // returned the staged copy — here via the "Plugin already installed" branch, which is reached
   // after the artifact exists and therefore after cleanup() would be armed.
   const { env } = freshWorkspace('mcpod-dirinstall-fail-');
   const source = writePluginDirectory(tempDir('mcpod-plugin-source-fail-'), 'dir-twice');
@@ -652,18 +654,12 @@ async function testCleanupWorksThroughASymlinkedDataDir() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 7b. The REMOTE download directory — a second, independent leak on every network install.
+// 7b. A remote install strands nothing.
 // ---------------------------------------------------------------------------------------------
 
 function testRemoteDownloadDirectoryIsReleased() {
-  // loadInstallArtifact wrote the downloaded bundle into its own mcpod-remote-* mkdtemp and never
-  // removed it — on success OR failure, so every remote install leaked one directory holding a
-  // full copy of the bundle. It is disposable the moment importPluginFromFile returns, because the
-  // bytes are already in memory.
-  //
-  // Driven over a REAL loopback HTTP server rather than a stubbed axios: the content-type check,
-  // the size cap and the temp-file write are all part of the path under test, and a stub that
-  // replaced axios would skip them.
+  // Driven over a REAL loopback HTTP server: the content-type check and the size cap are part of the
+  // path under test. The download itself stays in memory, so extraction is all that is staged.
   const { staging, env } = freshWorkspace('mcpod-remote-');
   const good = cleanBundle('remote-clean');
   const bad = hostileBundle('remote-hostile');
@@ -696,6 +692,7 @@ function testRemoteDownloadDirectoryIsReleased() {
 
   const result = runInstall(script, {
     ...env,
+    ...LOOPBACK_DOWNLOADS,
     PLUGIN_ALLOW_UNSIGNED_NETWORK: 'true',
     PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: String(8 * MIB),
     PLUGIN_MAX_ARCHIVE_TOTAL_BYTES: String(20 * MIB),
@@ -704,8 +701,6 @@ function testRemoteDownloadDirectoryIsReleased() {
   assert.match(result.good, /^ok:remote-clean@1\.0\.0$/, `the clean remote install must succeed: ${result.good}`);
   assert.match(result.bad, /decompression bomb/, `the hostile remote install must be refused: ${result.bad}`);
 
-  // Pre-fix: two surviving mcpod-remote-* directories (one per install, success and failure) plus
-  // two mcpod-plugin-* extraction directories.
   const survivors = stagingDirs(staging);
   assert.deepEqual(
     survivors,
@@ -714,9 +709,7 @@ function testRemoteDownloadDirectoryIsReleased() {
   );
   assert.equal(bytesOnDisk(staging), 0, 'remote installs must strand no bytes on either path');
 
-  console.log(
-    '  ok remote install releases its mcpod-remote-* download dir on BOTH success and failure (was 2 leaked)',
-  );
+  console.log('  ok a remote install leaves nothing staged, on success and on failure');
 }
 
 // ---------------------------------------------------------------------------------------------

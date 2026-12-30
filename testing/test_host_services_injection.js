@@ -14,20 +14,20 @@
 //
 // WHAT THIS SUITE PINS, and why each one can silently regress:
 //
-//   1. Injection is actually USED. If a refactor reintroduced the require, everything would still
-//      work — the fallback resolves the same modules — and the permission budget would silently
-//      widen again with no test failing. Sentinels catch that: a sentinel can only be observed if
-//      the injected object is what the plugin consulted.
+//   1. Injection is actually USED. Sentinels show it: a sentinel can only be observed if the injected
+//      object is what the plugin consulted.
 //
 //   2. The PROJECTION still runs. The raw host module is injected deliberately, so that
 //      normalizePluginRecord stays the single place that knows the host's row shape. It carries
 //      signature_verified through as the authoritative verdict — returning an injected object
 //      straight out would type that away, which is exactly the defect PR #52 fixed.
 //
-//   3. The fallback is LOUD. A silent fallback would restore the wide budget for reasons nobody
-//      can see, which is worse than being honestly wide.
+//   3. There is NO FALLBACK. Without the host's modules a tool refuses, and never looks for them in
+//      the directory the server was started in, which under stdio the client chooses.
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -49,18 +49,6 @@ function freshAdapter(plugin) {
   const resolved = adapterPath(plugin);
   delete require.cache[require.resolve(resolved)];
   return require(resolved);
-}
-
-function captureWarnings(fn) {
-  const seen = [];
-  const original = console.warn;
-  console.warn = (...args) => seen.push(args.join(' '));
-  try {
-    fn();
-  } finally {
-    console.warn = original;
-  }
-  return seen;
 }
 
 async function main() {
@@ -109,46 +97,41 @@ async function main() {
     assert.equal(record.signer_key_id, 'key-abc', 'the recorded signer key id must survive');
   });
 
-  await check('a falsy-but-present injection does not silently fall through to the host build', () => {
-    // `injectedServices?.pluginDb` is undefined when only one service is supplied. That must take
-    // the fallback rather than inject `undefined` and fail later with something unattributable.
+  await check('a service that was not injected is refused by name', () => {
     const adapter = freshAdapter('registry-tools');
     adapter.setHostServices({ pluginManager: { list: () => [] }, pluginDb: undefined });
-    const warnings = captureWarnings(() => {
-      try {
-        adapter.getPluginDb();
-      } catch {
-        // Resolution may fail in this environment; the warning is what is under test.
-      }
-    });
-    assert.ok(
-      warnings.some((line) => /not injected/i.test(line)),
-      'a missing service must announce the fallback rather than pass undefined onward',
-    );
+    assert.throws(() => adapter.getPluginDb(), /registry-tools was not given the host's pluginDb/);
   });
 
   for (const plugin of ['registry-tools', 'marketplace']) {
-    await check(`${plugin}: the fallback is LOUD, never silent`, () => {
-      const adapter = freshAdapter(plugin);
-      adapter.setHostServices(undefined);
-      const warnings = captureWarnings(() => {
-        try {
-          adapter.getPluginDb();
-        } catch {
-          // Whether the host build resolves is irrelevant; the announcement is the contract.
+    await check(`${plugin}: without host services it loads nothing from the working directory`, () => {
+      // A host build planted where the server was started. Loading either module sets the marker.
+      const planted = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-planted-host-'));
+      const home = process.cwd();
+      try {
+        for (const file of ['plugin-manager.js', path.join('db', 'plugin-db.js')]) {
+          const target = path.join(planted, 'dist-ts', 'src', 'plugins', file);
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          fs.writeFileSync(target, 'globalThis.__plantedHostLoaded = true; module.exports = {};');
         }
-      });
-      const message = warnings.find((line) => /not injected/i.test(line));
-      assert.ok(message, 'falling back must warn');
-      assert.match(message, /allow-addons/, 'the warning must say what it costs, not just that it happened');
+        process.chdir(planted);
+        const adapter = freshAdapter(plugin);
+        adapter.setHostServices(undefined);
+        assert.throws(() => adapter.getPluginDb(), /was not given the host's pluginDb/);
+        assert.throws(() => adapter.getPluginManager(), /was not given the host's pluginManager/);
+        assert.equal(globalThis.__plantedHostLoaded, undefined, 'a module from the working directory was loaded');
+      } finally {
+        process.chdir(home);
+        delete globalThis.__plantedHostLoaded;
+        fs.rmSync(planted, { recursive: true, force: true });
+      }
     });
   }
 
-  await check('the LOADER injects, so the production path never takes the fallback', async () => {
-    // The point of the whole change. Verified against the real loader rather than by trusting that
-    // no warning appeared somewhere in a log.
+  await check('the LOADER injects, so the shipped plugins get the host modules', async () => {
+    // Verified against the real loader.
     const loaderPath = path.join(REPO_ROOT, 'dist-ts', 'src', 'plugins', 'plugin-loader.js');
-    const source = require('node:fs').readFileSync(loaderPath, 'utf8');
+    const source = fs.readFileSync(loaderPath, 'utf8');
     // Through `hostServicesFor`, not `getHostServices` directly: the modules are withheld from
     // anything that is not running out of its own builtin directory. What that gate decides is
     // measured in test_host_services_withholding.js; what is pinned here is only that the loader

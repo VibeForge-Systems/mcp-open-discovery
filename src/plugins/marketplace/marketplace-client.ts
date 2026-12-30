@@ -35,9 +35,38 @@ const PAGE_SIZE = 100;
 /** A hard stop on a runaway or dishonest page count: 100 pages of 100 is 10,000 families. */
 const MAX_PAGES = 100;
 
+/** What reading the catalogue may cost, whatever the marketplace at the other end does. */
+export interface CatalogueLimits {
+  /** Largest single page. */
+  maxPageBytes: number;
+  /** Largest sum of all pages. */
+  maxTotalBytes: number;
+  /** Longest one page may take. */
+  pageTimeoutMs: number;
+  /** Longest the whole catalogue may take. */
+  totalTimeoutMs: number;
+}
+
+const DEFAULT_CATALOGUE_LIMITS: CatalogueLimits = {
+  maxPageBytes: 8 * 1024 * 1024,
+  maxTotalBytes: 64 * 1024 * 1024,
+  pageTimeoutMs: 30_000,
+  totalTimeoutMs: 120_000,
+};
+
 export interface MarketplaceClientConfig {
   baseUrl: string;
   token: string | null;
+  limits?: Partial<CatalogueLimits>;
+}
+
+/** A JSON body, or null when it is not JSON. */
+function parseJson(body: Buffer): unknown {
+  try {
+    return JSON.parse(body.toString('utf8'));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -78,25 +107,66 @@ function count(value: unknown): number {
 export class MarketplaceClient {
   private readonly http: AxiosInstance;
   private readonly baseUrl: string;
+  private readonly limits: CatalogueLimits;
 
   constructor(config: MarketplaceClientConfig) {
     this.baseUrl = normalizeBaseUrl(config.baseUrl);
+    this.limits = { ...DEFAULT_CATALOGUE_LIMITS, ...config.limits };
     this.http = axios.create({
       baseURL: this.baseUrl,
+      responseType: 'arraybuffer',
+      timeout: this.limits.pageTimeoutMs,
+      maxContentLength: this.limits.maxPageBytes,
+      // MARKETPLACE_URL names the marketplace. An answer that points somewhere else is not it, and
+      // following one would let the marketplace choose what this server connects to.
+      maxRedirects: 0,
       ...(config.token ? { headers: { Authorization: `Bearer ${config.token}` } } : {}),
     });
   }
 
+  /** One page of the catalogue as bytes, or an error that says which bound or answer stopped it. */
+  private async readPage(page: number, deadline: AbortSignal): Promise<Buffer> {
+    try {
+      const response = await this.http.get<Buffer>('/api/listings', {
+        params: { page, limit: PAGE_SIZE, sort: 'package' },
+        signal: deadline,
+      });
+      return response.data;
+    } catch (error) {
+      if (deadline.aborted) {
+        throw new Error(
+          `Marketplace at ${this.baseUrl} did not finish sending its catalogue within ${this.limits.totalTimeoutMs} ms`,
+          { cause: error },
+        );
+      }
+      const status = axios.isAxiosError(error) ? (error.response?.status ?? 0) : 0;
+      if (status >= 300 && status < 400) {
+        throw new Error(
+          `Marketplace at ${this.baseUrl} answered with a redirect, which is not followed. Set MARKETPLACE_URL to ` +
+            'the address it redirects to.',
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  }
+
   async listAvailable(): Promise<MarketplacePlugin[]> {
     const plugins: MarketplacePlugin[] = [];
+    const deadline = AbortSignal.timeout(this.limits.totalTimeoutMs);
+    let totalBytes = 0;
     // Explicit exits rather than a do/while: the page count is only known after each response, so
     // it lives inside the loop, and the two ways to stop — last page read, or the cap reached with
     // more still reported — are separate, visible branches.
     for (let page = 1; ; page += 1) {
-      const response = await this.http.get<Partial<MarketplaceListingsResponse>>('/api/listings', {
-        params: { page, limit: PAGE_SIZE, sort: 'package' },
-      });
-      const body = response.data;
+      const content = await this.readPage(page, deadline);
+      totalBytes += content.byteLength;
+      if (totalBytes > this.limits.maxTotalBytes) {
+        throw new Error(
+          `Marketplace at ${this.baseUrl} sent a catalogue larger than ${this.limits.maxTotalBytes} bytes; stopped reading it`,
+        );
+      }
+      const body = parseJson(content) as Partial<MarketplaceListingsResponse> | null;
       // A 200 is not proof of a catalogue. An SPA fallback answers every unmatched path with
       // index.html and status 200, so `body.listings ?? []` would read a whole website as "no
       // packages" — the same silence that made the /api/plugins/available 404 survive for months.
@@ -216,11 +286,6 @@ export class MarketplaceClient {
     } catch {
       return null;
     }
-  }
-
-  async downloadPlugin(downloadUrl: string): Promise<Buffer> {
-    const response = await this.http.get<ArrayBuffer>(downloadUrl, { responseType: 'arraybuffer' });
-    return Buffer.from(response.data);
   }
 
   async checkForUpdates(

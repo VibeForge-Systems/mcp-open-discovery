@@ -140,35 +140,37 @@ decide either way. The check also catches a hand-copied `scripts/server.env.temp
 `${VAR:-}` means "not set". Reading it as off would let an empty line disable a protection that
 defaults on.
 
-| Variable                            | The refusal says it   | Defined under                                                    |
-| ----------------------------------- | --------------------- | ---------------------------------------------------------------- |
-| `OAUTH_ENABLED`                     | turns a protection on | [HTTP and OAuth](#http-and-oauth)                                |
-| `OAUTH_VALIDATE_ISSUER`             | turns a protection on | [HTTP and OAuth](#http-and-oauth)                                |
-| `OAUTH_ALLOW_DEV_TOKENS`            | relaxes a protection  | [HTTP and OAuth](#http-and-oauth)                                |
-| `OAUTH_ALLOW_ANY_AUDIENCE`          | relaxes a protection  | [HTTP and OAuth](#http-and-oauth)                                |
-| `OAUTH_ALLOW_MISSING_ISSUER`        | relaxes a protection  | [HTTP and OAuth](#http-and-oauth)                                |
-| `OAUTH_REQUIRE_HTTPS`               | turns a protection on | [HTTP and OAuth](#http-and-oauth)                                |
-| `HTTP_ALLOW_UNAUTHENTICATED`        | relaxes a protection  | [Core runtime](#core-runtime)                                    |
-| `AMQP_ALLOW_GUEST_LOGIN`            | relaxes a protection  | [AMQP transport](#amqp-transport)                                |
-| `REQUIRE_SIGNATURES`                | turns a protection on | [Plugin policy and packaging](#plugin-policy-and-packaging)      |
-| `PLUGIN_REQUIRE_SIGNED`             | turns a protection on | [Plugin policy and packaging](#plugin-policy-and-packaging)      |
-| `STRICT_CAPABILITIES`               | turns a protection on | [Plugin policy and packaging](#plugin-policy-and-packaging)      |
-| `PLUGIN_STRICT_CAPABILITIES`        | turns a protection on | [Plugin policy and packaging](#plugin-policy-and-packaging)      |
-| `STRICT_INTEGRITY`                  | turns a protection on | [Plugin policy and packaging](#plugin-policy-and-packaging)      |
-| `PLUGIN_ALLOW_UNSIGNED_NETWORK`     | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)      |
-| `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)      |
-| `PLUGIN_ALLOW_RUNTIME_DEPS`         | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)      |
-| `PLUGIN_ALLOW_NATIVE`               | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)      |
-| `SANDBOX_AVAILABLE`                 | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)      |
-| `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`    | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)      |
-| `MCP_CREDS_ALLOW_REVEAL`            | relaxes a protection  | [Credential & persistence paths](#credential--persistence-paths) |
-| `MCP_OD_NMAP_ALLOW_T5`              | relaxes a protection  | [Built-in plugin settings](#built-in-plugin-settings)            |
-| `MCP_OD_FETCH_PUBLIC_ONLY`          | turns a protection on | [Built-in plugin settings](#built-in-plugin-settings)            |
-| `CLAIMS_ENABLED`                    | relaxes a protection  | [Discovery claim export](#discovery-claim-export)                |
-| `MEMORY_AUTO_SAVE`                  | operational           | [Credential & persistence paths](#credential--persistence-paths) |
-| `AMQP_ENABLED`                      | operational           | [AMQP transport](#amqp-transport)                                |
-| `AMQP_AUTO_RECOVERY`                | operational           | [AMQP transport](#amqp-transport)                                |
-| `AMQP_EXPONENTIAL_BACKOFF`          | operational           | [AMQP transport](#amqp-transport)                                |
+| Variable                            | The refusal says it   | Defined under                                                     |
+| ----------------------------------- | --------------------- | ----------------------------------------------------------------- |
+| `OAUTH_ENABLED`                     | turns a protection on | [HTTP and OAuth](#http-and-oauth)                                 |
+| `OAUTH_VALIDATE_ISSUER`             | turns a protection on | [HTTP and OAuth](#http-and-oauth)                                 |
+| `OAUTH_ALLOW_DEV_TOKENS`            | relaxes a protection  | [HTTP and OAuth](#http-and-oauth)                                 |
+| `OAUTH_ALLOW_ANY_AUDIENCE`          | relaxes a protection  | [HTTP and OAuth](#http-and-oauth)                                 |
+| `OAUTH_ALLOW_MISSING_ISSUER`        | relaxes a protection  | [HTTP and OAuth](#http-and-oauth)                                 |
+| `OAUTH_REQUIRE_HTTPS`               | turns a protection on | [HTTP and OAuth](#http-and-oauth)                                 |
+| `HTTP_ALLOW_UNAUTHENTICATED`        | relaxes a protection  | [Core runtime](#core-runtime)                                     |
+| `AMQP_ALLOW_GUEST_LOGIN`            | relaxes a protection  | [AMQP transport](#amqp-transport)                                 |
+| `REQUIRE_SIGNATURES`                | turns a protection on | [Plugin policy and packaging](#plugin-policy-and-packaging)       |
+| `PLUGIN_REQUIRE_SIGNED`             | turns a protection on | [Plugin policy and packaging](#plugin-policy-and-packaging)       |
+| `STRICT_CAPABILITIES`               | turns a protection on | [Plugin policy and packaging](#plugin-policy-and-packaging)       |
+| `PLUGIN_STRICT_CAPABILITIES`        | turns a protection on | [Plugin policy and packaging](#plugin-policy-and-packaging)       |
+| `STRICT_INTEGRITY`                  | turns a protection on | [Plugin policy and packaging](#plugin-policy-and-packaging)       |
+| `PLUGIN_ALLOW_UNSIGNED_NETWORK`     | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)       |
+| `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)       |
+| `PLUGIN_ALLOW_INSECURE_DOWNLOAD`    | relaxes a protection  | [Where an install may read from](#where-an-install-may-read-from) |
+| `PLUGIN_DOWNLOAD_USE_PROXY`         | relaxes a protection  | [Where an install may read from](#where-an-install-may-read-from) |
+| `PLUGIN_ALLOW_RUNTIME_DEPS`         | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)       |
+| `PLUGIN_ALLOW_NATIVE`               | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)       |
+| `SANDBOX_AVAILABLE`                 | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)       |
+| `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`    | relaxes a protection  | [Plugin policy and packaging](#plugin-policy-and-packaging)       |
+| `MCP_CREDS_ALLOW_REVEAL`            | relaxes a protection  | [Credential & persistence paths](#credential--persistence-paths)  |
+| `MCP_OD_NMAP_ALLOW_T5`              | relaxes a protection  | [Built-in plugin settings](#built-in-plugin-settings)             |
+| `MCP_OD_FETCH_PUBLIC_ONLY`          | turns a protection on | [Built-in plugin settings](#built-in-plugin-settings)             |
+| `CLAIMS_ENABLED`                    | relaxes a protection  | [Discovery claim export](#discovery-claim-export)                 |
+| `MEMORY_AUTO_SAVE`                  | operational           | [Credential & persistence paths](#credential--persistence-paths)  |
+| `AMQP_ENABLED`                      | operational           | [AMQP transport](#amqp-transport)                                 |
+| `AMQP_AUTO_RECOVERY`                | operational           | [AMQP transport](#amqp-transport)                                 |
+| `AMQP_EXPONENTIAL_BACKOFF`          | operational           | [AMQP transport](#amqp-transport)                                 |
 
 **Not booleans under this rule**, though some accept a word that looks like one:
 
@@ -204,7 +206,8 @@ This list is an index: each variable is defined in the section it links to.
 | `MCP_ALLOW_RUNTIME_TRUST_ANCHOR`                                                                                                                 | Whether an MCP caller may change the trust store                                                | [Plugin policy and packaging](#plugin-policy-and-packaging)         |
 | `PLUGIN_ALLOW_RUNTIME_DEPS`, `PLUGIN_ALLOW_NATIVE`, `SANDBOX_AVAILABLE`                                                                          | Which dependencies the loader's advisory checks admit; not confinement                          | [Plugin policy and packaging](#plugin-policy-and-packaging)         |
 | `MCPOD_SANDBOX_TIER`                                                                                                                             | Which built-in plugins run behind the sandbox boundary                                          | [Sandbox tier](#sandbox-tier)                                       |
-| `PLUGIN_MAX_DOWNLOAD_BYTES`, the seven expansion limits, `PLUGIN_STAGING_DIR`                                                                    | What an untrusted archive may cost before its signature is checked                              | [Plugin archive expansion limits](#plugin-archive-expansion-limits) |
+| `PLUGIN_ALLOW_INSECURE_DOWNLOAD`, `PLUGIN_DOWNLOAD_PRIVATE_HOSTS`, `PLUGIN_DOWNLOAD_USE_PROXY`, `PLUGIN_INSTALL_SOURCE_ROOTS`                    | Where a plugin install may read from                                                            | [Where an install may read from](#where-an-install-may-read-from)   |
+| `PLUGIN_MAX_DOWNLOAD_BYTES`, `PLUGIN_MAX_ARCHIVE_FILE_BYTES`, the seven expansion limits, `PLUGIN_STAGING_DIR`                                   | What an untrusted archive may cost before its signature is checked                              | [Plugin archive expansion limits](#plugin-archive-expansion-limits) |
 | `CLAIMS_ENABLED`                                                                                                                                 | Whether discovery findings leave the host                                                       | [Discovery claim export](#discovery-claim-export)                   |
 
 ## Core runtime
@@ -433,6 +436,19 @@ has no effect. `PLUGIN_TRUSTED_KEY_IDS` does not restrict which keys are trusted
   endpoint whose certificate authority only the host trusts fails at the first tool call.
   [TLS trust](PLUGIN_SANDBOXING.md#tls-trust) says how to run such a plugin.
 
+### Where an install may read from
+
+A URL install connects to the public internet, over `https`. Every redirect, up to five, is held to
+the same rules before anything is sent to it, and the address that was checked is the one connected
+to. A server that installs from a marketplace on its own network needs `PLUGIN_DOWNLOAD_PRIVATE_HOSTS`.
+
+| Variable                         | Default | What it does                                                                                                                                                                                                                                                                                                                                                                                          | Read in                                                              |
+| -------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `PLUGIN_DOWNLOAD_PRIVATE_HOSTS`  | unset   | Hosts a plugin may be downloaded from although their address is loopback, link-local, private or otherwise not public: a comma-separated list of `host` or `host:port`, such as `marketplace.example.com, 10.0.0.5:8443`. An IPv6 address goes in brackets. A redirect is checked too, so name every private host the download passes through. An entry that is not a host stops the server at start. | `src/plugins/marketplace/archive-download.ts` `privateDownloadHosts` |
+| `PLUGIN_ALLOW_INSECURE_DOWNLOAD` | off     | Boolean. On also allows plain `http`, which nothing protects on the way. With `PLUGIN_ALLOW_UNSIGNED_NETWORK` on as well, whoever is on the network path chooses the code.                                                                                                                                                                                                                            | `src/plugins/marketplace/archive-download.ts` `parseHop`             |
+| `PLUGIN_DOWNLOAD_USE_PROXY`      | off     | Boolean. On sends plugin downloads through the proxy in `HTTPS_PROXY` or `HTTP_PROXY`, except to the hosts in `NO_PROXY`. The proxy then resolves host names, so only an address written in the URL is still checked here, and the proxy decides what else can be reached. Off, a download connects directly.                                                                                         | `src/plugins/marketplace/archive-download.ts` `proxyFor`             |
+| `PLUGIN_INSTALL_SOURCE_ROOTS`    | unset   | The directories a local install may read from: absolute paths, separated by `:` (`;` on Windows). A path outside them, or a link that leads outside, is refused. Unset, any path the server can read is accepted. Built-in plugins are not affected.                                                                                                                                                  | `src/plugins/marketplace/install-source.ts` `installSourceRoots`     |
+
 ### Plugin archive expansion limits
 
 These bound what an untrusted plugin archive may cost, and they are enforced before its signature is
@@ -441,10 +457,16 @@ it before the signature is verified, so the party that chose the bytes may be un
 `src/plugins/integrity/archive-limits.ts` (`parseLimit`) reads the seven expansion limits, and every
 step that expands an archive enforces them: the manifest read, the integrity check and extraction.
 
-| Variable                    | Default                     | What it does                                                                                                                                                                                                                                                                                                           | Read at                                               |
-| --------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `PLUGIN_MAX_DOWNLOAD_BYTES` | `52428800` (50 MiB)         | Largest download a URL install accepts. It bounds the compressed archive only; the expansion limits below bound what it expands to. It is parsed leniently, unlike them: a suffix is dropped, so `64MiB` is read as 64 bytes and every download fails, and `0` or a value that is not a number means the default.      | `src/plugins/plugin-manager.ts` `loadInstallArtifact` |
-| `PLUGIN_STAGING_DIR`        | `<DATA_DIR>/plugin-staging` | Where an archive unpacks before it is copied to its install directory. It is not under `/tmp` on purpose: the systemd unit's `PrivateTmp=yes` makes `/tmp` a per-unit tmpfs, so staging there would consume memory that `df` does not show. The unit sets it. What a crash leaves behind is removed at the next start. | `src/plugins/marketplace/staging.ts` `stagingRoot`    |
+| Variable                        | Default                                  | What it does                                                                                                                                                                                                                                                                                                           | Read at                                                         |
+| ------------------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `PLUGIN_MAX_DOWNLOAD_BYTES`     | `52428800` (50 MiB)                      | Largest download a URL install accepts, checked while it arrives. At most `536870912` (512 MiB). It bounds the compressed archive only; the expansion limits below bound what it expands to.                                                                                                                           | `src/plugins/integrity/archive-limits.ts` `maxDownloadBytes`    |
+| `PLUGIN_MAX_ARCHIVE_FILE_BYTES` | the value of `PLUGIN_MAX_DOWNLOAD_BYTES` | Largest archive file a local install reads. A larger one is refused before any of it is read. At most `536870912` (512 MiB).                                                                                                                                                                                           | `src/plugins/integrity/archive-limits.ts` `maxArchiveFileBytes` |
+| `PLUGIN_DOWNLOAD_TIMEOUT_MS`    | `300000` (5 minutes)                     | Longest one plugin download may take, every redirect included. At most `3600000` (1 hour). A connection that sends nothing for 30 seconds is given up on sooner.                                                                                                                                                       | `src/plugins/integrity/archive-limits.ts` `downloadTimeoutMs`   |
+| `PLUGIN_STAGING_DIR`            | `<DATA_DIR>/plugin-staging`              | Where an archive unpacks before it is copied to its install directory. It is not under `/tmp` on purpose: the systemd unit's `PrivateTmp=yes` makes `/tmp` a per-unit tmpfs, so staging there would consume memory that `df` does not show. The unit sets it. What a crash leaves behind is removed at the next start. | `src/plugins/marketplace/staging.ts` `stagingRoot`              |
+
+The three limits are plain decimal integers of at least 1, like the expansion limits below. A value
+with a suffix, `0`, a negative number or one above the maximum stops the server at start, with a
+message that names the variable.
 
 Each expansion limit is a plain decimal integer in its unit, with no suffix: `64MiB` is refused. A
 value of `0`, or one above the maximum, is refused rather than clamped. These are security controls:
@@ -490,11 +512,11 @@ they may be tuned, not removed.
 
 ## Plugin database and marketplace
 
-| Variable            | Default                      | What it does                                                                                                                                                                                                                                                                                                                                | Read at                                                        |
-| ------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| `PLUGIN_DB_PATH`    | `<DATA_DIR>/plugin_store.db` | The plugin database: install records, the trust store and the per-capability gate, in an unencrypted SQLite file.                                                                                                                                                                                                                           | `src/plugins/db/plugin-db.ts` `getDb`                          |
-| `MARKETPLACE_URL`   | unset                        | The marketplace's origin plus any mount prefix, without `/api`. The client appends `/api/listings` itself and resolves download paths against this value, so a prefix such as `/store` must be included and a trailing `/api` must not. Unset, `mcp_od_registry_list_available` reports the missing setting rather than an empty catalogue. | `src/plugins/plugin-manager.ts` `listAvailableFromMarketplace` |
-| `MARKETPLACE_TOKEN` | unset                        | Sent as a bearer token on the catalogue requests `mcp_od_registry_list_available` makes. A URL install does not send it.                                                                                                                                                                                                                    | `src/plugins/plugin-manager.ts` `listAvailableFromMarketplace` |
+| Variable            | Default                      | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Read at                                                        |
+| ------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| `PLUGIN_DB_PATH`    | `<DATA_DIR>/plugin_store.db` | The plugin database: install records, the trust store and the per-capability gate, in an unencrypted SQLite file.                                                                                                                                                                                                                                                                                                                                                              | `src/plugins/db/plugin-db.ts` `getDb`                          |
+| `MARKETPLACE_URL`   | unset                        | The marketplace's origin plus any mount prefix, without `/api`. The client appends `/api/listings` itself and resolves download paths against this value, so a prefix such as `/store` must be included and a trailing `/api` must not. Unset, `mcp_od_registry_list_available` reports the missing setting rather than an empty catalogue. A redirect is not followed, so set the address the marketplace answers at. A catalogue is read for at most two minutes and 64 MiB. | `src/plugins/plugin-manager.ts` `listAvailableFromMarketplace` |
+| `MARKETPLACE_TOKEN` | unset                        | Sent as a bearer token on the catalogue requests `mcp_od_registry_list_available` makes. A URL install does not send it.                                                                                                                                                                                                                                                                                                                                                       | `src/plugins/plugin-manager.ts` `listAvailableFromMarketplace` |
 
 ## Credential & persistence paths
 

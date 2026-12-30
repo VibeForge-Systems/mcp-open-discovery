@@ -7,12 +7,12 @@ import type { IZipEntry } from 'adm-zip';
 // Bounds on what a plugin archive is allowed to EXPAND to, and on how many objects it may
 // create along the way.
 //
-// The only limit on this path today is PLUGIN_MAX_DOWNLOAD_BYTES (50 MiB), and that is on
-// the COMPRESSED bundle. Deflate reaches ~1000:1 on compressible input, so a bundle well
-// inside that limit expands to tens of gigabytes.
+// PLUGIN_MAX_DOWNLOAD_BYTES and PLUGIN_MAX_ARCHIVE_FILE_BYTES (50 MiB each) bound the
+// COMPRESSED bundle only. Deflate reaches ~1000:1 on compressible input, so a bundle well
+// inside them expands to tens of gigabytes.
 //
-// This matters pre-AUTHENTICATION. For an http(s) source, loadInstallArtifact writes the
-// bundle to a temp file and calls importPluginFromFile, which reads the manifest, computes
+// This matters pre-AUTHENTICATION. For an http(s) source, loadInstallArtifact hands the
+// downloaded bytes to importPluginFromBuffer, which reads the manifest, computes
 // the dist hash and extracts — all strictly BEFORE verifySignatures(manifest) in install().
 // So an unauthenticated remote party picks the bytes that drive the allocation.
 //
@@ -76,7 +76,7 @@ import type { IZipEntry } from 'adm-zip';
 //   at a 1,000,000-byte limit — 40% under it — as a decompression bomb. Legitimate plugins
 //   failing to install and being REPORTED AS ATTACKS is a worse failure than a loose ceiling.
 //
-// The import now makes one budget in importPluginFromFile and inflates each entry exactly once,
+// The import now makes one budget in importPluginFromBuffer and inflates each entry exactly once,
 // through extractArchiveWithDistHash (../integrity/hash-utils.ts), which folds each buffer into
 // the dist digest and writes it in the same step. budget.used is therefore the true uncompressed
 // payload: verified equal to the bytes on disk, and equal to the 16,777,296 B "largest archive
@@ -86,7 +86,7 @@ interface LimitSpec {
   fallback: number;
   /** Hard ceiling. An operator may loosen a limit; they may not remove it. */
   ceiling: number;
-  unit: 'bytes' | 'entries' | 'segments' | 'segment-bytes';
+  unit: 'bytes' | 'entries' | 'segments' | 'segment-bytes' | 'milliseconds';
   note: string;
 }
 
@@ -116,6 +116,26 @@ function singularUnit(unit: LimitSpec['unit']): string {
 // means the lookup is total by construction and `LimitName` below is derived from the table
 // rather than restated beside it.
 const LIMIT_SPECS = {
+  // THE FIRST THREE BOUND WHAT AN INSTALL READS, before any of it is parsed.
+  PLUGIN_MAX_DOWNLOAD_BYTES: {
+    fallback: 50 * 1024 * 1024,
+    ceiling: 512 * 1024 * 1024,
+    unit: 'bytes',
+    note: 'largest archive a URL install downloads, held in memory while it is checked',
+  },
+  PLUGIN_MAX_ARCHIVE_FILE_BYTES: {
+    // Unset, it is whatever PLUGIN_MAX_DOWNLOAD_BYTES is: see maxArchiveFileBytes.
+    fallback: 50 * 1024 * 1024,
+    ceiling: 512 * 1024 * 1024,
+    unit: 'bytes',
+    note: 'largest archive file a local install reads, held in memory while it is checked',
+  },
+  PLUGIN_DOWNLOAD_TIMEOUT_MS: {
+    fallback: 5 * 60 * 1000,
+    ceiling: 60 * 60 * 1000,
+    unit: 'milliseconds',
+    note: 'total time one plugin download may take, every redirect and the body included',
+  },
   PLUGIN_MAX_ARCHIVE_ENTRY_BYTES: {
     fallback: 64 * 1024 * 1024,
     ceiling: 512 * 1024 * 1024,
@@ -216,6 +236,22 @@ function parseLimit(name: LimitName, raw: string | undefined): number {
     );
   }
   return value;
+}
+
+/** Largest archive a URL install downloads. Enforced while the body arrives. */
+export function maxDownloadBytes(): number {
+  return parseLimit('PLUGIN_MAX_DOWNLOAD_BYTES', process.env.PLUGIN_MAX_DOWNLOAD_BYTES);
+}
+
+/** Largest archive file a local install reads. Unset, it follows PLUGIN_MAX_DOWNLOAD_BYTES. */
+export function maxArchiveFileBytes(): number {
+  const raw = process.env.PLUGIN_MAX_ARCHIVE_FILE_BYTES;
+  return raw === undefined || raw.trim() === '' ? maxDownloadBytes() : parseLimit('PLUGIN_MAX_ARCHIVE_FILE_BYTES', raw);
+}
+
+/** Total time one plugin download may take. */
+export function downloadTimeoutMs(): number {
+  return parseLimit('PLUGIN_DOWNLOAD_TIMEOUT_MS', process.env.PLUGIN_DOWNLOAD_TIMEOUT_MS);
 }
 
 /** Largest single uncompressed entry. Enforced as an inflate bound, so it caps peak memory. */

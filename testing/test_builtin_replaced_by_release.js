@@ -24,6 +24,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 
+const { LOOPBACK_DOWNLOADS } = require('./helpers/loopback_downloads.js');
 const AdmZip = require('adm-zip');
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
@@ -127,6 +128,7 @@ async function boot() {
 async function withStore(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-replaced-'));
   const env = {
+    ...LOOPBACK_DOWNLOADS,
     DATA_DIR: dir,
     PLUGIN_DB_PATH: path.join(dir, 'plugin_store.db'),
     PLUGINS_ROOT: path.join(dir, 'plugins'),

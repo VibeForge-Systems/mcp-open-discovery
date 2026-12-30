@@ -107,6 +107,19 @@ export const BOOLEAN_ENV_FLAGS = {
     fallback: false,
     effect: 'relaxes-protection',
   },
+  // A plugin download over plain http, which nothing protects on the way.
+  PLUGIN_ALLOW_INSECURE_DOWNLOAD: {
+    read: () => process.env.PLUGIN_ALLOW_INSECURE_DOWNLOAD,
+    fallback: false,
+    effect: 'relaxes-protection',
+  },
+  // A plugin download through the proxy HTTPS_PROXY names. The proxy then resolves the host name, so
+  // the address that is connected to is no longer one this server checked.
+  PLUGIN_DOWNLOAD_USE_PROXY: {
+    read: () => process.env.PLUGIN_DOWNLOAD_USE_PROXY,
+    fallback: false,
+    effect: 'relaxes-protection',
+  },
   PLUGIN_ALLOW_RUNTIME_DEPS: {
     read: () => process.env.PLUGIN_ALLOW_RUNTIME_DEPS,
     fallback: false,

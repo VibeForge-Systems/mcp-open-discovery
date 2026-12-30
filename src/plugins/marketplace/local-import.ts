@@ -1,5 +1,4 @@
 import fsSync from 'fs';
-import fs from 'fs/promises';
 import path from 'path';
 
 import type { PluginManifestV2 } from '../../types';
@@ -20,6 +19,8 @@ import {
   PLUGIN_MANIFEST_FILE,
 } from '../integrity/hash-utils';
 import { assertValidPluginIdentity } from '../manifest-identity';
+import { assertValidManifest } from '../manifest-validation';
+import { openLocalInstallSource } from './install-source';
 import { createStagingDir, removeStagingDir } from './staging';
 
 export interface LocalImportResult {
@@ -32,11 +33,8 @@ export interface LocalImportResult {
    *
    * OWNERSHIP TRAVELS WITH THE VALUE, and that is the whole point of the shape.
    * `extractedPath` is sometimes OWNED and sometimes BORROWED: importPluginFromDirectory returns
-   * the CALLER'S own directory, which install() then records as the extraction root and the
-   * plugin executes from forever after. A sink that inferred ownership from the path — or from
-   * the `archiveData.byteLength > 0` heuristic install() already uses to decide whether to copy —
-   * would rm -rf the operator's plugin source on a directory install, and in-repo plugin source
-   * on the builtin/dev path. There is no undo for that.
+   * the CALLER'S own directory, which for a built-in is in-repo source that the plugin executes
+   * from. A sink that inferred ownership from the path would rm -rf it. There is no undo for that.
    *
    * So the no-op is chosen HERE, at the site that knows it created nothing, rather than
    * reconstructed at the sink. A caller cannot get it wrong by construction; it can only forget
@@ -58,6 +56,26 @@ export interface LocalImportOptions {
   // loads, whose root is an in-repo source tree with src/ and tsconfig.json beside dist/; keep
   // every one of them for third-party installs.
   verifyDistHash?: boolean;
+  /**
+   * Archives only. Runs once the bytes are known to be a plugin archive with a valid manifest, and
+   * before anything is staged. The caller's checksum and signature are checked here: earlier, their
+   * answer would describe a file that is not a plugin.
+   */
+  beforeStaging?: () => void;
+}
+
+/** Parse mcp-plugin.json and refuse anything that is not a v2 manifest object. */
+function parseManifest(content: Buffer, notV2: string): PluginManifestV2 {
+  const manifest = JSON.parse(content.toString('utf8')) as PluginManifestV2 | null;
+  if (manifest?.manifestVersion !== '2') {
+    throw new Error(notV2);
+  }
+  // The choke point. manifest.name and manifest.version are the only inputs to the plugin
+  // id, and the id is joined onto a filesystem root to pick the install directory — so they
+  // are validated here, at the earliest moment untrusted bytes have become a manifest object
+  // and before anything expensive or filesystem-touching happens.
+  assertValidPluginIdentity(manifest);
+  return manifest;
 }
 
 /**
@@ -143,7 +161,7 @@ function readDirectoryManifest(manifestPath: string): Buffer {
   }
 }
 
-async function importPluginFromDirectory(
+export async function importPluginFromDirectory(
   directoryPath: string,
   options: LocalImportOptions = {},
 ): Promise<LocalImportResult> {
@@ -160,45 +178,45 @@ async function importPluginFromDirectory(
     throw new Error('Plugin directory is missing mcp-plugin.json');
   }
 
-  const manifest = JSON.parse(readDirectoryManifest(manifestPath).toString('utf8')) as PluginManifestV2;
-  if (manifest.manifestVersion !== '2') {
-    throw new Error('Plugin directory must contain a v2 manifest');
-  }
-  // The choke point. manifest.name and manifest.version are the only inputs to the plugin
-  // id, and the id is joined onto a filesystem root to pick the install directory — so they
-  // are validated here, at the earliest moment untrusted bytes have become a manifest object
-  // and before anything expensive or filesystem-touching happens.
-  assertValidPluginIdentity(manifest);
+  const manifest = parseManifest(readDirectoryManifest(manifestPath), 'Plugin directory must contain a v2 manifest');
 
   if (verify) {
     // Format first, then the walk, then exact equality. A v1 value is refused by name rather than
     // reported as a mismatch, and is never compared.
     assertInstallableDistHash(manifest);
+    assertValidManifest(manifest);
     const computedHash = computeDistHash(path.join(directoryPath, 'dist')).hash;
     verifyDistHashString(manifest.dist.hash, computedHash);
+  } else {
+    assertValidManifest(manifest);
   }
 
   return {
     manifest,
     archiveData: Buffer.alloc(0),
     extractedPath: directoryPath,
-    // NOTHING WAS CREATED, so nothing may be destroyed. `directoryPath` is the operator's own
-    // plugin directory (or, for a builtin, in-repo source under plugins/src/), and install()
-    // records it as the permanent extraction root — the plugin loads from it on every activate.
+    // NOTHING WAS CREATED, so nothing may be destroyed. `directoryPath` belongs to the caller: for a
+    // built-in it is in-repo source under plugins/src/, which the plugin loads from on every activate.
     cleanup: noCleanup,
   };
 }
 
+/** Import from a local path: a plugin directory, or an archive that is read once and in full. */
 export async function importPluginFromFile(
   filePath: string,
   options: LocalImportOptions = {},
 ): Promise<LocalImportResult> {
-  const stats = await fs.stat(filePath);
-  if (stats.isDirectory()) {
-    return importPluginFromDirectory(filePath, options);
-  }
+  const source = await openLocalInstallSource(filePath);
+  return source.kind === 'directory'
+    ? importPluginFromDirectory(source.path, options)
+    : importPluginFromBuffer(source.bytes, options);
+}
 
-  const archiveData = await fs.readFile(filePath);
+/** Import an archive already in memory. Every archive install, from a file or a URL, ends up here. */
+export async function importPluginFromBuffer(
+  archiveData: Buffer,
+  options: LocalImportOptions = {},
+): Promise<LocalImportResult> {
   // openArchiveBounded, NOT `new AdmZip(...)`. The constructor is lazy in adm-zip 0.6.0 (EOCD
   // only), but the very next line materialises the entry list — and a 150,000-entry central
   // directory costs 1.29 GB there. The factory applies the entry-COUNT bound using
@@ -226,19 +244,15 @@ export async function importPluginFromFile(
   // declared-size-0 mcp-plugin.json carrying a real 900 MiB drove peak RSS to 1,935,892 KB and
   // was SIGKILLed (exit 137) under a 1200 MB cap when this was a plain getData().
   const manifestBytes = readEntryBounded(manifestEntry, maxManifestBytes(), 'Plugin manifest');
-  const manifest = JSON.parse(manifestBytes.toString('utf8')) as PluginManifestV2;
-  if (manifest.manifestVersion !== '2') {
-    throw new Error('Plugin archive must contain a v2 manifest');
-  }
-  // Both install paths funnel through here — the URL path (plugin-manager loadInstallArtifact
-  // writes the download to a temp file and calls this) and the local-file path — so this is
-  // the one place identity has to be right. Deliberately BEFORE the dist hash and before
-  // extraction: it is the earliest point the manifest exists, and it precedes every expensive and
-  // every filesystem operation. Nothing below may be moved above it.
-  assertValidPluginIdentity(manifest);
+  // Both install paths funnel through here, the URL path and the local-file path, so this is the one
+  // place identity has to be right. Deliberately BEFORE the dist hash and before extraction: it is
+  // the earliest point the manifest exists. Nothing below may be moved above it.
+  const manifest = parseManifest(manifestBytes, 'Plugin archive must contain a v2 manifest');
   // Right after identity and BEFORE staging: a retired v1 or malformed dist.hash is refused with
   // nothing staged, no row written and no signature checked.
   assertInstallableDistHash(manifest);
+  assertValidManifest(manifest);
+  options.beforeStaging?.();
 
   // ONE budget for the whole import, and each entry CHARGED ONCE against it. The second half of
   // that sentence is the part that was missing: hashing used to inflate every dist/ entry and

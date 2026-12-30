@@ -256,7 +256,9 @@ A local directory or `.zip` is verified whatever the environment says
 `REQUIRE_SIGNATURES` and the opt-outs it interacts with.
 
 `mcp_od_registry_install` and `mcp_od_store_install` are ordinary tools, and their `source` is any
-bundle path this process can read or any URL. A caller that can reach either gets code execution
+bundle path this process can read, or any `https` URL on the public internet. An operator can narrow
+the first and widen the second
+([Where an install may read from](ENVIRONMENT_VARIABLES.md#where-an-install-may-read-from)). A caller that can reach either gets code execution
 in the server process:
 
 - with a URL, on a deployment that turned `PLUGIN_ALLOW_UNSIGNED_NETWORK` on. The install is left
@@ -315,12 +317,14 @@ only for the code.
 ### Before the signature is checked
 
 An archive install classifies every entry, reads the manifest the classifier located, validates
-the plugin's name and version, checks that `dist.hash` is an `mcpod-dist-v2` value, and then
+the plugin's name and version, checks that `dist.hash` is an `mcpod-dist-v2` value and that every
+other field has its type and size, and then
 extracts and hashes `dist/` in one pass, all before it verifies the signature
-(`importPluginFromFile` in `src/plugins/marketplace/local-import.ts`). An archive that breaks a
+(`importPluginFromBuffer` in `src/plugins/marketplace/local-import.ts`). An archive that breaks a
 layout rule is therefore refused for that before its `dist.hash` is read. A directory install of a
 plugin that is not a built-in checks the root layout first, then reads the manifest, validates the
-name and version and checks `dist.hash` the same way, and then walks `dist/`. Those steps run on
+name, the version, `dist.hash` and the other fields the same way, and then walks `dist/`. It does this
+once on the operator's directory and again on a private copy, which is what is installed. Those steps run on
 bytes nobody has vouched for yet, chosen by whoever can reach an install tool, so each one is
 bounded: on both paths the manifest is read under `PLUGIN_MAX_MANIFEST_BYTES`, and a directory's
 manifest is read without following a symlink. A retired or malformed `dist.hash` is refused before
