@@ -11,12 +11,12 @@ const MAX_SWEEP_INTERVAL_MS = 60 * 1000;
 const MIN_SWEEP_INTERVAL_MS = 10;
 
 /**
- * Parse one of the two limits. Unset or empty gives the default.
+ * Parse one of the HTTP limits. Unset or empty gives the default.
  *
  * ANYTHING BUT A WHOLE NUMBER IS REFUSED, unlike the lenient parse the older numeric settings use:
  * parseInt reads `1h` as 1, so an operator asking for an hour would get a one-millisecond timeout.
  */
-export function parseSessionLimit(raw: string | undefined, variable: string, fallback: number): number {
+export function parseHttpLimit(raw: string | undefined, variable: string, fallback: number): number {
   const value = raw?.trim() ?? '';
   if (value === '') {
     return fallback;

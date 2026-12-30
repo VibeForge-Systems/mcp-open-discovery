@@ -293,9 +293,9 @@ the child sees the bundle
 ## The Crash Contract
 
 An installed plugin runs in the server process, so its failures are the server's. A handler that
-throws or rejects fails that call, and the client gets the error's message. An uncaught exception or
-unhandled promise rejection from plugin code, such as one thrown from a timer or an unawaited
-promise, stops the whole server with status 1
+throws or rejects fails that call, and the client gets the error's message. An uncaught exception from plugin code, such as one
+thrown from a timer, stops the whole server with status 1. A promise rejection nobody handles is logged,
+and more than 10 of them within a minute stop the server the same way
 ([The shutdown sequence](OPERATIONS.md#the-shutdown-sequence)). The rest of this section applies to
 a routed built-in.
 
