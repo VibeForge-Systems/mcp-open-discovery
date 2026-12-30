@@ -35,3 +35,4 @@ test_sandbox_child_limits.js
 test_debug_signal_guard.js
 test_sandbox_loopback_refused.js
 test_sandbox_child_lifecycle.js
+test_plugin_deactivation_hook.js

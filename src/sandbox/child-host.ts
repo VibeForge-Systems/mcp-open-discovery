@@ -59,6 +59,7 @@ import {
   type CapturedRegistrations,
   type TrackedRegistration,
 } from '../plugins/plugin-loader';
+import { extractDeactivationHook, runDeactivationHook, type DeactivationHook } from '../plugins/deactivation-hook';
 import { primeCapabilityHandlers } from '../plugins/capability-priming';
 import { APP_VERSION } from '../runtime/metadata';
 import {
@@ -83,6 +84,7 @@ const MANIFEST_FILENAME = 'mcp-plugin.json';
 interface LoadedPlugin {
   rootDir: string;
   applied: AppliedRegistrations;
+  deactivationHook: DeactivationHook | null;
 }
 
 /**
@@ -331,6 +333,7 @@ export async function activatePlugin(server: McpServer, params: SandboxActivateP
   delete require.cache[require.resolve(entryPath)];
   const moduleExports = require(entryPath) as Record<string, unknown>;
   const createPlugin = extractCreatePlugin(moduleExports);
+  const deactivationHook = extractDeactivationHook(moduleExports);
 
   const captured: CapturedRegistrations = { tools: [], resources: [], prompts: [] };
   // ONE argument. The in-process path passes host services as a second; this one has none to give
@@ -345,7 +348,7 @@ export async function activatePlugin(server: McpServer, params: SandboxActivateP
   // recovery is `sandbox/deactivate`, not a second activate — a retry gets "already active", which
   // is a truthful answer to the wrong question.
   const applied = createAppliedRegistrations();
-  loadedPlugins.set(pluginId, { rootDir, applied });
+  loadedPlugins.set(pluginId, { rootDir, applied, deactivationHook });
   // THE SECOND LAYER OF A TWO-LAYER PROPERTY. DO NOT "OPTIMISE" THIS INTO A REGISTRATION WITHOUT
   // THE PLUGIN'S SCHEMA.
   //
@@ -366,7 +369,7 @@ export async function activatePlugin(server: McpServer, params: SandboxActivateP
   // value only the plugin's real schema can refuse, and the refusal comes from here.
   await applyCapturedRegistrations(server, captured, applied);
 
-  return { pluginId, capabilities: advertise(captured) };
+  return { pluginId, capabilities: advertise(captured), deactivationHook: deactivationHook !== null };
 }
 
 function removeAll(
@@ -394,8 +397,10 @@ function removeAll(
  * Stop holding a plugin. Housekeeping, not enforcement — §6 is explicit that the host-side removal
  * is what makes deactivate true, and that if this child ignored the message no capability would be
  * served regardless.
+ *
+ * The plugin's own hook runs last, when nothing of it can be called any more.
  */
-export function deactivatePlugin(params: SandboxDeactivateParams): SandboxDeactivateResult {
+export async function deactivatePlugin(params: SandboxDeactivateParams): Promise<SandboxDeactivateResult> {
   const { pluginId } = params;
   const loaded = loadedPlugins.get(pluginId);
   if (!loaded) {
@@ -410,7 +415,8 @@ export function deactivatePlugin(params: SandboxDeactivateParams): SandboxDeacti
   };
   loadedPlugins.delete(pluginId);
 
-  return { pluginId, removed, removalFailures };
+  const hookFailure = loaded.deactivationHook && (await runDeactivationHook(loaded.deactivationHook));
+  return { pluginId, removed, removalFailures, ...(hookFailure ? { hookFailure } : {}) };
 }
 
 /**
@@ -462,6 +468,13 @@ export async function main(): Promise<void> {
   // process behind for as long as a plugin keeps a timer or a request open.
   for (const event of ['end', 'close', 'error'] as const) {
     process.stdin.on(event, () => process.exit(0));
+  }
+
+  // The host decides when this process ends: it closes the pipe, and kills a child that stays. systemd
+  // and a terminal signal the whole group instead, and dying of that here would cut off the plugins'
+  // deactivation hooks, which the host is about to ask for.
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    process.on(signal, () => {});
   }
 
   process.on('uncaughtException', (error: Error) => {

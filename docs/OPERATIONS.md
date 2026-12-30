@@ -210,7 +210,10 @@ or an unhandled promise rejection (`installProcessHandlers` in `src/server.ts`):
 
 1. It logs `Received shutdown signal`, naming the signal, or `uncaughtException` or
    `unhandledRejection`.
-2. It stops the sandbox child before any transport (`stopPluginSandbox` in
+2. It runs the [deactivation hook](PLUGIN_AUTHORING.md#the-deactivation-hook) of every active plugin
+   that has one, for at most 5 seconds each and all at the same time. A hook that fails or runs out of
+   time is logged as `The deactivation hook of a plugin failed`, and the sequence goes on.
+3. It stops the sandbox child before any transport (`stopPluginSandbox` in
    `src/plugins/plugin-tier-runtime.ts`), and kills a child that does not exit within a short bound;
    [4.4 Shutdown](PLUGIN_SANDBOX_DESIGN.md#44-shutdown) gives the order and the bound. A proxied
    call still running ends with an unknown outcome. The log shows `Sandbox child exited` at `ERROR`,
@@ -218,7 +221,7 @@ or an unhandled promise rejection (`installProcessHandlers` in `src/server.ts`):
    ([Troubleshooting](TROUBLESHOOTING.md#the-log-shows-sandbox-child-exited-at-error-after-received-shutdown-signal)),
    then `Plugin sandbox stopped`, whose `stopSettled` and `killedByPid` say whether the child left
    by itself or was killed.
-3. It stops the transports (`stopConfiguredTransports` in
+4. It stops the transports (`stopConfiguredTransports` in
    `src/transports/core/transport-manager.ts`), each one even if another fails:
    - HTTP: it closes every session, stops accepting connections and drops the open ones, waiting up
      to 5 seconds. Past that it logs `HTTP transport close timed out; proceeding with shutdown`. If
@@ -226,14 +229,14 @@ or an unhandled promise rejection (`installProcessHandlers` in `src/server.ts`):
      `HTTP transport still bound after close; the port remains open` at `ERROR`.
    - stdio: it closes the transport.
    - AMQP: it closes the broker connection. This step has no time limit of its own.
-4. It exits: with status 0 after `SIGINT` or `SIGTERM`, and with status 1 after an uncaught
+5. It exits: with status 0 after `SIGINT` or `SIGTERM`, and with status 1 after an uncaught
    exception, an unhandled rejection, or an error during the stop.
 
-The whole sequence is limited to 10 seconds (`SHUTDOWN_TIMEOUT_MS`). When the limit is reached, the
+The whole sequence is limited to 16 seconds (`SHUTDOWN_TIMEOUT_MS`). When the limit is reached, the
 server logs `Graceful shutdown timed out; exiting anyway` and exits with the same status.
 
-Calls in flight are not drained, and plugins are not deactivated: their rows stay active, and the
-next start activates them again. The databases are not closed, so their `-wal` files stay beside
+Calls in flight are not drained, and the plugins' rows stay active: the next
+start activates them again. The databases are not closed, so their `-wal` files stay beside
 them, and SQLite applies them when the database is next opened. What the server holds only in
 memory is lost: HTTP sessions, discovery claims staged and not asserted, the OAuth token-verdict
 cache, and a log level a client set. A signal that arrives during startup runs the same sequence,
@@ -243,8 +246,8 @@ and a child already started is stopped with it.
 
 `docker compose stop`, `docker compose down` and `npm run docker:down` send `SIGTERM` to the
 server, which is the container's main process (the image's `CMD` is in exec form). Docker sends
-`SIGKILL` 10 seconds later, because `docker/compose.yml` sets no `stop_grace_period`, and that is
-the same length as the server's own limit. To give the server's limit room to expire first, set a
+`SIGKILL` 10 seconds later, because `docker/compose.yml` sets no `stop_grace_period`. The server's own
+limit is longer, and counts only when a plugin or a transport does not finish in time. To give the server's limit room to expire first, set a
 longer `stop_grace_period` on `mcp-server` in an override file ([Overrides](INSTALL.md#overrides)):
 
 ```yaml
@@ -273,7 +276,7 @@ logs `Uncaught exception` with `write EPIPE` without pause, and `SIGKILL` stops 
 ### Stopping a server embedded in another process
 
 The package entry, `dist-ts/src/index.js`, which the build compiles from `src/index.ts`, exports
-`startServer` and `stopServer` from `src/server.ts`. `stopServer` performs steps 2 and 3 and does
+`startServer` and `stopServer` from `src/server.ts`. `stopServer` performs steps 2 to 4 and does
 not exit. Code that starts the transports itself with `startConfiguredTransports` passes the
 `managed` field of the result to `stopConfiguredTransports`:
 

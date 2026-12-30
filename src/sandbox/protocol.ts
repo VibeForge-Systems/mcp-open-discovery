@@ -138,6 +138,11 @@ export const SandboxActivateResultSchema = z
   .object({
     pluginId: z.string(),
     capabilities: SandboxCapabilityAdvertisementSchema,
+    /**
+     * Whether the entry exports `deactivatePlugin`. All it decides is whether a shutdown asks the child
+     * to run it, and how long a deactivation waits for the child.
+     */
+    deactivationHook: z.boolean().optional(),
   })
   .passthrough();
 
@@ -165,6 +170,8 @@ export const SandboxDeactivateResultSchema = z
      * IS a plugin the child is still holding, and silence about it is how a leak becomes invisible.
      */
     removalFailures: z.array(z.object({ kind: z.string(), name: z.string(), reason: z.string() })),
+    /** Why the plugin's deactivation hook failed. Absent when it succeeded or there is none. */
+    hookFailure: z.string().optional(),
   })
   .passthrough();
 
