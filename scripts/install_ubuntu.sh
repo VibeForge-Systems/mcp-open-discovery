@@ -468,14 +468,15 @@ install -d -m 755 "$new_tree"
 app_tree_export "$source_root" "$build_tree" "${APP_USER}:${APP_USER}"
 ok "copied the files git tracks"
 
+build_failed() { die "$1 failed, see above. ${APP_DIR} and the running service are as they were"; }
 info "npm ci (this compiles better-sqlite3 natively; may take a few minutes)"
-build_step "$build_tree" npm ci --no-fund --no-audit
-build_step "$build_tree" npm run build
+build_step "$build_tree" npm ci --no-fund --no-audit || build_failed "npm ci"
+build_step "$build_tree" npm run build || build_failed "npm run build"
 ok "built typed runtime and blessed plugins"
 
 # Drop dev-only dependencies from the deployed tree. This also removes the
 # eslint toolchain, which is where most of the audited advisories live.
-build_step "$build_tree" npm prune --omit=dev
+build_step "$build_tree" npm prune --omit=dev || build_failed "npm prune"
 ok "pruned dev dependencies"
 [[ -f "${build_tree}/dist-ts/src/main.js" ]] || die "the build produced no dist-ts/src/main.js"
 
