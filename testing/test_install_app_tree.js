@@ -184,6 +184,7 @@ check('root sources and runs nothing from a tree the service account can write',
   assert.deepStrictEqual(sourced.sort(), [
     '$env_merge_lib',
     '${source_root}/scripts/lib/app_tree.sh',
+    '${source_root}/scripts/lib/broker.sh',
     '${source_root}/scripts/lib/pins.env',
     '/etc/os-release',
   ]);

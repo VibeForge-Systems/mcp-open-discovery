@@ -269,17 +269,12 @@ check('a bar that writes GIT CONFIG is refused — the field that actually did t
 // core.hooksPath names a directory that is not there; it simply runs no hook. Two commits landed
 // ungated before anyone noticed, and nothing in the tree would ever have said so.
 //
-// This check runs inside test:ci, and test:ci is now reached only through the gate the hooks
-// invoke — which is exactly what an unwired repository stops calling (see the NOT COVERED block at
-// the top of .vibeforge/gates.yaml). So the guard below fires on a deliberate run and nowhere else.
-check("this repository's hook wiring resolves to its own .vibeforge/hooks", () => {
-  const configured = spawnSync('git', ['config', '--get', 'core.hooksPath'], {
-    cwd: REPO_ROOT,
-    encoding: 'utf8',
-    env: isolatedEnv(),
-  }).stdout.trim();
-
-  const resolved = configured ? path.resolve(REPO_ROOT, configured) : path.join(REPO_ROOT, '.git', 'hooks');
+// Arming the hooks is opt-in (`npm run hooks:install`), so a checkout with no core.hooksPath, CI's
+// included, is not broken: nothing in it claims to be gated. A path that IS set has to lead to the
+// hooks this repository tracks. A bar that removes the setting is caught by the config snapshot above.
+function assertHookWiring(configured) {
+  if (!configured) return 'not armed';
+  const resolved = path.resolve(REPO_ROOT, configured);
 
   assert.ok(
     fs.existsSync(resolved),
@@ -296,6 +291,32 @@ check("this repository's hook wiring resolves to its own .vibeforge/hooks", () =
       `the ${name} git actually runs (${live}) is not the one this repository tracks. A stale ` +
         `copy gates against a bar nobody is maintaining.`,
     );
+  }
+  return 'armed';
+}
+
+check("this repository's hook wiring, when armed, resolves to its own .vibeforge/hooks", () => {
+  const configured = spawnSync('git', ['config', '--get', 'core.hooksPath'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+    env: isolatedEnv(),
+  }).stdout.trim();
+  console.log(`  hooks of this checkout: ${assertHookWiring(configured)}`);
+});
+
+// The same assertion on each state, so that its verdict does not depend on how this checkout is set up.
+check('a hooks path that is missing, empty or stale is refused, and an unset one is not', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'od-hook-wiring-'));
+  try {
+    assert.strictEqual(assertHookWiring(''), 'not armed');
+    assert.strictEqual(assertHookWiring('.vibeforge/hooks'), 'armed');
+    assert.throws(() => assertHookWiring(path.join(dir, 'gone')), /running NO hooks/);
+    assert.throws(() => assertHookWiring(dir), /no pre-commit hook/);
+    fs.copyFileSync(path.join(HOOKS_DIR, 'pre-commit'), path.join(dir, 'pre-commit'));
+    fs.writeFileSync(path.join(dir, 'pre-push'), '#!/bin/sh\nexit 0\n');
+    assert.throws(() => assertHookWiring(dir), /not the one this repository tracks/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

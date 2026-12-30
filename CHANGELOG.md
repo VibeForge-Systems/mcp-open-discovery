@@ -112,6 +112,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     They searched its first 254 addresses and did not say so.
   - `mcp_od_net_wget` returns at most 2 MiB and follows `max_redirect` exactly.
 
+- **The host and the compose stack give away less by default.**
+  [Upgrading](docs/UPGRADING.md#host-and-compose-hardening) lists what to check and the setting that
+  restores each.
+  - A RabbitMQ that the Ubuntu installer installs listens on loopback and has no `guest` account.
+    `--amqp-bind` opens it, with TLS when `--amqp-tls-cert` and `--amqp-tls-key` are given. A broker
+    that was there keeps both, and the run warns.
+  - The installer removes the file capabilities it used to set on `/usr/bin/nmap`. The service has its
+    own, so its scans work as before.
+  - The systemd unit sets `NoNewPrivileges`, `UMask=0077` and `TasksMax=512`.
+  - Every compose service has a memory and a process limit, and all but `mcp-server` have
+    `no-new-privileges`. `MCP_MEM_LIMIT` and `MCP_PIDS_LIMIT` set those of the server.
+  - The shipped Keycloak realm has brute-force protection on, and its `mcp-open-discovery` client takes
+    no passwords and no browser sign-in. Keycloak does not start under compose while
+    `MCP_OAUTH_CLIENT_SECRET` or `MCP_REALM_USER_PASSWORD` is empty.
+  - `npm install` no longer arms the git hooks. `npm run hooks:install` does.
+
 - **openapi-bridge checks each spec, and the Zabbix tools refuse input they used to ignore.**
   [Upgrading](docs/UPGRADING.md#the-openapi-bridge-and-the-zabbix-tools) lists what to check, and
   [openapi-bridge specs](docs/ENVIRONMENT_VARIABLES.md#openapi-bridge-specs) the settings.

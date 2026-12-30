@@ -9,7 +9,7 @@
 # One exception, below: a push whose every local ref is the null SHA deletes
 # remote refs and adds nothing, so there is no content for the bar to judge.
 #
-# Install:  git config core.hooksPath .vibeforge/hooks
+# Install:  npm run hooks:install
 # Bypass:   git push --no-verify
 #
 # Prefer a narrower escape hatch over --no-verify when you can:
