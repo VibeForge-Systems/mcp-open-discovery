@@ -375,7 +375,9 @@ the size, number and wording of what it sends are bounded
 - **Signals are not constrained.** The child runs as the server's account, so code in it can stop or
   suspend the server. It cannot open the server's debugger that way
   ([Signals](PLUGIN_SANDBOXING.md#signals)).
-- **Network is not enforced**, as the next section states.
+- **Network is not enforced**, as the next section states. The server refuses the child on its own `/mcp`,
+  which works on Linux and not through a proxy
+  ([There is no network permission](PLUGIN_SANDBOXING.md#there-is-no-network-permission)).
 
 ## Network is not enforced
 
