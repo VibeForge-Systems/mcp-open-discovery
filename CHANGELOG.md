@@ -175,6 +175,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     longer stores a second copy of each archive.
   - Two plugins that activate at the same time no longer share each other's `require()` checks.
   - An install directory in use by a running server is not taken over, however long the operation takes.
+    When several servers on the same directory find what a crashed one left, only one of them takes it over.
 - **What the plugin sandbox child can do to the server is bounded.**
   [Plugin sandboxing](docs/PLUGIN_SANDBOXING.md#limits-on-what-the-child-sends) lists the limits.
   - A routed plugin registers only the capabilities its manifest declares or, for `openapi-bridge`,
