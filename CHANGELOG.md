@@ -338,6 +338,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Two processes no longer write the credential store at once after a lock is released or broken.** A
+  process waiting for `mcp_creds_store.lock` took a lock released at that moment for a stale one, and
+  could move aside the lock another process had just taken. A third process could then take the lock as
+  well, and one of the two updates was lost. A released lock is no longer stale, only one process at a
+  time can break a stale one, and it checks the lock again before it removes it. A process whose lock
+  was broken no longer deletes the next holder's lock. The credentials and proxmox plugins both have
+  the fix.
 - **Installing a release of a built-in plugin replaces the built-in.** While the built-in was
   serving, `mcp_od_registry_install` with `auto_activate`, `mcp_od_store_install` with `autoLoad` and
   `mcp_od_registry_activate` failed with `Tool <name> is already registered`. They left the release
