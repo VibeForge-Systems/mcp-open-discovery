@@ -117,9 +117,9 @@ function hasRequiredScope(tokenData: OAuthIntrospectionResult, requiredScope?: s
  * WHY THIS CANNOT DEFAULT TO resourceServerUri, which is the trap. Keycloak does not put the
  * resource URI in `aud` unless an audience mapper is configured; by default `aud` is `account`.
  * Turning this on by inference would therefore reject EVERY real token and take the server off the
- * air, which is a worse outcome than the gap it closes. So it is opt-in, and the installer
- * provisions the matching Keycloak mapper — configuration and enforcement land together or not
- * at all.
+ * air, which is a worse outcome than the gap it closes. So the operator names it, a server with
+ * OAuth on does not start until they do (assertOAuthTokenChecks), and the installer provisions the
+ * matching Keycloak mapper — configuration and enforcement land together or not at all.
  *
  * `aud` is a string OR an array per RFC 7662, and both shapes are real.
  */
@@ -138,6 +138,7 @@ export function logTokenValidationPosture(config: OAuthConfig): void {
   logger.info('OAuth token validation posture', {
     issuer: describeIssuerPosture(config),
     audience: config.audience ? `enforced (${config.audience})` : 'NOT CHECKED — set OAUTH_AUDIENCE to enable',
+    https: describeHttpsPosture(config),
     clients: config.allowedClientIds ? `only ${config.allowedClientIds.join(', ')}` : 'any',
     scope: 'enforced per endpoint',
   });
@@ -145,6 +146,12 @@ export function logTokenValidationPosture(config: OAuthConfig): void {
     logger.warn(
       'OAUTH_AUTHORIZATION_SERVER is unset, so the token issuer is NOT validated. A token from any ' +
         'issuer the introspection endpoint vouches for will be accepted here.',
+    );
+  }
+  if (config.requireHttps === false) {
+    logger.warn(
+      'OAUTH_REQUIRE_HTTPS is off, so bearer tokens are accepted over plain HTTP. Anyone on the network ' +
+        'path can read one and use it until it expires.',
     );
   }
   if (!config.audience) {
@@ -168,7 +175,67 @@ function describeIssuerPosture(config: OAuthConfig): string {
   if (!config.authorizationServer) {
     return 'NOT CHECKED — set OAUTH_AUTHORIZATION_SERVER to enable';
   }
-  return `enforced (${config.authorizationServer})`;
+  return config.allowMissingIssuer
+    ? `enforced (${config.authorizationServer}), a token without iss accepted by OAUTH_ALLOW_MISSING_ISSUER`
+    : `enforced (${config.authorizationServer})`;
+}
+
+function describeHttpsPosture(config: OAuthConfig): string {
+  if (config.requireHttps === false) {
+    return 'NOT REQUIRED by OAUTH_REQUIRE_HTTPS';
+  }
+  return config.requireHttps ? 'required' : 'required unless HTTP_HOST binds loopback';
+}
+
+/**
+ * THE BOOT GATE FOR THE TOKEN CHECKS. With OAuth on, a server that cannot tell whether a token was
+ * issued for it, or by whom, does not start unless the operator says that is intended. Both
+ * problems are named at once.
+ */
+export function assertOAuthTokenChecks(config: OAuthConfig, optOuts: { allowAnyAudience: boolean }): void {
+  if (!config.enabled) {
+    return;
+  }
+  const problems: string[] = [];
+  if (!config.audience && !optOuts.allowAnyAudience) {
+    problems.push(
+      '  OAUTH_AUDIENCE is unset, so a token issued for another resource would be accepted. Set it to the ' +
+        'audience your authorization server puts in tokens for this server, or set OAUTH_ALLOW_ANY_AUDIENCE=true ' +
+        'to accept any.',
+    );
+  }
+  if (!config.authorizationServer && config.validateIssuer) {
+    problems.push(
+      '  OAUTH_AUTHORIZATION_SERVER is unset, so the token issuer cannot be checked. Set it to the issuer URL, ' +
+        'or set OAUTH_VALIDATE_ISSUER=false to accept any issuer.',
+    );
+  }
+  if (problems.length > 0) {
+    throw new Error(
+      `Refusing to start: OAUTH_ENABLED is on and a token check is not configured.\n${problems.join('\n')}`,
+    );
+  }
+}
+
+/**
+ * Whether this request has to have arrived over HTTPS.
+ *
+ * OAUTH_REQUIRE_HTTPS decides when it is set. Unset, HTTPS is required on every bind but loopback,
+ * where a bearer never leaves the host. A proxy on this host that reports a plain-HTTP client in
+ * X-Forwarded-Proto is the exception: that token did cross a network in the clear.
+ */
+function httpsIsRequired(config: OAuthConfig, request: Request, bindIsLoopback: boolean): boolean {
+  // `?? null` for callers that build the config by hand without the field: unset, not off.
+  const configured = config.requireHttps ?? null;
+  if (configured !== null) {
+    return configured;
+  }
+  if (!bindIsLoopback) {
+    return true;
+  }
+  const header = request.headers['x-forwarded-proto'];
+  const forwarded = (Array.isArray(header) ? header[0] : header)?.split(',')[0]?.trim().toLowerCase();
+  return forwarded !== undefined && forwarded !== 'https';
 }
 
 export function validateAudience(tokenData: { aud?: string | string[] }, expected: string | null): boolean {
@@ -194,14 +261,21 @@ export function validateAudience(tokenData: { aud?: string | string[] }, expecte
  * puts in `iss`, and it equals OAUTH_AUTHORIZATION_SERVER by definition. Verified against the live
  * deployment before enabling: the configured value and Keycloak's published issuer matched exactly.
  *
- * ABSENT is tolerated, and that is a deliberate, narrow concession. RFC 7662 makes `iss` OPTIONAL
- * in an introspection response, so failing closed on absence would break a conformant AS that
- * simply omits it. A PRESENT-and-WRONG issuer is the actual attack — a token from another realm
- * or another Keycloak — and that is refused.
+ * ABSENT is refused like WRONG: nothing shows who minted the token. RFC 7662 makes `iss` OPTIONAL
+ * in an introspection response, so a conformant authorization server may omit it; `allowMissing`,
+ * which is OAUTH_ALLOW_MISSING_ISSUER, is for that server.
  */
-export function validateIssuer(tokenData: { iss?: string }, expected: string | null, enabled: boolean): boolean {
-  if (!enabled || !expected || !tokenData.iss) {
+export function validateIssuer(
+  tokenData: { iss?: string },
+  expected: string | null,
+  enabled: boolean,
+  allowMissing = false,
+): boolean {
+  if (!enabled || !expected) {
     return true;
+  }
+  if (!tokenData.iss) {
+    return allowMissing;
   }
   return tokenData.iss === expected;
 }
@@ -370,8 +444,13 @@ function attachCallerIdentity(request: Request, tokenData: OAuthIntrospectionRes
 
 export function createOauthMiddlewareFactory(
   config: OAuthConfig,
-): (options: { requiredScope: string; skipPaths: string[]; optional?: boolean }) => RequestHandler {
-  return ({ requiredScope = 'mcp:read', skipPaths = [], optional = false }) => {
+): (options: {
+  requiredScope: string;
+  skipPaths: string[];
+  optional?: boolean;
+  bindIsLoopback?: () => boolean;
+}) => RequestHandler {
+  return ({ requiredScope = 'mcp:read', skipPaths = [], optional = false, bindIsLoopback = () => false }) => {
     // NOTE: this middleware is typically mounted at a sub-path (e.g. app.use('/mcp', ...)).
     // Express strips the mount prefix, so `request.path` would be '/' for a request to the
     // mount root. Matching skip paths against `request.path` therefore let EVERY /mcp request
@@ -399,7 +478,8 @@ export function createOauthMiddlewareFactory(
         return;
       }
 
-      if (config.requireHttps && request.protocol !== 'https') {
+      // Ahead of the token: one that arrived in the clear is refused without being introspected.
+      if (request.protocol !== 'https' && httpsIsRequired(config, request, bindIsLoopback())) {
         response.status(400).json({
           error: 'invalid_request',
           error_description: 'HTTPS required for OAuth protected resources',
@@ -462,12 +542,20 @@ export function createOauthMiddlewareFactory(
 
       // Identity of the token BEFORE its permissions: a token from the wrong issuer or addressed
       // to another resource must be refused regardless of what scopes it claims.
-      if (!validateIssuer(tokenData, config.authorizationServer, config.validateIssuer)) {
+      if (
+        !validateIssuer(
+          tokenData,
+          config.authorizationServer,
+          config.validateIssuer,
+          config.allowMissingIssuer ?? false,
+        )
+      ) {
         // Logged with both values because a bare 401 here is undiagnosable — the operator cannot
         // see the token and would be left guessing which of five checks refused it.
         logger.warn('Rejecting a token minted by an unexpected issuer', {
           expected: config.authorizationServer,
-          received: tokenData.iss,
+          received: tokenData.iss ?? '<none>',
+          ...(tokenData.iss ? {} : { hint: 'OAUTH_ALLOW_MISSING_ISSUER accepts a token that names no issuer.' }),
         });
         response.set(
           'WWW-Authenticate',
@@ -481,7 +569,7 @@ export function createOauthMiddlewareFactory(
         logger.warn('Rejecting a token addressed to a different audience', {
           expected: config.audience,
           received: tokenData.aud ?? '<none>',
-          hint: 'If every token is being rejected here, Keycloak is not emitting this audience — check the audience mapper, or unset OAUTH_AUDIENCE to disable the check.',
+          hint: 'If every token is being rejected here, Keycloak is not emitting this audience — check the audience mapper.',
         });
         response.set(
           'WWW-Authenticate',

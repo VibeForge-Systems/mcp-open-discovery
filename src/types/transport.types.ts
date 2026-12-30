@@ -39,6 +39,8 @@ export interface HttpTransportConfig extends BaseTransportConfig {
   allowedHosts?: string[] | null;
   /** HTTP_ALLOWED_ORIGINS as parsed: null when unset, ['*'] when turned off. */
   allowedOrigins?: string[] | null;
+  /** Serve /mcp without a token on a bind wider than loopback. Off, starting such a transport fails. */
+  allowUnauthenticated?: boolean;
   /** HTTP_SESSION_IDLE_TIMEOUT_MS and HTTP_MAX_SESSIONS. Absent, the transport uses its defaults. */
   sessionLimits?: HttpSessionLimits | undefined;
 }

@@ -28,9 +28,13 @@ import {
   startStreamableHttpTransport,
   stopStreamableHttpTransport,
   type HttpTransportRuntime,
+  type OAuthMiddlewareFactory,
 } from './streamable-http-transport';
 
 const logger = createLogger('TRANSPORT_MANAGER');
+
+/** The one path that serves MCP, and so the one OAuth protects. */
+const MCP_PATH = '/mcp';
 
 export interface EnvironmentInfo {
   isContainer: boolean;
@@ -50,18 +54,21 @@ export interface ManagedTransports {
 }
 
 export interface StartTransportOptions {
-  oauthMiddleware?: ((options: { requiredScope: string; skipPaths: string[] }) => RequestHandler) | null;
+  oauthMiddleware?: OAuthMiddlewareFactory | null;
   protectedResourceMetadataHandler?: RequestHandler | null;
   amqpRuntime?: AmqpTransportRuntime;
 }
 
 /**
- * True inside a container: the image (DOCKER_CONTAINER), Kubernetes, or a manager that sets
- * `container`, as podman does. The one predicate both the default transports and the default
- * HTTP_HOST in src/server.ts are derived from.
+ * True inside this project's image, which sets DOCKER_CONTAINER. The one predicate both the default
+ * transports and the default HTTP_HOST in src/server.ts are derived from.
+ *
+ * THE IMAGE'S OWN MARKER AND NOTHING ELSE. `container`, which podman sets, is also set inside a
+ * toolbox or distrobox, where an MCP client launches the server over stdio on the host's own
+ * network, and KUBERNETES_SERVICE_HOST is set in every pod, whatever it runs.
  */
 export function isContainerEnvironment(): boolean {
-  return Boolean(process.env.DOCKER_CONTAINER || process.env.KUBERNETES_SERVICE_HOST || process.env.container);
+  return Boolean(process.env.DOCKER_CONTAINER);
 }
 
 function detectEnvironment(): EnvironmentInfo {
@@ -90,7 +97,7 @@ export function determineEnabledTransports(
   if (environment.isContainer) {
     return ['http', 'amqp'];
   }
-  // stdio alone outside a container, with or without a terminal. See detectDefaultTransportModes in
+  // stdio alone outside the image, with or without a terminal. See detectDefaultTransportModes in
   // src/server.ts: a client launching the server over stdio must not also open an HTTP port.
   return ['stdio'];
 }
@@ -112,7 +119,7 @@ function buildHealthResponse(
     oauth: {
       enabled: config.oauth.enabled,
       realm: config.oauth.realm,
-      protectedEndpoints: config.oauth.protectedEndpoints,
+      protectedEndpoints: config.oauth.enabled ? [MCP_PATH] : [],
     },
     http: http && { openSessions: http.sessionLimiter.size },
     amqp: amqpStatus,
@@ -129,11 +136,12 @@ function createHttpConfig(config: AppConfig): HttpTransportConfig {
     host: config.host,
     port: config.port,
     healthPath: '/health',
-    mcpPath: '/mcp',
+    mcpPath: MCP_PATH,
     oauthEnabled: config.oauth.enabled,
     // `?? null` for callers that build the config by hand without these fields: unset, not off.
     allowedHosts: config.allowedHosts ?? null,
     allowedOrigins: config.allowedOrigins ?? null,
+    allowUnauthenticated: config.allowUnauthenticated ?? false,
     sessionLimits: config.sessionLimits,
   };
 }

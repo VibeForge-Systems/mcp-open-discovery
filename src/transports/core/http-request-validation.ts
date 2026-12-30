@@ -22,15 +22,18 @@ import { createLogger } from '../../utils/logger';
  *                              names this process cannot know, so it keeps working as before.
  *
  *   HTTP_ALLOWED_ORIGINS set   an Origin header must be one of those origins. `*` turns it off.
- *   unset                      while the Host check is on, an Origin header must name one of the
- *                              allowed hosts (any scheme and port); otherwise no Origin check.
+ *   unset, Host list applies   an Origin header must name one of the allowed hosts, any scheme and
+ *                              port. That is every loopback bind, and any bind with a Host list.
+ *   unset, any other bind      every request that carries an Origin header is refused.
  *
  * "Loopback bind" is decided from the address the listening socket actually bound, not from how
  * HTTP_HOST spells it. `127.1`, `localhost.`, `ip6-localhost` or a machine name that /etc/hosts maps
  * to 127.0.1.1 all bind loopback, and a check keyed on the string would have left each of them open.
  *
  * A request without an Origin header is never refused by the Origin check: browsers send one on
- * every cross-origin request, and command-line and server-side MCP clients send none.
+ * every cross-origin request that could reach a tool, and command-line and server-side MCP clients
+ * send none. That is what lets the check be on for every bind: it asks nothing of a client that is
+ * not a browser.
  *
  * The Host check is the SDK's own middleware (`hostHeaderValidation`), which compares the Host
  * header's hostname and ignores its port. The SDK has no Origin middleware, so that one is here,
@@ -202,23 +205,23 @@ export function resolveHttpRequestValidation(
   const configuredHosts = options.allowedHosts ?? null;
   const configuredOrigins = options.allowedOrigins ?? null;
 
-  let allowedHosts: string[] | null;
-  if (configuredHosts !== null) {
-    allowedHosts = configuredHosts.includes(ANY) ? null : configuredHosts;
-  } else if (isLoopbackAddress(options.boundAddress)) {
+  let loopbackNames: string[] | null = null;
+  if (isLoopbackAddress(options.boundAddress)) {
     const bindNames = [options.host, options.boundAddress]
       .map(hostHeaderName)
       .filter((name): name is string => name !== null);
-    allowedHosts = [...new Set([...LOOPBACK_HOSTNAMES, ...bindNames])];
-  } else {
-    allowedHosts = null;
+    loopbackNames = [...new Set([...LOOPBACK_HOSTNAMES, ...bindNames])];
   }
+
+  const anyHost = configuredHosts?.includes(ANY) ?? false;
+  const allowedHosts = anyHost ? null : (configuredHosts ?? loopbackNames);
 
   let allowedOrigins: HttpRequestValidationPolicy['allowedOrigins'];
   if (configuredOrigins !== null) {
     allowedOrigins = configuredOrigins.includes(ANY) ? null : { origins: configuredOrigins };
   } else {
-    allowedOrigins = allowedHosts === null ? null : { hostnames: allowedHosts };
+    // HTTP_ALLOWED_HOSTS=* turns off the Host check alone.
+    allowedOrigins = { hostnames: allowedHosts ?? loopbackNames ?? [] };
   }
 
   return { allowedHosts, allowedOrigins };
@@ -321,11 +324,20 @@ export function createHttpRequestValidation(config: HttpRequestValidationConfig)
   };
 }
 
+function describeOriginPolicy(origins: HttpRequestValidationPolicy['allowedOrigins']): unknown {
+  if (origins === null) {
+    return 'off';
+  }
+  if ('origins' in origins) {
+    return origins.origins;
+  }
+  return origins.hostnames.length > 0 ? { hostnames: origins.hostnames } : 'every Origin header is refused';
+}
+
 /** The policy as one line for the startup log. */
 export function describeHttpRequestValidation(policy: HttpRequestValidationPolicy): Record<string, unknown> {
-  const origins = policy.allowedOrigins;
   return {
     hostCheck: policy.allowedHosts ?? 'off',
-    originCheck: origins === null ? 'off' : 'origins' in origins ? origins.origins : { hostnames: origins.hostnames },
+    originCheck: describeOriginPolicy(policy.allowedOrigins),
   };
 }

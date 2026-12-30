@@ -53,7 +53,6 @@ function makeConfig(introspectPort) {
     oauth: {
       enabled: true,
       realm: 'scope-test-realm',
-      protectedEndpoints: ['/mcp'],
       supportedScopes: ['mcp:read', 'mcp:tools', 'mcp:resources'],
       authorizationServer: null,
       introspectionEndpoint: `http://127.0.0.1:${introspectPort}/introspect`,

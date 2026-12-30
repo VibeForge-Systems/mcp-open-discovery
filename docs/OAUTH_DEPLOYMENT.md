@@ -27,17 +27,26 @@ consequences:
 
 Token **identity** is validated in the request path:
 
-- `iss` is checked against `OAUTH_AUTHORIZATION_SERVER` whenever that is set,
-  because `OAUTH_VALIDATE_ISSUER` defaults to on. The check needs no upstream
-  configuration because the issuer is whatever the AS already emits. While
-  `OAUTH_AUTHORIZATION_SERVER` is unset it checks nothing, and its entry under
-  [HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth) says how a token without `iss` fares.
-- `aud` is checked against `OAUTH_AUDIENCE`, and is **off unless that is set**.
-  Keycloak does not put the resource URI in `aud` without an audience mapper, so
-  enabling this without one rejects every token. `scripts/install_ubuntu.sh`
+- `iss` is checked against `OAUTH_AUTHORIZATION_SERVER`, because
+  `OAUTH_VALIDATE_ISSUER` defaults to on. The check needs no upstream
+  configuration because the issuer is whatever the AS already emits. A token
+  without `iss` is refused unless `OAUTH_ALLOW_MISSING_ISSUER` is on, which is
+  for an authorization server that leaves it out of its introspection response.
+- `aud` is checked against `OAUTH_AUDIENCE`. Keycloak does not put the resource
+  URI in `aud` without an audience mapper, so setting this without one rejects
+  every token. `scripts/install_ubuntu.sh`
   provisions the mapper with the `--public-url` value as the audience, verifies
   it by reading it back, and only then writes `OAUTH_AUDIENCE`. Without
-  `--public-url` it leaves the check off.
+  `--public-url` it uses the audience `server.env` already has, or this host's own
+  address on a first install.
+
+With OAuth on, the server **does not start** while either has nothing to compare
+with. The error names the variable, and the opt-out for a deployment that means
+it: `OAUTH_ALLOW_ANY_AUDIENCE=true`, or `OAUTH_VALIDATE_ISSUER=false`
+([HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)).
+
+Tokens are accepted over HTTPS only, on every bind but loopback. See
+[`TRUST_PROXY`](#trust_proxy).
 
 Permission is a single scope check. The middleware is mounted once on `/mcp` and
 requires `mcp:read`. `mcp:tools` and `mcp:resources` are advertised, in
@@ -51,16 +60,14 @@ further, to tokens issued to the clients it lists; a token from another client, 
 introspection response names no `client_id`, is refused.
 
 The server logs which of these are in force at startup, and warns when the
-audience or the issuer is not among them. `issuer: NOT CHECKED` means
-`OAUTH_AUTHORIZATION_SERVER` is unset. `scope: enforced per endpoint`
+audience is not among them or HTTPS is not required. `scope: enforced per endpoint`
 is the one `mcp:read` check above. No line warns that `OAUTH_INTROSPECTION_ENDPOINT`
 is unset; every token is then refused
 ([`401` `Token is invalid or expired`](TROUBLESHOOTING.md#401-token-is-invalid-or-expired)).
 
-`docker/compose.yml` passes the server no `OAUTH_AUTHORIZATION_SERVER`, `OAUTH_AUDIENCE` or
-`OAUTH_RESOURCE_SERVER_URI`, so with OAuth on and nothing added the container checks neither `iss`
-nor `aud` and advertises no authorization server. [Docker Compose](#docker-compose) adds them. The
-installer sets the first and third itself, and the second when given `--public-url`.
+`docker/compose.yml` passes the server the values you put in `docker/.env`, and with OAuth on it does not
+start until the issuer and the audience are there ([Docker Compose](#docker-compose)). The installer
+sets them itself.
 
 ### Revocation and the verdict cache
 
@@ -177,9 +184,8 @@ everyone else as [Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access) shows
 
 `--public-url` names the URL clients reach the server on. It sets `OAUTH_RESOURCE_SERVER_URI`, is
 the audience the `mcp-audience` mapper emits (and `OAUTH_AUDIENCE` once the mapper is read back),
-and sets `NODE_ENV=production` unless `--node-env` says otherwise. With `production` the server
-refuses any request that does not arrive over HTTPS
-([`TRUST_PROXY`](#trust_proxy) says how a proxied request counts as HTTPS).
+and sets `NODE_ENV=production` unless `--node-env` says otherwise. Whatever that says, a server bound
+wider than loopback refuses any request to `/mcp` that does not arrive over HTTPS ([`TRUST_PROXY`](#trust_proxy) says how a proxied request counts as HTTPS).
 
 `--with-tunnel` installs only the `cloudflared` binary. It creates no tunnel, route or ingress
 rule, because those need Cloudflare credentials the script does not have; it prints the
@@ -202,7 +208,9 @@ broker listens on every interface
 ([What it sets up](INSTALL.md#what-it-sets-up)), and MCP sessions over AMQP are
 gated by the broker account, not by OAuth, which guards HTTP `/mcp` only. For a
 tunnel-only host, pass `--no-amqp`, or bind RabbitMQ to loopback and firewall
-port 5672. The installer defaults `--bind` to `0.0.0.0` for direct LAN clients.
+port 5672. With `--with-oauth` the installer defaults `--bind` to `0.0.0.0`. A LAN client then needs a
+TLS-terminating proxy, or `OAUTH_REQUIRE_HTTPS=false` in `server.env`, which sends its token over the
+LAN in the clear.
 
 On a loopback bind the server also checks the `Host` header, and `cloudflared` forwards the public
 hostname in it, so every tunnelled request is answered `403` until
@@ -271,7 +279,7 @@ of step:
 - **`--public-url` changed.** The `mcp-audience` mapper is deleted and
   recreated from that run's `--public-url`, while `OAUTH_AUDIENCE` keeps the old
   value. Every request then fails with `401 Token audience not accepted`. A run
-  without `--public-url` leaves the mapper as it is.
+  without `--public-url` keeps the audience `server.env` has.
 
 The installer names both keys among the settings it kept. Act on that line: set
 `OAUTH_AUTHORIZATION_SERVER` to `<keycloak public URL>/realms/mcp-open-discovery`
@@ -302,9 +310,8 @@ Registrations left in the old realm stay there, orphaned.
 
 The `oauth` profile in `docker/compose.yml` runs Keycloak and its PostgreSQL beside the
 `mcp-server` container, which has no profile and always starts. OAuth works end to end there once
-three things the stack does not ship are added: the secrets and `OAUTH_ENABLED` in `docker/.env`,
-an override file that passes the server its issuer, audience and public URL, and the realm
-provisioning that the Ubuntu installer otherwise applies. TLS comes from a proxy in front, as on
+two things the stack does not ship are added: the secrets and the OAuth settings in `docker/.env`, and
+the realm provisioning that the Ubuntu installer otherwise applies. TLS comes from a proxy in front, as on
 the systemd install.
 
 ### Which side sees which address
@@ -324,20 +331,20 @@ address clients reach.
 
 ### What reaches the server
 
-| Variable                                                                    | How it reaches `mcp-server`                                                                   | Set it to                                                                                             |
-| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `OAUTH_ENABLED`                                                             | `docker/.env`                                                                                 | `true`                                                                                                |
-| `OAUTH_CLIENT_SECRET`                                                       | `docker/.env`                                                                                 | the value of `MCP_OAUTH_CLIENT_SECRET`, the secret the realm's client imports                         |
-| `OAUTH_INTROSPECTION_ENDPOINT`, `OAUTH_CLIENT_ID`, `OAUTH_REALM`            | `docker/.env`; the compose defaults name the internal Keycloak and the shipped realm's client | leave them                                                                                            |
-| `NODE_ENV`                                                                  | `docker/.env`                                                                                 | `production` once clients connect through TLS ([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)) |
-| `OAUTH_AUTHORIZATION_SERVER`, `OAUTH_AUDIENCE`, `OAUTH_RESOURCE_SERVER_URI` | not passed; only an override file                                                             | the issuer, and the server's public URL for the other two                                             |
-| `TRUST_PROXY`                                                               | not passed; only an override file                                                             | the address the proxy connects from ([`TRUST_PROXY`](#trust_proxy))                                   |
-| `HTTP_HOST`                                                                 | hard-coded `0.0.0.0`                                                                          | nothing; publish the port on loopback instead                                                         |
+| Variable                                                                    | How it reaches `mcp-server`                                                                   | Set it to                                                                     |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `OAUTH_ENABLED`                                                             | `docker/.env`                                                                                 | `true`                                                                        |
+| `OAUTH_CLIENT_SECRET`                                                       | `docker/.env`                                                                                 | the value of `MCP_OAUTH_CLIENT_SECRET`, the secret the realm's client imports |
+| `OAUTH_INTROSPECTION_ENDPOINT`, `OAUTH_CLIENT_ID`, `OAUTH_REALM`            | `docker/.env`; the compose defaults name the internal Keycloak and the shipped realm's client | leave them                                                                    |
+| `HTTP_ALLOW_UNAUTHENTICATED`                                                | `docker/.env`; compose sets `true`                                                            | `false`, so the server never runs without OAuth                               |
+| `OAUTH_AUTHORIZATION_SERVER`, `OAUTH_AUDIENCE`, `OAUTH_RESOURCE_SERVER_URI` | `docker/.env`                                                                                 | the issuer, and the server's public URL for the other two                     |
+| `TRUST_PROXY`                                                               | `docker/.env`                                                                                 | the address the proxy connects from ([`TRUST_PROXY`](#trust_proxy))           |
+| `HTTP_HOST`                                                                 | hard-coded `0.0.0.0`                                                                          | nothing; the port is published on loopback                                    |
 
 [Docker Compose](ENVIRONMENT_VARIABLES.md#docker-compose) in the variable reference lists every
 server variable compose fills and its compose default, and [Profiles](INSTALL.md#profiles) lists the
-Keycloak secrets and what each defaults to. Every command for the stack names both files and the
-profile, since the npm scripts pass `docker/compose.yml` alone ([Overrides](INSTALL.md#overrides)).
+Keycloak secrets and what each defaults to. An override file that passed the server its OAuth settings
+before `docker/compose.yml` did keeps working; add it to every command below.
 
 ### Steps
 
@@ -352,9 +359,14 @@ and Keycloak as `https://auth.example.com` through a TLS-terminating proxy on th
    umask 077
    client_secret="$(openssl rand -hex 32)"
    cat >> docker/.env <<EOF
-   OAUTH_ENABLED=true
-   NODE_ENV=production
+      OAUTH_ENABLED=true
+   HTTP_ALLOW_UNAUTHENTICATED=false
+   OAUTH_AUTHORIZATION_SERVER=https://auth.example.com/realms/mcp-open-discovery
+   OAUTH_AUDIENCE=https://mcp.example.com
+   OAUTH_RESOURCE_SERVER_URI=https://mcp.example.com
+   TRUST_PROXY=10.253.0.1
    KEYCLOAK_PUBLIC_URL=https://auth.example.com
+
    KEYCLOAK_ADMIN_URL=http://localhost:8081
    KEYCLOAK_ADMIN_PASSWORD=$(openssl rand -hex 24)
    KEYCLOAK_DB_PASSWORD=$(openssl rand -hex 32)
@@ -363,6 +375,10 @@ and Keycloak as `https://auth.example.com` through a TLS-terminating proxy on th
    MCP_REALM_USER_PASSWORD=$(openssl rand -hex 24)
    EOF
    ```
+
+   `OAUTH_AUTHORIZATION_SERVER` is `KEYCLOAK_PUBLIC_URL` followed by the realm's path, and the two change
+   together. `TRUST_PROXY` is the compose network's gateway: `MCP_NETWORK_PREFIX` followed by `.1`.
+   `HTTP_ALLOW_UNAUTHENTICATED=false` keeps the server from starting should `OAUTH_ENABLED` be lost.
 
    `KEYCLOAK_ADMIN_URL` keeps the admin console on a loopback URL while the public hostname
    routes no `/admin` ([Reaching the console](KEYCLOAK_PRODUCTION.md#reaching-the-console)).
@@ -378,26 +394,11 @@ and Keycloak as `https://auth.example.com` through a TLS-terminating proxy on th
    docker volume rm docker_keycloak_postgres_data
    ```
 
-2. Create `docker/docker-compose.override.yml`, which `.gitignore` ignores:
-
-   ```yaml
-   services:
-     mcp-server:
-       ports: !override
-         - '127.0.0.1:6270:6270'
-       environment:
-         OAUTH_AUTHORIZATION_SERVER: ${KEYCLOAK_PUBLIC_URL:?set KEYCLOAK_PUBLIC_URL in docker/.env}/realms/mcp-open-discovery
-         OAUTH_RESOURCE_SERVER_URI: https://mcp.example.com
-         OAUTH_AUDIENCE: https://mcp.example.com
-         TRUST_PROXY: ${MCP_NETWORK_PREFIX:-10.253.0}.1
-   ```
-
-   Compose fills the issuer from the same `KEYCLOAK_PUBLIC_URL` that sets Keycloak's hostname, and
-   refuses to start the stack while it is empty. `config` prints the merged result without starting
+2. Check what compose makes of it. `config` prints the result, secrets included, without starting
    anything:
 
    ```bash
-   docker compose -f docker/compose.yml -f docker/docker-compose.override.yml --profile oauth config
+   docker compose -f docker/compose.yml --profile oauth config
    ```
 
 3. Start the stack, and wait for the realm. The first start of Keycloak takes minutes
@@ -405,7 +406,7 @@ and Keycloak as `https://auth.example.com` through a TLS-terminating proxy on th
    be `https://auth.example.com/realms/mcp-open-discovery`.
 
    ```bash
-   docker compose -f docker/compose.yml -f docker/docker-compose.override.yml --profile oauth up -d
+   docker compose -f docker/compose.yml --profile oauth up -d
    curl -s http://127.0.0.1:8081/realms/mcp-open-discovery/.well-known/openid-configuration \
      | jq -r .issuer
    ```
@@ -421,7 +422,7 @@ and Keycloak as `https://auth.example.com` through a TLS-terminating proxy on th
    `true`.
 
    ```bash
-   docker compose -f docker/compose.yml -f docker/docker-compose.override.yml logs mcp-server \
+   docker compose -f docker/compose.yml logs mcp-server \
      | grep 'token validation posture'
    curl -s http://127.0.0.1:6270/health | jq .oauth
    ```
@@ -447,13 +448,14 @@ The proxy forwards `https://mcp.example.com` to `127.0.0.1:6270` and `https://au
 It must send `X-Forwarded-Proto: https`. Inside the container, loopback is the container's own, so
 the `loopback` default of `TRUST_PROXY` never matches a proxy outside it. A proxy on the Docker host
 that connects to the loopback-published port arrives from the compose network's gateway, which is
-what the override names. If requests through the proxy are still answered
+what the example names. If requests through the proxy are still answered
 `400 HTTPS required for OAuth protected resources`, the proxy's connections arrive from another
 address; set `TRUST_PROXY` to it.
 
-For a lab on one machine with no proxy, set `KEYCLOAK_PUBLIC_URL=http://localhost:8081`, leave out
-`NODE_ENV` and `KEYCLOAK_ADMIN_URL`, use `http://localhost:6270` for the resource URI, the
-audience and the mapper, drop `TRUST_PROXY`, and call `http://localhost:6270/mcp`.
+For a lab on one machine with no proxy, set `KEYCLOAK_PUBLIC_URL=http://localhost:8081` and the issuer to
+match, leave out `KEYCLOAK_ADMIN_URL`, use `http://localhost:6270` for the resource URI, the audience
+and the mapper, drop `TRUST_PROXY`, set `OAUTH_REQUIRE_HTTPS=false`, because the container's bind is not
+loopback, and call `http://localhost:6270/mcp`.
 
 OAuth guards HTTP `/mcp` only. Compose runs the server HTTP-only unless `TRANSPORT_MODE` adds
 `amqp`, and an AMQP session is gated by the broker account
@@ -464,9 +466,10 @@ OAuth guards HTTP `/mcp` only. Compose runs the server HTTP-only unless `TRANSPO
 ### `TRUST_PROXY`
 
 Cloudflare terminates TLS at the edge, so the origin hop is plain HTTP and
-`request.protocol` is `http`. When `NODE_ENV=production`, OAuth's `requireHttps`
-check rejects those requests with `400 HTTPS required for OAuth protected
-resources`.
+`request.protocol` is `http`. On every bind but loopback, and on any bind with
+`OAUTH_REQUIRE_HTTPS=true`, OAuth rejects those requests with `400 HTTPS required for
+OAuth protected resources`, unless the proxy's `X-Forwarded-Proto` says `https` and
+`TRUST_PROXY` names the hop the proxy connects from.
 
 Express only honours `X-Forwarded-Proto` once a trust setting is configured. The default
 `TRUST_PROXY` is correct when `cloudflared` runs on the same host as a systemd install. Widen it to
@@ -538,11 +541,11 @@ this, along with the `X-Forwarded-Proto` behaviour above.
 - [ ] `OAUTH_AUTHORIZATION_SERVER` set to the issuer the realm publishes
       ([Changing a public URL or the authorization server](#changing-a-public-url-or-the-authorization-server)
       shows how to compare them), and `OAUTH_VALIDATE_ISSUER` not turned off. The startup posture
-      line then reads `"issuer":"enforced (<issuer>)"`; `NOT CHECKED — set OAUTH_AUTHORIZATION_SERVER to enable`
-      or `DISABLED by OAUTH_VALIDATE_ISSUER` means no issuer is checked.
+      line then reads `"issuer":"enforced (<issuer>)"`; `DISABLED by OAUTH_VALIDATE_ISSUER` means no
+      issuer is checked.
 - [ ] `OAUTH_AUDIENCE` set to the server's public URL, with the realm's `mcp-audience` mapper
-      emitting the same value. The posture line then reads `"audience":"enforced (<url>)"`;
-      `NOT CHECKED — set OAUTH_AUDIENCE to enable` means a token the realm issued for any other
+      emitting the same value, and `OAUTH_ALLOW_ANY_AUDIENCE` off. The posture line then reads
+      `"audience":"enforced (<url>)"`; `NOT CHECKED — set OAUTH_AUDIENCE to enable` means a token the realm issued for any other
       resource is accepted here.
 - [ ] Only the users and services that need the server hold the `mcp-access` role, and
       `node scripts/keycloak-realm.js verify` exits `0`
@@ -552,8 +555,8 @@ this, along with the `X-Forwarded-Proto` behaviour above.
 - [ ] The realm's access token lifespan as short as its clients tolerate. A token revoked in
       Keycloak keeps working here until it expires
       ([Revocation and the verdict cache](#revocation-and-the-verdict-cache)).
-- [ ] `NODE_ENV=production` wherever clients connect through TLS, so a request that arrives as
-      plain HTTP is refused, and `TRUST_PROXY` no wider than the proxy's own address.
+- [ ] `OAUTH_REQUIRE_HTTPS` not turned off, so a token that arrives over plain HTTP is refused, and
+      `TRUST_PROXY` no wider than the proxy's own address.
 - [ ] `OAUTH_ALLOW_DEV_TOKENS` unset or `false`. With no
       `OAUTH_INTROSPECTION_ENDPOINT` configured, it accepts any `mcp_`-prefixed
       bearer as full-scope without verification
@@ -584,17 +587,17 @@ The `401` and `403` answers carry the `WWW-Authenticate` challenge described und
 [What it publishes](#what-it-publishes). Each row links the entry in
 [Troubleshooting](TROUBLESHOOTING.md#oauth) that gives the fix.
 
-| Response                                                 | Check that refused it                              | Usual cause in this deployment                                                                                                                                                                       |
-| -------------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `400 HTTPS required for OAuth protected resources`       | `NODE_ENV=production` and the request is not HTTPS | `TRUST_PROXY` does not cover the proxy hop, or the client reached the port over plain HTTP ([fix](TROUBLESHOOTING.md#400-https-required-for-oauth-protected-resources))                              |
-| `401 Bearer token required`                              | no `Authorization: Bearer` header                  | the client sends no token, or another scheme ([fix](TROUBLESHOOTING.md#401-bearer-token-required))                                                                                                   |
-| `401 Token format invalid`                               | the token's length and characters                  | a quoted or wrapped token, or `null` from a failed token request ([fix](TROUBLESHOOTING.md#401-token-format-invalid))                                                                                |
-| `401 Token is invalid or expired` on a token just minted | introspection                                      | the server's own introspection credential is wrong, or the endpoint is unreachable; the log says which ([fix](TROUBLESHOOTING.md#401-token-is-invalid-or-expired))                                   |
-| `401 Token has expired`                                  | the token's `exp`                                  | introspection accepted a token whose `exp` has passed by this server's clock, or a cached verdict outlived it by under a second ([fix](TROUBLESHOOTING.md#401-token-is-invalid-or-expired))          |
-| `401 Token issuer not accepted`                          | `iss` against `OAUTH_AUTHORIZATION_SERVER`         | `OAUTH_AUTHORIZATION_SERVER` and Keycloak's hostname disagree: the hostname changed, or the server's value names another URL ([fix](TROUBLESHOOTING.md#401-token-issuer-not-accepted))               |
-| `401 Token audience not accepted`                        | `aud` against `OAUTH_AUDIENCE`                     | the user or service account lacks the `mcp-access` role, or the audience mapper is missing or names another URL ([fix](TROUBLESHOOTING.md#401-token-audience-not-accepted))                          |
-| `401 Token client not accepted`                          | `client_id` against `OAUTH_ALLOWED_CLIENT_IDS`     | the token was issued to a client the list does not name ([fix](TROUBLESHOOTING.md#401-token-client-not-accepted))                                                                                    |
-| `403 Scope 'mcp:read' required`                          | the `mcp:read` scope                               | the user or service account lacks the `mcp-access` role, or `mcp:read` is not a default scope on the client; seen with `OAUTH_AUDIENCE` unset ([fix](TROUBLESHOOTING.md#403-scope-mcpread-required)) |
+| Response                                                 | Check that refused it                              | Usual cause in this deployment                                                                                                                                                                              |
+| -------------------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400 HTTPS required for OAuth protected resources`       | `OAUTH_REQUIRE_HTTPS` and the request is not HTTPS | `TRUST_PROXY` does not cover the proxy hop, or the client reached the port over plain HTTP ([fix](TROUBLESHOOTING.md#400-https-required-for-oauth-protected-resources))                                     |
+| `401 Bearer token required`                              | no `Authorization: Bearer` header                  | the client sends no token, or another scheme ([fix](TROUBLESHOOTING.md#401-bearer-token-required))                                                                                                          |
+| `401 Token format invalid`                               | the token's length and characters                  | a quoted or wrapped token, or `null` from a failed token request ([fix](TROUBLESHOOTING.md#401-token-format-invalid))                                                                                       |
+| `401 Token is invalid or expired` on a token just minted | introspection                                      | the server's own introspection credential is wrong, or the endpoint is unreachable; the log says which ([fix](TROUBLESHOOTING.md#401-token-is-invalid-or-expired))                                          |
+| `401 Token has expired`                                  | the token's `exp`                                  | introspection accepted a token whose `exp` has passed by this server's clock, or a cached verdict outlived it by under a second ([fix](TROUBLESHOOTING.md#401-token-is-invalid-or-expired))                 |
+| `401 Token issuer not accepted`                          | `iss` against `OAUTH_AUTHORIZATION_SERVER`         | `OAUTH_AUTHORIZATION_SERVER` and Keycloak's hostname disagree: the hostname changed, or the server's value names another URL ([fix](TROUBLESHOOTING.md#401-token-issuer-not-accepted))                      |
+| `401 Token audience not accepted`                        | `aud` against `OAUTH_AUDIENCE`                     | the user or service account lacks the `mcp-access` role, or the audience mapper is missing or names another URL ([fix](TROUBLESHOOTING.md#401-token-audience-not-accepted))                                 |
+| `401 Token client not accepted`                          | `client_id` against `OAUTH_ALLOWED_CLIENT_IDS`     | the token was issued to a client the list does not name ([fix](TROUBLESHOOTING.md#401-token-client-not-accepted))                                                                                           |
+| `403 Scope 'mcp:read' required`                          | the `mcp:read` scope                               | the user or service account lacks the `mcp-access` role, or `mcp:read` is not a default scope on the client; seen with `OAUTH_ALLOW_ANY_AUDIENCE` on ([fix](TROUBLESHOOTING.md#403-scope-mcpread-required)) |
 
 A `401 Token is invalid or expired` on a fresh token usually means the **resource server's** own
 introspection credentials are wrong, not the caller's. The two secrets are easy to conflate when

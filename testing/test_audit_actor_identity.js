@@ -241,7 +241,6 @@ async function testOverHttp(stubPort) {
     {
       enabled: true,
       realm: 'audit-actor-realm',
-      protectedEndpoints: ['/mcp'],
       supportedScopes: ['mcp:read', 'mcp:tools'],
       authorizationServer: null,
       introspectionEndpoint: `http://127.0.0.1:${stubPort}/introspect`,
@@ -253,7 +252,7 @@ async function testOverHttp(stubPort) {
     },
     manager,
   );
-  const open = await startServer({ enabled: false, protectedEndpoints: [], supportedScopes: [] }, manager);
+  const open = await startServer({ enabled: false, supportedScopes: [] }, manager);
   try {
     const lifecycle = [
       ['mcp_od_registry_install', { source: '/srv/p.zip' }, 'install'],
