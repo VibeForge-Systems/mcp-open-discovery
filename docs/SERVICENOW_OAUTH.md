@@ -150,8 +150,8 @@ mounts the middleware with `requiredScope: 'mcp:read'`). The **audience mapper i
 the `mcp:read` client scope** — not to a client — because it has to reach clients that register
 dynamically, which a per-client mapper would not.
 
-So a token without `mcp:read` is refused either way: with `OAUTH_AUDIENCE` set it fails the
-audience check first (401), and without it the scope check (403). If you create a dedicated
+So a token without `mcp:read` is refused either way: it fails the
+audience check first (401), or with `OAUTH_ALLOW_ANY_AUDIENCE` on the scope check (403). If you create a dedicated
 ServiceNow client rather than reusing the shipped one, assign `mcp:read`, `mcp:tools` and
 `mcp:resources` as **default** client scopes, and give its service account the `mcp-access` role,
 without which Keycloak leaves those scopes out of the token:
@@ -163,8 +163,8 @@ can be left empty.
 
 ### Whether audience is enforced at all
 
-`OAUTH_AUDIENCE` ([HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)) is off unless set,
-and you cannot tell from outside. The server
+`OAUTH_AUDIENCE` ([HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)) is required with OAuth
+on, unless `OAUTH_ALLOW_ANY_AUDIENCE` waives it, and you cannot tell from outside. The server
 states its posture at startup precisely so this is not a guess:
 
 ```bash

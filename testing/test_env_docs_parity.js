@@ -86,7 +86,9 @@ function computedEnvReads(text) {
  * caught by the test that owns them, not mistaken here for a documentation problem.
  */
 function helperEnvReads(text) {
-  return [...text.matchAll(/\b(?:booleanEnv|parseEnvFlag)\(\s*'([A-Z][A-Z0-9_]+)'/g)].map((m) => m[1]);
+  return [...text.matchAll(/\b(?:booleanEnv|optionalBooleanEnv|parseEnvFlag)\(\s*'([A-Z][A-Z0-9_]+)'/g)].map(
+    (m) => m[1],
+  );
 }
 
 /** The rows of the boolean boot table, read from source so this test needs no build. */

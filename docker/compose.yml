@@ -4,14 +4,26 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
     image: vibeforgesystems/mcp-open-discovery:1.0.0-beta.1
+    # Published on this host's loopback. The server inside listens on every
+    # interface, because a published port reaches nothing else, so this line is
+    # what decides who can reach it. MCP_PUBLISH_ADDRESS=0.0.0.0 publishes it to
+    # the network; turn OAuth on first, or limit who can reach the port.
     ports:
-      - '6270:6270'
+      - '${MCP_PUBLISH_ADDRESS:-127.0.0.1}:6270:6270'
     environment:
       NODE_ENV: ${NODE_ENV:-development}
       DOCKER_CONTAINER: 'true'
       TRANSPORT_MODE: ${TRANSPORT_MODE:-http}
       HTTP_PORT: ${HTTP_PORT:-6270}
       HTTP_HOST: 0.0.0.0
+      # With OAuth off the server refuses a bind wider than loopback unless this
+      # is on. It is on here because the port above is published on loopback. Set
+      # it to false when MCP_PUBLISH_ADDRESS is wider, and the server then starts
+      # only with OAUTH_ENABLED=true.
+      HTTP_ALLOW_UNAUTHENTICATED: ${HTTP_ALLOW_UNAUTHENTICATED:-true}
+      HTTP_ALLOWED_HOSTS: ${HTTP_ALLOWED_HOSTS:-}
+      HTTP_ALLOWED_ORIGINS: ${HTTP_ALLOWED_ORIGINS:-}
+      TRUST_PROXY: ${TRUST_PROXY:-}
       HTTP_SESSION_IDLE_TIMEOUT_MS: ${HTTP_SESSION_IDLE_TIMEOUT_MS:-}
       HTTP_MAX_SESSIONS: ${HTTP_MAX_SESSIONS:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -31,6 +43,15 @@ services:
       OAUTH_INTROSPECTION_ENDPOINT: ${OAUTH_INTROSPECTION_ENDPOINT:-http://keycloak:8080/realms/mcp-open-discovery/protocol/openid-connect/token/introspect}
       OAUTH_CLIENT_ID: ${OAUTH_CLIENT_ID:-mcp-open-discovery}
       OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:-change_me}
+      # With OAUTH_ENABLED=true the server does not start until the first two are
+      # set, or their opt-outs in docs/ENVIRONMENT_VARIABLES.md are.
+      OAUTH_AUTHORIZATION_SERVER: ${OAUTH_AUTHORIZATION_SERVER:-}
+      OAUTH_AUDIENCE: ${OAUTH_AUDIENCE:-}
+      OAUTH_RESOURCE_SERVER_URI: ${OAUTH_RESOURCE_SERVER_URI:-}
+      OAUTH_REQUIRE_HTTPS: ${OAUTH_REQUIRE_HTTPS:-}
+      OAUTH_VALIDATE_ISSUER: ${OAUTH_VALIDATE_ISSUER:-}
+      OAUTH_ALLOW_ANY_AUDIENCE: ${OAUTH_ALLOW_ANY_AUDIENCE:-}
+      OAUTH_ALLOW_MISSING_ISSUER: ${OAUTH_ALLOW_MISSING_ISSUER:-}
       ZABBIX_BASE_URL: ${ZABBIX_BASE_URL:-http://zabbix-web:8080}
       ZABBIX_USERNAME: ${ZABBIX_USERNAME:-Admin}
       ZABBIX_PASSWORD: ${ZABBIX_PASSWORD:-zabbix}
@@ -108,12 +129,13 @@ services:
     image: rabbitmq:3.13-management
     profiles: ['amqp']
     ports:
-      - '5672:5672'
-      # Management UI: bound to loopback, because the default credentials below
-      # are lab defaults and an unqualified "15672:15672" publishes the console
-      # on every host interface. An operator who genuinely wants it reachable
-      # from elsewhere should republish it from a local override compose file,
-      # so that exposure is a deliberate act rather than the stack's default.
+      # The broker's accounts are the only access control the AMQP transport has,
+      # and the login below is a published lab default, so both ports are on
+      # loopback. AMQP_PUBLISH_ADDRESS=0.0.0.0 publishes 5672 to the network;
+      # replace the login first.
+      - '${AMQP_PUBLISH_ADDRESS:-127.0.0.1}:5672:5672'
+      # Management UI. An operator who genuinely wants it reachable from
+      # elsewhere should republish it from a local override compose file.
       - '127.0.0.1:15672:15672'
     environment:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-mcp}

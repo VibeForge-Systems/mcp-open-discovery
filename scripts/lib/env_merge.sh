@@ -335,3 +335,23 @@ env_render_allowed_hosts() {
 	fi
 	printf '%s,localhost,127.0.0.1\n' "$host"
 }
+
+# Print the value for HTTP_ALLOW_UNAUTHENTICATED: `true` for a bind other than
+# loopback with OAuth off, and nothing otherwise.
+#
+# The server refuses to start on such a bind unless the setting is on
+# (src/transports/core/exposure.ts). An operator who passed --bind, or whose env
+# file already holds the bind, has made that choice, so the installer writes it
+# down where it can be read. For a loopback bind it prints nothing, so widening
+# HTTP_HOST later stops the server until somebody decides again.
+env_render_allow_unauthenticated() {
+	local bind="${1,,}" oauth="${2,,}"
+
+	case "$bind" in
+		127.*|localhost|::1|'[::1]') return 0 ;;
+	esac
+	case "$oauth" in
+		1|true|yes|on) return 0 ;;
+	esac
+	echo true
+}

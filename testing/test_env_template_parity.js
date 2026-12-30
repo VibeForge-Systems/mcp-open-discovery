@@ -7,9 +7,9 @@
 // /etc/mcp-open-discovery/server.env is rendered from this template, so a
 // setting absent here is a setting they will never see.
 //
-// It shipped that way twice. NODE_ENV was read by src/server.ts to derive the
-// OAuth requireHttps check and appeared in neither the template nor the
-// installer, so HTTPS enforcement was silently off on every deployment. And the
+// It shipped that way twice. NODE_ENV once decided whether OAuth required HTTPS
+// and appeared in neither the template nor the installer, so HTTPS enforcement
+// was silently off on every deployment. OAUTH_REQUIRE_HTTPS decides it now. And the
 // plugin trust gates below — two of which test_env_docs_parity already treats as
 // security-sensitive, forcing them into the docs — were missing from the
 // template, so an operator hardening a host could not find them where they were
@@ -33,6 +33,13 @@ const TEMPLATE = path.join(REPO, 'scripts', 'server.env.template');
 const SECURITY_RELEVANT = [
   'OAUTH_ENABLED',
   'OAUTH_ALLOW_DEV_TOKENS',
+  'OAUTH_AUDIENCE',
+  'OAUTH_ALLOW_ANY_AUDIENCE',
+  'OAUTH_VALIDATE_ISSUER',
+  'OAUTH_ALLOW_MISSING_ISSUER',
+  'OAUTH_REQUIRE_HTTPS',
+  'HTTP_ALLOW_UNAUTHENTICATED',
+  'AMQP_ALLOW_GUEST_LOGIN',
   'MCP_CREDS_KEY',
   'MCP_CREDS_ALLOW_REVEAL',
   // What the network tools may reach and how much of a network one scan may cover.
@@ -78,7 +85,6 @@ const SECURITY_RELEVANT = [
   // MemoryMax.
   'PLUGIN_STAGING_DIR',
   'TRUST_PROXY',
-  'NODE_ENV',
   'HTTP_HOST',
   // The Host and Origin checks. `*` in either turns a DNS-rebinding protection off, and a loopback
   // bind behind cloudflared answers every tunnelled request 403 until the public hostname is listed.

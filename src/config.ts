@@ -5,7 +5,6 @@ export type TransportMode = 'stdio' | 'http' | 'amqp';
 export interface OAuthConfig {
   enabled: boolean;
   realm: string;
-  protectedEndpoints: string[];
   supportedScopes: string[];
   authorizationServer: string | null;
   introspectionEndpoint: string | null;
@@ -13,16 +12,20 @@ export interface OAuthConfig {
   clientSecret: string | null;
   resourceServerUri: string;
   /**
-   * Expected audience. UNSET means audience is not checked — see validateAudience in
-   * src/runtime/oauth.ts for why that cannot simply default to resourceServerUri.
+   * Expected audience. Null means audience is not checked, and createAppConfig allows that only
+   * with OAUTH_ALLOW_ANY_AUDIENCE. See validateAudience in src/runtime/oauth.ts for why it cannot
+   * simply default to resourceServerUri.
    */
   audience: string | null;
   /** The only OAuth clients whose tokens are accepted. Null accepts a token issued to any client. */
   allowedClientIds: string[] | null;
   /** Expected issuer. Defaults to authorizationServer, which is the same value by definition. */
   validateIssuer: boolean;
+  /** Accept a token that names no issuer while the issuer is validated. */
+  allowMissingIssuer?: boolean;
   tokenCacheTtl: number;
-  requireHttps: boolean;
+  /** Null when OAUTH_REQUIRE_HTTPS is unset, so the bind address decides: see httpsIsRequired. */
+  requireHttps: boolean | null;
 }
 
 export interface AmqpRuntimeConfig {
@@ -72,8 +75,10 @@ export interface AppConfig {
   host: string;
   /** HTTP_ALLOWED_HOSTS: null when unset, so the bind address decides; ['*'] turns the check off. */
   allowedHosts: string[] | null;
-  /** HTTP_ALLOWED_ORIGINS: null when unset, so the Host check decides; ['*'] turns the check off. */
+  /** HTTP_ALLOWED_ORIGINS: null when unset, so the bind address decides; ['*'] turns the check off. */
   allowedOrigins: string[] | null;
+  /** HTTP_ALLOW_UNAUTHENTICATED: serve /mcp on a bind wider than loopback with OAuth off. */
+  allowUnauthenticated?: boolean;
   /** HTTP_SESSION_IDLE_TIMEOUT_MS and HTTP_MAX_SESSIONS. */
   sessionLimits: HttpSessionLimits;
   pluginsRoot: string;

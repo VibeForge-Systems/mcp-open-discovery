@@ -46,7 +46,6 @@ function makeConfig() {
     oauth: {
       enabled: false,
       realm: 'test',
-      protectedEndpoints: ['/mcp'],
       supportedScopes: ['mcp:read'],
       authorizationServer: null,
       introspectionEndpoint: null,

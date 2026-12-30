@@ -38,7 +38,6 @@ function makeConfig() {
     oauth: {
       enabled: true,
       realm: 'test-realm',
-      protectedEndpoints: ['/mcp'],
       supportedScopes: ['mcp:read', 'mcp:tools', 'mcp:resources'],
       authorizationServer: null,
       // No introspection endpoint configured: introspection must fail closed.
