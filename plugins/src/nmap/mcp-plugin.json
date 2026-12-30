@@ -6,9 +6,9 @@
   "description": "Nmap network scanner — ping sweep, TCP SYN/connect/UDP port scans and service version detection.",
   "entry": "dist/index.js",
   "dist": {
-    "hash": "mcpod-dist-v2:a55f7b02118890a190434b32c5aaad545e15e27725a65214d8d3649d194fa3f2",
-    "fileCount": 21,
-    "totalBytes": 84203
+    "hash": "mcpod-dist-v2:06868d363fbe230160bb9400320479c1cf0106934b6763453c7c1a1fcc3bf006",
+    "fileCount": 27,
+    "totalBytes": 90782
   },
   "dependenciesPolicy": "bundled-only",
   "permissions": {

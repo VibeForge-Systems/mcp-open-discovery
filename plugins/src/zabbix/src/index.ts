@@ -4,6 +4,7 @@ import type { ZodRawShape } from 'zod';
 import { getZabbixClient, parseTime, resolveZabbixConfig, type ZabbixCall } from './client';
 import { extractHostDiscoveryClaims } from './claims';
 import { claimBatchMeta, claimBatchSummary } from './discovery-claims';
+import { inlineText, jsonBlock } from './markdown-text';
 import { buildErrorResponse, buildTextResponse, type ResponseFormat, type ToolResponse } from './shared';
 import {
   AlertsInputShape,
@@ -151,7 +152,7 @@ function respond(
   const note = ran.limitReached ? '\nThe limit was reached, so there may be more.' : '';
   const response: ToolResponse = buildTextResponse(
     result,
-    `${headline}:\n\nQuery: ${JSON.stringify(ran)}${note}\n\n${JSON.stringify(result, null, 2)}`,
+    `${headline}:\n\nQuery: ${JSON.stringify(ran)}${note}\n\n${jsonBlock(result)}`,
     format,
   );
   if (response.structuredContent) {
@@ -186,7 +187,7 @@ async function describeExistingGroups(client: ZabbixCall): Promise<string> {
     }
     const shown = names.slice(0, MAX_SUGGESTED_GROUP_NAMES);
     const more = names.length > shown.length ? `, ... (${names.length} groups total)` : '';
-    return ` Existing groups: ${shown.join(', ')}${more}.`;
+    return ` Existing groups: ${shown.map((name) => inlineText(name)).join(', ')}${more}.`;
   } catch {
     return '';
   }
@@ -377,7 +378,7 @@ const toolDefinitions: ToolRegistration[] = [
         };
         return buildTextResponse(
           result,
-          `Successfully retrieved ${result.items.length} metrics from Zabbix host '${String(args.hostName)}':\n\n${JSON.stringify(result, null, 2)}`,
+          `Successfully retrieved ${result.items.length} metrics from Zabbix host '${String(args.hostName)}':\n\n${jsonBlock(result)}`,
           response_format,
         );
       } catch (error) {

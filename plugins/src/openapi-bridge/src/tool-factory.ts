@@ -29,17 +29,35 @@ const RESERVED_NAME = /^_*(mcp_od|openapi_bridge)(_|$)/;
 
 const MAX_DESCRIPTION = 4096;
 
-/** `name`, or the first free `name_1`, `name_2` and so on, cut so that the number fits under the cap. */
-function freeName(name: string, cap: number, used: Set<string>, nextIndex: Map<string, number>): string {
-  let candidate = name;
-  let index = nextIndex.get(name) ?? 1;
-  while (used.has(candidate)) {
-    const suffix = `_${index}`;
-    candidate = sanitize(name.slice(0, cap - suffix.length) + suffix, cap);
-    index += 1;
+/**
+ * Names tried for one operation. The search starts after the last number given out, so it only passes
+ * over names that other operations have by chance.
+ */
+const MAX_NAME_TRIES = 1000;
+
+/**
+ * `name`, or the first free `name_1`, `name_2` and so on, cut so that the number fits under the cap.
+ * Null when none of MAX_NAME_TRIES names is free.
+ */
+export function freeName(
+  name: string,
+  cap: number,
+  used: ReadonlySet<string>,
+  nextIndex: Map<string, number>,
+): string | null {
+  if (!used.has(name)) {
+    return name;
   }
-  nextIndex.set(name, index);
-  return candidate;
+  const first = nextIndex.get(name) ?? 1;
+  for (let index = first; index < first + MAX_NAME_TRIES; index += 1) {
+    const suffix = `_${index}`;
+    const candidate = sanitize(name.slice(0, cap - suffix.length) + suffix, cap);
+    if (!used.has(candidate)) {
+      nextIndex.set(name, index + 1);
+      return candidate;
+    }
+  }
+  return null;
 }
 
 /**
@@ -70,6 +88,10 @@ export function registerSpecTools(
       continue;
     }
     const name = freeName(wanted, cap, used, nextIndex);
+    if (name === null) {
+      skip(`no name like ${wanted} is free; set toolPrefix or a longer nameCap`);
+      continue;
+    }
 
     let inputSchema: ReturnType<typeof buildInputShape>;
     try {

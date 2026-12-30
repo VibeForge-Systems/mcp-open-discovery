@@ -77,6 +77,10 @@ const NOT_GATED = {
     'starts a real Keycloak in Docker and upgrades a realm that has connections, so it needs a Docker ' +
     'daemon, the image and full git history. The stub in test_keycloak_realm_access.js is gated and models what it ' +
     'measures. CONTRIBUTING.md, "Tests that need a live service", says how to run it by hand.',
+  'test_snmp_container_live.js':
+    'runs Net-SNMP commands in a container through a real docker daemon, which a bare checkout and the ' +
+    'gate do not have. test_snmp_docker_exec.js covers the same code with a stand-in for docker. ' +
+    'CONTRIBUTING.md, "Tests that need a live service", says how to run it by hand.',
   'test_plugin_sandbox_escapes.js':
     'the sandbox SPECIFICATION rather than a passing suite — 11 of its 15 cases escape on the ' +
     "IN-PROCESS path, which is every plugin's path until plugin-manager routes activation through " +

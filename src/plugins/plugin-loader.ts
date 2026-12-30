@@ -9,6 +9,7 @@ import { booleanEnv } from '../runtime/boolean-env';
 import type { PluginManifestV2, PluginPermissions } from '../types';
 import { assertManifestEntryInDist, parseDistHash, verifyDistHashString } from './integrity/dist-hash-v2';
 import { validatePluginRootOffThread } from './bundle-verifier';
+import { extractDeactivationHook, runDeactivationHook, type DeactivationHook } from './deactivation-hook';
 import { assertPluginRootLayout, computeDistHashDetailed } from './integrity/hash-utils';
 import { assertHostDependenciesSatisfiable, bindHostDependencies, isDeclaredHostDependency } from './host-dependencies';
 import { singleLine } from './manifest-validation';
@@ -676,6 +677,8 @@ function asRegistrationHandle(value: unknown): RegistrationHandle | null {
 export interface PluginLoadResult {
   captured: CapturedRegistrations;
   applied: AppliedRegistrations;
+  /** What the entry exports as `deactivatePlugin`, or null when it exports none. */
+  deactivationHook: DeactivationHook | null;
 }
 
 type ExtendedMcpServer = McpServer & {
@@ -1389,8 +1392,18 @@ export async function loadAndRegisterPlugin(
   bindHostDependencies(rootDir, manifest);
   const moduleExports = await importPluginModule(entryPath);
   const createPlugin = extractCreatePlugin(moduleExports);
+  const deactivationHook = extractDeactivationHook(moduleExports);
   const captured = await runCreatePluginWithRuntimeGuards(server, rootDir, manifest, createPlugin);
-  await applyCapturedRegistrations(server, captured, applied);
+  try {
+    await applyCapturedRegistrations(server, captured, applied);
+  } catch (error) {
+    // createPlugin ran, so there may be something to clean up, and nobody else will hear of the hook.
+    const failure = deactivationHook && (await runDeactivationHook(deactivationHook));
+    if (failure) {
+      console.warn(`[Plugin Loader] The deactivation hook of '${manifest.name}' failed: ${logText(failure)}`);
+    }
+    throw error;
+  }
 
-  return { captured, applied };
+  return { captured, applied, deactivationHook };
 }

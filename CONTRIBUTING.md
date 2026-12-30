@@ -325,6 +325,17 @@ needs the full git history:
 npm run build:ts && node testing/test_keycloak_levels_live.js
 ```
 
+`testing/test_snmp_container_live.js` checks, with a real docker daemon, that an SNMP command which
+times out or is cancelled leaves no process in the container it ran in. Run it by hand when you change
+how the snmp plugin uses `docker exec`. It needs an image that has `sh`, `timeout`, `snmpget` and
+`sleep`, as the server's own image does:
+
+```bash
+npm run docker:build
+npm run build:ts
+MCPOD_TEST_SNMP_IMAGE=<the image> node testing/test_snmp_container_live.js
+```
+
 ## Pull requests
 
 1. Fork and create a feature branch.

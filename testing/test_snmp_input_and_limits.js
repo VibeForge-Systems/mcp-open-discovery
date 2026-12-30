@@ -46,6 +46,12 @@ function agent(args) {
     else for (let index = 1; index <= 800; index += 1) print(`${oids[0]}.2.${index} = STRING: "${'n'.repeat(500)}"\n`);
     return;
   }
+  if (address.includes('192.0.2.55')) {
+    // An agent that adds two values nobody asked for to every answer.
+    for (const oid of oids) print(`${oid} = STRING: "answer"\n`);
+    print('.1.3.6.1.4.1.99.1 = STRING: "extra"\n.1.3.6.1.4.1.99.2 = STRING: "extra"\n');
+    return;
+  }
   if (address.includes('192.0.2.99')) {
     for (const oid of oids) print(`${oid} = No Such Object available on this agent at this OID\n`);
     return;
@@ -214,21 +220,87 @@ async function main() {
           'end \\\\"',
           '.1.3.6.1.2.1.1.7.0 = INTEGER: 72',
         ].join('\n');
-        const items = parseVarbinds(device, null);
+        const { items } = parseVarbinds(device, null);
         assert.deepEqual(
           items.map((item) => item.oid),
           ['.1.3.6.1.2.1.1.6.0', '.1.3.6.1.2.1.1.7.0'],
         );
         assert.equal(items[0].value, 'rack 1\n.1.3.6.1.2.1.1.5.0 = STRING: "forged"\nend \\');
         // Nor can it pass for an answer without a value.
-        assert.equal(parseVarbinds('.1.3.1 = STRING: "No Such Object"', null)[0].type, 'STRING');
-        // A value outside what was asked for is dropped, and a similar prefix is outside.
+        assert.equal(parseVarbinds('.1.3.1 = STRING: "No Such Object"', null).items[0].type, 'STRING');
+        // A value outside what was asked for is left out and counted, and a similar prefix is outside.
         const strays = '.1.3.6.1.2.1.1.5.0 = STRING: "a"\n.1.3.6.1.2.1.11.1 = INTEGER: 1\n.1.3.6.1.4.1 = INTEGER: 1';
-        assert.equal(parseVarbinds(strays, ['.1.3.6.1.2.1.1']).length, 1);
+        const asked = parseVarbinds(strays, ['.1.3.6.1.2.1.1']);
+        assert.deepEqual([asked.items.length, asked.dropped], [1, 2]);
+        assert.equal(parseVarbinds(strays, null).dropped, 0);
         // The tools ask for the format this relies on.
         const args = await argsOf({});
         assert.equal(after(args, '-m'), '');
         assert.ok(args.includes('-On'));
+      },
+    ],
+    [
+      'every tool says how many values a device sent that were not asked for',
+      async () => {
+        const host = '192.0.2.55';
+        const sessionId = await open({ host });
+        const { data, response } = await call('get', { sessionId, oids: ['1.3.6.1.2.1.1.5.0'] });
+        assert.deepEqual(data, {
+          items: [{ oid: '.1.3.6.1.2.1.1.5.0', type: 'STRING', value: 'answer' }],
+          droppedVarbinds: 2,
+        });
+        assert.deepEqual(JSON.parse(response.content[0].text), data);
+        assert.equal((await call('walk', { sessionId, oid: '1.3.6.1.2.1.1' })).data.droppedVarbinds, 2);
+        for (const tool of ['device_inventory', 'interface_discovery', 'system_health', 'service_discovery']) {
+          const dropped = (await call(tool, { host })).data.droppedVarbinds;
+          assert.ok(dropped >= 2 && dropped % 2 === 0, `${tool}: ${dropped}`);
+        }
+        const [device] = (await call('discover', { targetRange: `${host}/32` })).data.items;
+        assert.equal(device.droppedVarbinds, 2);
+        const [node] = (await call('network_topology', { networkRange: `${host}/32` })).data.nodes;
+        assert.ok(node.droppedVarbinds >= 2);
+        assert.doesNotMatch(JSON.stringify([device, node]), /extra/);
+        // A device that answers what it was asked has nothing to report.
+        const quiet = await call('get', { sessionId: await open(), oids: ['1.3.6.1.2.1.1.5.0'] });
+        assert.equal(Object.hasOwn(quiet.data, 'droppedVarbinds'), false);
+      },
+    ],
+    [
+      'a session is checked again whenever it is used, and one that no longer passes runs nothing',
+      async () => {
+        // A session kept from before a check existed, or changed since, is not trusted for being there.
+        const stored = [];
+        const realSet = Map.prototype.set;
+        Map.prototype.set = function set(key, value) {
+          if (value?.options?.host) stored.push(value);
+          return realSet.call(this, key, value);
+        };
+        const spoiled = [];
+        try {
+          for (const change of [{ host: '-Dall' }, { host: '192.0.2.1:162' }, { host: 'tcp:192.0.2.1' }, { port: 0 }]) {
+            const sessionId = await open();
+            Object.assign(stored.pop().options, change);
+            spoiled.push([sessionId, JSON.stringify(change)]);
+          }
+        } finally {
+          Map.prototype.set = realSet;
+        }
+        programs.reset();
+        for (const [sessionId, change] of spoiled) {
+          for (const [tool, input] of [
+            ['get', { oids: ['1.3.6.1'] }],
+            ['get_next', { oids: ['1.3.6.1'] }],
+            ['walk', { oid: '1.3.6.1' }],
+            ['table', { oid: '1.3.6.1' }],
+          ]) {
+            assert.match(
+              String((await call(tool, { sessionId, ...input })).refused),
+              /host|port/i,
+              `${tool} ${change}`,
+            );
+          }
+        }
+        assert.equal(programs.calls().length, 0, 'nothing may run');
       },
     ],
     [
@@ -244,7 +316,7 @@ async function main() {
           '.1.3.6 = OID: .1.3.6.1',
         ].join('\n');
         assert.deepEqual(
-          parseVarbinds(output, null).map(({ type, value }) => [type, value]),
+          parseVarbinds(output, null).items.map(({ type, value }) => [type, value]),
           [
             ['Hex-STRING', '00 01 02 03 04'],
             ['STRING', ''],
@@ -254,7 +326,11 @@ async function main() {
             ['OID', '.1.3.6.1'],
           ],
         );
-        assert.equal(parseVarbinds(output, null, true).length, 5, 'the last value of cut-off output is incomplete');
+        assert.equal(
+          parseVarbinds(output, null, true).items.length,
+          5,
+          'the last value of cut-off output is incomplete',
+        );
       },
     ],
     [
@@ -331,6 +407,39 @@ async function main() {
           clearInterval(watch);
         }
         assert.ok(peak > 1 && peak <= 16, `peak ${peak}`);
+      },
+    ],
+    [
+      'the operator can let discovery cover more than a /24, up to the ceiling',
+      async () => {
+        const { discoveryAddresses } = require(path.join(REPO, 'dist-ts/plugins/src/snmp/src/tools.js'));
+        const setting = 'MCP_OD_MAX_SNMP_DISCOVERY_ADDRESSES';
+        assert.match(
+          (await call('discover', { targetRange: '10.0.0.0/23' })).refused,
+          /512 addresses.*at most 256.*4096/,
+        );
+        try {
+          process.env[setting] = '4096';
+          assert.equal(discoveryAddresses('10.0.0.0/20').length, 4094);
+          assert.throws(() => discoveryAddresses('10.0.0.0/19'), /8192 addresses/);
+          process.env[setting] = '16';
+          assert.equal(discoveryAddresses('10.0.0.0/28').length, 14);
+          assert.throws(() => discoveryAddresses('10.0.0.0/27'), /at most 16/);
+          programs.reset();
+          for (const value of ['4097', '0', '-1', 'all', '1e3']) {
+            process.env[setting] = value;
+            for (const [tool, field] of [
+              ['discover', 'targetRange'],
+              ['network_topology', 'networkRange'],
+            ]) {
+              const { refused } = await call(tool, { [field]: '192.0.2.9/32' });
+              assert.match(String(refused), /must be a whole number from 1 to 4096/, `${tool} ${value}`);
+            }
+          }
+          assert.equal(programs.calls().length, 0, 'nothing may run');
+        } finally {
+          delete process.env[setting];
+        }
       },
     ],
     [

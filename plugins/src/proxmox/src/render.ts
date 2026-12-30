@@ -15,6 +15,8 @@
 // quoted phrase in a comment here is read as a dependency and the bundle fails to build. Keep
 // prose unquoted.
 
+import { tableCell } from './markdown-text';
+
 type Row = Record<string, unknown>;
 
 const DASH = '—';
@@ -35,17 +37,7 @@ function asRow(value: unknown): Row {
 /** The longest text one cell shows. The json format has all of it. */
 const MAX_CELL = 500;
 
-// Escapes a value for a GFM table cell. Backslashes go first: a pipe alone keeps the cell intact,
-// but a backslash already in the value would then pair with the escape and be dropped from the
-// rendered cell, so a value of a\|b displayed as a|b. Checked against cmark-gfm and markdown-it.
-// A line break would end the row, and what follows it could pass for another one. An opening bracket
-// would start a link or an image, and a less-than sign HTML.
-function cell(value: string): string {
-  // eslint-disable-next-line no-control-regex -- removing them is the purpose
-  const flat = value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ');
-  const text = flat.length > MAX_CELL ? `${flat.slice(0, MAX_CELL)}…` : flat;
-  return text.replace(/[\\|<[]/g, '\\$&');
-}
+const cell = (value: string): string => tableCell(value, MAX_CELL) || DASH;
 
 function str(value: unknown): string {
   if (value === undefined || value === null || value === '') {
@@ -67,7 +59,6 @@ function str(value: unknown): string {
     const compact = json.length > 120 ? `${json.slice(0, 117)}…` : json;
     return cell(compact);
   }
-  // Escape pipes so a value containing one cannot break the table it sits in.
   return cell(String(value));
 }
 

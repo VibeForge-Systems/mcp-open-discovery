@@ -4210,7 +4210,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `targetRange`: string, **required**; maxLength `64`. IPv4 network in CIDR notation, /24 or smaller (e.g., 192.168.1.0/24)
+- `targetRange`: string, **required**; maxLength `64`. IPv4 network in CIDR notation, /24 or smaller unless the server allows more (e.g., 192.168.1.0/24)
 - `community`: string; minLength `1`, maxLength `255`. SNMP community string
 - `version`: string; one of `"1"`, `"2c"`. SNMP version. For version 3, use mcp\_od\_snmp\_create\_session.
 - `port`: integer; minimum `1`, maximum `65535`. SNMP port (default: 161)
@@ -4228,7 +4228,7 @@ Parameters:
     "targetRange": {
       "type": "string",
       "maxLength": 64,
-      "description": "IPv4 network in CIDR notation, /24 or smaller (e.g., 192.168.1.0/24)"
+      "description": "IPv4 network in CIDR notation, /24 or smaller unless the server allows more (e.g., 192.168.1.0/24)"
     },
     "community": {
       "description": "SNMP community string",
@@ -4488,7 +4488,7 @@ Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: fa
 
 Parameters:
 
-- `networkRange`: string, **required**; maxLength `64`. IPv4 network in CIDR notation, /24 or smaller (e.g., 192.168.1.0/24)
+- `networkRange`: string, **required**; maxLength `64`. IPv4 network in CIDR notation, /24 or smaller unless the server allows more (e.g., 192.168.1.0/24)
 - `community`: string; minLength `1`, maxLength `255`. SNMP community string
 - `version`: string; one of `"1"`, `"2c"`. SNMP version. For version 3, use mcp\_od\_snmp\_create\_session.
 - `response_format`: string; default `"markdown"`, one of `"json"`, `"markdown"`. Output format: 'markdown' for human-readable (default), 'json' for machine-readable
@@ -4504,7 +4504,7 @@ Parameters:
     "networkRange": {
       "type": "string",
       "maxLength": 64,
-      "description": "IPv4 network in CIDR notation, /24 or smaller (e.g., 192.168.1.0/24)"
+      "description": "IPv4 network in CIDR notation, /24 or smaller unless the server allows more (e.g., 192.168.1.0/24)"
     },
     "community": {
       "description": "SNMP community string",

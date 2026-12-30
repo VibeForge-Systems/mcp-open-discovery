@@ -863,15 +863,17 @@ the message says.
 
 ### An `nmap`, `snmp` or `net-utils` tool refuses its input or stops early
 
-| The message says                                         | Cause and fix                                                                                                                                                                    |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `The targets cover … addresses and one scan may cover …` | The scan is larger than `MCP_OD_MAX_SCAN_ADDRESSES`. Split it, or raise the variable                                                                                             |
-| `8 scans are already running`                            | Wait for one to finish. A client that cancels its call ends the scan                                                                                                             |
-| `timing_template 5` and `MCP_OD_NMAP_ALLOW_T5`           | Use 4, or turn the variable on                                                                                                                                                   |
-| `has … hosts and one call covers at most 254`            | SNMP discovery takes a /24 or smaller. Make one call for each /24                                                                                                                |
-| `SNMPv3 …` when a session is created                     | The options do not fit together: a user is always needed, a key needs its protocol, and privacy needs authentication                                                             |
-| `Unknown object identifier` for a name                   | The MIB that defines the name is not installed where the command runs ([System tools](INSTALL.md#system-tools)). Use the numeric OID, or for `mcp_od_snmp_table` install the MIB |
-| `did not finish within … seconds`                        | The program was ended at its deadline. Ask for less, or raise the call's timeout where it has one                                                                                |
+| The message says                                                  | Cause and fix                                                                                                                                                                    |
+| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `The targets cover … addresses and one scan may cover …`          | The scan is larger than `MCP_OD_MAX_SCAN_ADDRESSES`. Split it, or raise the variable                                                                                             |
+| `8 scans are already running`                                     | Wait for one to finish. A client that cancels its call ends the scan                                                                                                             |
+| `timing_template 5` and `MCP_OD_NMAP_ALLOW_T5`                    | Use 4, or turn the variable on                                                                                                                                                   |
+| `has … addresses and one call covers at most …`                   | The range is larger than `MCP_OD_MAX_SNMP_DISCOVERY_ADDRESSES`, a /24 by default. Split it, or raise the variable                                                                |
+| `Cut off at the largest result`, or `truncated` in an SNMP result | The device or scan had more than one result holds. Ask for less, or raise `MCP_OD_MAX_RESULT_BYTES`                                                                              |
+| `Proxmox answered with something other than what was asked for`   | The answer lacks the field the message names, or is not from the Proxmox API. Check the credential's address, and what a proxy in between returns                                |
+| `SNMPv3 …` when a session is created                              | The options do not fit together: a user is always needed, a key needs its protocol, and privacy needs authentication                                                             |
+| `Unknown object identifier` for a name                            | The MIB that defines the name is not installed where the command runs ([System tools](INSTALL.md#system-tools)). Use the numeric OID, or for `mcp_od_snmp_table` install the MIB |
+| `did not finish within … seconds`                                 | The program was ended at its deadline. Ask for less, or raise the call's timeout where it has one                                                                                |
 
 ## Docker
 

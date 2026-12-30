@@ -6,11 +6,14 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 import type { BridgeState } from './types';
+import { tableCell } from './markdown-text';
 import { buildTextResponse, ResponseFormatSchema, type ResponseFormat } from './shared';
 import { MANAGEMENT_TOOL_NAMES, computeRegisteredTools, reconcileCapabilities } from './capabilities';
 
 /** How many operations without a tool the status text lists for each spec. The json format has all. */
 const MAX_LISTED = 20;
+/** The longest reason for a spec that was not loaded, which can quote the document. */
+const MAX_REASON = 1000;
 
 const READ_ONLY = {
   readOnlyHint: true,
@@ -56,17 +59,19 @@ export function registerManagementTools(server: McpServer, getState: () => Bridg
       }
       for (const s of state.specs) {
         lines.push(
-          `  - \`${s.apiId}\` — ${s.toolCount} tools (source: ${s.source}, calls go to ${s.baseUrl}, loaded ${s.loadedAt})`,
+          `  - \`${s.apiId}\` — ${s.toolCount} tools (source: ${tableCell(s.source)}, calls go to ${tableCell(s.baseUrl)}, loaded ${s.loadedAt})`,
         );
         for (const { operation, reason } of s.skippedOperations.slice(0, MAX_LISTED)) {
-          lines.push(`    - no tool for ${operation}: ${reason}`);
+          lines.push(`    - no tool for ${tableCell(operation)}: ${tableCell(reason)}`);
         }
         if (s.skippedOperations.length > MAX_LISTED) {
           lines.push(`    - and ${s.skippedOperations.length - MAX_LISTED} more operations without a tool`);
         }
       }
       for (const f of state.failedSpecs) {
-        lines.push(`  - \`${f.apiId}\` — **not loaded** (source: ${f.source}): ${f.reason}`);
+        lines.push(
+          `  - \`${f.apiId}\` — **not loaded** (source: ${tableCell(f.source)}): ${tableCell(f.reason, MAX_REASON)}`,
+        );
       }
       if (state.specs.length === 0 && state.failedSpecs.length === 0) {
         lines.push(``, `_No specs configured. Set OPENAPI_BRIDGE_CONFIG to load one._`);
@@ -99,8 +104,10 @@ export function registerManagementTools(server: McpServer, getState: () => Bridg
     (async (args: { response_format: ResponseFormat }) => {
       const state = getState();
       const lines = [
-        ...state.specs.map((s) => `- ${s.apiId} (${s.toolCount} tools, ${s.source})`),
-        ...state.failedSpecs.map((f) => `- ${f.apiId} (not loaded, ${f.source}): ${f.reason}`),
+        ...state.specs.map((s) => `- ${s.apiId} (${s.toolCount} tools, ${tableCell(s.source)})`),
+        ...state.failedSpecs.map(
+          (f) => `- ${f.apiId} (not loaded, ${tableCell(f.source)}): ${tableCell(f.reason, MAX_REASON)}`,
+        ),
       ];
       const text = lines.length === 0 ? 'openapi-bridge: no specs loaded.' : lines.join('\n');
       return buildTextResponse({ specs: state.specs, failedSpecs: state.failedSpecs }, text, args.response_format);

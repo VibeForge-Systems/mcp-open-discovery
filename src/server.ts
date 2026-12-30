@@ -7,7 +7,7 @@ import { assertInstallSourceSettings } from './plugins/marketplace/archive-downl
 import { bootstrapBuiltinPlugins, getStats, initialize } from './plugins/plugin-registry';
 import { configureDiscoveryClaims } from './discovery-claims/runtime';
 import { attachSessionServer, detachSessionServer } from './plugins/plugin-manager';
-import { stopPluginSandbox, type SandboxStopOutcome } from './plugins/plugin-tier-runtime';
+import { runHostDeactivationHooks, stopPluginSandbox, type SandboxStopOutcome } from './plugins/plugin-tier-runtime';
 import { pinRuntimeRoots, resolveDataDir, resolvePluginsRoot } from './runtime/app-root';
 import { APP_DESCRIPTION, APP_PACKAGE_NAME, APP_VERSION } from './runtime/metadata';
 import { assertBooleanEnvFlags, booleanEnv, optionalBooleanEnv } from './runtime/boolean-env';
@@ -465,10 +465,19 @@ export async function startServer(config: AppConfig = createAppConfig()): Promis
     };
   } catch (error) {
     // Best-effort and swallowed: the boot failure is the news, and a reap that also failed must not
-    // replace it with a less useful error. stopPluginSandbox does not throw in the first place.
-    await stopPluginSandbox().catch(() => undefined);
+    // replace it with a less useful error. stopPlugins does not throw in the first place.
+    await stopPlugins().catch(() => undefined);
     throw error;
   }
+}
+
+/**
+ * Run the plugins' deactivation hooks and stop the sandbox child. Both processes run their hooks at
+ * the same time, so together they take no longer than one hook may.
+ */
+async function stopPlugins(): Promise<SandboxStopOutcome> {
+  const [sandbox] = await Promise.all([stopPluginSandbox(), runHostDeactivationHooks()]);
+  return sandbox;
 }
 
 export async function stopServer(): Promise<void> {
@@ -482,7 +491,7 @@ export async function stopServer(): Promise<void> {
   // so a SIGTERM arriving during createMcpServer() reaches this function with `managedTransports`
   // still null and a child already spawned. Below the guard, that signal would return without
   // reaping anything.
-  const sandbox = await stopPluginSandbox();
+  const sandbox = await stopPlugins();
   const sandboxStoppedAt = Date.now();
 
   if (!managedTransports) {
@@ -519,12 +528,11 @@ export function installProcessHandlers(): void {
       // FIRST, an error thrown later in the shutdown still exits with the child already gone —
       // the ordering is what keeps a failed shutdown from leaving an orphan.
       //
-      // STAYS 10000 NOW THAT THE SANDBOX IS IN THE CHAIN. The bounded part is 2s (the sandbox
-      // reap) + 5s (HTTP) = 7s, leaving 3s for AMQP's close, which is not bounded at all. Raising
-      // this to buy AMQP more room would mask that pre-existing hole rather than fix it; the hole
-      // is worth its own change, and the budget is stated here so the next person adding a stage
-      // to this chain can see what is left.
-      const SHUTDOWN_TIMEOUT_MS = 10000;
+      // The bounded part is 6s (the plugins' deactivation hooks) + 2s (the sandbox reap) + 5s (HTTP)
+      // = 13s, leaving 3s for AMQP's close, which is not bounded at all. Raising this to buy AMQP
+      // more room would mask that hole rather than fix it; the hole is worth its own change, and the
+      // budget is stated here so the next person adding a stage to this chain can see what is left.
+      const SHUTDOWN_TIMEOUT_MS = 16000;
       let shutdownTimer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<void>((resolve) => {
         shutdownTimer = setTimeout(() => {

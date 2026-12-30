@@ -200,19 +200,23 @@ code, inside the boundary the next section describes.
   keys and passwords are not in it.
 - **Time.** Every program has a deadline, and is ended when the client cancels the call. A Net-SNMP
   command that runs in a container is ended there too.
-- **Output.** At most 1 MiB of output is kept. The result says when it was cut off.
+- **Output.** At most 1 MiB of output is kept, and an nmap or SNMP result is at most
+  `MCP_OD_MAX_RESULT_BYTES` long. The result says when it was cut off.
 - **Number.** At most 32 programs run at once over the three plugins; further ones wait, up to
   1,024 of them. At most 8 are
   nmap scans, and a ninth is refused.
 - **Range.** One nmap call covers at most `MCP_OD_MAX_SCAN_ADDRESSES` addresses, and one SNMP discovery
-  at most a /24.
+  at most `MCP_OD_MAX_SNMP_DISCOVERY_ADDRESSES`, a /24 unless the operator raises it.
 
 `mcp_od_net_wget` runs no program. It fetches at most 2 MiB, counted after decompression, within its
 `timeout`, and follows at most `max_redirect` redirects. By default it reaches any address the server
 can, private ones included, because looking at internal services is its purpose. Set
 `MCP_OD_FETCH_PUBLIC_ONLY` where it should not.
 
-SNMP results are read from numeric, quoted output, so text a device returns stays one value.
+SNMP results are read from numeric, quoted output, so text a device returns stays one value. A value
+that a device sends without being asked for it is left out, and the result counts those as
+`droppedVarbinds`. SNMP sessions, and the community strings and keys in them, are forgotten when the
+plugin is deactivated or the server stops.
 
 ### The container and the systemd unit
 
