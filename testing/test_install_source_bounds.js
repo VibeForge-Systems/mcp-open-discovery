@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const AdmZip = require('adm-zip');
 
 const store = require('./helpers/plugin_store.js');
 const { captureTypedPlugin } = require('./helpers/typed_plugin_harness.js');
@@ -105,8 +106,8 @@ async function main() {
     }
     assert.equal(reads, 1);
     assert.equal(installed.payloadChecksumVerified, true);
-    const row = db.getDb().prepare('SELECT bundle_blob FROM plugins WHERE id = ?').get(installed.pluginId);
-    assert.equal(sha256(row.bundle_blob), expected);
+    const ran = fs.readFileSync(path.join(store.installRoot, installed.pluginId, 'dist', 'index.js'));
+    assert.deepEqual(ran, new AdmZip(source).readFile('dist/index.js'));
   });
 
   await check('PLUGIN_INSTALL_SOURCE_ROOTS limits installs to the directories it names', async () => {

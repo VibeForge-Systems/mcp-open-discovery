@@ -20,6 +20,8 @@ for (const name of [
   'PLUGIN_REQUIRE_SIGNED',
   'PLUGIN_ALLOW_UNSIGNED_NETWORK',
   'PLUGIN_ALLOW_NETWORK_AUTOACTIVATE',
+  'PLUGIN_REVERIFY_AT_ACTIVATION',
+  'PLUGIN_AUDIT_MAX_ROWS',
   'PLUGIN_ALLOW_INSECURE_DOWNLOAD',
   'PLUGIN_DOWNLOAD_PRIVATE_HOSTS',
   'PLUGIN_DOWNLOAD_USE_PROXY',
@@ -51,12 +53,17 @@ db.insertTrustedKey({
   added_by: 'test',
 });
 
-/** The files of a signed plugin. `manifest` overrides any field, after signing. */
-function pluginFiles({ name = 'probe', version = '1.0.0', code, manifest = {} } = {}) {
+/** The files of a signed plugin. `manifest` overrides any field, after signing. `extra` adds files to dist/. */
+function pluginFiles({ name = 'probe', version = '1.0.0', code, manifest = {}, extra = {} } = {}) {
   const content = Buffer.from(code ?? 'exports.createPlugin = async () => {};\n');
-  const hash = distHashOfFiles([{ rel: 'index.js', content }]);
+  const more = Object.entries(extra);
+  const hash = distHashOfFiles([
+    { rel: 'index.js', content },
+    ...more.map(([rel, bytes]) => ({ rel, content: bytes })),
+  ]);
   return {
     'dist/index.js': content,
+    ...Object.fromEntries(more.map(([rel, bytes]) => [`dist/${rel}`, bytes])),
     'mcp-plugin.json': Buffer.from(
       JSON.stringify({
         manifestVersion: '2',
@@ -160,6 +167,7 @@ module.exports = {
   installRoot: path.join(workspace, 'plugins', '.installed'),
   /** Staging directories that exist now. */
   staged: () => fs.readdirSync(path.join(workspace, 'staging')).filter((name) => name.startsWith('mcpod-')),
+  pluginFiles,
   pluginZip,
   writeZip,
   writeDirectory,

@@ -57,7 +57,6 @@ function install(db, id, declaredTools) {
     name: id.split('@')[0],
     version: '1.0.0',
     manifest_json: JSON.stringify({ capabilities: { tools: declaredTools } }),
-    bundle_blob: Buffer.from(''),
     dist_hash: 'sha256:test',
     bundle_size_bytes: 0,
     signature_data: null,

@@ -147,7 +147,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     rules.
   - A download connects directly even when `HTTPS_PROXY` is set. `PLUGIN_DOWNLOAD_USE_PROXY` sends it
     through the proxy, as before.
-  - A download has five minutes in all (`PLUGIN_DOWNLOAD_TIMEOUT_MS`).
+  - A download has five minutes in all (`PLUGIN_DOWNLOAD_TIMEOUT_MS`). Three run at a time, and another
+    is refused with `DOWNLOAD_BUSY`.
   - `PLUGIN_MAX_DOWNLOAD_BYTES` is a plain number of bytes, at most 512 MiB. The server does not start
     with any other value; `64MiB` used to mean 64 bytes, and `0` the default.
   - An archive on the server's own disk is limited too, to the same size unless
@@ -162,9 +163,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the marketplace answers at.
   - A copy of `registry-tools` or `marketplace` that does not ship with the server no longer looks for
     the server's code in the working directory. Its tools answer with an error.
+- **On an Ubuntu host the application belongs to root, and root takes nothing from it.** An existing
+  host moves over with the next installer run.
+  [Upgrading](docs/UPGRADING.md#the-ubuntu-installer-and-push-to-deploy) lists who has to change
+  something, and the setting for it where there is one.
+  - `/opt/mcp-open-discovery` is owned by root (was `mcpod`), and the service only reads it.
+  - The installer installs the files git tracks (was the whole working tree, a `.env` and `data/`
+    included). It does not run from `/opt/mcp-open-discovery` or from files `mcpod` owns.
+  - The installer's build runs in a sandboxed systemd unit and takes no npm setting from the shell or
+    `~/.npmrc`. Proxy variables still reach it.
+  - `od-deploy` takes its settings from `/etc/mcp-open-discovery/od-deploy.conf` and no longer from
+    `OD_*` environment variables, and refuses a commit that tracks a symbolic link.
+  - The installer no longer writes `/etc/snmp/snmp.conf` or `/usr/share/snmp/mibs`. The MIB files are
+    the service's own, in `/usr/local/share/mcp-open-discovery/mibs`.
+- **An installed plugin is held to the signature policy when it activates, and the plugin audit log has
+  a size.** [Upgrading](docs/UPGRADING.md#what-an-installed-plugin-may-do) lists who has to change
+  something.
+  - A plugin that was installed without a signature activates only while the server allows unsigned
+    installs (`PLUGIN_ALLOW_UNSIGNED_NETWORK` on, `REQUIRE_SIGNATURES` and `PLUGIN_REQUIRE_SIGNED` off).
+    Built-ins are not affected.
+  - `mcp_od_registry_update` refuses a bundle that is a release of another plugin.
+  - The plugin audit log keeps the newest 10,000 entries and replaces older ones with a count.
+    `PLUGIN_AUDIT_MAX_ROWS` keeps up to 1,000,000.
+  - A revoked signing key cannot be added again under another id, by the tool or through
+    `VIBEFORGE_PUBLIC_KEY_PEM`. No setting turns this off.
 
 ### Security
 
+- **What an install, an image build and CI download is pinned to its content.** Container images are
+  named by digest, `cloudflared`, the MIB files and the merge bar's gitleaks have a SHA-256 that is
+  checked before use, and better-sqlite3 is compiled instead of downloaded in the installer,
+  `od-deploy`, the image and CI. Dependabot raises images, actions and npm packages.
+  [What is pinned](docs/INSTALL.md#what-is-pinned) also lists what is not.
+- **The installer keeps secrets off command lines and out of readable files.** The broker password
+  goes to `rabbitmqctl` on standard input, and a file with secrets has mode `0600` or `0640` from the
+  moment it exists.
+- **The installer ends with a check of who can write what root runs**, which
+  `scripts/check_install_ownership.sh` repeats at any time.
+- **What an operator decided about a plugin stays decided, and shows.**
+  - A capability that was switched off stays off when its plugin leaves it out for a while and then
+    registers it again.
+  - `PLUGIN_REVERIFY_AT_ACTIVATION` checks signatures again at every activation, so that revoking a key
+    also stops the plugins it signed. It is off by default. A start then names those plugins in a
+    warning.
+  - A refused install is in the audit log, with the caller and the reason.
+    `mcp_od_registry_audit_log` reads further back with `before_id`, and reads every plugin's entries,
+    removed ones too, when `plugin_id` is left out.
+  - An audit entry is at most 2 KiB, whatever the caller sent.
+  - The server logs an error when `VIBEFORGE_PUBLIC_KEY_PEM` is not the key it trusts under that id.
+  - `mcp_od_store_list_policies` and `mcp_od_store_security_report` show whether an unsigned plugin can
+    be installed from a URL, and the settings behind it. `mcp_od_store_verify` and
+    `mcp_od_store_rescan` list files beside `dist/`.
+  - Checking a large plugin at activation no longer keeps other requests waiting, and the database no
+    longer stores a second copy of each archive.
+  - Two plugins that activate at the same time no longer share each other's `require()` checks.
+  - An install directory in use by a running server is not taken over, however long the operation takes.
+    When several servers on the same directory find what a crashed one left, only one of them takes it over.
 - **What the plugin sandbox child can do to the server is bounded.**
   [Plugin sandboxing](docs/PLUGIN_SANDBOXING.md#limits-on-what-the-child-sends) lists the limits.
   - A routed plugin registers only the capabilities its manifest declares or, for `openapi-bridge`,
@@ -183,6 +237,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     characters, and an activation error in the child's words is marked as reported by it.
   - The child can still stop or suspend the server with a signal, which
     [Signals](docs/PLUGIN_SANDBOXING.md#signals) describes.
+- **A plugin in the sandbox cannot call the server's own `/mcp`.** The HTTP transport answers it with 403,
+  also with OAuth off; other local clients need no token, as before. This works on Linux. Elsewhere the
+  server warns at start-up when OAuth is off
+  ([There is no network permission](docs/PLUGIN_SANDBOXING.md#there-is-no-network-permission)).
+- **The sandbox child restarts by itself** when it exits with no call in flight, at most 3 times in 10
+  minutes. It exits when its server is killed, and a call that the client cancels is cancelled in the
+  child.
+- **`file` in `OPENAPI_BRIDGE_CONFIG` may not contain `*`**, which the sandbox's grant would read as a
+  wildcard. Such a path fails the activation of `openapi-bridge`.
 - **Plugin installs read less, wait less and say less.**
   - A local source is opened only when it is a regular file within the size limit, and it is read once:
     the checksum, the signature and the install all work on the same bytes.
@@ -413,6 +476,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Two processes no longer write the credential store at once after a lock is released or broken.** A
+  process waiting for `mcp_creds_store.lock` took a lock released at that moment for a stale one, and
+  could move aside the lock another process had just taken. A third process could then take the lock as
+  well, and one of the two updates was lost. A released lock is no longer stale, only one process at a
+  time can break a stale one, and it checks the lock again before it removes it. A process whose lock
+  was broken no longer deletes the next holder's lock. The credentials and proxmox plugins both have
+  the fix.
 - **Installing a release of a built-in plugin replaces the built-in.** While the built-in was
   serving, `mcp_od_registry_install` with `auto_activate`, `mcp_od_store_install` with `autoLoad` and
   `mcp_od_registry_activate` failed with `Tool <name> is already registered`. They left the release

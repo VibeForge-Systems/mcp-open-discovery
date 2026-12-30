@@ -12,6 +12,7 @@ import type {
   TransportStartResult,
 } from '../../types';
 import { sandboxStatus } from '../../plugins/plugin-tier-runtime';
+import { refuseSandboxPeers, warnIfSandboxCanCallServer } from '../../sandbox/loopback-guard';
 import { forgetSessionLevel } from '../../runtime/logging';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
 import { createLogger } from '../../utils/logger';
@@ -503,6 +504,7 @@ export async function startStreamableHttpTransport(
   // is decided once the socket is bound, from the address it bound.
   const requestValidation = createHttpRequestValidation(config);
   app.use(requestValidation.handler);
+  app.use(config.mcpPath, refuseSandboxPeers());
 
   // No prototype: a session id is looked up here straight from a request header, and `constructor`
   // or `toString` must be an unknown session rather than an inherited function.
@@ -549,6 +551,7 @@ export async function startStreamableHttpTransport(
         sessionIdleTimeoutMs: limits.idleTimeoutMs,
         maxSessions: limits.maxSessions,
       });
+      warnIfSandboxCanCallServer(config.oauthEnabled);
       sessionLimiter.start();
       resolve({ app, server: httpServer, sessions, sessionLimiter });
     });

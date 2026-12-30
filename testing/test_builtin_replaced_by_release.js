@@ -399,19 +399,22 @@ async function gateCases() {
         const url = `http://127.0.0.1:${web.address().port}/probe.zip`;
         await assert.rejects(h.manager.update('gate-probe', url), /waits for review/);
       } finally {
-        delete process.env.PLUGIN_ALLOW_UNSIGNED_NETWORK;
         web.close();
       }
       // The review takes days, and the operator goes on using the server.
       await h.manager.setCapabilityEnabled('gate-probe@1.2.0', 'tool', 'gate_probe_other', false);
       await h.manager.deactivate('gate-probe@1.2.0');
-      await h.manager.activate('gate-probe@1.4.0');
+      try {
+        await h.manager.activate('gate-probe@1.4.0');
+      } finally {
+        delete process.env.PLUGIN_ALLOW_UNSIGNED_NETWORK;
+      }
       assert.deepEqual(off('1.4.0'), { ...ALL_OFF, tools: ['gate_probe_other', 'gate_probe_tool'] });
       assert.deepEqual(await served(), { tools: [], resources: [], prompts: [] });
       await h.manager.setCapabilityEnabled('gate-probe@1.4.0', 'tool', 'gate_probe_other', true);
     });
 
-    await check('a name the new version no longer registers leaves no row behind', async () => {
+    await check('a name the new version does not register leaves a row only when it is switched off', async () => {
       const entry = `module.exports.createPlugin = async (server) => {
   server.registerTool('gate_probe_other', { description: 'Probe.' }, async () => ({ content: [] }));
 };
@@ -419,9 +422,10 @@ async function gateCases() {
       const capabilities = { tools: ['gate_probe_other'], resources: [], prompts: [] };
       await h.manager.update('gate-probe', probe(dir, '1.5.0', { entry, capabilities }));
       const names = h.db.getCapabilityStates(['gate-probe@1.5.0']).map((row) => row.name);
-      assert.deepEqual(names, ['gate_probe_other']);
+      assert.deepEqual(names, ['gate_probe_other', 'gate_probe_tool', 'gate_probe_resource', 'gate_probe_prompt']);
+      assert.deepEqual(off('1.5.0'), ALL_OFF);
       const entry150 = h.db.getAuditLog('gate-probe@1.5.0', 50).find((row) => row.event === 'hot_swap_completed');
-      assert.deepEqual(JSON.parse(entry150.detail).keptDisabled, { tools: [], resources: [], prompts: [] });
+      assert.deepEqual(JSON.parse(entry150.detail).keptDisabled, ALL_OFF);
     });
 
     await check('an update takes the switches of the version that served, not of a newer unused one', async () => {

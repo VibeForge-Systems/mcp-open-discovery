@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # SPDX-License-Identifier: MPL-2.0
 #
 # od-deploy — deploy one release tag to a host that scripts/install_ubuntu.sh
@@ -8,6 +8,7 @@
 #   od-deploy <tag>                build the tag beside the live release, then switch
 #   od-deploy --allow-older <tag>  the same, for a tag older than the live release
 #   od-deploy --rollback           put back the release and the state the last deploy replaced
+#   od-deploy --config <file> ...  any of these, with the settings in <file>
 #
 # It runs as root, normally started by the repository's post-receive hook
 # through od-deploy-push, the one command the deploy account may run as root,
@@ -43,10 +44,45 @@
 
 set -euo pipefail
 
-# Every path and name is a variable so testing/test_push_deploy.js can drive
-# this file against a temporary directory with stubbed system commands. On a
-# host they are not a way in: sudo resets the environment, so the deploy
-# account reaches this script with the defaults below.
+# NOTHING IS TAKEN FROM THE CALLER'S ENVIRONMENT. `-p` on the first line keeps bash from reading
+# BASH_ENV or importing functions, and everything the caller exported is dropped here, so no
+# variable decides what root reads, writes or runs, for this script or a command it starts.
+for name in $(compgen -e); do unset -v "$name" 2>/dev/null || true; done
+umask 022
+
+# Paths, names and limits have the defaults below. Root changes one in CONFIG, a line per setting,
+# NAME=value, under the names used below (docs/OPERATIONS.md, "Push to deploy"). It is read, not
+# sourced. testing/test_push_deploy.js drives this file against a temporary directory the same way.
+CONFIG=/etc/mcp-open-discovery/od-deploy.conf
+OWN_CONFIG=false
+SETTINGS=" OD_DEPLOY_REPO OD_DEPLOY_USER OD_APP_DIR OD_APP_USER OD_DATA_DIR OD_ENV_FILE OD_BACKUP_ROOT
+ OD_LIVE_RECORD OD_LOG_DIR OD_BUILD_HOME OD_LOCK_FILE OD_SERVICE OD_HEALTH_URL OD_ALLOWED_SIGNERS
+ OD_MAIN_REF OD_KEEP OD_MIN_FREE_MB OD_HEALTH_TRIES OD_HEALTH_INTERVAL OD_PATH "
+
+config_refused() {
+	printf 'od-deploy: %s\n' "$*" >&2
+	exit 1
+}
+if [[ $# -ge 3 && "$1" == --config ]]; then
+	CONFIG="$2"
+	OWN_CONFIG=true
+	shift 2
+	[[ -e "$CONFIG" ]] || config_refused "no such file: ${CONFIG}"
+fi
+if [[ -e "$CONFIG" || -L "$CONFIG" ]]; then
+	# -O: owned by the account this runs as, which on a host is root.
+	[[ -f "$CONFIG" && ! -L "$CONFIG" && -O "$CONFIG" && -z "$(PATH=/usr/bin:/bin find "$CONFIG" -perm /022)" ]] \
+		|| config_refused "${CONFIG} must be a regular file that root owns and nobody else can write"
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		[[ -n "$line" && "$line" != \#* ]] || continue
+		name="${line%%=*}"
+		[[ "$line" == *=* && "$name" =~ ^OD_[A-Z_]+$ && "${SETTINGS//$'\n'/ }" == *" ${name} "* ]] \
+			|| config_refused "${CONFIG}: not a setting: ${name}"
+		printf -v "$name" '%s' "${line#*=}"
+	done <"$CONFIG"
+fi
+export PATH="${OD_PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}"
+
 REPO="${OD_DEPLOY_REPO:-/srv/od-deploy/mcp-open-discovery.git}"
 REPO_USER="${OD_DEPLOY_USER:-oddeploy}"
 APP_DIR="${OD_APP_DIR:-/opt/mcp-open-discovery}"
@@ -55,7 +91,7 @@ DATA_DIR="${OD_DATA_DIR:-/var/lib/mcp-open-discovery}"
 ENV_FILE="${OD_ENV_FILE:-/etc/mcp-open-discovery/server.env}"
 BACKUP_ROOT="${OD_BACKUP_ROOT:-/var/backups/mcp-open-discovery}"
 # Root's own record of which commit is live. APP_DIR/REVISION says the same,
-# for people, but the service account can rewrite that file.
+# for people, but on a tree an earlier od-deploy built the service account can rewrite that file.
 LIVE_RECORD="${OD_LIVE_RECORD:-/var/lib/od-deploy/live-commit}"
 LOG_DIR="${OD_LOG_DIR:-/var/log/mcp-open-discovery-deploy}"
 # The build's HOME, and with it npm's cache and node-gyp's: the service
@@ -89,6 +125,7 @@ usage() {
 usage: od-deploy <tag>                deploy a release tag (v1.2.3, v1.0.0-beta.2)
        od-deploy --allow-older <tag>  deploy a tag older than the live release
        od-deploy --rollback           restore the release and state the last deploy replaced
+       od-deploy --config <file> ...  the same, with the settings in <file>
 EOF
 	exit 1
 }
@@ -117,7 +154,8 @@ case "$1" in
 		;;
 esac
 
-[[ "${EUID}" -eq 0 || "${OD_DEPLOY_ALLOW_NONROOT:-}" == 1 ]] || die "must run as root"
+# With settings of its own another account may run this too: it then has only its own rights.
+[[ "${EUID}" -eq 0 || "$OWN_CONFIG" == true ]] || die "must run as root"
 [[ "$KEEP" =~ ^[0-9]+$ ]] || die "OD_KEEP must be a whole number"
 
 # ---------------------------------------------------------------- logging --
@@ -143,6 +181,7 @@ TEE_PID=$!
 umask "$previous_umask"
 # A tree being built that must not outlive a failure; empty once it is live.
 HALF_BUILT=""
+# shellcheck disable=SC2329 # the EXIT trap below calls it
 finish() {
 	local status=$?
 	[[ -z "$HALF_BUILT" ]] || rm -rf -- "$HALF_BUILT"
@@ -185,8 +224,7 @@ detached_as() {
 # in a transient unit of its own. The build is pushed code: npm ci runs every
 # dependency's lifecycle scripts, dev dependencies' included, and npm run
 # build runs the release's own. Run through runuser it saw the host as the
-# service account does: that account owns the live tree and the one kept for
-# --rollback, and can read the server's state and server.env. The unit is
+# service account does: that account can read the server's state and server.env. The unit is
 # confined like the service (install_ubuntu.sh writes its unit), and tighter
 # where a build needs less:
 #   - the filesystem is read-only (ProtectSystem=strict) except for the tree
@@ -203,10 +241,9 @@ detached_as() {
 # systemd ends whatever a step leaves running when the step ends: all of it
 # is in the unit's cgroup.
 #
-# HOME is BUILD_HOME, not DATA_DIR as for the installer's build: npm reads
-# ~/.npmrc, and reuses what its cache and node-gyp's hold (a cached prebuilt
-# SQLite addon is not checked against anything), and the running server can
-# write DATA_DIR. A server that could plant those would choose what the next
+# HOME is BUILD_HOME, not DATA_DIR: npm reads
+# ~/.npmrc, and reuses what its cache and node-gyp's hold, and the running
+# server can write DATA_DIR. A server that could plant those would choose what the next
 # release is built from. BUILD_HOME is the service account's, in a directory
 # of root's, so that account cannot put a link in its place either, and the
 # service's own unit cannot write it.
@@ -218,13 +255,19 @@ detached_as() {
 # lock descriptor, so the lock is held for as long as a step runs. Keep the
 # command to fixed words: systemd 254 and later expand `$NAME` in it, as they
 # do in ExecStart=.
+#
+# better-sqlite3 is compiled rather than downloaded: its release publishes no
+# checksum for the prebuilt binary. With the headers of the installed Node.js
+# present, as Ubuntu's npm brings them, nothing is fetched for it.
 build_step() {
 	local tree="$1"
 	shift
+	local -a native=(--setenv=npm_config_build_from_source=true)
+	[[ ! -f /usr/include/node/node.h ]] || native+=(--setenv=npm_config_nodedir=/usr)
 	systemd-run --quiet --wait --pipe --collect \
 		--uid="$APP_USER" --gid="$APP_USER" \
 		-p WorkingDirectory="$tree" \
-		--setenv=HOME="$BUILD_HOME" \
+		--setenv=HOME="$BUILD_HOME" "${native[@]}" \
 		-p ProtectSystem=strict \
 		-p ReadWritePaths="$tree" \
 		-p ReadWritePaths="$BUILD_HOME" \
@@ -333,8 +376,7 @@ wait_healthy() {
 	return 1
 }
 
-# Read as the service account, which owns the tree: a build can leave
-# package.json a link to any file. Read as root, the first "version" line of a
+# Read as the service account: a build can leave package.json a link to any file. Read as root, the first "version" line of a
 # file only root may read would be echoed to whoever pushed.
 tree_version() {
 	local json
@@ -342,8 +384,25 @@ tree_version() {
 	sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' <<<"$json" | head -n 1
 }
 
+# The commit a tree's REVISION names, or nothing. Read as the service account, for the same reason.
+tree_revision() {
+	local id
+	id="$(detached_as "$APP_USER" head -n 1 -- "$1/REVISION" 2>/dev/null || true)"
+	[[ ! "$id" =~ ^[0-9a-f]{40,64}$ ]] || printf '%s\n' "$id"
+}
+
+# Makes a tree the service account's build wrote this account's own (root's), so that the service
+# reads the release it runs and cannot change it. Called once that account has no process left, so
+# none can still have a file open. Only what the service account owns gets its mode widened: a file of
+# root's with secrets, such as docker/.env, stays as it is.
+seal_tree() {
+	find "$1" -xdev ! -type l -user "$APP_USER" -exec chmod u+rwX,go+rX,go-w,u-s,g-s {} + \
+		&& find "$1" -xdev ! -type l -perm /022 -exec chmod go-w {} + \
+		&& find "$1" -xdev \( -user "$APP_USER" -o -group "$APP_USER" \) -exec chown -h "${EUID}:$(id -g)" {} +
+}
+
 # Ends every process the service account still runs, once the service is
-# stopped and before root copies or moves what that account owns.
+# stopped and before root copies, moves or takes over what that account owns.
 # `systemctl stop` ends what runs in the service's own cgroup, and nothing
 # else. The build's units end what each step leaves behind, but the account
 # can run other things: what runuser starts here as it, and whatever else
@@ -370,6 +429,7 @@ existing_dir() {
 }
 
 # Newest first. Names end in a UTC timestamp, so name order is age order.
+# shellcheck disable=SC2012 # the names are od-deploy's own, without spaces or newlines
 newest_first() { ls -1d "$@" 2>/dev/null | sort -r || true; }
 
 # Keep the newest $KEEP of each kind and remove the rest, so a host does not
@@ -419,6 +479,8 @@ restore_previous() {
 	# skipped past says so itself.
 	mv -- "$APP_DIR" "$set_aside" || return 1
 	mv -- "$prev" "$APP_DIR" || return 1
+	# A tree an earlier od-deploy or installer left is the service account's.
+	seal_tree "$APP_DIR" || info "warning: could not take ownership of all of ${APP_DIR}"
 	rsync -a --delete --exclude .npm "${backup}/data/" "${DATA_DIR}/" || return 1
 	if [[ -f "${backup}/server.env" ]] && ! cmp -s "${backup}/server.env" "$ENV_FILE"; then
 		cp -p -- "${backup}/server.env" "$ENV_FILE"
@@ -437,6 +499,9 @@ if [[ "$MODE" == rollback ]]; then
 	backup="$(newest_first "${BACKUP_ROOT}"/*/ | head -n 1)"
 	backup="${backup%/}"
 	[[ -n "$backup" && -f "${backup}/prev-dir" ]] || die "no state copy under ${BACKUP_ROOT}; nothing to roll back to"
+	# It names the tree to put live, so it has to be one this account wrote.
+	[[ -O "$BACKUP_ROOT" && -O "$backup" && ! -L "$backup" && -O "${backup}/prev-dir" ]] \
+		|| die "${backup} was not written by od-deploy; nothing changed"
 	stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 	info "restoring $(cat "${backup}/prev-dir") and ${backup}/data"
 	restored=0
@@ -444,7 +509,8 @@ if [[ "$MODE" == rollback ]]; then
 	if ((restored == 0)); then
 		# This state copy described the release that is live again; it is used up.
 		rm -rf -- "$backup"
-		say "Rolled back to $(cat "${APP_DIR}/REVISION" 2>/dev/null || echo 'the previous release')"
+		restored_commit="$(tree_revision "$APP_DIR")"
+		say "Rolled back to ${restored_commit:-the previous release}"
 		exit 0
 	fi
 	((restored == 2)) && die "nothing changed: ${backup} is not a complete state copy"
@@ -458,7 +524,7 @@ say "Checking ${TAG}"
 # Before anything changes: a health check that cannot be made would withdraw
 # a good release.
 health_at="$(health_url)" \
-	|| die "cannot make a health URL from HTTP_HOST and HTTP_PORT in ${ENV_FILE}; fix them, or as root set OD_HEALTH_URL"
+	|| die "cannot make a health URL from HTTP_HOST and HTTP_PORT in ${ENV_FILE}; fix them, or set OD_HEALTH_URL in ${CONFIG}"
 info "health check: ${health_at}"
 [[ -d "$REPO" ]] || die "no repository at ${REPO}"
 # The ref is read ONCE. Everything after this line names objects by id, so a
@@ -493,6 +559,14 @@ else
 fi
 info "${TAG} is ${commit}, on ${MAIN_REF#refs/heads/}"
 
+# The tree is a pusher's choice, and a symbolic link in it would send whatever
+# is later written or read under its name to another place on the host. A
+# release tracks none, so a commit with one is refused, before it is unpacked.
+tracked="$(repo_git ls-tree -r "$commit")" || die "could not list the files of ${TAG}"
+link="$(grep -m 1 '^120000 ' <<<"$tracked" || true)"
+[[ -z "$link" ]] || die "${TAG} tracks a symbolic link, which a release may not: ${link#*$'\t'}"
+! grep -q $'\tREVISION/' <<<"$tracked" || die "${TAG} tracks a directory named REVISION; od-deploy writes a file there"
+
 # What is live, by root's record when there is one. A host od-deploy has not
 # deployed to yet has none, and APP_DIR/REVISION, when someone wrote one by
 # hand, only answers "is this tag already live".
@@ -500,7 +574,7 @@ live_commit="$(live_record)"
 recorded=true
 if [[ -z "$live_commit" ]]; then
 	recorded=false
-	live_commit="$(cat "${APP_DIR}/REVISION" 2>/dev/null || true)"
+	live_commit="$(tree_revision "$APP_DIR")"
 fi
 
 # The record says what od-deploy last put live; APP_DIR/REVISION says what
@@ -509,12 +583,11 @@ fi
 # Every check below would then reason about a release that is no longer
 # live, and a tag newer than the record could quietly replace a newer tree.
 # So a record the tree does not match stops the deploy, until root has
-# looked and says so with --allow-older. REVISION is read as the service
-# account, which owns the tree, and is only repeated when it is a commit id.
+# looked and says so with --allow-older. REVISION is only repeated when it is a
+# commit id.
 tree_matches=true
 if [[ "$recorded" == true ]]; then
-	tree_commit="$(detached_as "$APP_USER" head -n 1 -- "${APP_DIR}/REVISION" 2>/dev/null || true)"
-	[[ "$tree_commit" =~ ^[0-9a-f]{40,64}$ ]] || tree_commit=""
+	tree_commit="$(tree_revision "$APP_DIR")"
 	if [[ "$tree_commit" != "$live_commit" ]]; then
 		tree_matches=false
 		shown="${tree_commit:0:12}"
@@ -587,13 +660,16 @@ HALF_BUILT="$new_dir"
 # content, so it is unpacked by the account that owns the repository, not by
 # root: tar then cannot write outside what that account may write, or set an
 # owner or a mode root would give. The tree is handed to the service account
-# after, as before.
+# after, for the build.
 # detached_as with the archive on stdin (detached_as itself reads /dev/null).
 chown "${REPO_USER}:" "$new_dir"
 repo_git archive --format=tar "$commit" \
 	| setsid -w runuser -u "$REPO_USER" -- tar -x --no-same-owner -C "$new_dir" 9>&-
-printf '%s\n' "$commit" >"${new_dir}/REVISION"
-chown -R "${APP_USER}:" "$new_dir"
+# Written by the account that unpacked the tree, not by root. The commit has no
+# link this could follow: checked above.
+printf '%s\n' "$commit" \
+	| setsid -w runuser -u "$REPO_USER" -- tee -- "${new_dir}/REVISION" 9>&- >/dev/null
+chown -hR "${APP_USER}:" "$new_dir"
 # A unit whose ReadWritePaths= does not exist fails to start. BUILD_HOME's
 # directory is root's and a real directory, as the lock's is, so no other
 # account has put BUILD_HOME, or a link in its place, there.
@@ -622,6 +698,7 @@ info "built ${new_version} (${short})"
 
 say "Switching"
 mkdir -p -- "$BACKUP_ROOT"
+chown "${EUID}:$(id -g)" "$BACKUP_ROOT"
 chmod 700 "$BACKUP_ROOT"
 # A state copy without these two files would be the newest one, and the one
 # --rollback picks; so it is complete, or it is not there.
@@ -640,6 +717,8 @@ switch_in() {
 	STEP="stopping ${SERVICE}"
 	systemctl stop "$SERVICE" || return 1
 	end_app_processes
+	STEP="taking ownership of ${new_dir}"
+	seal_tree "$new_dir" || return 1
 	# Copied with the server stopped, so the SQLite files and the credential
 	# store are one consistent set (docs/OPERATIONS.md, "Taking a consistent copy").
 	STEP="copying ${DATA_DIR} to ${backup}/data"

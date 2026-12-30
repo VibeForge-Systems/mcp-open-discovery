@@ -65,14 +65,9 @@ opens its plugin database with it during startup, so it stops there.
 npm rebuild better-sqlite3
 ```
 
-The systemd service runs `/usr/bin/node` from `/opt/mcp-open-discovery` as the `mcpod` account, so
-rebuild there as that account:
-
-```bash
-cd /opt/mcp-open-discovery
-sudo runuser -u mcpod -- env HOME=/var/lib/mcp-open-discovery npm rebuild better-sqlite3
-sudo systemctl restart mcp-open-discovery
-```
+Under systemd, run the installer again from your checkout with the options of the original install.
+It builds the application with the Node.js the service runs
+([Upgrading an Ubuntu install](OPERATIONS.md#ubuntu-with-systemd)).
 
 ### `dist directory missing for plugin <name>`
 
@@ -678,6 +673,23 @@ grant that does not cover the deployment's layout. They are followed by
 the server process, which removes the boundary, so use it only to get running while the cause is
 fixed ([Sandbox tier](ENVIRONMENT_VARIABLES.md#sandbox-tier),
 [The tiers](PLUGIN_SANDBOXING.md#the-tiers--what-is-built-and-what-is-not)).
+
+### `The plugin sandbox is not restarted automatically` or `The plugin sandbox is not restarted again`
+
+**Cause.** The sandbox child exited while a call was waiting for it, broke a limit, or exited more than 3
+times in 10 minutes. Its plugins, `prompts` and `openapi-bridge` by default, stay listed, and every call
+to them reports an unknown outcome. The lines before it, marked `[shared]`, are what the child wrote.
+
+**Fix.** Call `mcp_od_registry_deactivate` and then `mcp_od_registry_activate` for one of these plugins,
+which brings the child back with all of them, or restart the server.
+
+### `OAuth is off and a plugin runs in the sandbox, which can call every tool of this server over HTTP`
+
+**Cause.** The server recognises requests of its sandbox child on Linux only
+([There is no network permission](PLUGIN_SANDBOXING.md#there-is-no-network-permission)), and this one
+runs on another system or cannot read `/proc`.
+
+**Fix.** Turn OAuth on ([its settings](ENVIRONMENT_VARIABLES.md#http-and-oauth)), or use stdio.
 
 ### `No plugin is run in the sandbox, because this process was started without --disable-sigusr1`
 

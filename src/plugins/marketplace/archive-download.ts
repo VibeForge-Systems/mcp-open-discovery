@@ -7,7 +7,7 @@ import tls from 'tls';
 
 import { booleanEnv } from '../../runtime/boolean-env';
 import { createLogger } from '../../utils';
-import { downloadTimeoutMs, maxArchiveFileBytes, maxDownloadBytes } from '../integrity/archive-limits';
+import { auditMaxRows, downloadTimeoutMs, maxArchiveFileBytes, maxDownloadBytes } from '../integrity/archive-limits';
 import { installSourceRoots } from './install-source';
 
 /**
@@ -44,6 +44,7 @@ export type DownloadErrorCode =
   | 'DOWNLOAD_TIMEOUT'
   | 'DOWNLOAD_TOO_LARGE'
   | 'DOWNLOAD_NOT_AN_ARCHIVE'
+  | 'DOWNLOAD_BUSY'
   | 'DOWNLOAD_FAILED';
 
 export class DownloadError extends Error {
@@ -166,6 +167,7 @@ export function assertInstallSourceSettings(): void {
   maxDownloadBytes();
   maxArchiveFileBytes();
   downloadTimeoutMs();
+  auditMaxRows();
   privateDownloadHosts();
   installSourceRoots();
 }
@@ -375,8 +377,32 @@ async function readBody(response: http.IncomingMessage, limit: number): Promise<
   return Buffer.concat(chunks, total);
 }
 
-/** Download the plugin archive a URL names, following at most MAX_REDIRECTS redirects. */
+/**
+ * Downloads that may run at once, whoever asked for them. Each one is held in memory, up to
+ * PLUGIN_MAX_DOWNLOAD_BYTES, and none of them holds a plugin's lifecycle lock.
+ */
+export const MAX_CONCURRENT_DOWNLOADS = 3;
+let downloadsRunning = 0;
+
+/** Download the plugin archive a URL names. Refused, not queued, while too many others run. */
 export async function downloadPluginArchive(source: string): Promise<Buffer> {
+  if (downloadsRunning >= MAX_CONCURRENT_DOWNLOADS) {
+    throw new DownloadError(
+      'DOWNLOAD_BUSY',
+      `${MAX_CONCURRENT_DOWNLOADS} plugin downloads are running already, which is the most at one time. ` +
+        'Try again when one has finished.',
+    );
+  }
+  downloadsRunning += 1;
+  try {
+    return await downloadFollowingRedirects(source);
+  } finally {
+    downloadsRunning -= 1;
+  }
+}
+
+/** One download, following at most MAX_REDIRECTS redirects. */
+async function downloadFollowingRedirects(source: string): Promise<Buffer> {
   const limit = maxDownloadBytes();
   const timeoutMs = downloadTimeoutMs();
   const deadline = AbortSignal.timeout(timeoutMs);
@@ -415,7 +441,8 @@ export async function downloadPluginArchive(source: string): Promise<Buffer> {
     if (error instanceof DownloadError) {
       throw error;
     }
-    const detail = error instanceof Error ? error.message : String(error);
+    // It can name the host, and a host is as long as the caller makes it.
+    const detail = (error instanceof Error ? error.message : String(error)).slice(0, 200);
     const proxyHint =
       (process.env.HTTPS_PROXY || process.env.https_proxy) && !booleanEnv('PLUGIN_DOWNLOAD_USE_PROXY')
         ? ' A proxy is configured in the environment, and plugin downloads use it only with PLUGIN_DOWNLOAD_USE_PROXY=true.'

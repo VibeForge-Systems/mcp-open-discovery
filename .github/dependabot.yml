@@ -1,0 +1,47 @@
+# Raises what the repository pins: image digests, action commits and npm packages. What it cannot
+# read, scripts/lib/pins.env and the merge bar's tools, is raised by hand (CONTRIBUTING.md, "Raising a
+# pin").
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: weekly
+    groups:
+      images:
+        patterns: ['*']
+    ignore:
+      # A new Node.js major is a change to engines.node and the plugins' targets, not a pin.
+      - dependency-name: node
+        update-types: ['version-update:semver-major']
+
+  - package-ecosystem: docker-compose
+    directory: /docker
+    schedule:
+      interval: weekly
+    groups:
+      images:
+        patterns: ['*']
+    ignore:
+      # A PostgreSQL major does not open the data directory of an earlier one.
+      - dependency-name: postgres
+        update-types: ['version-update:semver-major']
+      - dependency-name: node
+        update-types: ['version-update:semver-major']
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+        exclude-patterns: ['@modelcontextprotocol/sdk', '@vibeforge-systems/*', 'amqplib']

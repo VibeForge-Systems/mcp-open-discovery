@@ -33,3 +33,5 @@ test_discovery_claims_sandbox_ipc.js
 test_sandbox_advertisement_policy.js
 test_sandbox_child_limits.js
 test_debug_signal_guard.js
+test_sandbox_loopback_refused.js
+test_sandbox_child_lifecycle.js

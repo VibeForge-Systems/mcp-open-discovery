@@ -187,6 +187,7 @@ const MUST_EXIST = [
   'test_plugin_staging_cleanup.js',
   'test_uninstall_reclaims_extraction.js',
   'test_install_root_sweep.js',
+  'test_directory_claim_race.js',
   'test_bundle_self_containment.js',
   'test_build_output_is_runnable.js',
   // plugin identity, signing and marketplace — clause (b)
@@ -277,6 +278,11 @@ const MUST_EXIST = [
   'test_sandbox_advertisement_policy.js',
   'test_sandbox_child_limits.js',
   'test_debug_signal_guard.js',
+  // The same clause for the child's network and its end. test_sandbox_loopback_refused.js is the only
+  // suite in which the child calls its own server, and test_sandbox_child_lifecycle.js the only one that
+  // kills the host and looks for the child.
+  'test_sandbox_loopback_refused.js',
+  'test_sandbox_child_lifecycle.js',
   'test_permission_denial_classification.js',
   'test_tool_error_logging.js',
   'test_host_helper_parity.js',
@@ -353,6 +359,9 @@ const MUST_EXIST = [
   'test_install_source_bounds.js',
   'test_plugin_download_policy.js',
   'test_manifest_validation.js',
+  // What may run and what is recorded after the install. Nothing else notices when one of these rules goes.
+  'test_plugin_lifecycle_policy.js',
+  'test_revoked_signer_at_boot.js',
 ];
 
 /**
