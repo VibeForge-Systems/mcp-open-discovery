@@ -296,6 +296,17 @@ removed, whatever its id. What changes is what the tools accept and what they re
 An older server reads a store this version has written. It takes `verify_ssl:false` from the notes
 only where the field is unset, as before.
 
+## The credential store
+
+Nothing changes in the store's format until you
+[migrate it](OPERATIONS.md#protecting-the-credential-store-against-changes-on-disk), which is worth doing
+once every plugin that reads the store is up to date. Two values that used to be accepted are not:
+
+| If                                                                                        | Then                                                                                                                                                                                        |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the `credentials` and `proxmox` plugins do not start, with an error about `MCP_CREDS_KEY` | write the key alone, as 44 characters of base64. The characters that were ignored before, such as quotes or a comment, have to go; the key stays the same. No setting accepts the old value |
+| a credential fails with `the format of an early version`                                  | run the migration, which reads that format and converts it, or enter the secret again with `mcp_od_credentials_update`. No setting reads the format in the server                           |
+
 ## The network tools
 
 The nmap, snmp and net-utils tools check their input before they run anything, and limit what one call

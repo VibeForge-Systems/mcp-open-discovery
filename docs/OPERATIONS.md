@@ -299,7 +299,8 @@ source; only its `.installed/` directory is state.
 | `DATA_DIR/mcp_creds_key`                                                         | The credential store's key, written on first use while `MCP_CREDS_KEY` is unset, mode `0600`.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `DATA_DIR/mcp_creds_key.next`                                                    | Present only while `mcp_od_credentials_rotate_key` runs, or after a rotation a crash interrupted: the new key. The next credential operation finishes or undoes that rotation, whichever matches the store on disk, and removes it. Back it up with the key file when it is present.                                                                                                                                                                                                                 |
 | `DATA_DIR/mcp_creds_store.lock`                                                  | The lock every credential read and write takes, credentials and proxmox alike. Transient; one a crashed process left behind is broken once its process is gone, or after two minutes. `mcp_creds_store.lock.break-*` and `mcp_creds_store.lock.stale-*` beside it exist only while that happens; a later credential operation removes any that a crash left.                                                                                                                                         |
-| `DATA_DIR/mcp_creds_key.superseded-*`, `DATA_DIR/mcp_creds_key.next.discarded-*` | Keys an interrupted rotation's recovery set aside instead of deleting: the previous key when the rotation was completed, the unused new key when it was undone. Each is as sensitive as the key file. Remove them once every credential reads back; stderr reports any value the current key cannot read.                                                                                                                                                                                            |
+| `DATA_DIR/mcp_creds_key.superseded-*`, `DATA_DIR/mcp_creds_key.next.discarded-*` | Keys an interrupted rotation's recovery set aside instead of deleting: the previous key when the rotation was completed, the unused new key when it was undone. Each is as sensitive as the key file. `scripts/creds-store.js` lists and deletes them ([Old key files and backups](#old-key-files-and-backups)); stderr reports any value the current key cannot read.                                                                                                                               |
+| `DATA_DIR/mcp_creds_store.json.backup-*`                                         | The store as it was before a migration, mode `0600`. It is as sensitive as the store.                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `DATA_DIR/mcp_creds_audit.log`                                                   | The credential audit log, and its rotated files `.1` to `.5` ([Audit logs](#audit-logs)).                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `DATA_DIR/mcp_memory.db`, with `mcp_memory.db-wal` and `-shm`                    | The memory-cmdb database, in plaintext, opened and read into memory once, at memory-cmdb's first use. Every `mcp_od_memory_set` and `mcp_od_memory_merge` writes the one key it changes before it answers. If the database refuses, the call is an error, the value stays in memory, and the next write, `mcp_od_memory_save` or `MEMORY_AUTO_SAVE`, on an interval, tries again. `mcp_od_memory_clear` empties the database as well as the process's copy (`plugins/src/memory-cmdb/src/store.ts`). |
 | `DATA_DIR/plugin-staging/`                                                       | Where a plugin archive unpacks during an install. Transient and swept at startup, so a backup can leave it out.                                                                                                                                                                                                                                                                                                                                                                                      |
@@ -355,6 +356,55 @@ The credential store's key is `MCP_CREDS_KEY` when it is set, and otherwise the 
   writes a new key file the first time it encrypts or decrypts a secret, and every read of a secret
   then fails with `Unsupported state or unable to authenticate data`. Restore the matching key file
   over the new one, or set the matching `MCP_CREDS_KEY`.
+
+### Protecting the credential store against changes on disk
+
+A store has one of two formats. In the **plain** format each secret is encrypted, and everything else
+in a record, such as its `url`, can be changed by anyone who can write the file. In the **bound**
+format each secret is tied to its record and field, and each record has a checksum under the key over
+all of its fields. A record that was changed outside the server is then not used: the tools say that
+it `does not verify`, and `mcp_od_credentials_list` marks it `unverified`.
+
+The server writes the plain format until you migrate the store, because an older `credentials` or
+`proxmox` plugin cannot read the bound one. To migrate:
+
+1. Update both plugins, on every server that uses the store, and restart. The built-in ones come with
+   the server. If you installed either from an archive, update that copy.
+2. Run the migration, as the account the server runs as and with its environment:
+
+   ```bash
+   # systemd
+   sudo systemd-run --pipe --wait --uid=mcpod --working-directory=/opt/mcp-open-discovery \
+     -p EnvironmentFile=/etc/mcp-open-discovery/server.env \
+     /usr/bin/node scripts/creds-store.js migrate
+   # Docker Compose
+   docker compose -f docker/compose.yml exec mcp-server node scripts/creds-store.js migrate
+   # from source, in the clone
+   DATA_DIR="$PWD/data" node scripts/creds-store.js migrate
+   ```
+
+3. Check that the credentials work. Then delete the backup the command named: a copy of the store in
+   the plain format, put back under the same key, is accepted. Rotating the key
+   (`mcp_od_credentials_rotate_key`) makes every older copy useless. While `MCP_CREDS_KEY` is set that
+   tool refuses, so keep older copies out of reach of whoever can write to `DATA_DIR`.
+
+The server can stay up. The migration takes the store's lock, writes a backup beside the store, and
+replaces the store in one step. If it cannot read one of the secrets it changes nothing and names the
+credential. Run again on a migrated store, it checks every record and changes nothing.
+
+A plugin that is too old for the bound format fails every credential operation with `expected a JSON
+object, got an array`, and changes nothing. To go back, stop the server and put the backup in place of
+`mcp_creds_store.json`.
+
+The format does not show that a record was removed, or that a record or the whole file was put back
+from an older copy under the same key. Secrets that very early versions wrote with AES-256-CBC are read
+by the migration only. Until then an operation that needs one fails and names the command.
+
+### Old key files and backups
+
+`node scripts/creds-store.js old-files`, run in the same way, lists the keys that rotations set aside
+and the backups that migrations made. `purge --older-than-days 30` says which of them it would delete,
+and with `--yes` deletes them. A key that a stored secret can still only be read with is kept.
 
 ### Files that must be restored together
 

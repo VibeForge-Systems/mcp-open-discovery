@@ -30,8 +30,8 @@ const PLUGINS = ['credentials', 'proxmox'];
 const LOCK_NAME = 'mcp_creds_store.lock';
 const WAITED = 7;
 
-function record(token, pid) {
-  return JSON.stringify({ token, pid, hostname: os.hostname(), takenAt: Date.now() });
+function record(token, pid, more = {}) {
+  return JSON.stringify({ token, pid, hostname: os.hostname(), takenAt: Date.now(), ...more });
 }
 
 function writeAged(file, content, ageMs) {
@@ -44,7 +44,7 @@ function writeAged(file, content, ageMs) {
 // The child: one process that takes the lock while the hooks play the other processes.
 // ---------------------------------------------------------------------------------------------
 
-function child(scenario, plugin, args) {
+async function child(scenario, plugin, args) {
   const lock = path.join(process.env.DATA_DIR, LOCK_NAME);
   const { withCredsLock } = require(path.join(__dirname, '..', 'plugins', 'src', plugin, 'dist', 'creds-crypto.js'));
   const real = { ...fs };
@@ -102,20 +102,20 @@ function child(scenario, plugin, args) {
   }
   // The second process finishes once the module has gone to sleep waiting for it.
   function secondReleasesWhenWaitedFor() {
-    const realWait = Atomics.wait;
+    const realSetTimeout = globalThis.setTimeout;
     let waits = 0;
-    Atomics.wait = (...callArgs) => {
+    globalThis.setTimeout = (...callArgs) => {
       waits += 1;
       if (held.has('second')) {
         otherReleasesLock('second');
       }
-      return realWait(...callArgs);
+      return realSetTimeout(...callArgs);
     };
     return () => waits;
   }
-  function operate() {
+  async function operate() {
     let ran = false;
-    withCredsLock(() => {
+    await withCredsLock(() => {
       ran = true;
       assert.deepEqual([...held], [], 'the operation ran while another process held the lock');
     });
@@ -133,7 +133,7 @@ function child(scenario, plugin, args) {
     const judged = onceAfter('statSync', absent, () => otherTakesLock('second'));
     thirdProcessIsWaiting();
     const waits = secondReleasesWhenWaitedFor();
-    operate();
+    await operate();
     assert.ok(judged(), 'fixture: the absent lock must have been examined');
     assert.deepEqual(seen, ['second'], 'no third process may get the lock while the second holds it');
     assert.ok(waits() > 0, 'the waiter waited for the second process');
@@ -152,7 +152,7 @@ function child(scenario, plugin, args) {
     });
     thirdProcessIsWaiting();
     secondReleasesWhenWaitedFor();
-    operate();
+    await operate();
     assert.ok(judged(), 'fixture: the stale lock must have been judged');
     assert.deepEqual(seen, ['second'], 'no third process may get the lock while the second holds it');
     return;
@@ -168,22 +168,22 @@ function child(scenario, plugin, args) {
       }
       return real.renameSync(from, to);
     };
-    operate();
+    await operate();
     assert.ok(rival, 'fixture: the stale lock must have been renamed aside');
     assert.equal(rival.status, WAITED, `the rival must wait, not break the lock as well: ${rival.stderr}`);
     return;
   }
 
   if (scenario === 'take-or-wait') {
-    Atomics.wait = () => process.exit(WAITED);
-    operate();
+    globalThis.setTimeout = () => process.exit(WAITED);
+    await operate();
     return;
   }
 
   if (scenario === 'release-after-broken') {
     // Our lock is broken while we run. As we release and find it gone, second takes the name.
     let gone;
-    withCredsLock(() => {
+    await withCredsLock(() => {
       real.unlinkSync(lock);
       gone = onceAfter('readFileSync', absent, () => otherTakesLock('second'));
     });
@@ -212,8 +212,60 @@ function child(scenario, plugin, args) {
         return real[name](...callArgs);
       };
     }
-    operate();
+    await operate();
     process.stdout.write(String(count));
+    return;
+  }
+
+  if (scenario === 'waits-without-blocking') {
+    // Another process holds the lock for a while. This one goes on with other work until it is free.
+    otherTakesLock('second');
+    let turns = 0;
+    const ticker = setInterval(() => {
+      turns += 1;
+      if (turns === 20) {
+        otherReleasesLock('second');
+      }
+    }, 5);
+    await operate();
+    clearInterval(ticker);
+    assert.ok(turns >= 20, `the event loop turned ${turns} time(s) during the wait`);
+    return;
+  }
+
+  if (scenario === 'many-waiters') {
+    // Many calls in one process, first waiting for another process and then all at once with the lock
+    // free. None may take the lock of another for one that its own process left behind.
+    let broken = 0;
+    fs.renameSync = (from, to) => {
+      broken += from === lock ? 1 : 0;
+      return real.renameSync(from, to);
+    };
+    const order = [];
+    const callMany = () =>
+      Array.from({ length: 50 }, () =>
+        withCredsLock(() => {
+          assert.equal(JSON.parse(real.readFileSync(lock, 'utf8')).pid, process.pid, 'the lock is ours');
+          assert.deepEqual([...held], [], 'the operation ran while another process held the lock');
+          order.push(order.length);
+        }),
+      );
+    otherTakesLock('second');
+    const waiting = callMany();
+    setTimeout(() => otherReleasesLock('second'), 50);
+    await Promise.all(waiting);
+    await Promise.all(callMany());
+    assert.equal(order.length, 100);
+    assert.equal(broken, 0, 'a live lock was broken');
+    return;
+  }
+
+  if (scenario === 'refuses-a-promise') {
+    await assert.rejects(
+      withCredsLock(async () => undefined),
+      /must not be asynchronous/,
+    );
+    assert.equal(real.existsSync(lock), false, 'the lock is released all the same');
     return;
   }
 
@@ -291,6 +343,41 @@ function main() {
       assert.deepEqual(lockFiles(dir), []);
     });
 
+    check('a lock dated in the future is broken once its file is old, whoever is said to hold it', (dir) => {
+      const future = { takenAt: Date.now() + 24 * 60 * 60 * 1000 };
+      for (const more of [{ hostname: 'another-host.example.com' }, {}]) {
+        // An old file, and one that is itself dated ahead.
+        for (const age of [60_000, -24 * 60 * 60 * 1000]) {
+          writeAged(path.join(dir, LOCK_NAME), record('future', process.pid, { ...future, ...more }), age);
+          mustSucceed(run('take-or-wait', plugin, dir), `taking a lock dated in the future (${age})`);
+          assert.deepEqual(lockFiles(dir), []);
+        }
+      }
+    });
+
+    check('but not while its file is new, nor when it is ahead by no more than clocks differ', (dir) => {
+      const other = { hostname: 'another-host.example.com' };
+      const lock = path.join(dir, LOCK_NAME);
+      fs.writeFileSync(lock, record('ahead', 1, { ...other, takenAt: Date.now() + 24 * 60 * 60 * 1000 }));
+      assert.equal(run('take-or-wait', plugin, dir).status, WAITED, 'a new lock with a wrong date is waited for');
+      writeAged(lock, record('skewed', 1, { ...other, takenAt: Date.now() + 4000 }), 60_000);
+      assert.equal(run('take-or-wait', plugin, dir).status, WAITED, 'a lock a few seconds ahead is waited for');
+    });
+
+    check('the wait for another process does not block this one', (dir) => {
+      mustSucceed(run('waits-without-blocking', plugin, dir), 'waits-without-blocking');
+      assert.deepEqual(lockFiles(dir), []);
+    });
+
+    check('calls of one process that wait together run one after another', (dir) => {
+      mustSucceed(run('many-waiters', plugin, dir), 'many-waiters');
+      assert.deepEqual(lockFiles(dir), []);
+    });
+
+    check('an operation that would outlive the lock is refused', (dir) => {
+      mustSucceed(run('refuses-a-promise', plugin, dir), 'refuses-a-promise');
+    });
+
     check('a crash at any step of breaking a stale lock leaves one the next process can take', (dir) => {
       const lock = path.join(dir, LOCK_NAME);
       fs.writeFileSync(lock, record('crashed', deadPid));
@@ -324,7 +411,10 @@ function main() {
 }
 
 if (process.argv[2]) {
-  child(process.argv[2], process.argv[3], process.argv[4] ? JSON.parse(process.argv[4]) : {});
+  child(process.argv[2], process.argv[3], process.argv[4] ? JSON.parse(process.argv[4]) : {}).catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
 } else {
   main();
 }
