@@ -281,7 +281,7 @@ async function main() {
   // The same defect class, in the place where it does the most damage.
   // ---------------------------------------------------------------------------------------------
 
-  await check('a credential reveal FAILS CLOSED when its audit line cannot be written', () => {
+  await check('a credential reveal FAILS CLOSED when its audit line cannot be written', async () => {
     // Measured during the spike: under a read-only grant, `get` with reveal=true returned the
     // plaintext secret and wrote NO audit line, reporting success. Handing back a secret is
     // irreversible, so if the only record that it happened cannot be written, it must not happen.
@@ -297,7 +297,12 @@ async function main() {
       delete require.cache[storePath];
       const store = require(storePath);
 
-      store.addCredential({ id: 'probe', type: 'password', username: 'u', password: 'synthetic-not-a-real-secret' });
+      await store.addCredential({
+        id: 'probe',
+        type: 'password',
+        username: 'u',
+        password: 'synthetic-not-a-real-secret',
+      });
 
       // Make the audit log UNWRITABLE by replacing it with a directory: appendFileSync then fails
       // with EISDIR for any uid. chmod was tried first and does not work here — the log already
@@ -307,9 +312,9 @@ async function main() {
       fs.mkdirSync(auditPath);
 
       // Masked reads keep working — the narrowness of the fail-closed rule is the point.
-      assert.doesNotThrow(() => store.getCredential('probe', false), 'a metadata read must stay available');
+      await assert.doesNotReject(() => store.getCredential('probe', false), 'a metadata read must stay available');
 
-      assert.throws(
+      await assert.rejects(
         () => store.getCredential('probe', true),
         /audit log could not be written/i,
         'a reveal must refuse rather than disclose unrecorded',

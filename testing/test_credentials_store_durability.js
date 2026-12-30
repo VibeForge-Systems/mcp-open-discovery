@@ -41,7 +41,8 @@ const FIXTURE = [
     certificate: 'synthetic-gamma-certificate',
   },
 ];
-const LEGACY = { id: 'alpha', field: 'apiKey', value: 'synthetic-alpha-legacy-cbc-key' };
+// Written in the format of an early version where the store is then migrated (see the worker's seed).
+const LEGACY = { id: 'alpha', field: 'apiKey', value: 'synthetic-alpha-legacy-key' };
 const SECRET_FIELDS = ['password', 'apiKey', 'sshKey', 'oauthToken', 'certificate'];
 
 function expectedSecrets() {
@@ -57,6 +58,11 @@ function expectedSecrets() {
   expected[LEGACY.id][LEGACY.field] = LEGACY.value;
   return expected;
 }
+
+// The whole suite runs once for each format of the store, in a process each: plain, and bound, which a
+// store has after its migration.
+const FORMATS = ['plain', 'bound'];
+const bound = process.argv[2] === 'bound';
 
 let failures = 0;
 function check(label, fn) {
@@ -103,7 +109,7 @@ function mustSucceed(result, what) {
 }
 
 function seed(dir) {
-  mustSucceed(runWorker(dir, 'seed', { credentials: FIXTURE, legacy: LEGACY }), 'seed');
+  mustSucceed(runWorker(dir, 'seed', { credentials: FIXTURE, legacy: LEGACY, bound }), 'seed');
 }
 
 function secretsOf(view) {
@@ -283,7 +289,7 @@ async function main() {
     });
   });
 
-  check('a completed rotation really changed the key and migrated the legacy value', () => {
+  check('a completed rotation really changed the key and kept the format', () => {
     const dir = freshDir();
     try {
       seed(dir);
@@ -291,7 +297,8 @@ async function main() {
       mustSucceed(runWorker(dir, 'op', { op: 'rotate' }), 'rotate');
       assert.notDeepEqual(fs.readFileSync(path.join(dir, 'mcp_creds_key')), keyBefore, 'the key must change');
       const raw = JSON.parse(fs.readFileSync(path.join(dir, 'mcp_creds_store.json'), 'utf8'));
-      assert.match(raw[LEGACY.id][LEGACY.field], /^gcm:/, 'the legacy CBC value is re-encrypted as GCM');
+      const records = bound ? raw[1] : raw;
+      assert.match(records[LEGACY.id][LEGACY.field], bound ? /^gcm2:/ : /^gcm:/, 'the store keeps its format');
       assertRecovers(dir, expected, 'completed rotation');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -324,7 +331,8 @@ async function main() {
         const iv = crypto.randomBytes(12);
         const cipher = crypto.createCipheriv('aes-256-gcm', oldKey, iv);
         const body = cipher.update('synthetic-foreign-value', 'utf8', 'base64') + cipher.final('base64');
-        raw.gamma.password = `gcm:${iv.toString('base64')}:${cipher.getAuthTag().toString('base64')}:${body}`;
+        (bound ? raw[1] : raw).gamma.password =
+          `gcm:${iv.toString('base64')}:${cipher.getAuthTag().toString('base64')}:${body}`;
         fs.writeFileSync(storeFile, JSON.stringify(raw, null, 2));
 
         const expectedFields = {};
@@ -333,7 +341,12 @@ async function main() {
             expectedFields[`${id}.${field}`] = value;
           }
         }
-        expectedFields['gamma.password'] = null;
+        // In a bound store the changed value costs its record, because the record no longer verifies.
+        for (const name of Object.keys(expectedFields)) {
+          if (bound ? name.startsWith('gamma.') : name === 'gamma.password') {
+            expectedFields[name] = null;
+          }
+        }
 
         for (const pass of ['first load', 'second load']) {
           const { fields } = mustSucceed(runWorker(dir, 'view-fields'), `view after recovery (${pass})`);
@@ -401,10 +414,35 @@ async function main() {
     console.error(`\n${failures} credential store durability check(s) failed`);
     process.exit(1);
   }
-  console.log('\nPASS test_credentials_store_durability');
 }
 
-main().catch((error) => {
+/** Run each format as a process of its own, side by side, and print one after the other. */
+async function runFormats() {
+  const results = await Promise.all(
+    FORMATS.map(
+      (format) =>
+        new Promise((resolve) => {
+          const child = spawn(process.execPath, [__filename, format], { stdio: ['ignore', 'pipe', 'pipe'] });
+          let output = '';
+          for (const stream of [child.stdout, child.stderr]) {
+            stream.on('data', (chunk) => {
+              output += chunk;
+            });
+          }
+          child.on('exit', (code) => resolve({ format, code, output }));
+        }),
+    ),
+  );
+  for (const { format, output } of results) {
+    console.log(`${format} store:\n${output}`);
+  }
+  if (results.some(({ code }) => code !== 0)) {
+    process.exit(1);
+  }
+  console.log('PASS test_credentials_store_durability');
+}
+
+(FORMATS.includes(process.argv[2]) ? main() : runFormats()).catch((error) => {
   console.error(error);
   process.exit(1);
 });

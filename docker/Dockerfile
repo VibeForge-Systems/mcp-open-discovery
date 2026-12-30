@@ -83,6 +83,8 @@ COPY --from=builder /workspace/src ./src
 COPY --from=builder /workspace/plugins ./plugins
 COPY --from=builder /workspace/docs ./docs
 COPY --from=builder /workspace/tools/plugins ./tools/plugins
+# The one script an operator runs inside the container: the credential store is in its volume.
+COPY --from=builder /workspace/scripts/creds-store.js ./scripts/creds-store.js
 # The image redistributes this project's source and the built-in plugin bundles,
 # so the licence texts and NOTICE travel with it (REUSE.toml: MPL-2.0, and MIT
 # for the dependencies bundled in plugins/builtin/*.zip).

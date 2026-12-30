@@ -656,6 +656,23 @@ secrets were stored.
 **Fix.** Give the server the key the store was written with
 ([What `MCP_CREDS_KEY` changes](OPERATIONS.md#what-mcp_creds_key-changes)).
 
+### A credentials or Proxmox tool says that a credential `does not verify`
+
+**Cause.** The record was changed in the file and not by the server, or the store was written under
+another key. When every credential says so, it is the key
+([What `MCP_CREDS_KEY` changes](OPERATIONS.md#what-mcp_creds_key-changes)).
+
+**Fix.** Find out who changed the file. Restore the store and its key from a backup, or remove the
+credential with `mcp_od_credentials_remove` and add it again.
+
+### A credentials or Proxmox tool fails with `expected a JSON object, got an array`
+
+**Cause.** The credential store was migrated, and this plugin is too old to read it.
+
+**Fix.** Update the plugin. Do not move the store aside, as the rest of the message suggests: it holds
+your credentials. The two that read the store are `credentials` and `proxmox`
+([Protecting the credential store against changes on disk](OPERATIONS.md#protecting-the-credential-store-against-changes-on-disk)).
+
 ### A client that was already connected does not see a new plugin's tools
 
 **Cause.** The server adds the tools to every open session at once and sends

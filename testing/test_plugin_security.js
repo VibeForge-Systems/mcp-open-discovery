@@ -412,7 +412,7 @@ async function testMemoryCmdbRegexSafety() {
   console.log('  ok memory-cmdb regex safety + fixed import file');
 }
 
-function testCredentialsCrypto() {
+async function testCredentialsCrypto() {
   const dir = tmpDir('mcpod-creds-');
   const key = crypto.randomBytes(32).toString('base64');
   process.env.MCP_CREDS_KEY = key;
@@ -429,10 +429,10 @@ function testCredentialsCrypto() {
     const store = require('../dist-ts/plugins/src/credentials/src/store.js');
     const storePath = path.join(dir, 'data', 'mcp_creds_store.json');
 
-    store.addCredential({ id: 'c1', type: 'password', password: 's3cret' });
+    await store.addCredential({ id: 'c1', type: 'password', password: 's3cret' });
     // reveal=true: getCredential masks secrets unless explicitly asked, so a plaintext
     // comparison has to opt in. The masking itself is covered in test_credentials_failure_modes.
-    assert.equal(store.getCredential('c1', true).password, 's3cret', 'roundtrip decrypt works');
+    assert.equal((await store.getCredential('c1', true)).password, 's3cret', 'roundtrip decrypt works');
 
     const raw = JSON.parse(fs.readFileSync(storePath, 'utf8'));
     assert.ok(raw.c1.password.startsWith('gcm:'), 'stored value uses authenticated gcm: format');
@@ -444,9 +444,14 @@ function testCredentialsCrypto() {
     parts[3] = ct.toString('base64');
     raw.c1.password = parts.join(':');
     fs.writeFileSync(storePath, JSON.stringify(raw));
-    assert.throws(() => store.getCredential('c1'), 'tampered ciphertext must fail auth');
+    await assert.rejects(
+      store.getCredential('c1'),
+      /unable to authenticate data/,
+      'tampered ciphertext must fail auth',
+    );
 
-    // Legacy CBC back-compat: hand-write a CBC value with the same key and assert it still reads.
+    // A value in the CBC format of early versions, under the same key. Nothing authenticates it, so the
+    // tools refuse it and name the command that converts it.
     const rawKey = Buffer.from(key, 'base64');
     const iv = crypto.randomBytes(16);
     const cipher = crypto.createCipheriv('aes-256-cbc', rawKey, iv);
@@ -460,10 +465,9 @@ function testCredentialsCrypto() {
       createdAt: new Date().toISOString(),
     };
     fs.writeFileSync(storePath, JSON.stringify(legacy));
-    // Fresh require to reload the store from disk on next call is not needed; getCredential reads file.
-    assert.equal(store.getCredential('c2', true).password, 'legacy-secret', 'legacy CBC value still decrypts');
+    await assert.rejects(store.getCredential('c2', true), /creds-store\.js migrate/, 'a CBC value must be refused');
 
-    console.log('  ok credentials GCM + tamper-detection + legacy-CBC back-compat');
+    console.log('  ok credentials GCM + tamper-detection + refusal of legacy CBC');
   } finally {
     process.chdir(prevCwd);
     if (prevDataDir === undefined) {
@@ -483,7 +487,7 @@ async function main() {
   await testHostileArchiveRejectedEndToEnd();
   testSymlinkEntryIsNotMaterialised();
   await testMemoryCmdbRegexSafety();
-  testCredentialsCrypto();
+  await testCredentialsCrypto();
   console.log('PASS test_plugin_security');
 }
 
