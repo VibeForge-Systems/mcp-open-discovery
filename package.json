@@ -117,7 +117,7 @@
     "node": "^22.15.0 || >=24"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.1",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@vibeforge-systems/amqp-mcp-transport": "1.5.0",
     "adm-zip": "^0.6.0",
     "ajv": "^8.17.1",
