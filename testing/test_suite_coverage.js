@@ -353,6 +353,11 @@ const MUST_EXIST = [
   // citations are code spans naming a .js file, outside both. Nothing in the tree notices but the
   // line below.
   'test_doc_replica_parity.js',
+  // What an install reads, fetches and accepts before a signature is looked at. Each one holds a bound
+  // that no other suite would miss.
+  'test_install_source_bounds.js',
+  'test_plugin_download_policy.js',
+  'test_manifest_validation.js',
 ];
 
 /**

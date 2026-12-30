@@ -23,7 +23,6 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
 const done = require('./helpers/suite-completion.js').expectCompletion('test_debug_signal_guard');
 const REPO_ROOT = path.resolve(__dirname, '..');
 const FLAG = '--disable-sigusr1';
-const guardModule = path.join(REPO_ROOT, 'dist-ts', 'src', 'runtime', 'debug-signal.js');
 
 let failures = 0;
 async function check(name, body) {
@@ -48,7 +47,7 @@ function runHost(source, nodeArgs, root) {
     // Port 0 so that no two processes want the same debugger port, which would look like a closed one.
     execFile(
       process.execPath,
-      ['--inspect-port=0', ...nodeArgs, entry],
+      ['--inspect-port=0', ...nodeArgs, entry, REPO_ROOT, root],
       { env, timeout: 60000 },
       (error, stdout, stderr) =>
         error ? reject(new Error(`${error.message}\n${stderr}`)) : resolve(JSON.parse(stdout)),
@@ -63,23 +62,25 @@ setTimeout(() => { console.log(JSON.stringify({ open: inspector.url() !== undefi
 `;
 
 /** The routed path the server takes: guard first, then the child, whose plugin signals its parent. */
-const hostWithChild = (root) => `
+const HOST_WITH_CHILD = `
 const inspector = require('node:inspector');
-const { guardDebugSignal } = require(${JSON.stringify(guardModule)});
-const { SandboxSupervisor } = require(${JSON.stringify(path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'supervisor.js'))});
-const { computeSharedTierGrants } = require(${JSON.stringify(path.join(REPO_ROOT, 'dist-ts', 'src', 'sandbox', 'grants.js'))});
+const path = require('node:path');
+const [repoRoot, root] = process.argv.slice(2);
+const built = (...parts) => require(path.join(repoRoot, 'dist-ts', 'src', ...parts));
+const { guardDebugSignal } = built('runtime', 'debug-signal.js');
+const { SandboxSupervisor } = built('sandbox', 'supervisor.js');
+const { computeSharedTierGrants } = built('sandbox', 'grants.js');
 (async () => {
   const guard = guardDebugSignal();
   const supervisor = new SandboxSupervisor({
-    repoRoot: ${JSON.stringify(REPO_ROOT)},
+    repoRoot,
     computeGrants: () => computeSharedTierGrants({
-      repoRoot: ${JSON.stringify(REPO_ROOT)}, plugins: ['signals'], resolvePluginRoot: () => ${JSON.stringify(root)},
-      derivedFsReads: [], derivedAuthEnvVars: [],
+      repoRoot, plugins: ['signals'], resolvePluginRoot: () => root, derivedFsReads: [], derivedAuthEnvVars: [],
     }),
     logger: { debug() {}, info() {}, warn() {}, error() {} },
   });
   await supervisor.start();
-  const captured = await supervisor.activate('signals', ${JSON.stringify(root)});
+  const captured = await supervisor.activate('signals', root);
   const result = await captured.tools[0].handler({});
   await new Promise((resolve) => setTimeout(resolve, 1500));
   console.log(JSON.stringify({ guard, sent: JSON.parse(result.content[0].text), open: inspector.url() !== undefined }));
@@ -133,7 +134,9 @@ module.exports.createPlugin = (server) => {
 
 async function main() {
   console.log('test_debug_signal_guard: a signal does not open the debugger of the server');
-  const { hasDebugSignalFlag, guardDebugSignal } = require(guardModule);
+  const { hasDebugSignalFlag, guardDebugSignal } = require(
+    path.join(REPO_ROOT, 'dist-ts', 'src', 'runtime', 'debug-signal.js'),
+  );
 
   await check('every shipped launcher passes the flag', () => {
     assert.match(read('docker', 'Dockerfile'), new RegExp(`^CMD \\[.*"${FLAG}".*"dist-ts/src/main\\.js"\\]`, 'm'));
@@ -181,8 +184,8 @@ async function main() {
       const [booted, control, guarded, flagged] = await Promise.all([
         signalBootedServer(fs.mkdtempSync(path.join(root, 'data-'))),
         runHost(CONTROL, [], root),
-        runHost(hostWithChild(root), [], root),
-        runHost(hostWithChild(root), [FLAG], root),
+        runHost(HOST_WITH_CHILD, [], root),
+        runHost(HOST_WITH_CHILD, [FLAG], root),
       ]);
 
       await check('CONTROL: a bare Node process does open its debugger on SIGUSR1', () => {

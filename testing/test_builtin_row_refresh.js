@@ -329,11 +329,14 @@ async function testStoreVerifyCountsAHashMismatchAsAnIssue() {
     });
 
     const tools = new Map();
-    require(path.join(MARKETPLACE_DIST, 'index.js')).createPlugin({
-      registerTool(name, config, handler) {
-        tools.set(name, handler);
+    require(path.join(MARKETPLACE_DIST, 'index.js')).createPlugin(
+      {
+        registerTool(name, config, handler) {
+          tools.set(name, handler);
+        },
       },
-    });
+      { pluginManager: {}, pluginDb: db },
+    );
     const verify = async (pluginId = id) => {
       const response = await tools.get('mcp_od_store_verify')({ pluginId });
       assert.equal(response.isError, undefined, response.content?.[0]?.text);

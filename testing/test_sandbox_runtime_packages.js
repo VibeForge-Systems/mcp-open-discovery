@@ -126,7 +126,7 @@ const EXPECTED_PACKAGES = [
  */
 const KNOWN_UNLOADED_NEIGHBOURS = {
   '@vibeforge-systems/amqp-mcp-transport': path.join('dist-ts', 'src', 'transports', 'amqp', 'amqp-transport.js'),
-  axios: path.join('dist-ts', 'src', 'plugins', 'plugin-manager.js'),
+  axios: path.join('dist-ts', 'src', 'plugins', 'marketplace', 'marketplace-client.js'),
   'better-sqlite3': path.join('dist-ts', 'src', 'plugins', 'db', 'plugin-db.js'),
   express: path.join('dist-ts', 'src', 'transports', 'core', 'streamable-http-transport.js'),
 };

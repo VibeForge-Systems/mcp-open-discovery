@@ -1,6 +1,5 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { AsyncLocalStorage } from 'async_hooks';
-import axios from 'axios';
 import crypto from 'crypto';
 import fsSync from 'fs';
 import fs from 'fs/promises';
@@ -63,14 +62,17 @@ import {
 } from './directory-claims';
 import { getDiscoveryClaimSink, registerDiscoveryClaimToolsOn } from '../discovery-claims/runtime';
 import { primeCapabilityHandlers } from './capability-priming';
-import { assertContainedIn, pluginId } from './manifest-identity';
+import { assertContainedIn, pluginId, PLUGIN_ID_MAX_LENGTH } from './manifest-identity';
 import type { SandboxRestartResult } from '../sandbox/supervisor';
 import { resolvePluginTier } from './plugin-tier';
 import { setSandboxRestartReconciler, tierRuntimeFor, tierRuntimeForActive } from './plugin-tier-runtime';
 import { verifySignatures } from './integrity/signature-verifier';
 import { MarketplaceClient } from './marketplace/marketplace-client';
 import { assertPluginRootLayout } from './integrity/hash-utils';
-import { importPluginFromFile } from './marketplace/local-import';
+import { assertExtractableEntryCount, createArchiveBudget, type ArchiveBudget } from './integrity/archive-limits';
+import { downloadPluginArchive } from './marketplace/archive-download';
+import { openLocalInstallSource, readExactly } from './marketplace/install-source';
+import { importPluginFromBuffer, importPluginFromDirectory } from './marketplace/local-import';
 import { createStagingDir, realpathNearestExisting, removeStagingDir } from './marketplace/staging';
 import {
   publishPromptsListChanged,
@@ -130,11 +132,9 @@ interface InstalledArtifact {
   /**
    * Release the disk this artifact allocated. Carried FROM the importer, never reconstructed here.
    *
-   * `extractedPath` is borrowed on the directory-install path (it is the operator's own directory,
-   * and install() records it as the permanent extraction root), so keying cleanup off the path —
-   * or off `bundle.byteLength > 0`, the heuristic a few lines below already uses to decide whether
-   * to COPY — would rm -rf the operator's plugin source, and in-repo source on the builtin path.
-   * The importer returns a no-op in that case; this field just carries it.
+   * `extractedPath` is borrowed for a built-in: it is in-repo source, and install() records it as the
+   * extraction root. Keying cleanup off the path would rm -rf it. The importer returns a no-op in
+   * that case; this field just carries it.
    */
   cleanup(): Promise<void>;
 }
@@ -585,9 +585,12 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  *     archive cannot deliver one anyway — an entry whose external attributes say S_IFLNK is
  *     extracted as a REGULAR FILE holding the target text (pinned by
  *     testSymlinkEntryIsNotMaterialised in testing/test_plugin_security.js). A DIRECTORY install
- *     never reaches this function at all: it has no bundle bytes, so performInstall records the
- *     operator's own directory instead of copying it, and the symlinks in it (a node_modules/.bin,
- *     say) are the operator's own and stay out of scope here exactly as they are today.
+ *     comes through here twice, once from the operator's directory into staging and once from there
+ *     into the install root. The importer's walk has already refused a link in it by then.
+ *
+ * WHAT IS READ IS BOUNDED, because the first copy of a directory install reads a tree another process
+ * can still be writing to: every entry counts towards the archive entry limit, every file is charged
+ * to one budget before it is read, and exactly its size is read (readExactly).
  *
  * SO WHAT IS ACTUALLY LEFT TO REFUSE? A link planted into the staging tree between extraction and
  * this copy — the same cross-process window directory-claims.ts documents, in which install() has
@@ -632,10 +635,19 @@ const SYMLINK_IN_BUNDLE = 'Refusing to install plugin bundle: symbolic link';
  */
 async function copyDirectory(sourceDir: string, destinationDir: string): Promise<void> {
   assertPluginRootLayout(sourceDir);
-  await copyTree(sourceDir, destinationDir);
+  await copyTree(sourceDir, destinationDir, { budget: createArchiveBudget(COPIED_TREE), entries: 0 });
 }
 
-const OPEN_SOURCE_NOFOLLOW = fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0);
+const COPIED_TREE = 'Plugin directory';
+
+/** What one copy has read so far, shared by the whole tree. */
+interface CopyAllowance {
+  budget: ArchiveBudget;
+  entries: number;
+}
+
+const OPEN_SOURCE_NOFOLLOW =
+  fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0) | (fsSync.constants.O_NONBLOCK ?? 0);
 const OPEN_DESTINATION_NOFOLLOW =
   fsSync.constants.O_WRONLY | fsSync.constants.O_CREAT | fsSync.constants.O_TRUNC | (fsSync.constants.O_NOFOLLOW ?? 0);
 const OPEN_DIRECTORY_NOFOLLOW =
@@ -697,10 +709,12 @@ function symlinkRefusal(sourcePath: string): Error {
   );
 }
 
-async function copyTree(sourceDir: string, destinationDir: string): Promise<void> {
+async function copyTree(sourceDir: string, destinationDir: string, allowance: CopyAllowance): Promise<void> {
   await fs.mkdir(destinationDir, { recursive: true, mode: INSTALLED_DIRECTORY_MODE });
   await narrowDirectoryMode(destinationDir);
   for (const entry of await fs.readdir(sourceDir, { withFileTypes: true })) {
+    allowance.entries += 1;
+    assertExtractableEntryCount(allowance.entries, COPIED_TREE);
     const sourcePath = path.join(sourceDir, entry.name);
     const destinationPath = path.join(destinationDir, entry.name);
     // The dirent names the entry; lstat says what it IS. See the header: the dirent lies about a
@@ -711,16 +725,16 @@ async function copyTree(sourceDir: string, destinationDir: string): Promise<void
       throw symlinkRefusal(sourcePath);
     }
     if (kind.isDirectory()) {
-      await copyTree(sourcePath, destinationPath);
+      await copyTree(sourcePath, destinationPath, allowance);
       continue;
     }
     if (kind.isFile()) {
-      await copyRegularFile(sourcePath, destinationPath);
+      await copyRegularFile(sourcePath, destinationPath, allowance.budget);
     }
   }
 }
 
-async function copyRegularFile(sourcePath: string, destinationPath: string): Promise<void> {
+async function copyRegularFile(sourcePath: string, destinationPath: string, budget: ArchiveBudget): Promise<void> {
   let source: fs.FileHandle;
   try {
     source = await fs.open(sourcePath, OPEN_SOURCE_NOFOLLOW);
@@ -731,10 +745,12 @@ async function copyRegularFile(sourcePath: string, destinationPath: string): Pro
     throw error;
   }
   try {
-    if (!(await source.stat()).isFile()) {
+    const stats = await source.stat();
+    if (!stats.isFile()) {
       throw new Error(`Refusing to install plugin bundle: ${sourcePath} is no longer a regular file`);
     }
-    const content = await source.readFile();
+    budget.charge(stats.size, path.basename(sourcePath));
+    const content = await readExactly(source, stats.size);
     const destination = await fs.open(destinationPath, OPEN_DESTINATION_NOFOLLOW, INSTALLED_FILE_MODE);
     try {
       // A file that already existed keeps its old mode through O_CREAT, so narrow it BEFORE the new
@@ -850,16 +866,55 @@ function unregisterCaptured(pluginIdValue: string): CapturedRemovalOutcome {
   return { removed, failures, captured };
 }
 
-function verifyPayloadChecksum(bundle: Buffer, checksum: string, algorithm?: string): boolean {
-  const resolvedAlgorithm = algorithm ?? checksum.split(':', 1)[0] ?? 'sha256';
-  const expectedChecksum = checksum.includes(':') ? checksum.split(':').slice(1).join(':') : checksum;
-  const computedChecksum = crypto.createHash(resolvedAlgorithm).update(bundle).digest('hex');
-  if (computedChecksum.toLowerCase() !== expectedChecksum.toLowerCase()) {
+/** Hex characters in a digest of each checksum algorithm an install accepts. */
+const CHECKSUM_HEX_LENGTHS: ReadonlyMap<string, number> = new Map([
+  ['sha256', 64],
+  ['sha512', 128],
+]);
+
+/**
+ * The algorithm and digest of a caller's checksum: `<hex>`, or `<algorithm>:<hex>`. Read before
+ * anything is fetched, so a checksum nothing can match is refused without an install starting.
+ */
+function parsePayloadChecksum(checksum: string, algorithm?: string): { algorithm: string; digest: string } {
+  const separator = checksum.indexOf(':');
+  const prefix = separator === -1 ? undefined : checksum.slice(0, separator).trim().toLowerCase();
+  const digest = checksum
+    .slice(separator + 1)
+    .trim()
+    .toLowerCase();
+  const named = algorithm?.trim().toLowerCase();
+  if (named !== undefined && prefix !== undefined && named !== prefix) {
+    throw new Error('checksumAlgorithm and the prefix of checksum name different algorithms');
+  }
+  const resolved = named ?? prefix ?? 'sha256';
+  const length = CHECKSUM_HEX_LENGTHS.get(resolved);
+  if (length === undefined) {
+    throw new Error('Unsupported checksum algorithm: use sha256 or sha512');
+  }
+  if (digest.length !== length || !/^[0-9a-f]+$/.test(digest)) {
+    throw new Error(`checksum must be a ${resolved} digest: ${length} hexadecimal characters`);
+  }
+  return { algorithm: resolved, digest };
+}
+
+/**
+ * The refusal says that the checksum does not match and not what the file hashes to: `source` can name
+ * any file this process can read. The computed digest goes to the server's log.
+ */
+function verifyPayloadChecksum(bundle: Buffer, checksum: string, algorithm?: string): void {
+  const expected = parsePayloadChecksum(checksum, algorithm);
+  const computed = crypto.createHash(expected.algorithm).update(bundle).digest('hex');
+  if (computed !== expected.digest) {
+    logger.warn('Plugin archive does not match the checksum it was to be installed with', {
+      algorithm: expected.algorithm,
+      expected: expected.digest,
+      computed,
+    });
     throw new Error(
-      `Payload checksum verification failed: expected ${resolvedAlgorithm}:${expectedChecksum}, got ${resolvedAlgorithm}:${computedChecksum}`,
+      `Payload checksum verification failed: the archive does not have this ${expected.algorithm} digest`,
     );
   }
-  return true;
 }
 
 function verifyPayloadSignature(
@@ -898,126 +953,117 @@ function validateInstallOverrideShape(options: PluginInstallOptions): void {
   if (options.checksumAlgorithm && !options.checksum) {
     throw new Error('checksum is required when checksumAlgorithm is provided');
   }
+  if (options.checksum) {
+    parsePayloadChecksum(options.checksum, options.checksumAlgorithm);
+  }
+}
+
+/** Import archive bytes, checking them against the caller's checksum and signature on the way. */
+async function importArchive(
+  bundle: Buffer,
+  options: PluginInstallOptions,
+  url: string | null,
+): Promise<InstalledArtifact> {
+  let payloadSignatureVerified = false;
+  const imported = await importPluginFromBuffer(bundle, {
+    beforeStaging: () => {
+      if (options.checksum) {
+        verifyPayloadChecksum(bundle, options.checksum, options.checksumAlgorithm);
+      }
+      if (options.signature && options.publicKey) {
+        const holds = verifyPayloadSignature(
+          bundle,
+          options.signature,
+          options.publicKey,
+          options.signatureAlgorithm ?? 'RSA-SHA256',
+        );
+        // Signature TRUST is established later by verifySignatures(manifest), which checks the
+        // manifest's signatures against keys in the trusted-key store (getTrustedSigningKey). A
+        // caller-supplied publicKey proves only that the caller signed their own bundle with their own
+        // key, which is not trust. For a download it is checked for self-consistency and NOT reported
+        // as verified.
+        payloadSignatureVerified = holds && url === null;
+      }
+    },
+  });
+  return {
+    manifest: imported.manifest,
+    bundle: imported.archiveData,
+    extractedPath: imported.extractedPath,
+    payloadChecksumVerified: Boolean(options.checksum),
+    payloadSignatureVerified,
+    sourceUrl: url,
+    sourceType: url === null ? 'local' : 'marketplace',
+    cleanup: imported.cleanup,
+  };
+}
+
+/**
+ * Import a plugin directory through a private copy of it. The operator's directory is checked, copied
+ * into staging, and the copy is checked again. Everything after that, the signature check included,
+ * works on the copy, so writing to the directory during or after the install changes nothing that runs.
+ *
+ * The first check is what refuses a symlink, a FIFO or an oversized tree with the importer's own codes.
+ */
+async function importDirectoryCopy(sourcePath: string): Promise<InstalledArtifact> {
+  await importPluginFromDirectory(sourcePath);
+  const staged = await createStagingDir('mcpod-plugin-');
+  const cleanup = () => removeStagingDir(staged);
+  try {
+    await copyDirectory(sourcePath, staged);
+    const imported = await importPluginFromDirectory(staged);
+    return localDirectoryArtifact(imported.manifest, staged, cleanup);
+  } catch (error) {
+    await cleanup().catch(() => {
+      // Never mask the import error with a cleanup error.
+    });
+    throw error;
+  }
+}
+
+function localDirectoryArtifact(
+  manifest: PluginManifestV2,
+  extractedPath: string,
+  cleanup: () => Promise<void>,
+): InstalledArtifact {
+  return {
+    manifest,
+    bundle: Buffer.alloc(0),
+    extractedPath,
+    payloadChecksumVerified: false,
+    payloadSignatureVerified: false,
+    sourceUrl: null,
+    sourceType: 'local',
+    cleanup,
+  };
 }
 
 async function loadInstallArtifact(source: string, options: PluginInstallOptions = {}): Promise<InstalledArtifact> {
   validateInstallOverrideShape(options);
 
   if (/^https?:\/\//i.test(source)) {
-    // Network sources are untrusted: bound the download size + time, and reject responses
-    // that are obviously not a plugin archive (e.g. an HTML error page) so we never parse
-    // arbitrary bytes as a plugin.
-    const maxBytes = Number.parseInt(process.env.PLUGIN_MAX_DOWNLOAD_BYTES || '', 10) || 50 * 1024 * 1024;
-    const response = await axios.get<ArrayBuffer>(source, {
-      responseType: 'arraybuffer',
-      maxContentLength: maxBytes,
-      maxBodyLength: maxBytes,
-      timeout: 30000,
-    });
-    const contentType = String(response.headers?.['content-type'] ?? '').toLowerCase();
-    const allowedTypes = ['application/zip', 'application/octet-stream', 'application/x-zip-compressed', ''];
-    if (contentType && !allowedTypes.some((type) => contentType.startsWith(type) && type !== '')) {
-      throw new Error(`Refusing plugin download with unexpected content-type: ${contentType}`);
-    }
-    const bundle = Buffer.from(response.data);
-    if (bundle.byteLength > maxBytes) {
-      throw new Error(`Plugin download exceeds maximum size of ${maxBytes} bytes`);
-    }
-    const payloadChecksumVerified = options.checksum
-      ? verifyPayloadChecksum(bundle, options.checksum, options.checksumAlgorithm)
-      : false;
-    // Signature TRUST is established later by verifySignatures(manifest), which checks the
-    // manifest's signatures against keys in the trusted-key store (getTrustedSigningKey) and
-    // is gated by REQUIRE_SIGNATURES. A caller-supplied publicKey proves only that the caller
-    // signed their own bundle with their own key, which is not trust — so it must NEVER set
-    // payloadSignatureVerified. If a caller-supplied signature is provided we still validate its
-    // self-consistency (fail fast on a malformed signature) but do not treat it as verified.
-    if (options.signature && options.publicKey) {
-      verifyPayloadSignature(bundle, options.signature, options.publicKey, options.signatureAlgorithm ?? 'RSA-SHA256');
-    }
-    const payloadSignatureVerified = false;
-    // A SECOND, INDEPENDENT LEAK, and it fired on every remote install regardless of outcome: the
-    // mcpod-remote-* directory holding plugin.zip was created and never removed. It is disposable
-    // the moment importPluginFromFile returns — `bundle` is already in memory and
-    // imported.archiveData is the same bytes — so it is released here rather than deferred to
-    // install(), and released on the throw path too.
-    const downloadDir = await createStagingDir('mcpod-remote-');
-    let imported: Awaited<ReturnType<typeof importPluginFromFile>>;
-    try {
-      const tempFile = path.join(downloadDir, 'plugin.zip');
-      await fs.writeFile(tempFile, bundle);
-      imported = await importPluginFromFile(tempFile);
-    } finally {
-      await removeStagingDir(downloadDir).catch(() => {
-        // Never mask the import error with a cleanup error.
-      });
-    }
-    return {
-      manifest: imported.manifest,
-      bundle: imported.archiveData,
-      extractedPath: imported.extractedPath,
-      payloadChecksumVerified,
-      payloadSignatureVerified,
-      sourceUrl: source,
-      sourceType: 'marketplace',
-      cleanup: imported.cleanup,
-    };
+    return importArchive(await downloadPluginArchive(source), options, source);
   }
 
-  const sourcePath = path.resolve(source);
-  const stats = await fs.stat(sourcePath);
-  if (stats.isDirectory()) {
-    if (
-      options.checksum ||
-      options.checksumAlgorithm ||
-      options.signature ||
-      options.publicKey ||
-      options.signatureAlgorithm
-    ) {
-      throw new Error(
-        'Checksum and signature install overrides are supported for plugin archives, not directory installs',
-      );
-    }
-
-    // Built-in first-party plugins are compiled from in-repo source; their committed
-    // manifest.dist.hash is self-referential and not byte-stable across build environments, and
-    // their root is a source tree (src/, tsconfig.json beside dist/). So the dist-hash checks —
-    // format, root layout, walk and exact equality — are skipped for builtins. Third-party
-    // directory installs run every one of them.
-    const imported = await importPluginFromFile(sourcePath, { verifyDistHash: !options.isBuiltin });
-    return {
-      manifest: imported.manifest,
-      bundle: imported.archiveData,
-      extractedPath: imported.extractedPath,
-      payloadChecksumVerified: false,
-      payloadSignatureVerified: false,
-      sourceUrl: null,
-      sourceType: 'local',
-      // A no-op, chosen by the importer. THIS is the line that would delete the operator's plugin
-      // directory if cleanup were derived from extractedPath instead of carried.
-      cleanup: imported.cleanup,
-    };
+  // Built-in first-party plugins are compiled from in-repo source; their committed
+  // manifest.dist.hash is self-referential and not byte-stable across build environments, and
+  // their root is a source tree (src/, tsconfig.json beside dist/). So the dist-hash checks —
+  // format, root layout, walk and exact equality — are skipped for builtins, and they load in place.
+  if (options.isBuiltin) {
+    const imported = await importPluginFromDirectory(path.resolve(source), { verifyDistHash: false });
+    return localDirectoryArtifact(imported.manifest, imported.extractedPath, imported.cleanup);
   }
 
-  const bundle = await fs.readFile(sourcePath);
-  const payloadChecksumVerified = options.checksum
-    ? verifyPayloadChecksum(bundle, options.checksum, options.checksumAlgorithm)
-    : false;
-  const payloadSignatureVerified =
-    options.signature && options.publicKey
-      ? verifyPayloadSignature(bundle, options.signature, options.publicKey, options.signatureAlgorithm ?? 'RSA-SHA256')
-      : false;
-  const imported = await importPluginFromFile(sourcePath);
-  return {
-    manifest: imported.manifest,
-    bundle: imported.archiveData,
-    extractedPath: imported.extractedPath,
-    payloadChecksumVerified,
-    payloadSignatureVerified,
-    sourceUrl: null,
-    sourceType: 'local',
-    cleanup: imported.cleanup,
-  };
+  const local = await openLocalInstallSource(source);
+  if (local.kind === 'archive') {
+    return importArchive(local.bytes, options, null);
+  }
+  if (options.checksum || options.signature) {
+    throw new Error(
+      'Checksum and signature install overrides are supported for plugin archives, not directory installs',
+    );
+  }
+  return importDirectoryCopy(local.path);
 }
 
 /**
@@ -1045,6 +1091,9 @@ async function loadInstallArtifact(source: string, options: PluginInstallOptions
  * distinguish "this call is nested inside the holder" from "this call arrived from elsewhere while
  * the holder was awaiting", and would let the second one straight through. The async context is the
  * only thing that actually knows which of the two it is.
+ *
+ * A NAME LEAVES THE MAP WHEN ITS LAST OPERATION SETTLES, and only a plugin that exists gets one
+ * (lifecycleClaimKey), so the map holds what is in progress and nothing a caller can make it keep.
  */
 const pluginOperations = new Map<string, Promise<unknown>>();
 const lifecycleClaims = new AsyncLocalStorage<ReadonlySet<string>>();
@@ -1061,16 +1110,36 @@ function withPluginLifecycleClaim<T>(pluginName: string, op: () => Promise<T>): 
 
   const previous = pluginOperations.get(pluginName) ?? Promise.resolve();
   const next = previous.then(run, run);
-  pluginOperations.set(
-    pluginName,
-    next.catch(() => {}),
-  );
+  const settled: Promise<void> = next
+    .then(
+      () => {},
+      () => {},
+    )
+    .then(() => {
+      if (pluginOperations.get(pluginName) === settled) {
+        pluginOperations.delete(pluginName);
+      }
+    });
+  pluginOperations.set(pluginName, settled);
   return next;
 }
 
-/** The plugin NAME a lifecycle call is about, for the claim. Falls back to the id when unknown. */
+/** Plugin names with a lifecycle operation running or waiting. Exposed for tests and diagnostics. */
+export function getPendingLifecycleOperationCount(): number {
+  return pluginOperations.size;
+}
+
+function pluginNotFound(idOrName: string): Error {
+  return new Error(`Plugin not found: ${String(idOrName).slice(0, PLUGIN_ID_MAX_LENGTH)}`);
+}
+
+/** The plugin NAME a lifecycle call is about, for the claim. Refuses an id nothing is installed under. */
 function lifecycleClaimKey(pluginIdValue: string): string {
-  return getPlugin(pluginIdValue)?.name ?? pluginIdValue;
+  const plugin = getPlugin(pluginIdValue);
+  if (!plugin) {
+    throw pluginNotFound(pluginIdValue);
+  }
+  return plugin.name;
 }
 
 export function setMcpServer(server: McpServer): void {
@@ -1223,16 +1292,19 @@ export async function install(source: string, options: PluginInstallOptions = {}
     // from under a consumer and produces a load-time ENOENT on a plugin that installed
     // "successfully".
     //
-    // Safe for a DIRECTORY install because artifact.cleanup is the importer's no-op there, not
-    // an rm -rf of artifact.extractedPath. That distinction is the single highest-risk edit in
-    // this change: the extraction record for a directory install points AT THE SOURCE, which the
+    // Safe for a BUILT-IN because artifact.cleanup is the importer's no-op there, not an rm -rf of
+    // artifact.extractedPath: the extraction record of a built-in points AT ITS SOURCE, which the
     // plugin executes from forever after.
-    await artifact.cleanup().catch((error: unknown) => {
-      logger.warn('Failed to release plugin staging directory', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
+    await releaseArtifact(artifact);
   }
+}
+
+async function releaseArtifact(artifact: InstalledArtifact): Promise<void> {
+  await artifact.cleanup().catch((error: unknown) => {
+    logger.warn('Failed to release plugin staging directory', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  });
 }
 
 async function performInstall(
@@ -1355,11 +1427,12 @@ async function performInstall(
       source_type: artifact.sourceType,
     });
 
-    if (artifact.bundle.byteLength > 0) {
+    // Every plugin runs from a copy this server made, except a built-in, which runs in place.
+    if (options.isBuiltin) {
+      saveExtractionRecord(id, artifact.extractedPath, manifest.dist.hash);
+    } else {
       await copyDirectory(artifact.extractedPath, installTarget);
       saveExtractionRecord(id, installTarget, manifest.dist.hash);
-    } else {
-      saveExtractionRecord(id, artifact.extractedPath, manifest.dist.hash);
     }
   });
 
@@ -1659,7 +1732,7 @@ export async function activate(
 }
 
 /** Activate one version and replace nothing: what swapVersions() does with either of its two. */
-function activateVersion(pluginIdValue: string, options: PluginActivateOptions): Promise<PluginActivateResult> {
+async function activateVersion(pluginIdValue: string, options: PluginActivateOptions): Promise<PluginActivateResult> {
   return withPluginLifecycleClaim(lifecycleClaimKey(pluginIdValue), () => activateInner(pluginIdValue, options));
 }
 
@@ -1897,7 +1970,7 @@ async function activateInner(
 ): Promise<PluginActivateResult> {
   const plugin = getPlugin(pluginIdValue);
   if (!plugin) {
-    throw new Error(`Plugin not found: ${pluginIdValue}`);
+    throw pluginNotFound(pluginIdValue);
   }
   const manifest = plugin.is_builtin
     ? (loadBuiltinManifest(plugin.name) ?? (JSON.parse(plugin.manifest_json) as PluginManifestV2))
@@ -1980,7 +2053,7 @@ export async function setCapabilityEnabled(
 ): Promise<PluginCapabilityGateResult> {
   const plugin = getPlugin(pluginIdValue);
   if (!plugin) {
-    throw new Error(`Plugin not found: ${pluginIdValue}`);
+    throw pluginNotFound(pluginIdValue);
   }
 
   if (!setCapabilityRowEnabled(pluginIdValue, kind, name, isEnabled)) {
@@ -2070,7 +2143,7 @@ async function deactivateInner(
 ): Promise<PluginDeactivateResult> {
   const plugin = getPlugin(pluginIdValue);
   if (!plugin) {
-    throw new Error(`Plugin not found: ${pluginIdValue}`);
+    throw pluginNotFound(pluginIdValue);
   }
 
   // START THE WITHDRAWAL, DO NOT AWAIT IT YET — and note that everything that makes it true has
@@ -2123,21 +2196,48 @@ export async function update(
   newSource: string,
   options: PluginActivateOptions = {},
 ): Promise<PluginHotSwapResult> {
-  return withPluginLifecycleClaim(pluginName, () => updateInner(pluginName, newSource, options));
+  const actor = options.actor ?? 'system';
+  const outgoing = getLastServedPlugin(pluginName);
+  if (!outgoing) {
+    throw pluginNotFound(pluginName);
+  }
+  auditLog(outgoing.id, outgoing.name, outgoing.version, 'hot_swap_started', actor);
+
+  // FETCHED AND CHECKED BEFORE THE CLAIM IS TAKEN, so nothing waits for a download: turning the plugin
+  // off is what an operator may want to do while one is running.
+  let artifact: InstalledArtifact;
+  try {
+    artifact = await loadInstallArtifact(newSource, options);
+  } catch (error) {
+    auditUpdateInstallFailure(outgoing, actor, error);
+    throw error;
+  }
+  try {
+    return await withPluginLifecycleClaim(outgoing.name, () => updateInner(outgoing.name, artifact, options));
+  } finally {
+    await releaseArtifact(artifact);
+  }
+}
+
+function auditUpdateInstallFailure(outgoing: PluginRecord, actor: string, error: unknown): void {
+  auditLog(outgoing.id, outgoing.name, outgoing.version, 'hot_swap_failed', actor, {
+    stage: 'install',
+    reason: describeActivationFailure(error).message,
+  });
 }
 
 async function updateInner(
   pluginName: string,
-  newSource: string,
+  artifact: InstalledArtifact,
   options: PluginActivateOptions = {},
 ): Promise<PluginHotSwapResult> {
   // The version being replaced is the one SERVING, not merely the newest row of the name. A version
   // left installed for review is newer and serves nothing; treating it as the previous version would
   // leave the serving one registered for the new one to collide with. When none is serving, it is the
-  // one that served last.
+  // one that served last. Read again under the claim: it may have changed during the download.
   const previous = getLastServedPlugin(pluginName);
   if (!previous) {
-    throw new Error(`Plugin not found: ${pluginName}`);
+    throw pluginNotFound(pluginName);
   }
   const actor = options.actor ?? 'system';
   const previousState = previous.lifecycle_state;
@@ -2147,7 +2247,6 @@ async function updateInner(
   if (previousState === 'active') {
     setPluginLifecycleState(previous.id, 'updating');
   }
-  auditLog(previous.id, previous.name, previous.version, 'hot_swap_started', actor);
 
   // INSTALL, THEN WITHDRAW THE OLD VERSION, THEN ACTIVATE THE NEW ONE, on every tier. The order is
   // not a preference: it is the only one that works.
@@ -2161,18 +2260,15 @@ async function updateInner(
   // 'updating' but still serving, and the new one 'active' with nothing registered.
   //
   // The install comes first and activates nothing. Everything that can fail without touching what
-  // is serving (the download, signature, hash and extraction) has therefore already failed or
+  // is serving (the download and hash before this, the signature and the copy here) has already failed or
   // passed before the old version is withdrawn. The capabilities are absent only between the
   // withdrawal and the activation.
   let installed: PluginInstallResult;
   try {
-    installed = await install(newSource, { actor: options.actor });
+    installed = await performInstall(artifact, { actor: options.actor });
   } catch (error) {
     restoreLifecycleState(previous);
-    auditLog(previous.id, previous.name, previous.version, 'hot_swap_failed', actor, {
-      stage: 'install',
-      reason: describeActivationFailure(error).message,
-    });
+    auditUpdateInstallFailure(previous, actor, error);
     throw error;
   }
   const current = getPlugin(installed.pluginId);
@@ -2313,8 +2409,8 @@ async function swapVersions(
   // Read the path BEFORE dropping the rows, for the same reason uninstall() does: the extraction
   // record is the only thing that knows where the bytes are.
   //
-  // A directory-installed previous version records the operator's own source directory, which
-  // fails the ownership check in reclaimExtractionDirectory and is reported, not deleted. That is
+  // A previous version that an earlier release installed from a directory records the operator's own
+  // source directory, which fails the ownership check in reclaimExtractionDirectory and is reported, not deleted. That is
   // also the case where the two versions can share a path, and its rows MUST survive: they name
   // bytes that are not ours and that nothing should ever reclaim.
   //
@@ -2374,9 +2470,8 @@ type ExtractionReclaim = 'removed' | 'none' | 'not-owned' | 'in-use';
  *
  * WHY THE CONTAINMENT CHECK IS THE LOAD-BEARING HALF, and why it is not merely defensive against a
  * tampered database. extraction_path is a plain TEXT column, and it legitimately holds a path
- * OUTSIDE the install root today: install() records the CALLER'S OWN directory whenever the source
- * was a directory rather than an archive (bundle.byteLength === 0), which is the builtin/dev path
- * and any `install('/srv/my-plugin')`. An unchecked `fs.rm(row.extraction_path, {recursive:true})`
+ * OUTSIDE the install root: a built-in's is its in-repo source, and earlier releases recorded the
+ * CALLER'S OWN directory for any `install('/srv/my-plugin')`. An unchecked `fs.rm(row.extraction_path, {recursive:true})`
  * therefore deletes the operator's own plugin source on a perfectly ordinary uninstall — before
  * anyone reaches for the database as an attack surface. There is no undo for that.
  *
@@ -2472,7 +2567,7 @@ async function uninstallInner(
 ): Promise<PluginUninstallResult> {
   const plugin = getPlugin(pluginIdValue);
   if (!plugin) {
-    throw new Error(`Plugin not found: ${pluginIdValue}`);
+    throw pluginNotFound(pluginIdValue);
   }
   // Refused before anything below runs. The withdrawal, the unregister and the 'uninstalling' state
   // cannot be undone here, so a refusal any later leaves the built-in off every session until the

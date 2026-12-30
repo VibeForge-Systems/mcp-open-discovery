@@ -145,9 +145,9 @@ are not there either. `assertContainedIn` in `src/plugins/manifest-identity.ts` 
 refusal. It is also what would make granting an installed tree as a subtree a safe change; it holds
 no boundary, because no tier grants an installed tree.
 
-A plugin installed from a directory is not copied, so the refusal never sees a symlink the operator
-leaves in that directory. That takes write access to the operator's own filesystem, and a directory
-install runs in the server process in any case. A grant of exact files does not have this limit;
+A plugin that an earlier release installed from a directory was not copied: it runs from the operator's
+own directory, so this refusal never saw it. The hash walk at activation refuses a link in its `dist/`
+all the same, and it runs in the server process in any case. A grant of exact files does not have this limit;
 [the installed-plugin containment ADR](adr/ADR-installed-plugin-containment.md#the-cell-grant)
 proposes one for installed plugins.
 

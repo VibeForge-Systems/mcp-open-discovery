@@ -433,9 +433,22 @@ Each of these stops an install, with an error that names the rule:
   100 characters) and `version` must match `^\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$` (at most 64
   characters). These are the manifest schema's patterns, enforced by `assertValidPluginIdentity` in
   `src/plugins/manifest-identity.ts`.
+- **A manifest field of the wrong type or over its size** (`MANIFEST_INVALID`, naming the field). The
+  types, lengths and counts are the [schema's](reference/PLUGIN_MANIFEST.md): for example, a
+  description of at most 300 characters, at most 500 tools, each named once, in at most 200 characters
+  without control characters, and at most 16 signatures. Keys the schema does not name are allowed
+  (`assertValidManifest` in `src/plugins/manifest-validation.ts`).
+- **A local source that is not a plain file or a directory** (`INSTALL_SOURCE_NOT_REGULAR`), or an
+  archive over [`PLUGIN_MAX_ARCHIVE_FILE_BYTES`](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits)
+  (`INSTALL_SOURCE_TOO_LARGE`). Neither is read (`openLocalInstallSource` in
+  `src/plugins/marketplace/install-source.ts`).
+- **A URL that is not `https`, or that leads to an address that is not public**, directly or by a
+  redirect (`DOWNLOAD_INSECURE`, `DOWNLOAD_DESTINATION_REFUSED`).
+  [Where an install may read from](ENVIRONMENT_VARIABLES.md#where-an-install-may-read-from) has the
+  settings.
 - **A `dist.hash` that is not an `mcpod-dist-v2` value**: `DIST_HASH_V1` for the retired
   `sha256:<hex>` form, `DIST_HASH_MALFORMED` for anything else. This is checked right after the
-  identity, before anything is staged or any signature is looked at (`importPluginFromFile` in
+  identity, before anything is staged or any signature is looked at (`importPluginFromBuffer` in
   `src/plugins/marketplace/local-import.ts`).
 - **An archive or directory that breaks a rule in [Bundle Layout](#bundle-layout).** Every entry
   of an archive is classified before any of it is extracted (`classifyArchive` in
@@ -456,7 +469,8 @@ Each of these stops an install, with an error that names the rule:
 - **A `dist/` whose hash does not equal `dist.hash` exactly** (`DIST_HASH_MISMATCH`, with both
   values in the message), from an archive or a directory.
 - **A URL download whose `Content-Type` is neither a zip type nor `application/octet-stream`**
-  (`loadInstallArtifact` in `src/plugins/plugin-manager.ts`).
+  (`DOWNLOAD_NOT_AN_ARCHIVE`, from `downloadPluginArchive` in
+  `src/plugins/marketplace/archive-download.ts`).
 - **A bundle without a signature the server trusts**, except where the operator has allowed unsigned
   URL installs; [When an install needs a signature](SECURITY_MODEL.md#when-an-install-needs-a-signature)
   sets out exactly when.

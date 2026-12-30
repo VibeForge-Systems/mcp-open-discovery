@@ -46,11 +46,6 @@ const path = require('node:path');
 
 const REPO = path.resolve(__dirname, '..');
 
-// The host adapter resolves the typed host as `<cwd>/dist-ts/src/plugins/db/plugin-db.js`, which
-// is exactly how the plugin finds it at runtime. Pin the cwd so this suite is runnable from
-// anywhere rather than only from an npm script.
-process.chdir(REPO);
-
 const DB_DIR = path.join(REPO, 'dist-ts', 'src', 'plugins', 'db');
 const MARKETPLACE_DIST = path.join(REPO, 'plugins', 'src', 'marketplace', 'dist');
 const { computeDistHashDetailed } = require(path.join(MARKETPLACE_DIST, 'hash-utils.js'));
@@ -83,7 +78,8 @@ function loadMarketplaceTools() {
       tools.set(name, { name, config, handler });
     },
   };
-  plugin.createPlugin(server);
+  // The database module as it is now: withInstalledPlugin loads a fresh one for each case.
+  plugin.createPlugin(server, { pluginManager: {}, pluginDb: require(path.join(DB_DIR, 'plugin-db.js')) });
   return tools;
 }
 

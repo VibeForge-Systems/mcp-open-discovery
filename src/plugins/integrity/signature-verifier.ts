@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import type { PluginManifestV2, SignatureVerificationResult, SigningAlgorithm } from '../../types';
 import { getTrustedSigningKey } from '../db/plugin-db';
 import { isDistTreeError, parseDistHash } from './dist-hash-v2';
+import { MAX_MANIFEST_SIGNATURES } from '../manifest-validation';
 import { manifestHash } from './manifest-hash';
 
 /**
@@ -57,6 +58,20 @@ export function verifySignatures(manifest: PluginManifestV2): SignatureVerificat
     return { verified: false, keyId: null, keyType: null, error: error.message, code: error.code };
   }
 
+  // Refused before any key is looked up, so the number of checks one bundle can ask for is bounded. The
+  // import refuses this too; a row written before it did is what still reaches here.
+  if (
+    manifest.signatures &&
+    (!Array.isArray(manifest.signatures) || manifest.signatures.length > MAX_MANIFEST_SIGNATURES)
+  ) {
+    return {
+      verified: false,
+      keyId: null,
+      keyType: null,
+      error: `The manifest's signatures are not a list of at most ${MAX_MANIFEST_SIGNATURES}, so none was checked`,
+    };
+  }
+
   // Why each signature was passed over. Every one of these used to end in the same sentence, so a key
   // trusted under one id and a signature naming another looked exactly like a broken hash — which is
   // how a marketplace signing as vibeforge-2026-09 spent a debugging session on its own hashing while
@@ -67,11 +82,19 @@ export function verifySignatures(manifest: PluginManifestV2): SignatureVerificat
   // what is recorded as the signer should be the key that vouches for the most.
   let codeOnly: SignatureVerificationResult | null = null;
   let unusable: SignatureVerificationResult | null = null;
+  const seenKeyIds = new Set<string>();
   for (const signature of signatures) {
-    if (!signature.keyId) {
+    if (typeof signature?.keyId !== 'string' || !signature.keyId) {
       rejected.push('a signature with no keyId');
       continue;
     }
+
+    // One check per key: a second signature under the same id can only repeat or contradict the first.
+    if (seenKeyIds.has(signature.keyId)) {
+      rejected.push(`${describeKeyId(signature.keyId)}: listed more than once, and only the first is checked`);
+      continue;
+    }
+    seenKeyIds.add(signature.keyId);
 
     const key = getTrustedSigningKey(signature.keyId);
     if (!key || !key.is_active) {
@@ -118,8 +141,7 @@ export function verifySignatures(manifest: PluginManifestV2): SignatureVerificat
     return settled;
   }
 
-  // The schema caps signatures at 16, but this runs on whatever the manifest holds, so the message
-  // names at most five rejections and counts the rest.
+  // The message names at most five rejections and counts the rest.
   const shown = rejected.slice(0, 5);
   const more = rejected.length > shown.length ? `; and ${rejected.length - shown.length} more` : '';
   const detail = signatures.length === 0 ? 'the manifest carries no signatures' : `${shown.join('; ')}${more}`;
