@@ -93,6 +93,10 @@ const SECURITY_RELEVANT = [
   // What bounds the memory a client can hold by opening sessions. 0 in either removes the bound.
   'HTTP_SESSION_IDLE_TIMEOUT_MS',
   'HTTP_MAX_SESSIONS',
+  'HTTP_MAX_BODY_BYTES',
+  'HTTP_MAX_CONCURRENT_REQUESTS',
+  'HTTP_MAX_STATELESS_REQUESTS',
+  'OAUTH_INTROSPECTION_TIMEOUT_MS',
 ];
 
 function main() {

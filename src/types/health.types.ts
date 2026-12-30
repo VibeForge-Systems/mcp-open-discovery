@@ -17,6 +17,10 @@ export interface AmqpRecoveryStatus {
   lastError?: string | undefined;
 }
 
+/** What /health says of an AMQP error, in place of its text. */
+export type AmqpErrorKind =
+  'access-refused' | 'connection-refused' | 'connection-lost' | 'host-not-found' | 'timed-out' | 'tls-failed' | 'other';
+
 export interface AmqpStatus {
   enabled: boolean;
   connected: boolean;
@@ -30,7 +34,7 @@ export interface AmqpStatus {
  * The plugin sandbox, as three synchronous facts.
  *
  * SYNC GETTERS ONLY, and that is a constraint rather than a description. This is built for the
- * unauthenticated /health probe, so the obvious richer answer — ask the child what it is holding —
+ * /health probe, which a caller on this host reads without a token, so the obvious richer answer — ask the child what it is holding —
  * is refused: `listChildTools()` is an async IPC round trip with a 60s default timeout, and wiring
  * it here would let anyone who can reach /health make a request of the contained process, and hold
  * a health handler open for a minute while doing it.
@@ -43,6 +47,7 @@ export interface SandboxHealth {
   activePlugins: number;
 }
 
+/** The detailed body. A caller who is neither on this host nor signed in is sent its `status` alone. */
 export interface HealthResponse {
   status: 'healthy' | 'degraded' | 'unhealthy';
   version: string;

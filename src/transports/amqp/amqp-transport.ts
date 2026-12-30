@@ -98,7 +98,7 @@ export function withTransportErrorLog(
 ): McpServerFactory {
   return {
     async create() {
-      const server = await serverFactory.create();
+      const server = await serverFactory.create('amqp');
       server.server.onerror = log;
       return server;
     },

@@ -50,7 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `OAUTH_ALLOW_ANY_AUDIENCE=true` and `OAUTH_VALIDATE_ISSUER=false` waive them. A token without `iss`
     is refused unless `OAUTH_ALLOW_MISSING_ISSUER=true`.
   - With OAuth on, HTTPS is required on every bind but loopback, whatever `NODE_ENV` says.
-    `OAUTH_REQUIRE_HTTPS` decides it when set, and `false` accepts tokens over plain HTTP.
+    `OAUTH_REQUIRE_HTTPS` decides it when set, and `false` accepts tokens over plain HTTP. On a loopback
+    bind, a request that a proxy passed on needs `X-Forwarded-Proto: https`.
   - A request that carries an `Origin` header is refused on a bind wider than loopback unless
     `HTTP_ALLOWED_ORIGINS` lists the origin. `HTTP_ALLOWED_HOSTS=*` no longer turns the `Origin` check
     off, and `Access-Control-Allow-Origin` echoes the allowed origin. `HTTP_ALLOWED_ORIGINS=*`
@@ -60,6 +61,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     another image, a server without `TRANSPORT_MODE` serves stdio only.
   - `OAUTH_PROTECTED_ENDPOINTS` is gone. It changed what `/health` reported and protected nothing;
     `oauth.protectedEndpoints` now lists the path that needs a token, and is empty with OAuth off.
+- **`/health` sends its details to callers on the same host or with a token.** Anyone else, a proxy or
+  tunnel on the same host included, is sent `{"status":"healthy"}`. A monitor on another host that reads
+  other fields needs a token, or has to run on the server's host; under Docker, inside the container.
+  AMQP errors in it are one of a fixed set of words, and `GET /` no longer names the version
+  ([Upgrading](docs/UPGRADING.md#limits-on-requests-tokens-and-sessions)).
+- **A `POST /mcp` body over 1 MiB is answered `413`** (was 10 MB). `HTTP_MAX_BODY_BYTES` sets the limit.
+- **Requests in progress are limited.** Past 256 `POST /mcp` requests at once, or 64 without a session,
+  one more is answered `503`. `HTTP_MAX_CONCURRENT_REQUESTS` and `HTTP_MAX_STATELESS_REQUESTS` set the
+  limits, and `0` turns one off.
 - **The plugin manifest schema's `$id`** is
   `https://www.mcp-open-discovery.org/schemas/mcp-plugin.schema.v2.json` (was on
   `mcp-open-discovery.io`), and the project website serves the schema at that URL. Manifests
@@ -257,6 +267,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A plugin's description and capability names stay on one line in logs and in tool answers, and
     `mcp_od_store_verify` reports malformed checksum entries instead of failing.
   - The marketplace catalogue is read under limits on time and size.
+- **`POST /mcp` checks the token before it reads the body.** A request without a valid token is answered
+  while its body is still arriving, and takes none of the places for requests in progress.
+- **A revoked token is refused within `OAUTH_TOKEN_CACHE_TTL` seconds**, 300 by default. The setting now
+  bounds how long any accepted token goes unchecked. The cache is keyed by a hash of the token and has a
+  maximum size.
+- **Introspection is bounded.** A call has `OAUTH_INTROSPECTION_TIMEOUT_MS` to finish, 5 seconds by
+  default, follows no redirect, and reads a limited answer. A refused token is remembered for 30
+  seconds, requests with one token share one call, and at most 32 calls run at once. When the
+  authorization server gives no answer the request is refused with `503`.
+- **An HTTP session can be used only by the OAuth client and user that opened it.** Any other token is
+  answered `404`, like a session that does not exist. A notification stream is closed when the token
+  that opened it expires.
+- **`logging/setLevel` changes what the caller receives and nothing else.** `LOG_LEVEL` stays the level
+  every session starts from.
+- **Clients are not sent the message or stack of an unexpected server error.** They get
+  `Internal server error`; the details are in the server's log.
+- **One unhandled promise rejection no longer stops the server.** It is logged and counted, and more than
+  10 within a minute still stop it with status 1.
+
 - **Access to `/mcp` through the Keycloak realm is a role.** The realm issues the `mcp:` scopes, and the
   audience that comes with them, only to users and service accounts that hold the new realm role
   `mcp-access`. MCP clients still register themselves. **An existing realm has to be updated once, and
@@ -476,6 +505,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **With `LOG_LEVEL` unset, clients are sent log notifications from `info` up**, as documented. `debug`
+  ones were sent too.
 - **Two processes no longer write the credential store at once after a lock is released or broken.** A
   process waiting for `mcp_creds_store.lock` took a lock released at that moment for a stale one, and
   could move aside the lock another process had just taken. A third process could then take the lock as
@@ -535,10 +566,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `mcp-request-message-id` on `notifications/cancelled` to the cancelled request's
     `correlationId`, and the server aborts that request. A cancellation without the header,
     from an older client, is acked and dropped, and the call runs to completion, as before.
-
-  A request that carries no correlation properties can no longer be cancelled at all, because a
-  cancellation naming the client's own id is now dropped. Such a request already received no
-  response. [Operating notes](docs/AMQP_SESSION_MODEL.md#8-operating-notes) has the details.
+    A request that carries no correlation properties can no longer be cancelled at all, because a
+    cancellation naming the client's own id is now dropped. Such a request already received no
+    response. [Operating notes](docs/AMQP_SESSION_MODEL.md#8-operating-notes) has the details.
 
   The client-side changes in 1.5.0 do not touch this server, which uses no `AMQPClientTransport`:
   `client.connect()` performs the `initialize` handshake, and `AMQPClientTransport.sessionId` is gone.

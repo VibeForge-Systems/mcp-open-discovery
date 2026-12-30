@@ -1,4 +1,4 @@
-import type { HttpSessionLimits } from './types';
+import type { HttpRequestLimits, HttpSessionLimits } from './types';
 
 export type TransportMode = 'stdio' | 'http' | 'amqp';
 
@@ -23,7 +23,9 @@ export interface OAuthConfig {
   validateIssuer: boolean;
   /** Accept a token that names no issuer while the issuer is validated. */
   allowMissingIssuer?: boolean;
+  /** The longest an accepted token is served without asking the authorization server again, in seconds. */
   tokenCacheTtl: number;
+  introspectionTimeoutMs?: number;
   /** Null when OAUTH_REQUIRE_HTTPS is unset, so the bind address decides: see httpsIsRequired. */
   requireHttps: boolean | null;
 }
@@ -81,6 +83,8 @@ export interface AppConfig {
   allowUnauthenticated?: boolean;
   /** HTTP_SESSION_IDLE_TIMEOUT_MS and HTTP_MAX_SESSIONS. */
   sessionLimits: HttpSessionLimits;
+  /** HTTP_MAX_BODY_BYTES, HTTP_MAX_CONCURRENT_REQUESTS and HTTP_MAX_STATELESS_REQUESTS. */
+  requestLimits?: HttpRequestLimits;
   pluginsRoot: string;
   dataDir: string;
   logLevel: string;

@@ -12,8 +12,8 @@ cost.
 
 The server authorizes no caller per tool. Every tool it serves, plugin installs and the use of
 stored credentials among them, is open to every caller a transport accepts. Which transports run, and who can reach them, is the whole of the access control.
-[What an unauthenticated caller sees](OPERATIONS.md#what-an-unauthenticated-caller-sees) lists the
-HTTP routes that answer without a token whatever the transport's settings.
+[Who sees what](OPERATIONS.md#who-sees-what) lists what the HTTP routes outside `/mcp` answer without a
+token.
 
 ### The HTTP transport
 

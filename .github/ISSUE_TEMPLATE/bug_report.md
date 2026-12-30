@@ -19,7 +19,7 @@ What actually happened (include error output / logs).
 
 **Environment**
 
-- MCP Open Discovery version (the `version` field of `GET /health` or of `package.json`, such as `1.0.0-beta.1`):
+- MCP Open Discovery version (the `version` field of `GET /health`, asked on the server's own host, or of `package.json`, such as `1.0.0-beta.1`):
 - Transport mode (`TRANSPORT_MODE`, such as `stdio`, `http` or `http,amqp`):
 - Node version (`node --version`):
 - OS:

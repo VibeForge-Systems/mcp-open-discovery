@@ -24,6 +24,7 @@ import {
   startAmqpTransport,
   type AmqpTransportRuntime,
 } from '../amqp/amqp-transport';
+import { describeAmqpHealth } from './health-disclosure';
 import {
   startStreamableHttpTransport,
   stopStreamableHttpTransport,
@@ -115,15 +116,15 @@ function buildHealthResponse(
     timestamp: new Date().toISOString(),
     // Only expose non-sensitive OAuth fields. Never assign the whole config.oauth
     // object here — it carries clientId, clientSecret, and introspectionEndpoint,
-    // which res.json() would serialize onto the unauthenticated /health response.
+    // which res.json() would serialize onto the /health response.
     oauth: {
       enabled: config.oauth.enabled,
       realm: config.oauth.realm,
       protectedEndpoints: config.oauth.enabled ? [MCP_PATH] : [],
     },
     http: http && { openSessions: http.sessionLimiter.size },
-    amqp: amqpStatus,
-    // Three sync getters, never listChildTools(). See SandboxHealth for why an unauthenticated
+    amqp: amqpStatus && describeAmqpHealth(amqpStatus),
+    // Three sync getters, never listChildTools(). See SandboxHealth for why a health
     // probe must not be able to turn itself into a request against the contained process.
     sandbox: sandboxStatus(),
   };
@@ -143,6 +144,7 @@ function createHttpConfig(config: AppConfig): HttpTransportConfig {
     allowedOrigins: config.allowedOrigins ?? null,
     allowUnauthenticated: config.allowUnauthenticated ?? false,
     sessionLimits: config.sessionLimits,
+    requestLimits: config.requestLimits,
   };
 }
 
@@ -188,7 +190,7 @@ export async function startConfiguredTransports(
         const transport = new StdioServerTransport();
         // stdio gets its own server for the same reason HTTP sessions do: one
         // server instance may be bound to exactly one transport.
-        const stdioServer = await serverFactory.create();
+        const stdioServer = await serverFactory.create('stdio');
         await stdioServer.connect(transport);
         managed.stdioTransport = transport;
         managed.stdioServer = stdioServer;

@@ -18,8 +18,8 @@ behaviour in full.
 - To see the log of a server that a stdio client launches, run the client's command in a terminal,
   such as `TRANSPORT_MODE=stdio node --disable-sigusr1 /path/to/mcp-open-discovery/dist-ts/src/main.js`: the server
   waits for JSON-RPC on standard input and logs to the terminal until Ctrl-C.
-- `GET /health` answers without a token; [Health checks](OPERATIONS.md#health-checks) lists its
-  fields.
+- `GET /health` answers without a token, in full to a caller on the server's host;
+  [Health checks](OPERATIONS.md#health-checks) lists its fields.
 - A stop logs `Received shutdown signal`, and then an `ERROR` line when the sandbox child is running
   ([below](#the-log-shows-sandbox-child-exited-at-error-after-received-shutdown-signal)).
 
@@ -310,7 +310,9 @@ The body is a JSON-RPC error with code `-32001`.
 
 **Cause.** The request's `Mcp-Session-Id` names no live session: the session was deleted, went unused
 for `HTTP_SESSION_IDLE_TIMEOUT_MS`, gave way at `HTTP_MAX_SESSIONS`, or was opened before the server
-restarted. A client that follows the MCP specification opens a new session by itself.
+restarted. With OAuth on, it is also the answer when the session was opened with a token of another client
+or user
+([Sessions belong to the caller who opened them](OAUTH_DEPLOYMENT.md#sessions-belong-to-the-caller-who-opened-them)). A client that follows the MCP specification opens a new session by itself.
 
 **Fix.** Reconnect the client. In a client you write, send `initialize` without the `Mcp-Session-Id`
 header ([Session clients](TRANSPORT_ARCHITECTURE.md#session-clients)). For a client that cannot
@@ -324,6 +326,29 @@ reconnect and goes quiet for longer than an hour, raise `HTTP_SESSION_IDLE_TIMEO
 
 **Fix.** Raise `HTTP_MAX_SESSIONS`, or find the client that opens the sessions. `/health` reports how
 many are open as `http.openSessions` ([Session limits](TRANSPORT_ARCHITECTURE.md#session-limits)).
+
+### `503` `Too many requests in progress; try again later`
+
+**Cause.** `HTTP_MAX_CONCURRENT_REQUESTS` requests are running, or `HTTP_MAX_STATELESS_REQUESTS` of them
+without a session.
+
+**Fix.** Retry after the `Retry-After` time. Have a client that makes many calls open a session, and raise
+the limit if the load is expected
+([Limits and errors](TRANSPORT_ARCHITECTURE.md#limits-and-errors)).
+
+### `413` `Request body too large`
+
+**Cause.** The body is larger than `HTTP_MAX_BODY_BYTES`, 1 MiB by default.
+
+**Fix.** Raise `HTTP_MAX_BODY_BYTES`, or send less in one call.
+
+### `/health` answers `{"status":"healthy"}` and nothing else
+
+**Cause.** The request did not come from the server's own host, or a proxy forwarded it. A request to a
+port that Docker publishes counts as coming from another host.
+
+**Fix.** Ask on the server's host, inside the container, or with a token
+([Who sees what](OPERATIONS.md#who-sees-what)).
 
 ### `409 Conflict`
 
@@ -358,7 +383,7 @@ a JSON body with `error` and `error_description`, and a `401` or `403` also carr
 `WWW-Authenticate` challenge that [What it publishes](OAUTH_DEPLOYMENT.md#what-it-publishes)
 describes.
 [What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)
-describes each check. `/health` answers without a token, and its `oauth.enabled` says whether the
+describes each check. `GET /` answers without a token, and its `oauth.enabled` says whether the
 checks run.
 
 ### `400` `HTTPS required for OAuth protected resources`
@@ -366,7 +391,8 @@ checks run.
 **Cause.** The request reached the server as plain HTTP. HTTPS is required on every bind but loopback,
 and anywhere with `OAUTH_REQUIRE_HTTPS=true`. Behind a TLS-terminating proxy, the server takes the
 scheme from `X-Forwarded-Proto` only when `TRUST_PROXY` trusts the proxy's address. On a loopback bind,
-a proxy that reports `X-Forwarded-Proto: http` gets this answer too.
+a request that a proxy passed on gets this answer too unless the proxy says `X-Forwarded-Proto: https`.
+nginx does not send that header unless it is configured to.
 
 **Fix.** Have the proxy send `X-Forwarded-Proto: https`, and set `TRUST_PROXY` to cover its address
 when it runs on another host ([`TRUST_PROXY`](OAUTH_DEPLOYMENT.md#trust_proxy)). A client that
@@ -393,27 +419,40 @@ discover the authorization server ([HTTP](CLIENTS.md#http),
 
 ### `401` `Token is invalid or expired`
 
-**Cause.** Introspection did not return an active token. The server log says which case it is:
-
-- **No log line.** The authorization server answered that the token is not active: expired,
-  revoked, or unknown to it. With `OAUTH_INTROSPECTION_ENDPOINT` unset and
-  `OAUTH_ALLOW_DEV_TOKENS` off, every token is refused this way without a call.
-- **`Token introspection failed {"error":"Introspection endpoint returned <status>: <text>"}`.** The
-  authorization server refused the server's own introspection request. A `401` means it rejected
-  `OAUTH_CLIENT_ID` and `OAUTH_CLIENT_SECRET`. In the Docker Compose stack, the server's
-  `OAUTH_CLIENT_SECRET` has to be set to the realm client's secret, as
-  [What reaches the server](OAUTH_DEPLOYMENT.md#what-reaches-the-server) describes. A `404` means `OAUTH_INTROSPECTION_ENDPOINT`
-  names the wrong path.
-- **`Token introspection failed {"error":"fetch failed"}`.** The server could not reach the
-  introspection endpoint: a wrong host or port, or an authorization server that is not up yet
-  ([First start is slow](KEYCLOAK_PRODUCTION.md#first-start-is-slow)).
+**Cause.** The authorization server answered that the token is not active: expired, revoked, or unknown to
+it. The answer is remembered for 30 seconds. With `OAUTH_INTROSPECTION_ENDPOINT` unset and `OAUTH_ALLOW_DEV_TOKENS` off, every token is refused this way
+without a call.
 
 When the authorization server reports a token active but its `exp` has already passed by the
 server's clock, the answer is `401` `Token has expired` instead. Request a new token, and check that
 the two hosts' clocks agree.
 
+**Fix.** Request a new token
+([Getting a token](OAUTH_DEPLOYMENT.md#getting-a-token)), and check that it comes from the realm that
+`OAUTH_INTROSPECTION_ENDPOINT` names.
+
+### `503` `The authorization server could not be asked about this token; try again later`
+
+**Cause.** The server got no usable answer about the token, so it neither accepts nor refuses it. The
+server log says why, after `Token introspection failed`:
+
+- **`Introspection endpoint returned <status>`.** The
+  authorization server refused the server's own introspection request. A `401` means it rejected
+  `OAUTH_CLIENT_ID` and `OAUTH_CLIENT_SECRET`. In the Docker Compose stack, the server's
+  `OAUTH_CLIENT_SECRET` has to be set to the realm client's secret, as
+  [What reaches the server](OAUTH_DEPLOYMENT.md#what-reaches-the-server) describes. A `404` means `OAUTH_INTROSPECTION_ENDPOINT`
+  names the wrong path.
+- **`fetch failed: <reason>`.** The server could not reach the
+  introspection endpoint: a wrong host or port, or an authorization server that is not up yet
+  ([First start is slow](KEYCLOAK_PRODUCTION.md#first-start-is-slow)).
+- **`The operation was aborted due to timeout`.** The call took longer than
+  `OAUTH_INTROSPECTION_TIMEOUT_MS`.
+- **No log line.** 32 calls were already running, so the authorization server is slow or many unknown
+  tokens arrived at once.
+
 **Fix.** Correct the variables the log points at
-([HTTP And OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)) and restart the server.
+([HTTP And OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)) and restart the server. A token the server
+accepted within the last `OAUTH_TOKEN_CACHE_TTL` seconds keeps working meanwhile.
 
 ### `401` `Token issuer not accepted`
 
