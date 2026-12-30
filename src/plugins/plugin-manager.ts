@@ -418,7 +418,7 @@ async function applyTracked(server: McpServer, pluginIdValue: string, captured: 
     // never connected to a transport and therefore could never emit anything. The sandbox child
     // calls that function with three arguments and so is handed no sink at all, which is what
     // makes observing a routed tool call happen exactly once, in this process.
-    await applyCapturedRegistrations(server, captured, applied, getDiscoveryClaimSink());
+    await applyCapturedRegistrations(server, captured, applied, getDiscoveryClaimSink(pluginIdValue));
     // Before this server can serve anyone: these registrations are brand new and default to
     // enabled, so a capability the operator gated off would otherwise be live here.
     applyCapabilityGates(server, pluginIdValue);

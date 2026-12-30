@@ -92,6 +92,7 @@ function previewOf(batch: StagedBatch): Record<string, unknown> {
     contributors: batch.contributors,
     dropped: batch.dropped,
     rejections: batch.rejections,
+    rejections_dropped: batch.rejectionsDropped,
     claims: batch.claims,
   };
 }
@@ -137,12 +138,22 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
     async ({ batch_id, response_format }: { batch_id?: string; response_format: ResponseFormat }) => {
       if (typeof batch_id !== 'string') {
         const open = deps.store.list();
+        const evicted = deps.store.evicted();
         const lines = open.length
-          ? open.map((entry) => `- ${entry.batchId}: ${entry.claimCount} claims from ${entry.contributors.join(', ')}`)
+          ? open.map(
+              (entry) =>
+                `- ${entry.batchId}: ${entry.claimCount} claims from ${entry.contributors.join(', ')}` +
+                (entry.dropped > 0 ? ` (${entry.dropped} refused or dropped)` : ''),
+            )
           : [
               'No claims are staged. Run a probe tool first; it stages into the default batch unless you pass batch_id.',
             ];
-        return buildTextResponse({ batches: open }, lines.join('\n'), response_format);
+        if (evicted.batches > 0) {
+          lines.push(
+            `Since the server started, ${evicted.batches} older batches with ${evicted.claims} claims were removed to make room.`,
+          );
+        }
+        return buildTextResponse({ batches: open, evicted }, lines.join('\n'), response_format);
       }
       const batch = deps.store.get(batch_id);
       if (!batch) {
@@ -206,7 +217,7 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
         // credentials, so this would fail anyway — the only question is whether it fails with a
         // clear message or with a TypeError that quotes the secret back.
         return buildErrorResponse(
-          'The configured collector endpoint carries credentials in the URL, which cannot be used to build a request. Remove the user and password from CLAIMS_OTLP_ENDPOINT or CLAIMS_OTLP_LOGS_ENDPOINT and put the credential in a collector-side header or a proxy instead.',
+          'The configured collector endpoint carries credentials in the URL, which cannot be used to build a request. Remove the user and password from CLAIMS_OTLP_ENDPOINT or CLAIMS_OTLP_LOGS_ENDPOINT and set the credential as a header in CLAIMS_OTLP_HEADERS instead.',
         );
       }
       const shownEndpoint = redactEndpointForDisplay(endpoint);
@@ -229,6 +240,7 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
         payload,
         recordCount: staged.claims.length,
         timeoutMs: deps.config.exportTimeoutMs,
+        headers: deps.config.headers,
         // A client abandoning this call abandons the export with it, rather than leaving a request
         // in flight whose result nobody will ever read.
         ...(extra && typeof extra === 'object' && 'signal' in extra && extra.signal instanceof AbortSignal
@@ -244,7 +256,12 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
       // destroy the evidence of the half that did not land and leave the operator with a count and
       // nothing to inspect. An accepted-with-warning IS a full acceptance, so it clears.
       const fullyAccepted = outcome.kind === 'success' || outcome.kind === 'accepted-with-warning';
-      const cleared = fullyAccepted && keep !== true ? deps.store.discard(batchId) : false;
+      //
+      // ONLY WHAT WAS SENT IS REMOVED. Probes go on staging into this batch while the collector is
+      // awaited, and discarding the batch by name would take their claims with it.
+      const cleared = fullyAccepted && keep !== true;
+      const remaining = cleared ? deps.store.settle(staged) : (deps.store.get(batchId)?.claims.length ?? 0);
+      const rejected = outcome.kind === 'partial' ? Math.min(outcome.rejected, staged.claims.length) : 0;
       const report = {
         batch_id: batchId,
         // REDACTED, not the value the request used: an operator-supplied collector URL may carry
@@ -252,7 +269,12 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
         endpoint: shownEndpoint,
         outcome: outcome.kind,
         claim_count: staged.claims.length,
-        ...(outcome.kind === 'partial' ? { rejected: outcome.rejected, message: outcome.message } : {}),
+        // claim_count is what was sent. accepted + rejected is the same number.
+        accepted: outcome.kind === 'failed' ? 0 : staged.claims.length - rejected,
+        rejected,
+        remaining,
+        dropped: staged.dropped,
+        ...(outcome.kind === 'partial' ? { message: outcome.message } : {}),
         ...(outcome.kind === 'accepted-with-warning' ? { message: outcome.message } : {}),
         ...(outcome.kind === 'failed' ? { message: outcome.message, status: outcome.status } : {}),
         cleared,
@@ -269,11 +291,13 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
       }
       const summary =
         outcome.kind === 'partial'
-          ? `Collector accepted ${staged.claims.length - outcome.rejected} of ${staged.claims.length} claims and rejected ${outcome.rejected}: ${outcome.message}`
+          ? `Collector accepted ${staged.claims.length - rejected} of ${staged.claims.length} claims and rejected ${rejected}: ${outcome.message}`
           : outcome.kind === 'accepted-with-warning'
             ? `Collector accepted ${staged.claims.length} claims with a warning: ${outcome.message}`
             : `Collector accepted ${staged.claims.length} claims from batch '${batchId}'.`;
-      return buildTextResponse(report, summary, response_format);
+      const waiting = remaining > 0 ? ` ${remaining} claims are staged in the batch now.` : '';
+      const lost = staged.dropped > 0 ? ` ${staged.dropped} claims were refused or dropped before the export.` : '';
+      return buildTextResponse(report, `${summary}${waiting}${lost}`, response_format);
     },
   );
 }

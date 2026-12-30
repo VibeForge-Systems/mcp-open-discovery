@@ -168,6 +168,8 @@ defaults on.
 | `MCP_OD_NMAP_ALLOW_T5`              | relaxes a protection  | [Built-in plugin settings](#built-in-plugin-settings)             |
 | `MCP_OD_FETCH_PUBLIC_ONLY`          | turns a protection on | [Built-in plugin settings](#built-in-plugin-settings)             |
 | `CLAIMS_ENABLED`                    | relaxes a protection  | [Discovery claim export](#discovery-claim-export)                 |
+| `CLAIMS_ALLOW_INSECURE_HTTP`        | relaxes a protection  | [Discovery claim export](#discovery-claim-export)                 |
+| `CLAIMS_ALLOW_CALLER_SOURCES`       | relaxes a protection  | [Discovery claim export](#discovery-claim-export)                 |
 | `MEMORY_AUTO_SAVE`                  | operational           | [Credential & persistence paths](#credential--persistence-paths)  |
 | `AMQP_ENABLED`                      | operational           | [AMQP transport](#amqp-transport)                                 |
 | `AMQP_AUTO_RECOVERY`                | operational           | [AMQP transport](#amqp-transport)                                 |
@@ -210,7 +212,7 @@ This list is an index: each variable is defined in the section it links to.
 | `MCPOD_SANDBOX_TIER`                                                                                                                                 | Which built-in plugins run behind the sandbox boundary                                                                 | [Sandbox tier](#sandbox-tier)                                       |
 | `PLUGIN_ALLOW_INSECURE_DOWNLOAD`, `PLUGIN_DOWNLOAD_PRIVATE_HOSTS`, `PLUGIN_DOWNLOAD_USE_PROXY`, `PLUGIN_INSTALL_SOURCE_ROOTS`                        | Where a plugin install may read from                                                                                   | [Where an install may read from](#where-an-install-may-read-from)   |
 | `PLUGIN_MAX_DOWNLOAD_BYTES`, `PLUGIN_MAX_ARCHIVE_FILE_BYTES`, the seven expansion limits, `PLUGIN_STAGING_DIR`                                       | What an untrusted archive may cost before its signature is checked                                                     | [Plugin archive expansion limits](#plugin-archive-expansion-limits) |
-| `CLAIMS_ENABLED`                                                                                                                                     | Whether discovery findings leave the host                                                                              | [Discovery claim export](#discovery-claim-export)                   |
+| `CLAIMS_ENABLED`, `CLAIMS_ALLOW_INSECURE_HTTP`, `CLAIMS_ALLOW_CALLER_SOURCES`                                                                        | Whether discovery findings leave the host, over what, and whether they may come from a server the caller named         | [Discovery claim export](#discovery-claim-export)                   |
 
 ## Core runtime
 
@@ -555,20 +557,42 @@ encrypted and what is not, and
 
 A probe tool can extract its findings as discovery claims and return a preview with its result;
 `mcp_od_zabbix_host_discover` does. These variables decide whether `mcp_od_claims_assert` also
-exports a staged batch, as OpenTelemetry log records, to a collector off this host. All four are
-read by `createAppConfig` in `src/server.ts`, and used by `mcp_od_claims_assert` in
-`src/discovery-claims/tools.ts`.
+exports a staged batch, as OpenTelemetry log records, to a collector off this host. They are read by
+`createAppConfig` in `src/server.ts`. With `CLAIMS_ENABLED` on, a value that cannot be used stops the
+start (`readClaimsSettings` in `src/discovery-claims/collector-settings.ts`), with a message that
+names the variable and does not repeat its value. With it off, the other values are not checked.
 
-| Variable                    | Default | What it does                                                                                                                                                                                 |
-| --------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CLAIMS_ENABLED`            | off     | Boolean. On lets `mcp_od_claims_assert` export. Extraction and the per-call preview happen either way; this decides only whether anything leaves the host.                                   |
-| `CLAIMS_OTLP_ENDPOINT`      | unset   | The collector's OTLP/HTTP base URL, such as `http://collector.example.com:4318`. `v1/logs` is resolved relative to it, so a prefix such as `http://collector.example.com:4318/otlp` is kept. |
-| `CLAIMS_OTLP_LOGS_ENDPOINT` | unset   | The logs endpoint itself, used as given. It takes precedence over `CLAIMS_OTLP_ENDPOINT`; set it when the collector serves logs somewhere other than `<base>/v1/logs`.                       |
-| `CLAIMS_EXPORT_TIMEOUT_MS`  | `10000` | Milliseconds one export may take before it is abandoned.                                                                                                                                     |
+| Variable                      | Default | What it does                                                                                                                                                                                                                                                                                                                                                                                           |
+| ----------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CLAIMS_ENABLED`              | off     | Boolean. On lets `mcp_od_claims_assert` export. Extraction and the per-call preview happen either way; this decides only whether anything leaves the host.                                                                                                                                                                                                                                             |
+| `CLAIMS_OTLP_ENDPOINT`        | unset   | The collector's OTLP/HTTP base URL, such as `https://collector.example.com:4318`. `v1/logs` is resolved relative to it, so a prefix such as `https://collector.example.com:4318/otlp` is kept.                                                                                                                                                                                                         |
+| `CLAIMS_OTLP_LOGS_ENDPOINT`   | unset   | The logs endpoint itself, used as given. It takes precedence over `CLAIMS_OTLP_ENDPOINT`; set it when the collector serves logs somewhere other than `<base>/v1/logs`.                                                                                                                                                                                                                                 |
+| `CLAIMS_ALLOW_INSECURE_HTTP`  | off     | Boolean. On accepts an `http` endpoint on a host other than loopback. Loopback is `localhost`, `127.0.0.0/8` and `[::1]`; another container, or a name for the container's host, is not. Off, such an endpoint stops the start. Anyone on the path can read what is sent over `http`, headers included.                                                                                                |
+| `CLAIMS_OTLP_HEADERS`         | unset   | Headers for every export, such as `authorization=Bearer%20<token>`: `name=value` pairs separated by commas, with percent-encoded values. The values are secrets. They are never logged or returned, and a collector's answer that repeats one is shown with `***` in its place. A header the server sets itself, such as `content-type`, is refused.                                                   |
+| `CLAIMS_EXPORT_TIMEOUT_MS`    | `10000` | Milliseconds one export may take before it is abandoned. A whole number from 100 to 300000.                                                                                                                                                                                                                                                                                                            |
+| `CLAIMS_ALLOW_CALLER_SOURCES` | off     | Boolean. On keeps claims about data from a server the caller named, such as a `baseUrl` for `mcp_od_zabbix_host_discover` other than `ZABBIX_BASE_URL`. Each such claim carries that server's origin, and the exported record has `claim.source.origin` and `claim.source.configured` = `false`. Off, the tool returns its result without claims, and the server refuses such a claim from any plugin. |
 
-An endpoint with a user or password in its URL is refused before any request, and the refusal does
-not echo it; put the credential in a collector-side header or a proxy instead. The
-semantic-convention version is fixed in `src/discovery-claims/tools.ts` and sent as `schemaUrl` on
+An export goes to the configured endpoint and nowhere else: an answer that redirects is a failure,
+and nothing is sent to the address it names. An endpoint with a user or password in its URL is refused
+by `mcp_od_claims_assert` before any request, and the refusal does not echo it; use
+`CLAIMS_OTLP_HEADERS` instead.
+
+What the server keeps of a claim, and for how long, is fixed (`src/discovery-claims/validate.ts` and
+`sink.ts`):
+
+| Limit                         | Value                                                                                                                                                                                                 |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| One claim, as JSON            | 65,536 bytes; a larger one is refused with a reason                                                                                                                                                   |
+| All staged claims             | 8,192 claims and 16 MiB. The batches unused for longest make room, and `mcp_od_claims_pending` says how many were removed. A single batch that reaches a limit keeps what it has and refuses the rest |
+| Open batches                  | 64                                                                                                                                                                                                    |
+| Refusals described in a batch | The latest 50; `rejections_dropped` counts the earlier ones                                                                                                                                           |
+| Times on a claim              | Within 60 seconds of the call that produced it, or the claim is refused                                                                                                                               |
+| Confidence                    | At most 0.9, the most a claim from a scan may carry                                                                                                                                                   |
+
+The server gives each claim its id, and records the plugin that produced it and who called the tool.
+Both show in `mcp_od_claims_pending`, and neither is exported.
+
+The semantic-convention version is fixed in `src/discovery-claims/tools.ts` and sent as `schemaUrl` on
 every exported batch, so a consumer can tell which attribute names a batch was written for; no
 variable changes it. MAC addresses are sent in the form the registry gives `host.mac`,
 hyphen-separated octets in upper-case hexadecimal. Claims carry no tenant field: tenancy belongs to

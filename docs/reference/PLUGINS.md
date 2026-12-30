@@ -166,5 +166,5 @@ Zabbix monitoring platform integration — host discovery, metrics, alerts, prob
 - **Declared permissions:** `network`
 - **External binaries:** none
 - **Credential store:** not used
-- **Environment variables read:** `ZABBIX_BASE_URL`, `ZABBIX_PASSWORD`, `ZABBIX_USERNAME`
+- **Environment variables read:** `CLAIMS_ALLOW_CALLER_SOURCES`, `ZABBIX_BASE_URL`, `ZABBIX_PASSWORD`, `ZABBIX_USERNAME`
 - **Tools (7):** [`mcp_od_zabbix_get_alerts`](TOOLS.md#mcp_od_zabbix_get_alerts), [`mcp_od_zabbix_get_events`](TOOLS.md#mcp_od_zabbix_get_events), [`mcp_od_zabbix_get_inventory`](TOOLS.md#mcp_od_zabbix_get_inventory), [`mcp_od_zabbix_get_metrics`](TOOLS.md#mcp_od_zabbix_get_metrics), [`mcp_od_zabbix_get_problems`](TOOLS.md#mcp_od_zabbix_get_problems), [`mcp_od_zabbix_get_triggers`](TOOLS.md#mcp_od_zabbix_get_triggers), [`mcp_od_zabbix_host_discover`](TOOLS.md#mcp_od_zabbix_host_discover)
