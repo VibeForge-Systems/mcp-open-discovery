@@ -21,7 +21,6 @@ const config = {
   oauth: {
     enabled: false,
     realm: 'test',
-    protectedEndpoints: [],
   },
 };
 

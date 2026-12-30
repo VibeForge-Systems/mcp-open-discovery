@@ -121,7 +121,7 @@ async function onARunningTransport() {
     .flat()
     .find((entry) => entry.family === 'IPv4' && !entry.internal)?.address;
   const runtimes = [];
-  const listen = async (host) => {
+  const listen = async (host, settings = {}, options = {}) => {
     const { runtime } = await startStreamableHttpTransport(
       { create, release: async () => {} },
       {
@@ -131,7 +131,9 @@ async function onARunningTransport() {
         mcpPath: '/mcp',
         oauthEnabled: false,
         allowedHosts: ['*'],
+        ...settings,
       },
+      options,
     );
     runtimes.push(runtime);
     return runtime.server.address().port;
@@ -139,7 +141,7 @@ async function onARunningTransport() {
 
   try {
     const loopback = await listen('127.0.0.1');
-    const everywhere = await listen('0.0.0.0');
+    const everywhere = await listen('0.0.0.0', { allowUnauthenticated: true });
     await check('before a child exists, a local client is served', async () => {
       assert.equal(await localClient('127.0.0.1', loopback, 'once'), 200);
       assert.equal(touched, 1);
@@ -164,6 +166,15 @@ async function onARunningTransport() {
         assert.equal(touched, 3);
       });
     }
+
+    await check('with OAuth on, the child is refused before it is asked for a token', async () => {
+      touched = 0;
+      const askForToken = () => (_request, response) => response.status(401).end();
+      const withOAuth = await listen('0.0.0.0', { oauthEnabled: true }, { oauthMiddleware: askForToken });
+      assert.equal(await fromChild('127.0.0.1', withOAuth, 'once'), 403);
+      assert.equal(await localClient('127.0.0.1', withOAuth, 'once'), 401);
+      assert.equal(touched, 0);
+    });
 
     await check('a request whose sender has gone does not run a tool', async () => {
       touched = 0;

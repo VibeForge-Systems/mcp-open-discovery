@@ -5,13 +5,15 @@ services:
       dockerfile: docker/Dockerfile
     image: vibeforgesystems/mcp-open-discovery:1.0.0-beta.1
     ports:
-      - '6270:6270'
+      - '127.0.0.1:6270:6270'
     environment:
       NODE_ENV: development
       DOCKER_CONTAINER: 'true'
       TRANSPORT_MODE: http,amqp
       HTTP_PORT: 6270
       HTTP_HOST: 0.0.0.0
+      # OAuth is off below, and the port above is published on loopback only.
+      HTTP_ALLOW_UNAUTHENTICATED: 'true'
       LOG_LEVEL: info
       DATA_DIR: /home/mcpuser/app/data
       PLUGINS_ROOT: /home/mcpuser/plugins
@@ -49,7 +51,7 @@ services:
   rabbitmq:
     image: rabbitmq:3.13-management
     ports:
-      - '5672:5672'
+      - '127.0.0.1:5672:5672'
       # Management UI: loopback only. Same reasoning as the main stack — the
       # console runs on hardcoded lab credentials, so it must not be published
       # on every interface. Override locally if remote access is really wanted.

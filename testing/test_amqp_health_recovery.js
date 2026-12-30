@@ -24,7 +24,6 @@ function buildConfig() {
     oauth: {
       enabled: false,
       realm: 'test',
-      protectedEndpoints: [],
       supportedScopes: [],
       authorizationServer: null,
       introspectionEndpoint: null,
