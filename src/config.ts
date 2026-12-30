@@ -1,3 +1,4 @@
+import type { ToolLevelSettings } from './tool-levels/levels';
 import type { HttpRequestLimits, HttpSessionLimits } from './types';
 
 export type TransportMode = 'stdio' | 'http' | 'amqp';
@@ -95,4 +96,6 @@ export interface AppConfig {
   oauth: OAuthConfig;
   amqp: AmqpRuntimeConfig;
   discoveryClaims: DiscoveryClaimsConfig;
+  /** MCP_TOOL_LEVELS, AMQP_MAX_LEVEL and HTTP_UNAUTHENTICATED_LEVEL. Absent, the defaults. */
+  toolLevels?: ToolLevelSettings;
 }

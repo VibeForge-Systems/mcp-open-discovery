@@ -73,6 +73,10 @@ const NOT_GATED = {
     'dials a real RabbitMQ (the only file in testing/ that does); needs a broker and a server ' +
     'running AMQP (`TRANSPORT_MODE=http,amqp npm run docker:up:amqp`), so it cannot run on a bare ' +
     'checkout. CONTRIBUTING.md, "Tests that need a live service", says how to run it by hand.',
+  'test_keycloak_levels_live.js':
+    'starts a real Keycloak in Docker and upgrades a realm that has connections, so it needs a Docker ' +
+    'daemon, the image and full git history. The stub in test_keycloak_realm_access.js is gated and models what it ' +
+    'measures. CONTRIBUTING.md, "Tests that need a live service", says how to run it by hand.',
   'test_snmp_container_live.js':
     'runs Net-SNMP commands in a container through a real docker daemon, which a bare checkout and the ' +
     'gate do not have. test_snmp_docker_exec.js covers the same code with a stand-in for docker. ' +
@@ -167,6 +171,12 @@ const MUST_EXIST = [
   // Clause (a): it is a watchdog on a permission boundary, and deleting it restores a silent lie in
   // the one field marketplace reviewers actually read.
   'test_plugin_fs_permission_semantics.js',
+  // test_tool_levels.js and test_tool_levels_matrix.js are the only things that redden when a tool can
+  // be called by somebody who should not: a built-in registered without a level, a check that is no
+  // longer in front of a handler, or a transport that gives its callers more. Clause (a): nothing else
+  // shows it, because every tool goes on working for whoever is allowed to call it.
+  'test_tool_levels.js',
+  'test_tool_levels_matrix.js',
   // test_sandbox_memory_figures_cited_once.js keeps the architecture's justifying measurement in one
   // place. Five stale figures disagreed across the tree before it existed, and the disagreement is
   // what makes a reader unable to tell which number was measured. It belongs here because the

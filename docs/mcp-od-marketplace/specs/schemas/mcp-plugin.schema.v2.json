@@ -227,6 +227,13 @@
         }
       }
     },
+    "toolLevels": {
+      "type": "object",
+      "description": "The permission level a tool needs of its caller, by tool name (docs/SECURITY_MODEL.md, 'Who can call tools'). A tool of a plugin that is not built in needs use. manage raises one, for a tool that administers something. The field never lowers a level: look is ignored and logged. It does nothing in a built-in plugin, whose levels are in the server. A signature by a key the server ships with covers this field, as it covers the whole manifest; a signature by a key an operator added covers dist.hash alone. A server older than the permission levels ignores it.",
+      "maxProperties": 500,
+      "propertyNames": { "minLength": 1, "maxLength": 200 },
+      "additionalProperties": { "type": "string", "enum": ["look", "use", "manage"] }
+    },
     "externalDependencies": {
       "type": "array",
       "description": "Packages from outside the bundle that the plugin requires at run time. Activation refuses a non-empty list under dependenciesPolicy 'bundled-only', the default; dependenciesPolicy says what the operator has to set for each of the others. Under 'external-allowlist' and 'sandbox-required', name is an allowlist: the load-time module guard (see permissions) refuses a package that no entry names. Under 'external-allowlist' with STRICT_INTEGRITY set, activation refuses an entry that has neither integrity nor integrities, and does not check their values (validateDependencyPolicy and runCreatePluginWithRuntimeGuards in src/plugins/plugin-loader.ts); docs/ENVIRONMENT_VARIABLES.md defines the variable. The server does not read version, optional, source or registry.",

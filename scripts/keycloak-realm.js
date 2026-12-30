@@ -10,18 +10,51 @@
 //
 // ACCESS IS A ROLE. MCP clients register themselves, so a client existing in the realm says nothing
 // about who runs it. Keycloak issues a client scope that has a role mapped to it only to a user, or
-// a service account, that holds the role. Every mcp: scope is mapped to ACCESS_ROLE here, and so is
+// a service account, that holds the role. Every mcp: scope is mapped to the roles below, and so is
 // the audience, whose mapper hangs off mcp:read. A client nobody approved can still register and
 // send a person to the login page; what its token can do depends on that person's role, and its own
 // service account has none.
+//
+// THREE ROLES, ONE PER PERMISSION LEVEL (docs/SECURITY_MODEL.md, "Who can call tools"): mcp-viewer
+// looks, mcp-access uses, mcp-admin manages. Each is mapped to every scope its holders get, and none
+// contains another. Keycloak looks inside a role that is mapped to a scope, so if mcp-admin contained
+// mcp-access, everybody with mcp-access would be issued mcp:admin.
+//
+// mcp:admin IS A DEFAULT CLIENT SCOPE THAT IS NOT ON THE CONSENT SCREEN, because of the connections
+// that exist already. Keycloak refuses to refresh a connection once its client has a default scope
+// the person never consented to, and an optional scope is not added to a connection at all. This way
+// the next refresh carries it, for an account that may manage. The consent text of mcp:tools says so.
 //
 // THE ORDER IS THE POINT: the role and its grants, then the gate on the scopes, and only then the
 // settings that let clients register. A run that fails part-way leaves registration as it was.
 //
 // Secrets come from the environment, never from the command line, which other accounts can read.
 
+const VIEWER_ROLE = 'mcp-viewer';
 const ACCESS_ROLE = 'mcp-access';
+const ADMIN_ROLE = 'mcp-admin';
+const ROLES = {
+  [VIEWER_ROLE]: 'May look at what MCP Open Discovery has stored. Gives the client scope mcp:read.',
+  [ACCESS_ROLE]: 'May use MCP Open Discovery: look, scan, and save results. Gives mcp:read and mcp:tools.',
+  [ADMIN_ROLE]:
+    'May manage MCP Open Discovery: its plugins, signing keys and stored credentials. Gives every mcp: scope.',
+};
 const MCP_SCOPES = ['mcp:read', 'mcp:tools', 'mcp:resources'];
+const ADMIN_SCOPE = 'mcp:admin';
+/** Who is issued each scope. */
+const SCOPE_ROLES = {
+  'mcp:read': [VIEWER_ROLE, ACCESS_ROLE, ADMIN_ROLE],
+  'mcp:tools': [ACCESS_ROLE, ADMIN_ROLE],
+  'mcp:resources': [ACCESS_ROLE, ADMIN_ROLE],
+  [ADMIN_SCOPE]: [ADMIN_ROLE],
+};
+const ON_CONSENT_SCREEN = 'display.on.consent.screen';
+const CONSENT_TEXT = 'consent.screen.text';
+/** Kept equal to docker/keycloak-realm.json by testing/test_keycloak_realm_access.js. */
+const TOOLS_CONSENT_TEXT =
+  'Use tools: scan the network, query systems and save results. If your account may manage this server, ' +
+  'this also covers managing its plugins and stored credentials.';
+const SEEDED_USER = 'mcpuser';
 const DEFAULT_SCOPES = [...MCP_SCOPES, 'profile', 'email', 'roles', 'web-origins', 'acr'];
 const AUDIENCE_MAPPER = 'mcp-audience';
 const SUBJECT_MAPPER = 'mcp-subject';
@@ -47,8 +80,14 @@ Options for both:
 provision:
   --audience URL         The server's public URL, for the audience mapper. Without it the mapper is
                          left as it is.
-  --grant-user NAME      Give this realm user access. Repeatable.
-  --grant-client ID      Give this client's service account access. Repeatable.
+  --grant-viewer NAME    Let this realm user look, and nothing more. Repeatable.
+  --grant-user NAME      Let this realm user look and use. Repeatable.
+  --grant-admin NAME     Let this realm user look, use and manage. Repeatable. On the first run that
+                         sets up the manage level it goes to the users named here, or to mcpuser when
+                         none is. Later runs give it to nobody who is not named.
+  --grant-client ID      Let this client's service account look and use. Repeatable.
+  --grant-admin-client ID
+                         Let this client's service account manage as well. Repeatable.
 
 verify:
   --mcp-url URL          Also present the tokens to this /mcp endpoint.
@@ -58,7 +97,8 @@ Environment:
   KEYCLOAK_ADMIN_USER      (default: admin)
   OAUTH_CLIENT_SECRET      verify: the secret of --client-id, needed with --mcp-url
 
-verify exits 0 when an outsider gets no access, 1 when one does, and 2 when it could not tell.`;
+verify exits 0 when an outsider gets no access, 1 when one does, and 2 when it could not tell. It also
+reports who holds which permission level, which does not change the exit code.`;
 
 const say = (mark, text) => process.stderr.write(`    ${mark} ${text}\n`);
 const ok = (text) => say('✓', text);
@@ -94,8 +134,11 @@ function parseArgs(argv) {
       if (!options.trustedHosts.length) throw new UsageError('--dcr-trusted-hosts names no host');
     },
     '--audience': (value) => (options.audience = value),
-    '--grant-user': (value) => options.grantUsers.push(value),
-    '--grant-client': (value) => options.grantClients.push(value),
+    '--grant-viewer': (value) => options.grantUsers.push([VIEWER_ROLE, value]),
+    '--grant-user': (value) => options.grantUsers.push([ACCESS_ROLE, value]),
+    '--grant-admin': (value) => options.grantUsers.push([ADMIN_ROLE, value]),
+    '--grant-client': (value) => options.grantClients.push([ACCESS_ROLE, value]),
+    '--grant-admin-client': (value) => options.grantClients.push([ADMIN_ROLE, value]),
     '--mcp-url': (value) => (options.mcpUrl = value),
   };
   for (let index = 0; index < rest.length; index += 2) {
@@ -166,8 +209,9 @@ async function connect(options) {
   return { call, get, pages };
 }
 
-const hasAccess = async (api, userId) =>
-  (await api.get(`/users/${userId}/role-mappings/realm/composite`)).some((role) => role.name === ACCESS_ROLE);
+/** The realm roles an account has, through groups and other roles as well. */
+const rolesOf = async (api, userId) =>
+  (await api.get(`/users/${userId}/role-mappings/realm/composite`)).map((role) => role.name);
 
 async function findClient(api, clientId) {
   return (await api.get(`/clients?clientId=${encodeURIComponent(clientId)}`)).find(
@@ -175,11 +219,18 @@ async function findClient(api, clientId) {
   );
 }
 
+async function grant(api, role, userId, who) {
+  const held = await api.get(`/users/${userId}/role-mappings/realm`);
+  if (!held.some((other) => other.name === role.name)) {
+    await api.call('POST', `/users/${userId}/role-mappings/realm`, [role]);
+  }
+  ok(`${who} has the ${role.name} role`);
+}
+
 async function grantUser(api, role, username) {
   const user = (await api.get(`/users?username=${encodeURIComponent(username)}&exact=true`))[0];
   if (!user) return false;
-  await api.call('POST', `/users/${user.id}/role-mappings/realm`, [role]);
-  ok(`user '${username}' has the ${ACCESS_ROLE} role`);
+  await grant(api, role, user.id, `user '${username}'`);
   return true;
 }
 
@@ -187,70 +238,158 @@ async function grantClient(api, role, clientId) {
   const client = await findClient(api, clientId);
   if (!client?.serviceAccountsEnabled) return false;
   const account = await api.get(`/clients/${client.id}/service-account-user`);
-  await api.call('POST', `/users/${account.id}/role-mappings/realm`, [role]);
-  ok(`the service account of client '${clientId}' has the ${ACCESS_ROLE} role`);
+  await grant(api, role, account.id, `the service account of client '${clientId}'`);
   return true;
 }
 
-async function accessRole(api) {
-  let found = await api.call('GET', `/roles/${ACCESS_ROLE}`, undefined, { allow: [404] });
+async function ensureRole(api, name) {
+  let found = await api.call('GET', `/roles/${name}`, undefined, { allow: [404] });
   if (found.status === 404) {
-    await api.call('POST', '/roles', {
-      name: ACCESS_ROLE,
-      description: 'May use MCP Open Discovery. The mcp: client scopes are issued only to holders of this role.',
-    });
-    found = await api.call('GET', `/roles/${ACCESS_ROLE}`);
+    await api.call('POST', '/roles', { name, description: ROLES[name] });
+    found = await api.call('GET', `/roles/${name}`);
   }
   return found.data;
 }
 
-/** Everyone holds the realm's default role, service accounts included, so the gate must not open to it. */
+/** The names of every role inside this one, at any depth. */
+async function rolesInside(api, role) {
+  const names = new Set();
+  const visited = new Set();
+  const waiting = [role.id];
+  while (waiting.length) {
+    const id = waiting.pop();
+    if (visited.has(id)) continue;
+    visited.add(id);
+    for (const inner of await api.get(`/roles-by-id/${id}/composites`)) {
+      names.add(inner.name);
+      waiting.push(inner.id);
+    }
+  }
+  return names;
+}
+
+/** Everyone holds the realm's default role, service accounts included, so no gate may open to it. */
 async function assertNotGivenToEveryone(api) {
   const defaultRole = (await api.get('')).defaultRole;
-  const included = await api.get(`/roles-by-id/${defaultRole.id}/composites`);
-  if (included.some((role) => role.name === ACCESS_ROLE)) {
+  const included = await rolesInside(api, defaultRole);
+  for (const name of Object.keys(ROLES).filter((role) => included.has(role))) {
     throw new Error(
-      `the role ${ACCESS_ROLE} is part of '${defaultRole.name}', which every user and every client's service ` +
+      `the role ${name} is part of '${defaultRole.name}', which every user and every client's service ` +
         'account holds. Remove it from the default roles, then run this again',
     );
   }
   return defaultRole;
 }
 
-async function gateScopes(api, role, scopes, defaultRole) {
-  for (const name of MCP_SCOPES) {
-    const path = `/client-scopes/${scopes.get(name).id}/scope-mappings/realm`;
-    const mapped = await api.get(path);
+/** A scope mapped to a role is issued to the holders of every role inside it. See the top of this file. */
+async function assertContainsNoLevel(api, role) {
+  const inside = [...(await rolesInside(api, role))];
+  const levels = inside.filter((name) => name in ROLES);
+  if (levels.length || (role.name === ADMIN_ROLE && inside.length)) {
+    throw new Error(
+      `the role ${role.name} contains ${(levels.length ? levels : inside).join(', ')}, and Keycloak would issue ` +
+        `the scopes of ${role.name} to everybody who holds that. Give people both roles instead, remove it from ` +
+        `${role.name}, then run this again`,
+    );
+  }
+  if (inside.length) warn(`whoever holds ${inside.join(', ')} is issued the scopes of ${role.name}, which contains it`);
+}
+
+const mappedRoles = (api, scope) => api.get(`/client-scopes/${scope.id}/scope-mappings/realm`);
+
+async function gateScopes(api, roles, scopes, defaultRole) {
+  for (const [name, allowed] of Object.entries(SCOPE_ROLES)) {
+    const scope = scopes.get(name);
+    const mapped = await mappedRoles(api, scope);
     if (mapped.some((other) => other.id === defaultRole.id)) {
       throw new Error(
         `the scope ${name} is mapped to '${defaultRole.name}', which everyone holds. Remove that mapping`,
       );
     }
-    if (!mapped.some((other) => other.name === ACCESS_ROLE)) await api.call('POST', path, [role]);
-    const now = await api.get(path);
-    if (!now.some((other) => other.name === ACCESS_ROLE)) throw new Error(`the role gate on ${name} did not hold`);
-    const others = now.filter((other) => other.name !== ACCESS_ROLE).map((other) => other.name);
+    const missing = allowed.filter((role) => !mapped.some((other) => other.name === role));
+    if (missing.length) {
+      await api.call(
+        'POST',
+        `/client-scopes/${scope.id}/scope-mappings/realm`,
+        missing.map((role) => roles.get(role)),
+      );
+    }
+    const now = (await mappedRoles(api, scope)).map((other) => other.name);
+    if (!allowed.every((role) => now.includes(role))) throw new Error(`the role gate on ${name} did not hold`);
+    const others = now.filter((role) => !allowed.includes(role));
     if (others.length) warn(`${name} is also issued to holders of: ${others.join(', ')}`);
+    ok(`${name} is issued only to holders of ${allowed.join(', ')}`);
   }
-  ok(`${MCP_SCOPES.join(', ')} are issued only to holders of the ${ACCESS_ROLE} role`);
+}
+
+/** Set attributes of a client scope that are not as they should be, and check that they held. */
+async function setScopeAttributes(api, scope, wanted) {
+  const differs = (now) => Object.entries(wanted).some(([name, value]) => now.attributes?.[name] !== value);
+  const path = `/client-scopes/${scope.id}`;
+  const current = await api.get(path);
+  if (!differs(current)) return;
+  await api.call('PUT', path, { ...current, attributes: { ...current.attributes, ...wanted } });
+  if (differs(await api.get(path))) throw new Error(`the settings of the scope ${scope.name} did not hold`);
+}
+
+/** The scope that carries the manage level. It is not on the consent screen: see the top of this file. */
+async function ensureAdminScope(api, scopes) {
+  const attributes = { 'include.in.token.scope': 'true', [ON_CONSENT_SCREEN]: 'false' };
+  if (!scopes.has(ADMIN_SCOPE)) {
+    await api.call('POST', '/client-scopes', {
+      name: ADMIN_SCOPE,
+      description: 'Manage MCP Open Discovery: plugins, signing keys and stored credentials',
+      protocol: 'openid-connect',
+      attributes,
+    });
+    const created = (await api.get('/client-scopes')).find((scope) => scope.name === ADMIN_SCOPE);
+    if (!created) throw new Error(`the scope ${ADMIN_SCOPE} was not created`);
+    scopes.set(ADMIN_SCOPE, created);
+  }
+  await setScopeAttributes(api, scopes.get(ADMIN_SCOPE), attributes);
+}
+
+/** Clients that can be issued mcp:tools and do not have mcp:admin among their default scopes. */
+async function clientsWithoutAdminScope(api) {
+  return (await api.pages('/clients')).filter((client) => {
+    const defaults = client.defaultClientScopes ?? [];
+    const has = [...defaults, ...(client.optionalClientScopes ?? [])];
+    return has.includes('mcp:tools') && !defaults.includes(ADMIN_SCOPE);
+  });
+}
+
+/**
+ * Give a client that exists one more default scope. Its connections go on refreshing only when the
+ * person need not consent to it, so any other scope is refused here.
+ */
+async function addDefaultScope(api, client, scope) {
+  if ((await api.get(`/client-scopes/${scope.id}`)).attributes?.[ON_CONSENT_SCREEN] !== 'false') {
+    throw new Error(`${scope.name} needs consent, so adding it would end the connections of ${client.clientId}`);
+  }
+  if (client.optionalClientScopes?.includes(scope.name)) {
+    await api.call('DELETE', `/clients/${client.id}/optional-client-scopes/${scope.id}`);
+  }
+  await api.call('PUT', `/clients/${client.id}/default-client-scopes/${scope.id}`);
 }
 
 async function setAudience(api, scopeId, audience) {
   const path = `/client-scopes/${scopeId}/protocol-mappers/models`;
-  for (const mapper of await api.get(path)) {
-    if (mapper.name === AUDIENCE_MAPPER) await api.call('DELETE', `${path}/${mapper.id}`);
+  const config = {
+    'included.custom.audience': audience,
+    'access.token.claim': 'true',
+    'id.token.claim': 'false',
+    'introspection.token.claim': 'true',
+  };
+  const present = (await api.get(path)).filter((mapper) => mapper.name === AUDIENCE_MAPPER);
+  if (present.length !== 1 || Object.entries(config).some(([key, value]) => present[0].config?.[key] !== value)) {
+    for (const mapper of present) await api.call('DELETE', `${path}/${mapper.id}`);
+    await api.call('POST', path, {
+      name: AUDIENCE_MAPPER,
+      protocol: 'openid-connect',
+      protocolMapper: 'oidc-audience-mapper',
+      config,
+    });
   }
-  await api.call('POST', path, {
-    name: AUDIENCE_MAPPER,
-    protocol: 'openid-connect',
-    protocolMapper: 'oidc-audience-mapper',
-    config: {
-      'included.custom.audience': audience,
-      'access.token.claim': 'true',
-      'id.token.claim': 'false',
-      'introspection.token.claim': 'true',
-    },
-  });
   // Read back: OAUTH_AUDIENCE set for an audience Keycloak does not emit refuses every token.
   const stored = (await api.get(path)).find((mapper) => mapper.name === AUDIENCE_MAPPER);
   if (stored?.config?.['included.custom.audience'] !== audience) throw new Error('the audience mapper did not hold');
@@ -296,41 +435,76 @@ async function openRegistration(api, trustedHosts) {
   const policies = await anonymousPolicies(api);
   const trusted = policies.find((policy) => policy.providerId === 'trusted-hosts');
   if (!trusted) throw new Error('the realm has no Trusted Hosts registration policy; restore it first');
-  trusted.config = {
-    ...trusted.config,
+  const config = {
     'trusted-hosts': trustedHosts,
     'host-sending-registration-request-must-match': ['false'],
     'client-uris-must-match': ['true'],
   };
-  await api.call('PUT', `/components/${trusted.id}`, trusted);
+  const same = (left = [], right) => [...left].sort().join() === [...right].sort().join();
+  if (!Object.entries(config).every(([key, value]) => same(trusted.config?.[key], value))) {
+    await api.call('PUT', `/components/${trusted.id}`, { ...trusted, config: { ...trusted.config, ...config } });
+  }
   ok(`clients may register with redirect URIs on: ${trustedHosts.join(', ')}`);
   for (const policy of policies.filter((entry) => entry.providerId === 'allowed-client-templates')) {
     await api.call('DELETE', `/components/${policy.id}`);
   }
 }
 
-/** Name everyone the gate shuts out, so that a person or a service that should get in is not left guessing. */
-async function reportWithoutAccess(api) {
-  const users = [];
+/** Name who may do what, so that a person or a service that should get in is not left guessing. */
+async function reportLevels(api) {
+  const accounts = [];
   for (const user of await api.pages('/users')) {
-    if (!user.serviceAccountClientId && !(await hasAccess(api, user.id))) users.push(user.username);
+    if (!user.serviceAccountClientId) accounts.push({ name: user.username, roles: await rolesOf(api, user.id) });
   }
-  const clients = [];
   for (const client of await api.pages('/clients')) {
     if (!client.serviceAccountsEnabled) continue;
     const account = await api.get(`/clients/${client.id}/service-account-user`);
-    if (!(await hasAccess(api, account.id))) clients.push(client);
+    accounts.push({ client, name: `${client.clientId} (service account)`, roles: await rolesOf(api, account.id) });
   }
+  const levels = { [ADMIN_ROLE]: 'manage, use and look', [ACCESS_ROLE]: 'use and look', [VIEWER_ROLE]: 'look' };
+  let rest = accounts;
+  for (const [role, may] of Object.entries(levels)) {
+    const holders = rest.filter((account) => account.roles.includes(role));
+    rest = rest.filter((account) => !holders.includes(account));
+    ok(`may ${may} (${role}): ${holders.map((account) => account.name).join(', ') || 'nobody'}`);
+  }
+  const users = rest.filter((account) => !account.client);
+  const clients = rest.filter((account) => account.client).map((account) => account.client);
   if (users.length) {
-    warn(`users without access: ${users.join(', ')}`);
-    warn('  give one access with: provision --grant-user NAME');
+    warn(`users without access: ${users.map((account) => account.name).join(', ')}`);
+    warn('  give one access with: provision --grant-user NAME (or --grant-viewer, or --grant-admin)');
   }
   if (clients.length) {
     warn('clients whose own service account has no access:');
     for (const client of clients) warn(`  ${client.clientId}${client.name ? ` (${client.name})` : ''}`);
     warn('  give one access with: provision --grant-client ID, or delete it if nobody recognises it');
   }
-  if (!users.length && !clients.length) ok('every user and every service account in the realm has access');
+  if (!rest.length) ok('every user and every service account in the realm has access');
+}
+
+/** Whether the realm issues the manage level the way provision sets it up. */
+async function reportAdminScope(api) {
+  const scope = (await api.get('/client-scopes')).find((entry) => entry.name === ADMIN_SCOPE);
+  const mapped = scope ? (await mappedRoles(api, scope)).map((role) => role.name) : [];
+  if (!mapped.includes(ADMIN_ROLE)) {
+    warn(`the realm does not issue ${ADMIN_SCOPE} yet, so nobody who signs in can manage plugins or credentials`);
+    warn('  set it up once with: node scripts/keycloak-realm.js provision');
+    return;
+  }
+  const others = mapped.filter((role) => role !== ADMIN_ROLE);
+  if (others.length) warn(`${ADMIN_SCOPE} is also issued to holders of: ${others.join(', ')}`);
+  const role = await api.get(`/roles/${ADMIN_ROLE}`);
+  const inside = [...(await rolesInside(api, role))];
+  if (inside.length)
+    warn(`${ADMIN_SCOPE} is also issued to holders of ${inside.join(', ')}, which ${ADMIN_ROLE} contains`);
+  if ((await api.get(`/client-scopes/${scope.id}`)).attributes?.[ON_CONSENT_SCREEN] !== 'false') {
+    warn(`${ADMIN_SCOPE} is on the consent screen, so connections made before it cannot refresh. Run provision`);
+  }
+  const without = await clientsWithoutAdminScope(api);
+  if (without.length) {
+    warn(`clients that are never issued ${ADMIN_SCOPE}: ${without.map((client) => client.clientId).join(', ')}`);
+    warn('  add it to them with: node scripts/keycloak-realm.js provision');
+  }
 }
 
 async function provision(options) {
@@ -339,45 +513,73 @@ async function provision(options) {
   const missing = MCP_SCOPES.filter((name) => !scopes.has(name));
   if (missing.length) throw new Error(`the realm has no client scope ${missing.join(', ')}`);
 
-  const role = await accessRole(api);
+  const roles = new Map();
+  for (const name of Object.keys(ROLES)) roles.set(name, await ensureRole(api, name));
   const defaultRole = await assertNotGivenToEveryone(api);
+  for (const role of roles.values()) await assertContainsNoLevel(api, role);
 
-  // The seeded user and the server's own client get access once, when the gate is first put up. A
-  // later run must not hand back access an operator has since taken away.
-  let gated = true;
-  for (const name of MCP_SCOPES) {
-    const mapped = await api.get(`/client-scopes/${scopes.get(name).id}/scope-mappings/realm`);
-    gated &&= mapped.some((other) => other.name === ACCESS_ROLE);
+  // The seeded user and the server's own client get access once, when the gate is first put up, and
+  // the manage level goes out once, when its own gate is. A later run must not hand back what an
+  // operator has since taken away. The gate and not the role is what says it was done: a run that
+  // failed between the two has to be able to finish.
+  const gatedBy = async (role, names) => {
+    for (const name of names) {
+      const scope = scopes.get(name);
+      if (!scope || !(await mappedRoles(api, scope)).some((other) => other.name === role)) return false;
+    }
+    return true;
+  };
+  if (!(await gatedBy(ACCESS_ROLE, MCP_SCOPES))) {
+    await grantUser(api, roles.get(ACCESS_ROLE), SEEDED_USER);
+    await grantClient(api, roles.get(ACCESS_ROLE), options.clientId);
   }
-  if (!gated) {
-    await grantUser(api, role, 'mcpuser');
-    await grantClient(api, role, options.clientId);
+  const setsUpManage = !(await gatedBy(ADMIN_ROLE, [ADMIN_SCOPE]));
+  if (setsUpManage && !options.grantUsers.some(([role]) => role === ADMIN_ROLE)) {
+    const [seeded] = await api.get(`/users?username=${SEEDED_USER}&exact=true`);
+    if (!seeded || seeded.enabled === false) {
+      const reason = seeded ? `the user '${SEEDED_USER}' is disabled` : `the realm has no user '${SEEDED_USER}'`;
+      warn(`${reason}, so nobody may manage yet. Name an account with --grant-admin NAME`);
+    } else {
+      await grantUser(api, roles.get(ADMIN_ROLE), SEEDED_USER);
+    }
   }
-  for (const username of options.grantUsers) {
-    if (!(await grantUser(api, role, username))) throw new Error(`the realm has no user '${username}'`);
+  for (const [role, username] of options.grantUsers) {
+    if (!(await grantUser(api, roles.get(role), username))) throw new Error(`the realm has no user '${username}'`);
   }
-  for (const clientId of options.grantClients) {
-    if (!(await grantClient(api, role, clientId))) {
+  for (const [role, clientId] of options.grantClients) {
+    if (!(await grantClient(api, roles.get(role), clientId))) {
       throw new Error(`the realm has no client '${clientId}' with a service account`);
     }
   }
 
-  await gateScopes(api, role, scopes, defaultRole);
+  await ensureAdminScope(api, scopes);
+  await gateScopes(api, roles, scopes, defaultRole);
   if (options.audience) await setAudience(api, scopes.get('mcp:read').id, options.audience);
 
   // A client that registers itself inherits the realm's default client scopes. Without the mcp:
   // ones its authorization request is refused with invalid_scope, and without the standard ones its
   // tokens lack the claims those provide.
   const inherited = new Set((await api.get('/default-default-client-scopes')).map((scope) => scope.name));
-  for (const name of DEFAULT_SCOPES) {
+  for (const name of [...DEFAULT_SCOPES, ADMIN_SCOPE]) {
     if (scopes.has(name) && !inherited.has(name))
       await api.call('PUT', `/default-default-client-scopes/${scopes.get(name).id}`);
   }
   ok('clients that register inherit the mcp: scopes');
+  const without = await clientsWithoutAdminScope(api);
+  for (const client of without) await addDefaultScope(api, client, scopes.get(ADMIN_SCOPE));
+  if (without.length) ok(`${ADMIN_SCOPE} added to the clients that had mcp:tools: ${without.length}`);
+  // The consent screen does not list mcp:admin. A text an operator wrote is left as it is.
+  const tools = await api.get(`/client-scopes/${scopes.get('mcp:tools').id}`);
+  if (!tools.attributes?.[CONSENT_TEXT]) await setScopeAttributes(api, tools, { [CONSENT_TEXT]: TOOLS_CONSENT_TEXT });
   if (options.trustedHosts) await openRegistration(api, options.trustedHosts);
   await setSubject(api, scopes.get('mcp:read').id);
 
-  await reportWithoutAccess(api);
+  await reportLevels(api);
+  if (setsUpManage) {
+    // An app that names scopes when it registers is given those, and not the realm's default ones.
+    warn(`have the server advertise ${ADMIN_SCOPE}, so that apps which connect from now on register for it:`);
+    warn(`  OAUTH_SUPPORTED_SCOPES=${[...MCP_SCOPES, ADMIN_SCOPE].join(' ')}, then restart it`);
+  }
   // The one line on stdout, for the installer: which audience was read back.
   if (options.audience) process.stdout.write(`audience=${options.audience}\n`);
   return EXIT.ok;
@@ -421,6 +623,18 @@ async function presentToMcp(options, token) {
 
 async function verify(options) {
   const api = await connect(options);
+  const code = await verifyGate(options, api);
+  try {
+    await reportAdminScope(api);
+    await reportLevels(api);
+  } catch (error) {
+    // The exit code answers one question, whether an outsider gets in, and that has been answered.
+    warn(`could not read who holds which permission level: ${error.message}`);
+  }
+  return code;
+}
+
+async function verifyGate(options, api) {
   // A redirect URI on a host the realm does not trust is refused before the gate is reached, and that
   // refusal says nothing about what a client on a trusted host gets. So ask the realm.
   const policy = (await anonymousPolicies(api)).find((entry) => entry.providerId === 'trusted-hosts');
@@ -446,8 +660,10 @@ async function verify(options) {
   }
 
   // Both ways a client can ask: inheriting the realm's default scopes, and naming the scope.
+  const issued = (await api.get('/client-scopes')).map((scope) => scope.name);
+  const asked = [...MCP_SCOPES, ADMIN_SCOPE].filter((name) => issued.includes(name));
   let registered = 0;
-  for (const scope of [null, MCP_SCOPES.join(' ')]) {
+  for (const scope of [null, asked.join(' ')]) {
     const response = await request(
       `${options.keycloakUrl}/realms/${encodeURIComponent(options.realm)}/clients-registrations/openid-connect`,
       {
@@ -472,7 +688,7 @@ async function verify(options) {
       const token = await clientCredentialsToken(options, outsider.client_id, outsider.client_secret, scope);
       if (!token) continue;
       const granted = String(claimsOf(token).scope ?? '').split(' ');
-      const leaked = MCP_SCOPES.filter((name) => granted.includes(name));
+      const leaked = asked.filter((name) => granted.includes(name));
       const status = options.mcpUrl ? await presentToMcp(options, token) : null;
       if (leaked.length || (status !== null && status !== 401 && status !== 403)) {
         warn('ANYONE WHO CAN REACH KEYCLOAK CAN USE THIS SERVER.');

@@ -510,6 +510,61 @@ Entries read `oauth:<user ID>` from each connection's next token on, with no new
 written before keep the client's ID. Anything you match on `oauth-client:` for a person has to match
 `oauth:` as well.
 
+## Permission levels
+
+Every tool call now needs a permission level: look, use or manage
+([Who can call tools](SECURITY_MODEL.md#who-can-call-tools)). Until now every accepted caller could call
+every tool. `MCP_TOOL_LEVELS=off` restores that, for all transports at once.
+
+| If callers connect                                                                        | What stops working after the upgrade                                                                                    | What to do                                                                                                                                  |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| with OAuth and this project's realm                                                       | Managing plugins, signing keys and stored credentials, and clearing the CMDB, for everybody. Looking and scanning go on | Provision the realm once, as below                                                                                                          |
+| with OAuth and another authorization server                                               | The same                                                                                                                | Have it issue `mcp:admin` to the accounts that manage ([the scopes](OAUTH_DEPLOYMENT.md#scopes-to-issue-from-another-authorization-server)) |
+| with OAuth and tokens that carry `mcp:read` but not `mcp:tools`                           | Scans and every other `use` tool as well                                                                                | Issue `mcp:tools` to the accounts that use the tools                                                                                        |
+| over AMQP                                                                                 | Managing                                                                                                                | `AMQP_MAX_LEVEL=manage` restores it, for everyone who can publish to the broker                                                             |
+| over HTTP without OAuth, to a server bound to loopback, from the same host                | Nothing                                                                                                                 | Nothing                                                                                                                                     |
+| over HTTP without OAuth in any other way, such as Docker Compose, a wider bind or a proxy | Managing                                                                                                                | `HTTP_UNAUTHENTICATED_LEVEL=manage` restores it, for everyone who can reach the port. Under Compose, set it in `docker/.env`                |
+| over stdio                                                                                | Nothing                                                                                                                 | Nothing                                                                                                                                     |
+
+### Provision the realm once
+
+Upgrade the server and run this in either order. A server that is upgraded first serves look and use to
+everyone who has access now, and its refusals name this command. A realm that is provisioned first works
+with the earlier server.
+
+1. From a checkout of this release, on an installer host as root:
+
+   ```bash
+   export KEYCLOAK_ADMIN_PASSWORD="$(sed -n 's/^KEYCLOAK_ADMIN_PASSWORD=//p' /etc/mcp-open-discovery/keycloak-admin.env)"
+   node scripts/keycloak-realm.js provision
+   ```
+
+   Under Compose alone, read the password from `docker/.env`. This creates the roles `mcp-viewer` and
+   `mcp-admin` beside `mcp-access`, which keeps look and use, and the scope `mcp:admin`. It gives
+   **`mcp-admin` to `mcpuser` alone**. If your own account has another name, add `--grant-admin NAME`, and
+   `mcpuser` does not get it. Add `--grant-admin-client ID` for a service that manages. Re-running the
+   installer does the same, for `mcpuser`.
+
+2. Have the server advertise the scope: set
+   `OAUTH_SUPPORTED_SCOPES=mcp:read mcp:tools mcp:resources mcp:admin` in
+   `/etc/mcp-open-discovery/server.env`, where the installer leaves a value it finds, or the same in quotes
+   in `docker/.env`, and restart the server. Do this after step 1, never before it. Without it, apps that
+   connect from now on do not register for the scope
+   ([Advertising `mcp:admin`](KEYCLOAK_PRODUCTION.md#advertising-mcpadmin)).
+
+3. See who has which level:
+
+   ```bash
+   node scripts/keycloak-realm.js verify
+   ```
+
+**Connections that exist need no new sign-in.** An app that a person with `mcp-admin` has connected can
+manage from its next token refresh on, within five minutes unless you raised the access token lifespan.
+
+**Every app a person signs in to has that person's level.** The consent page does not list `mcp:admin`; the
+text for `mcp:tools` says that it covers management when the account may manage. To give an app less, make an
+account for it with `mcp-access` or `mcp-viewer` only.
+
 ## The `--disable-sigusr1` flag
 
 The server is started with `--disable-sigusr1`, so that a plugin in the sandbox child cannot open its

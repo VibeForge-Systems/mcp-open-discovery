@@ -60,5 +60,6 @@ test_http_session_owner.js
 test_unhandled_rejections.js
 test_install_app_tree.js
 test_download_pins.js
+test_tool_levels_matrix.js
 test_broker_listener.js
 test_deploy_hardening.js

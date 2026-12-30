@@ -1704,6 +1704,7 @@ function renderTools(model) {
         ? ` [\`MCPOD_SANDBOX_TIER\`](../ENVIRONMENT_VARIABLES.md#sandbox-tier) can also route the tools of ${listing(routable.map((plugin) => code(plugin.name)))} to the sandbox child.`
         : '') +
       ' [Plugin sandboxing](../PLUGIN_SANDBOXING.md) explains the tiers.',
+    'A caller needs a permission level for each tool: [the level of each tool](../SECURITY_MODEL.md#the-level-of-each-tool). The annotations below describe a tool to a client and do not decide it.',
   ];
   if (model.execution !== null) {
     out.push(

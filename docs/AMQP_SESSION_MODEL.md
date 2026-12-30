@@ -158,6 +158,11 @@ one addition in 1.5.0: a header on cancellations (below).
   the client guide gives the settings and a minimal client. The transport checks no token, so the
   broker's accounts are its access control
   ([The AMQP transport](SECURITY_MODEL.md#the-amqp-transport)).
+- **What a client may call.** Every client on the exchange has one
+  [permission level](SECURITY_MODEL.md#who-can-call-tools), the one `AMQP_MAX_LEVEL` sets: `use` by
+  default, so scans and CMDB writes are served and plugin and credential management is refused. A refusal
+  is a tool result with `isError: true` and the code `insufficient_scope`. `AMQP_MAX_LEVEL=manage` serves
+  everything to whoever can publish to the exchange, and `look` serves only what is stored.
 - **Names on the broker.** `AMQP_EXCHANGE` and `AMQP_QUEUE_PREFIX` set them, and
   [AMQP transport](ENVIRONMENT_VARIABLES.md#amqp-transport) gives their defaults along with the
   TTL, prefetch and recovery variables.

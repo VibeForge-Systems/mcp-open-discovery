@@ -233,8 +233,8 @@ async function introspectOverNetwork(config: OAuthConfig, endpoint: string, toke
 }
 
 /**
- * Development-only token shortcut. This accepts any `mcp_`-prefixed bearer as a full-scope token, so
- * it is DISABLED unless OAUTH_ALLOW_DEV_TOKENS=true, and only without an introspection endpoint. It
+ * Development-only token shortcut. This accepts any `mcp_`-prefixed bearer, with every scope in
+ * OAUTH_SUPPORTED_SCOPES, so it is DISABLED unless OAUTH_ALLOW_DEV_TOKENS=true, and only without an introspection endpoint. It
  * must never be keyed off NODE_ENV, since a deployment that merely forgets to set that would
  * otherwise expose an unauthenticated admin path. With neither, every token is refused. An
  * unrecognised value throws into the catch and is refused the same way. Boot has already refused
@@ -250,7 +250,8 @@ function devTokenVerdict(config: OAuthConfig, token: string): TokenVerdict {
     return { kind: 'inactive' };
   }
   logger.warn(
-    'OAUTH_ALLOW_DEV_TOKENS is enabled: accepting an unverified mcp_ development token as full-scope. ' +
+    'OAUTH_ALLOW_DEV_TOKENS is enabled: accepting an unverified mcp_ development token with every scope in ' +
+      'OAUTH_SUPPORTED_SCOPES. ' +
       'This MUST NOT be set in any exposed or production environment.',
   );
   return {
