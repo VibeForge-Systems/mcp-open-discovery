@@ -289,11 +289,10 @@ services:
       # generated value, and every introspection call fails closed with 401.
       JAVA_OPTS_APPEND: -Dkeycloak.import.replace-placeholders=true
     volumes:
-      # keycloak-master-realm.json is deliberately NOT mounted. --import-realm runs
-      # with OVERWRITE_EXISTING, and overwriting `master` while the server is
+      # Never mount an export of the `master` realm here. --import-realm runs with
+      # OVERWRITE_EXISTING, and overwriting `master` while the server is
       # bootstrapping its admin into that same realm fails startup outright. The
-      # admin is created from KC_BOOTSTRAP_ADMIN_* above, which is the supported
-      # mechanism, so the override was redundant as well as fatal.
+      # admin is created from KC_BOOTSTRAP_ADMIN_* above.
       # Mount target MUST be <realm-name>-realm.json. DirImportProvider derives the
       # realm name from the filename and refuses a mismatch:
       #   "File name / realm name mismatch. keycloak-realm.json,
