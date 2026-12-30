@@ -11,7 +11,7 @@ unpublished, and onboarding MCP clients. What the MCP server does with the token
 
 | Item                        | Setting                                                                                                                                                                                                                                                                                                                                                 | Set in                                                |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Image                       | `quay.io/keycloak/keycloak:26.3.2`                                                                                                                                                                                                                                                                                                                      | `docker/compose.yml`                                  |
+| Image                       | `quay.io/keycloak/keycloak:26.3.2`, pinned by digest                                                                                                                                                                                                                                                                                                    | `docker/compose.yml`                                  |
 | Command                     | `start --import-realm --features-disabled=organization`                                                                                                                                                                                                                                                                                                 | `docker/compose.yml`                                  |
 | Database                    | `postgres:15-alpine` as `postgres-keycloak`, database and role `keycloak`, password `KEYCLOAK_DB_PASSWORD`, data in the `keycloak_postgres_data` volume                                                                                                                                                                                                 | `docker/compose.yml`                                  |
 | Hostname                    | `KC_HOSTNAME` from `KEYCLOAK_PUBLIC_URL`, with no default. Production mode does not start without a hostname while its `hostname-strict` option is on, as it is by default, so set it even for a lab on one machine, to `http://localhost:8081`                                                                                                         | `docker/compose.yml`                                  |
@@ -55,7 +55,8 @@ COPY --from=builder /opt/keycloak/ /opt/keycloak/
 Then change the service's `command:` to `start --optimized --import-realm`. Keep
 the image's own `kc.sh` entrypoint: Compose appends `command:` to `ENTRYPOINT`,
 so an entrypoint that already says `start --optimized` would be handed a second
-`start`. Keep the tag in step with `docker/compose.yml`; 26.0 and 26.1 fail
+`start`. `docker/compose.yml` names the image by tag and digest; use both in the `FROM` lines, and keep
+them in step with it; 26.0 and 26.1 fail
 realm import at startup with "Session not bound to a realm".
 
 ## First start is slow

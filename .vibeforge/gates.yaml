@@ -538,6 +538,7 @@ checks:
     tool_version: '8.30.1'
     version_cmd: gitleaks version
     install: 'go install github.com/gitleaks/gitleaks/v8@v8.30.1'
+    fetch_sha256: '88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509'
     why: |
       This repo handles Keycloak client secrets, an MCP_CREDS_KEY that encrypts
       the credential store, Proxmox and Zabbix logins, and it ships .env
@@ -880,6 +881,7 @@ checks:
     tool_version: '8.30.1'
     version_cmd: gitleaks version
     install: 'go install github.com/gitleaks/gitleaks/v8@v8.30.1'
+    fetch_sha256: '88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509'
     why: |
       The working-tree scan misses a secret that was committed and later
       deleted — still published, still in every clone, still needing rotation.

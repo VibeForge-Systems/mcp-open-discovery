@@ -431,13 +431,14 @@ A plain file copy of a running server can take a database and its `-wal` file at
 To copy without stopping, take the two databases with SQLite's online backup and copy the other
 files as files. The `better-sqlite3` module in the application tree can take the online backup. Run
 it from the application directory, as the account the server runs as, with the data directory and
-a destination directory that account can write. Under systemd:
+a destination directory that account can write. Use one apart from `/var/backups/mcp-open-discovery`,
+which [push to deploy](#push-to-deploy) keeps for root alone. Under systemd:
 
 ```bash
 cd /opt/mcp-open-discovery
-sudo install -d -o mcpod -m 0700 /var/backups/mcp-open-discovery
+sudo install -d -o mcpod -m 0700 /var/backups/mcp-open-discovery-online
 sudo -u mcpod node -e "const D=require('better-sqlite3');(async()=>{for(const f of ['plugin_store.db','mcp_memory.db']){const db=new D(process.argv[1]+'/'+f,{fileMustExist:true});await db.backup(process.argv[2]+'/'+f);db.close()}})()" \
-  /var/lib/mcp-open-discovery /var/backups/mcp-open-discovery
+  /var/lib/mcp-open-discovery /var/backups/mcp-open-discovery-online
 ```
 
 From source, run the `node` line from the clone with your own `DATA_DIR` and destination. Each copy
@@ -561,10 +562,10 @@ sudo ./scripts/install_ubuntu.sh <original options>
 With `--clone`, the installer fetches `--ref` from `--repo` instead of copying the checkout
 ([Options](INSTALL.md#options)). A run:
 
-- **replaces the application tree** in `/opt/mcp-open-discovery`. From a checkout it copies the
-  working tree with `rsync --delete`, leaving out `.git`, `node_modules` and build output, so
-  anything else added to `/opt/mcp-open-discovery` by hand is removed. From a clone it fetches and
-  checks out `--ref`. It then runs `npm ci`, `npm run build` and `npm prune --omit=dev`;
+- **replaces the application tree** in `/opt/mcp-open-discovery` with one it builds beside it, from
+  the files git tracks in the checkout or in what it fetched. Anything added to
+  `/opt/mcp-open-discovery` by hand is removed. The new tree is root's, whoever owned the old one. A
+  build that fails leaves the old one in place, with the service running;
 - **keeps every value already in `server.env`**, generated secrets included, and names each key it
   kept ([Running it again](INSTALL.md#running-it-again));
 - **leaves `DATA_DIR`'s contents alone**: it creates the directories it needs and gives
@@ -573,8 +574,8 @@ With `--clone`, the installer fetches `--ref` from `--repo` instead of copying t
   (`sudo systemctl edit mcp-open-discovery`), which a run leaves in place;
 - **restarts the service** and waits for `/health`, unless given `--no-start`.
 
-After an `apt` upgrade of `nodejs`, run the installer again so that `npm ci` rebuilds the native
-SQLite addon.
+After an `apt` upgrade of `nodejs`, run the installer again so that it rebuilds the native SQLite
+addon.
 
 ### Push to deploy
 
@@ -604,11 +605,20 @@ It creates:
   `receive.fsckObjects`; git applies the first two to branches only);
 - `/usr/local/sbin/od-deploy`, and one `sudoers` rule that lets `oddeploy` run
   `/usr/local/sbin/od-deploy-push`, which accepts one release tag and passes it to `od-deploy`.
-  `--allow-older` and `--rollback` stay root's.
+  `--allow-older` and `--rollback` stay root's. No environment variable of the caller reaches either
+  command: the rule sets `env_reset`, and both commands ignore what they are given.
 
 Run it again to change the key, or after a release changes `scripts/deploy/`: `od-deploy` and the
 hook are copies that root installed, and a push does not update them. Whoever can push decides what
-the `mcpod` account runs, and that must not extend to what root runs.
+the `mcpod` account runs, and that must not extend to what root runs. For the same reason the setup
+refuses to install from files that belong to `mcpod`; run it from a checkout of your own.
+
+**Settings.** The paths, names and limits of `od-deploy` have defaults that fit what the installer
+sets up. To change one, give it a line `NAME=value` in `/etc/mcp-open-discovery/od-deploy.conf`,
+owned by root and writable by nobody else. The names are at the top of `scripts/deploy/od-deploy.sh`,
+such as `OD_KEEP`, the number of previous releases kept, and `OD_HEALTH_TRIES`. The file is read, not
+run, and a line that is not a setting stops the deploy. `od-deploy --config <file>` reads another
+file in its place. Variables of those names in the environment have no effect.
 
 **Releasing.** On the machine you release from, add the host as a remote, once, then push `main` and
 a tag that names a commit on it:
@@ -631,7 +641,7 @@ the refs before the hook runs and ignores the hook's exit status.
    the live commit already contains. Only root on the host can deploy an older tag, with
    `od-deploy --allow-older <tag>`. It also refuses when the filesystem that holds
    `/var/backups/mcp-open-discovery` has no room for a copy of `/var/lib/mcp-open-discovery`, which
-   step 3 takes with the service stopped.
+   step 3 takes with the service stopped, and it refuses a commit that tracks a symbolic link.
 2. It builds the tag in `/opt/mcp-open-discovery.new-<commit>`, from `git archive`, unpacked as
    `oddeploy` rather than root, with `npm ci`, `npm run build` and `npm prune --omit=dev` as `mcpod`,
    each in a sandboxed transient systemd unit of its own, as **How the build is confined** below
@@ -644,7 +654,8 @@ the refs before the hook runs and ignores the hook's exit status.
    `/opt/mcp-open-discovery.prev-<time>` and the new one into place, and starts the service. The
    server is down for these seconds. If one of these steps fails before the new release starts (a
    full disk, a rename that fails), it puts the previous tree and its record back, removes the
-   partial state copy, and starts the previous release. A start that systemd reports as failed is
+   partial state copy, and starts the previous release. The new tree becomes root's in this step, when
+   nothing of the `mcpod` account runs any more, so the service only reads what it runs. A start that systemd reports as failed is
    handled as in step 4, because the new release may already have changed the state.
 4. It waits for `/health` to report `healthy` and the new tree's version. It asks where the service
    listens: the address and port in `server.env` (`HTTP_HOST`, and `HTTP_PORT` or `PORT`, which the
@@ -681,7 +692,7 @@ and gives the unit the service unit's sandbox, tightened where a build needs les
 
 - the filesystem is read-only (`ProtectSystem=strict`) except for the new tree and the build's home,
   `/var/cache/od-deploy/build-home` (`ReadWritePaths=`). The build cannot change the live tree, the
-  tree kept for `--rollback` or anything else on the host, although `mcpod` owns some of them;
+  tree kept for `--rollback` or anything else on the host;
 - `/var/lib/mcp-open-discovery` and `server.env` are not there at all (`InaccessiblePaths=`): the
   server's state and secrets are not the build's to read;
 - home directories are hidden, and `/tmp` and `/dev` are its own (`ProtectHome=yes`,
@@ -693,13 +704,13 @@ and gives the unit the service unit's sandbox, tightened where a build needs les
 - it has the service's kernel, namespace, personality and realtime restrictions.
 
 The build's home holds npm's cache and `node-gyp`'s, and npm reads `~/.npmrc` there. It is not
-`/var/lib/mcp-open-discovery`, the home the installer builds with, because the running server can
-write that, and what npm and `node-gyp` find in their caches is used as it is: a cached prebuilt
-SQLite addon, for one, is not checked against anything. `/var/cache/od-deploy` is root's, so
+`/var/lib/mcp-open-discovery`, because the running server can write that, and what `node-gyp` finds
+in its cache is used as it is. `/var/cache/od-deploy` is root's, so
 `mcpod` cannot put a link in its place, and the service's own unit cannot write it. The first
 deploy fills the cache from the registry.
 
-The unit's environment is systemd's, with `HOME` set to the build's home, and its output is the
+The unit's environment is systemd's, with `HOME` set to the build's home and the SQLite addon set to
+be [compiled](INSTALL.md#a-native-addon), and its output is the
 deploy's output. systemd ends whatever a step leaves running when the step ends. A step that fails,
 or a unit systemd does not start, ends the deploy with status 1, and the log names the step and its
 status. `setup-push-deploy.sh` refuses a host without `systemd-run`.

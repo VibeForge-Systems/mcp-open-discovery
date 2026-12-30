@@ -56,3 +56,5 @@ test_http_request_limits.js
 test_health_disclosure.js
 test_http_session_owner.js
 test_unhandled_rejections.js
+test_install_app_tree.js
+test_download_pins.js

@@ -583,8 +583,7 @@ this, along with the `X-Forwarded-Proto` behaviour above.
 - [ ] `/etc/mcp-open-discovery/keycloak-admin.env` and
       `/opt/mcp-open-discovery/docker/.env` are mode `0600` and owned by root
       (`sudo stat -c '%a %U' <file>`); [Passwords](KEYCLOAK_PRODUCTION.md#passwords) says what they
-      hold. A re-run of the installer can leave `docker/.env` owned by the service account `mcpod`;
-      if `stat` shows it, `sudo chown root:root` the file.
+      hold.
 - [ ] Keycloak published on `127.0.0.1:8081` only, never a public interface.
 - [ ] If Keycloak IS published so clients can fetch tokens, route only
       `^/realms/mcp-open-discovery(/.*)?$` and `^/resources/.*`. Leaving the

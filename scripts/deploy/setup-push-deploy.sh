@@ -61,6 +61,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "${EUID}" -eq 0 ]] || die "must run as root"
+umask 022
+# This installs the files beside it as root's. Earlier releases gave the installed application tree
+# to the service account, so a copy there is not one to install from.
+if id -u mcpod &>/dev/null && [[ -n "$(find "$SCRIPT_DIR" "$(dirname -- "$SCRIPT_DIR")" -maxdepth 1 -user mcpod -print -quit)" ]]; then
+	die "the files in ${SCRIPT_DIR} belong to mcpod, the service account; run this from a checkout of your own"
+fi
 [[ -d /etc/mcp-open-discovery ]] || die "no /etc/mcp-open-discovery: run scripts/install_ubuntu.sh first"
 for tool in git git-shell rsync curl flock visudo runuser setsid systemd-run tar pkill pgrep; do
 	command -v "$tool" >/dev/null 2>&1 || die "${tool} is not installed"
@@ -87,9 +93,10 @@ if [[ -n "$AUTHORIZED_KEY" ]]; then
 	# `restrict` turns off forwarding, PTYs and the rest; with git-shell as the
 	# login shell the key is good for git over SSH and nothing else. The file
 	# is REPLACED, so the keys that may deploy are exactly the ones named here.
-	sed 's/^/restrict /' "$AUTHORIZED_KEY" >"${ssh_dir}/authorized_keys"
-	chown "${DEPLOY_USER}:${DEPLOY_USER}" "${ssh_dir}/authorized_keys"
-	chmod 600 "${ssh_dir}/authorized_keys"
+	keys_tmp="$(mktemp)"
+	sed 's/^/restrict /' "$AUTHORIZED_KEY" >"$keys_tmp"
+	install -m 600 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$keys_tmp" "${ssh_dir}/authorized_keys"
+	rm -f "$keys_tmp"
 	ok "installed $(wc -l <"${ssh_dir}/authorized_keys") push key(s)"
 elif [[ ! -s "${ssh_dir}/authorized_keys" ]]; then
 	die "no push key installed yet: pass --authorized-key <public key file>"
@@ -131,8 +138,15 @@ ok "installed ${DEPLOY_BIN} and ${PUSH_BIN}"
 # rejects wildcards in command arguments (this rule, written `od-deploy v*`,
 # failed to validate on Ubuntu 26.04), and the original sudo's wildcard also
 # matches spaces.
+#
+# env_reset is sudo's default, and said here so that a host that turned it off
+# does not hand the deploy account's environment to this command. The scripts
+# take nothing from the environment either way.
 sudoers_tmp="$(mktemp)"
-printf '%s ALL=(root) NOPASSWD: %s\n' "$DEPLOY_USER" "$PUSH_BIN" >"$sudoers_tmp"
+{
+	printf 'Defaults:%s env_reset\n' "$DEPLOY_USER"
+	printf '%s ALL=(root) NOPASSWD: %s\n' "$DEPLOY_USER" "$PUSH_BIN"
+} >"$sudoers_tmp"
 visudo -c -q -f "$sudoers_tmp" || {
 	rm -f "$sudoers_tmp"
 	die "the generated sudoers rule did not validate; nothing installed"

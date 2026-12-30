@@ -263,6 +263,27 @@ The SDK converts HTTP requests with `@hono/node-server`, a transitive dependency
 range. Regenerating the lockfile can move that package without moving the SDK pin. When it moves,
 validate the change as an SDK bump.
 
+### Raising a pin
+
+Everything an install, an image build or CI downloads by URL, tag or branch is pinned to its content
+([What is pinned](docs/INSTALL.md#what-is-pinned)), and `testing/test_download_pins.js` fails when a
+new download is not. Raise a pin in a pull request of its own.
+
+- **Container images, actions and npm packages.** Dependabot raises them, as
+  `.github/dependabot.yml` configures. By hand, take an image's digest from
+  `docker buildx imagetools inspect <image>:<tag>`, the one of the whole index rather than of one
+  platform, and change every place that names the image.
+- **cloudflared.** Dependabot does not read `scripts/lib/pins.env`. Set `CLOUDFLARED_VERSION`, and
+  take the three checksums from the release notes at
+  `https://github.com/cloudflare/cloudflared/releases`, then compare them with `sha256sum` of the
+  downloaded packages.
+- **The MIB files.** Set `MIBS_COMMIT` to the commit of a LibreNMS release, read what changed in the
+  files the list names, and replace their checksums with `sha256sum` of the files at that commit.
+- **gitleaks.** Change `tool_version`, `fetch` and `fetch_sha256` in `.vibeforge/gates.yaml`, in every
+  check that has them. The checksum is in the `checksums.txt` of the gitleaks release.
+
+### Advisories
+
 The merge bar's `vuln-scan` check runs `npm audit --audit-level=high`. An advisory of high severity
 or above fails it, and a moderate one leaves it green by design.
 
@@ -320,6 +341,8 @@ The same release commit also updates `CHANGELOG.md`:
 2. Point the link definitions at its foot at the tag the release will carry: `[Unreleased]` at
    `compare/v<version>...HEAD`, and `[<version>]` at `compare/v<previous>...v<version>`, or at
    `tree/v<version>` for the first tagged release.
+
+Look for newer versions of what [Dependabot does not raise](#raising-a-pin) before a release.
 
 Run every check on the release commit, the manual ones included: `.vibeforge/gate.sh --all`. That
 adds the container image build and the gitleaks scan of the whole history to the push stage. Once

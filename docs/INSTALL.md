@@ -35,8 +35,15 @@ operator takes on. Once the server runs, [Connecting a client](CLIENTS.md) is th
 memory-cmdb store. Its install script (`prebuild-install || node-gyp rebuild --release`) downloads a
 prebuilt binary for the platform and Node.js version from the better-sqlite3 GitHub releases, and
 compiles one with `node-gyp` when none is available. Compiling needs Python 3, `make` and a C/C++
-toolchain: `build-essential` and `python3` on Ubuntu. The Ubuntu installer installs both, and the
-Docker image always compiles the addon (`npm_config_build_from_source=true` in `docker/Dockerfile`).
+toolchain: `build-essential` and `python3` on Ubuntu.
+
+The better-sqlite3 release publishes no checksum for the prebuilt binary, so the Ubuntu installer,
+`od-deploy`, the Docker image and CI set `npm_config_build_from_source=true` and compile the addon.
+To do the same from source:
+
+```bash
+npm_config_build_from_source=true npm ci
+```
 
 ### System tools
 
@@ -73,8 +80,12 @@ its Alpine base, which already provides the `net-utils` binaries.
   describes the boundary each deployment draws around these plugins.
 
 - **MIB files.** The image and the installer download five MIBs (`SNMPv2-MIB`, `IF-MIB`, `IP-MIB`,
-  `HOST-RESOURCES-MIB` and `SNMP-FRAMEWORK-MIB`) into `/usr/share/snmp/mibs` and write `mibs +ALL`
-  to `/etc/snmp/snmp.conf`. The `snmp` tools use them to read a name such as `SNMPv2-MIB::sysName.0`
+  `HOST-RESOURCES-MIB` and `SNMP-FRAMEWORK-MIB`) and the five modules those import, the files
+  `scripts/lib/pins.env` lists. The image has them in `/usr/share/snmp/mibs` and loads them with
+  `mibs +ALL` in its `/etc/snmp/snmp.conf`. The installer puts them in
+  `/usr/local/share/mcp-open-discovery/mibs`, and the unit names that directory in `MIBDIRS` and
+  sets `MIBS=+ALL`, so the service alone reads them and the host's own Net-SNMP configuration stays
+  as it is. The `snmp` tools use them to read a name such as `SNMPv2-MIB::sysName.0`
   in a request, and to find the columns of `mcp_od_snmp_table`. A from-source install uses the host's
   Net-SNMP configuration as it stands. Where a MIB is missing, its names are refused, and
   numeric OIDs still work in every tool but `mcp_od_snmp_table`, which cannot do without the MIB. The
@@ -93,24 +104,50 @@ Each step downloads from the hosts listed for it.
     which `node-gyp` downloads unless it has them cached, from the URL that
     `node -p process.release.headersUrl` prints: `nodejs.org` for the official Node.js builds.
 - **The image build** (`docker/Dockerfile`):
-  - the `node:24-alpine` base image from Docker Hub;
+  - the `node:24-alpine` base image from Docker Hub, by digest;
   - the Alpine package mirrors, `dl-cdn.alpinelinux.org` in the build stage and
     `dl-4.alpinelinux.org` in the final stage;
-  - what `npm ci` needs except the prebuilt binary, since the build always compiles better-sqlite3,
-    with the Node.js headers from `unofficial-builds.nodejs.org`;
-  - five MIB files from the `master` branch of the LibreNMS repository, on
-    `raw.githubusercontent.com`. That branch is not pinned, so two builds of one commit can ship
-    different MIB contents. A failed download leaves an empty file and the build still succeeds, so
-    an image built offline accepts fewer SNMP names.
-- **The compose profiles**: their images from Docker Hub, and Keycloak's from `quay.io`. Each `snmp`
+  - the npm registry. The build always compiles better-sqlite3, with the Node.js headers the base
+    image carries;
+  - the MIB files from the LibreNMS repository, on `raw.githubusercontent.com`, at one commit. A
+    file that cannot be downloaded is left out and the build still succeeds, so an image built
+    offline accepts fewer SNMP names. A file with other content than the pinned one fails the build.
+- **The compose profiles**: their images from Docker Hub, and Keycloak's from `quay.io`, all by digest. Each `snmp`
   agent container installs Net-SNMP from the Alpine mirror every time it starts.
 - **The Ubuntu installer**:
-  - the Ubuntu archive, and everything `npm ci` needs (above);
+  - the Ubuntu archive and the npm registry;
+  - the Node.js headers, from `nodejs.org`, only when the installed Node.js package has none in
+    `/usr/include/node`;
   - the MIB files from `raw.githubusercontent.com`, as for the image;
   - `github.com` when it clones;
   - for `--with-oauth`, Docker from the Ubuntu archive when it is missing, and the Keycloak and
     PostgreSQL images from `quay.io` and Docker Hub;
-  - for `--with-tunnel`, the `cloudflared` package from its GitHub release downloads.
+  - for `--with-tunnel`, the `cloudflared` package from its GitHub release downloads, at one version.
+
+### What is pinned
+
+What an install or a build downloads is pinned to its content, so a tag or a branch that moves
+upstream does not change it, and a download that does not match is not used:
+
+| Download                                          | Pinned by                                                                                                                        |
+| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| npm packages                                      | the hash of each in `package-lock.json`, which `npm ci` checks                                                                   |
+| container images, in `docker/`                    | digest                                                                                                                           |
+| `cloudflared`                                     | version and SHA-256, in `scripts/lib/pins.env`; the values are the ones its release notes list                                   |
+| MIB files                                         | commit and SHA-256, in `scripts/lib/pins.env`. LibreNMS publishes no checksums; the values are those of the files at that commit |
+| the merge bar's gitleaks, and the actions CI uses | SHA-256 in `.vibeforge/gates.yaml`, and commit                                                                                   |
+
+These are not:
+
+- **Ubuntu and Alpine packages**, Node.js, RabbitMQ and Docker on an installer host among them. They
+  are whatever version the distribution offers that day, and `apt` and `apk` check the
+  distribution's signature. A pinned version would stop installing once the archive drops it, and
+  would hold back security updates.
+- **The better-sqlite3 prebuilt binary**, which publishes no checksum. A plain `npm ci` from source
+  downloads it; [A native addon](#a-native-addon) compiles it instead.
+- **The Node.js headers** that `node-gyp` downloads when none are installed. It compares them with
+  the checksum file on the same server, which is no pin.
+- **The Node.js that CI runs**, which `actions/setup-node` picks as the newest 24 release.
 
 ## From source
 
@@ -414,11 +451,13 @@ written for Ubuntu 26.04 LTS. On another distribution it warns and carries on, a
    sudo systemctl restart mcp-open-discovery
    ```
 
-Run from a checkout, the installer copies that working tree, untracked files and uncommitted changes
-included, to `/opt/mcp-open-discovery` with `rsync --delete`, leaving out `.git`, `node_modules` and
-build output.
-With `--clone`, or when it is not run from a checkout, it makes a shallow clone of `--repo` at
-`--ref` there instead.
+Run from a checkout, the installer installs the files git tracks there, uncommitted changes to them
+included. Untracked files, such as a `.env`, a `data/` directory or a new file not yet added with
+`git add`, stay behind. With `--clone`, or when it is not run from a checkout, it fetches `--repo` at
+`--ref` into a temporary directory and installs that instead.
+
+Keep the checkout in a directory of your own. The installer refuses to run from
+`/opt/mcp-open-discovery`, which it replaces, and from files that belong to the `mcpod` account.
 
 ### Options
 
@@ -453,12 +492,20 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
   `openssl`, `nodejs`, `npm`, `build-essential`, `python3`, `nmap`, `libcap2-bin`, `snmp`, `whois`,
   `iputils-ping`, `net-tools` and `iproute2`. The installer stops if that `nodejs` is outside the `engines.node`
   range in `package.json`.
-- **System tools**: the file capabilities on `/usr/bin/nmap` and the five MIB files, as under
-  [System tools](#system-tools). It replaces `/etc/snmp/snmp.conf` with the single line `mibs +ALL`.
+- **System tools**: the file capabilities on `/usr/bin/nmap`, and the MIB files in
+  `/usr/local/share/mcp-open-discovery/mibs`, as under [System tools](#system-tools).
 - **An account and three directories.** The system user `mcpod`, with no login shell. The
-  application in `/opt/mcp-open-discovery`, built there as `mcpod` with `npm ci`, `npm run build`
-  and `npm prune --omit=dev`. State in `/var/lib/mcp-open-discovery`, which is `DATA_DIR`, with
+  application in `/opt/mcp-open-discovery`, which root owns and `mcpod` only reads. State in `/var/lib/mcp-open-discovery`, which is `DATA_DIR`, with
   `PLUGINS_ROOT` at its `plugins/`. Configuration in `/etc/mcp-open-discovery`.
+- **The build** runs beside the installed application, in `/opt/mcp-open-discovery.build.<random>`,
+  so a build that fails leaves the installed one as it was. `npm ci`, `npm run build` and
+  `npm prune --omit=dev` run as `mcpod`, each in a sandboxed transient systemd unit that cannot read
+  the server's state or `server.env`; [How the build is confined](OPERATIONS.md#push-to-deploy)
+  lists the settings. Root then installs a copy of the result, with every tracked file taken from
+  the checkout again. The build reads no npm setting from your shell or your `~/.npmrc`: only
+  `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, their lower-case forms and `NODE_EXTRA_CA_CERTS` reach it.
+  A private registry goes in npm's global configuration file, the path `npm config get globalconfig`
+  prints, readable by `mcpod`.
 - **RabbitMQ**, unless `--no-amqp`: the `rabbitmq-server` package, a broker user `mcp` with a
   generated password on vhost `/`, and the server set to `TRANSPORT_MODE=http,amqp` against
   `127.0.0.1:5672`. The broker keeps the package's own listener settings, so it accepts
@@ -490,6 +537,15 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
   `/opt/mcp-open-discovery/docker/.env`, both mode 0600. Keep a copy of
   `/etc/mcp-open-discovery/keycloak-admin.env`: the realm database cannot be opened without the
   password it holds.
+
+- **A last check** that `mcpod` can write none of what root runs or reads as configuration: the
+  application, `/etc/mcp-open-discovery`, the unit, the MIB files and what
+  [push to deploy](OPERATIONS.md#push-to-deploy) installs. The run fails, naming the files, when it
+  can. To repeat the check later, which prints nothing and exits 0 when all is well:
+
+  ```bash
+  sudo ./scripts/check_install_ownership.sh
+  ```
 
 ### Running it again
 
