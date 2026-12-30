@@ -999,7 +999,7 @@ User=${APP_USER}
 Group=${APP_USER}
 WorkingDirectory=${APP_DIR}
 EnvironmentFile=${ENV_FILE}
-ExecStart=/usr/bin/node --use-system-ca dist-ts/src/main.js
+ExecStart=/usr/bin/node --use-system-ca --disable-sigusr1 dist-ts/src/main.js
 Restart=on-failure
 RestartSec=5
 
