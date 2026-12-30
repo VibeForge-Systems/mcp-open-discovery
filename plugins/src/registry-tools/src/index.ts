@@ -35,6 +35,9 @@ import {
   WriteAnnotations,
 } from './types';
 
+/** Characters of an entry's detail shown in markdown: all of it. The server stores at most this much. */
+const AUDIT_DETAIL_SHOWN = 2048;
+
 type ToolRegistration = {
   name: string;
   description: string;
@@ -402,19 +405,34 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_registry_audit_log',
-    description: 'Retrieve the lifecycle audit log for a specific plugin.',
+    description:
+      'Retrieve the lifecycle audit log, newest first: of one plugin, or of all of them, with removed plugins and ' +
+      'refused installs. Entries that were removed to keep the log within its size are counted in one log_summarised entry.',
     inputSchema: AuditLogInputShape,
     annotations: ReadAnnotations,
-    handler: async ({ limit, plugin_id, response_format }) => {
+    handler: async ({ before_id, limit, plugin_id, response_format }) => {
       try {
-        const entries = getPluginDb().getAuditLog(plugin_id, limit);
-        const markdownLines = entries.map(
-          (entry) =>
-            `- **${entry.event}** by ${entry.actor} at ${entry.occurred_at}${entry.detail ? `: ${entry.detail}` : ''}`,
-        );
+        // One more than the page, to know whether there is another.
+        const found = getPluginDb().getAuditLog(plugin_id ?? null, limit + 1, before_id);
+        const entries = found.slice(0, limit);
+        const nextBeforeId = found.length > entries.length ? entries.at(-1)?.id : undefined;
+        const markdownLines = entries.map((entry) => {
+          const subject = plugin_id ? '' : ` ${inlineText(entry.plugin_id)}`;
+          const detail = entry.detail ? `: ${inlineText(entry.detail, AUDIT_DETAIL_SHOWN)}` : '';
+          return `- **${entry.event}**${subject} by ${inlineText(entry.actor)} at ${entry.occurred_at}${detail}`;
+        });
         return buildTextResponse(
-          { plugin_id, count: entries.length, entries },
-          `## Audit Log: ${plugin_id}\n${markdownLines.join('\n') || 'No entries'}`,
+          {
+            plugin_id: plugin_id ?? null,
+            count: entries.length,
+            entries,
+            ...(nextBeforeId === undefined ? {} : { next_before_id: nextBeforeId }),
+          },
+          [
+            `## Audit Log: ${plugin_id ?? 'all plugins'}`,
+            markdownLines.join('\n') || 'No entries',
+            ...(nextBeforeId === undefined ? [] : [`Older entries: call again with before_id ${nextBeforeId}`]),
+          ].join('\n'),
           response_format,
         );
       } catch (error) {

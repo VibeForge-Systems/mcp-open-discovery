@@ -114,7 +114,6 @@ function seedEarlierRow(db, { root, manifest }) {
     name: manifest.name,
     version,
     manifest_json: JSON.stringify(stored),
-    bundle_blob: Buffer.from(''),
     dist_hash: EARLIER_HASH,
     bundle_size_bytes: 0,
     signature_data: null,

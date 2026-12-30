@@ -31,7 +31,7 @@ type TypedPluginManager = {
 };
 
 type TypedPluginDb = {
-  getAuditLog(pluginId: string, limit?: number): AuditEntry[];
+  getAuditLog(pluginId: string | null, limit?: number, beforeId?: number): AuditEntry[];
   getCapabilityStates(pluginIds: string[]): CapabilityStateRecord[];
   insertTrustedKey(keyData: UnknownRecord): void;
   revokeTrustedKey(keyId: string, reason: string, revokedBy?: string): boolean;

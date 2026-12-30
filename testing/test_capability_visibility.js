@@ -50,7 +50,6 @@ function seed(db, { id, name, tools, prompts = [], state = 'active' }) {
     name,
     version: '1.0.0',
     manifest_json: JSON.stringify({ capabilities: { tools, prompts } }),
-    bundle_blob: Buffer.from(''),
     dist_hash: 'sha256:test',
     bundle_size_bytes: 0,
     signature_data: null,

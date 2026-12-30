@@ -222,9 +222,8 @@ async function resolvePluginValidationTarget(pluginNameArg?: string): Promise<{
 
 async function main(): Promise<void> {
   const pluginNameArg = process.argv[2];
-  const workspaceTempBase = path.join(os.tmpdir(), 'mcpod-typed-validation');
-  await fs.mkdir(workspaceTempBase, { recursive: true });
-  const tempRoot = await fs.mkdtemp(path.join(workspaceTempBase, 'run-'));
+  // Made here and by nobody else: a fixed name under the temp directory could be another user's.
+  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mcpod-typed-validation-'));
   const dataDir = path.join(tempRoot, 'data');
   const pluginsRoot = path.join(tempRoot, 'plugins');
 

@@ -1,7 +1,9 @@
 import crypto from 'crypto';
+import fsSync from 'fs';
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { setTimeout as sleep } from 'timers/promises';
 
 import { assertContainedIn } from './manifest-identity';
 
@@ -47,18 +49,16 @@ import { assertContainedIn } from './manifest-identity';
 //     returned true for the same name, because the loser read an unparseable record, called it
 //     stale and broke it.) On a filesystem without hard links the older publish is used and the
 //     window reappears — bounded, and covered by CLAIM_INCOMPLETE_GRACE_MS below.
-//   * BREAKING a stale claim is single-winner but not perfectly serialised. The break is a
-//     rename(2) of the claim aside, so of N processes that judge the same claim stale exactly ONE
-//     removes it and the rest see ENOENT and re-read. What remains is a check-then-act between
-//     reading a record and renaming it: a third process can take the name in that gap and have its
-//     LIVE claim renamed aside. That is detected by token comparison and the claim is put back
-//     (see breakStaleClaim), but the restore is best-effort, and for the microseconds it is away a
-//     fourth process could take the name. Reaching that state needs a claim that is ALREADY stale
-//     — a SIGKILLed holder or a 15-minute-old record — plus three processes and precise timing.
-//   * There is therefore no guarantee that at most one process believes it holds a name across a
-//     stale-break. Do not build anything on this that is unsafe when two processes act at once;
-//     what it buys the sweeps is that a HEALTHY, live holder is never overridden, which is the
-//     failure that was destroying live imports.
+//   * BREAKING a stale claim is exclusive per record. Judging a claim and removing it are separate
+//     steps and several processes can judge the same one, so the breaker first takes a marker named
+//     after the record it judged, reads the claim again, and removes it only if it is still that
+//     record and still stale (see breakStaleClaim).
+//   * What stays open: a holder or breaker that is alive but cannot be shown to be (no /proc, or
+//     another container) and has been still for CLAIM_STALE_AFTER_MS; on a filesystem without hard
+//     links, a publish that stalls for CLAIM_INCOMPLETE_GRACE_MS; and an older build without markers
+//     on the same root. A claim taken in the way is then noticed and put back, but a third process
+//     can take the name while it is away. Do not build anything on this that is unsafe when two
+//     processes act at once.
 //
 // THE CLAIM FILE IS NOT A SECURITY BOUNDARY. It serialises cooperating instances of THIS service
 // against each other. Anything that can write into the root can also just delete the directory.
@@ -70,9 +70,14 @@ export const CLAIMS_DIR_NAME = '.claims';
 
 const CLAIM_SUFFIX = '.claim';
 
-/** Fully-written record waiting to be link()ed into place, and a claim renamed aside to break it. */
+/** Fully-written record waiting to be link()ed into place, a claim renamed aside, and a breaker's marker. */
 const PUBLISH_SUFFIX = '.publishing';
 const BROKEN_SUFFIX = '.broken';
+const BREAKING_SUFFIX = '.breaking';
+
+/** Rounds one acquire makes, and the pause after a round in which another process was breaking the claim. */
+const ACQUIRE_ATTEMPTS = 5;
+const BREAK_WAIT_MS = 20;
 
 /**
  * link(2) is not available everywhere. Only these codes fall back to the windowed publish.
@@ -97,11 +102,15 @@ const LINK_UNSUPPORTED = new Set(['ENOSYS', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'E
  */
 export const CLAIM_INCOMPLETE_GRACE_MS = 60 * 1000;
 
+/** How often a held claim's file is touched, so its age says when its holder was last there. */
+const CLAIM_REFRESH_MS = 60 * 1000;
+
 /**
- * How long a claim is honoured when its holder cannot be shown to be alive.
+ * How long a claim is honoured when its holder cannot be shown to be alive or dead.
  *
- * The pid check below is exact on the host that took the claim, and this age bound is the fallback
- * for the case it cannot answer: a container restart gives the new process a DIFFERENT
+ * A holder this process can identify is judged by whether it runs, however old its claim is. This age
+ * bound is the fallback for one it cannot. A live holder touches its claim every CLAIM_REFRESH_MS, so
+ * only a claim nobody is behind gets this old: a container restart gives the new process a DIFFERENT
  * os.hostname(), so a claim left by the dead container is unattributable and only time can retire
  * it. Deliberately far longer than any legitimate operation — the largest thing a claim spans is a
  * copy of PLUGIN_MAX_ARCHIVE_TOTAL_BYTES (256 MiB), seconds on any volume this runs on — because
@@ -115,6 +124,10 @@ export interface ClaimRecord {
   token: string;
   pid: number;
   hostname: string;
+  /** The kernel boot and pid namespace the pid belongs to. Empty where the system does not say. */
+  pidScope: string;
+  /** When that pid started, in the kernel's own units: a pid is used again, a pid and its start are not. */
+  pidStart: string;
   /** Human-readable, for the error a loser gets and for the journal. */
   operation: string;
   takenAt: string;
@@ -139,6 +152,24 @@ export class DirectoryClaimBusyError extends Error {
  * their record has a different token and we must leave it alone.
  */
 const heldTokens = new Map<string, string>();
+
+let refreshTimer: NodeJS.Timeout | null = null;
+
+/** Touch every claim this process holds from time to time, for as long as it holds one. */
+function keepClaimsFresh(): void {
+  refreshTimer ??= setInterval(() => {
+    if (heldTokens.size === 0 && refreshTimer) {
+      clearInterval(refreshTimer);
+      refreshTimer = null;
+      return;
+    }
+    const now = new Date();
+    for (const file of heldTokens.keys()) {
+      // A claim that is gone has nothing to keep fresh, and its holder finds out when it releases it.
+      fs.utimes(file, now, now).catch(() => undefined);
+    }
+  }, CLAIM_REFRESH_MS).unref();
+}
 
 function claimsDirectory(root: string): string {
   return path.join(path.resolve(root), CLAIMS_DIR_NAME);
@@ -170,6 +201,8 @@ async function readClaim(file: string): Promise<ClaimRecord | null> {
       token: parsed.token,
       pid: typeof parsed.pid === 'number' ? parsed.pid : -1,
       hostname: typeof parsed.hostname === 'string' ? parsed.hostname : '',
+      pidScope: typeof parsed.pidScope === 'string' ? parsed.pidScope : '',
+      pidStart: typeof parsed.pidStart === 'string' ? parsed.pidStart : '',
       operation: typeof parsed.operation === 'string' ? parsed.operation : 'an operation',
       takenAt: parsed.takenAt,
     };
@@ -206,29 +239,77 @@ function holderMayBeAlive(record: ClaimRecord): boolean {
   }
 }
 
+/** The boot of this kernel and the pid namespace of this process, or '' when either cannot be read. */
+function currentPidScope(): string {
+  try {
+    const boot = fsSync.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    return `${boot} ${fsSync.readlinkSync('/proc/self/ns/pid')}`;
+  } catch {
+    return '';
+  }
+}
+
+/** Field 22 of /proc/<pid>/stat, or '' when there is no such process or no /proc. */
+function pidStartTime(pid: number): string {
+  try {
+    const stat = fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    // Counted from the last ')': the command name before it may hold spaces and parentheses.
+    return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? '';
+  } catch {
+    return '';
+  }
+}
+
 /**
- * May this claim file be broken?
+ * Whether the holder runs, or null when that cannot be told: a claim from another host, container or
+ * boot, from a system without /proc, or from a release that did not record what this needs.
+ */
+function holderIsRunning(record: ClaimRecord): boolean | null {
+  if (!record.pidScope || !record.pidStart || record.pidScope !== currentPidScope()) {
+    return null;
+  }
+  return pidStartTime(record.pid) === record.pidStart;
+}
+
+type ClaimState = 'held' | 'stale' | 'absent';
+
+/** What a failed stat of a claim says. Only ENOENT shows that it is gone; nothing shows it is stale. */
+const stateWithoutStat = (error: unknown): ClaimState =>
+  (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'absent' : 'held';
+
+/**
+ * May this claim file be broken? Only when it is 'stale'.
  *
  * Takes the PATH as well as the record because "no usable record" is not on its own an answer: it
  * is also what a claim being published on a link-less filesystem looks like for a fraction of a
  * millisecond, and treating that as debris is exactly how two processes both came to believe they
  * held the same name. An unreadable record is therefore decided by the file's own age.
+ *
+ * An absent file is NOT stale. It was released after the failed publish, the name is free, and the
+ * next publish settles who gets it. Breaking it would rename whatever is at the path by then, which
+ * can be a claim another process has just taken.
  */
-async function isStaleClaim(file: string, record: ClaimRecord | null): Promise<boolean> {
-  if (!record) {
-    try {
-      const stats = await fs.stat(file);
-      return Date.now() - stats.mtimeMs > CLAIM_INCOMPLETE_GRACE_MS;
-    } catch {
-      // Gone between the read and the stat. Nothing to honour.
-      return true;
+async function judgeClaim(file: string, record: ClaimRecord | null): Promise<ClaimState> {
+  if (record) {
+    const running = holderIsRunning(record);
+    if (running !== null) {
+      return running ? 'held' : 'stale';
     }
   }
-  const takenAt = Date.parse(record.takenAt);
-  if (!Number.isFinite(takenAt) || Date.now() - takenAt > CLAIM_STALE_AFTER_MS) {
-    return true;
+  let touchedAt: number;
+  try {
+    touchedAt = (await fs.stat(file)).mtimeMs;
+  } catch (error) {
+    return stateWithoutStat(error);
   }
-  return !holderMayBeAlive(record);
+  if (!record) {
+    return Date.now() - touchedAt > CLAIM_INCOMPLETE_GRACE_MS ? 'stale' : 'held';
+  }
+  const takenAt = Date.parse(record.takenAt);
+  if (!Number.isFinite(takenAt) || Date.now() - Math.max(takenAt, touchedAt) > CLAIM_STALE_AFTER_MS) {
+    return 'stale';
+  }
+  return holderMayBeAlive(record) ? 'held' : 'stale';
 }
 
 /**
@@ -278,43 +359,98 @@ async function publishClaim(file: string, record: ClaimRecord): Promise<boolean>
   }
 }
 
+/** The marker a process holds while it breaks one given record. Hashed: a token is read from a file. */
+function breakMarkerPath(file: string, judged: ClaimRecord | null): string {
+  const id = crypto
+    .createHash('sha256')
+    .update(JSON.stringify([path.basename(file), judged?.token ?? null]))
+    .digest('hex')
+    .slice(0, 32);
+  return path.join(path.dirname(file), `.${id}${BREAKING_SUFFIX}`);
+}
+
 /**
- * Remove a claim judged stale, and say whether WE are the process that removed it.
+ * Remove the claim at `file` that was judged stale, and say whether WE are the process that did.
  *
- * rename(2) rather than unlink, for two reasons. It makes the break single-winner: N processes that
- * judge the same claim stale all rename the same name, exactly one succeeds and the rest get ENOENT
- * and go back to re-read, so a stale-break can no longer end with two live claims because one
- * process's delete landed after another's create. And it lets us INSPECT what we removed: if the
- * file we renamed aside is not the record we judged — a third process took the name between our
- * read and our rename — we put it back rather than stealing a live claim.
+ * If every process acted on its own judgement, a slow one would remove the claim a fast one had
+ * already put in the stale one's place. So the right to remove a given record is itself exclusive:
+ * the breaker takes the marker for that record, reads the claim AGAIN, and removes it only if it is
+ * still that record and still stale. A crashed holder does not release its claim and nobody else may
+ * remove it, so it cannot change between the second read and the removal.
  *
- * The restore is best-effort and is the honest residual of this whole primitive; see the header.
+ * A breaker can crash too. Its marker is an ordinary claim record, so it goes stale by the same rules
+ * and is broken by the same steps, under a marker of its own.
+ *
+ * The removal is a rename(2), not an unlink, for the cases the header lists as open: what was moved
+ * is inspected, and a record other than the judged one is put back without clobbering a newer claim.
  */
 async function breakStaleClaim(file: string, judged: ClaimRecord | null): Promise<boolean> {
-  const aside = `${file}.${crypto.randomUUID()}${BROKEN_SUFFIX}`;
-  try {
-    await fs.rename(file, aside);
-  } catch {
-    // ENOENT: someone else broke it first, and their fresh claim (or an empty name) is what the
-    // next round will see. Any other error means we cannot write here, which is equally "we did
-    // not break it".
+  const marker = breakMarkerPath(file, judged);
+  const own = newClaimRecord('breaking a stale claim');
+  if (!(await publishClaim(marker, own))) {
+    const breaker = await readClaim(marker);
+    if ((await judgeClaim(marker, breaker)) === 'stale') {
+      await breakStaleClaim(marker, breaker);
+    }
     return false;
   }
 
-  const moved = await readClaim(aside);
-  const stolen = moved !== null && moved.token !== judged?.token && !(await isStaleClaim(aside, moved));
-  if (stolen) {
+  try {
+    const current = await readClaim(file);
+    if (current?.token !== judged?.token || (await judgeClaim(file, current)) !== 'stale') {
+      return false;
+    }
+    const aside = `${file}.${crypto.randomUUID()}${BROKEN_SUFFIX}`;
     try {
-      // link, not rename: it fails with EEXIST if the name has been taken again, so restoring can
-      // never clobber a claim newer than the one we moved.
-      await fs.link(aside, file);
+      await fs.rename(file, aside);
     } catch {
-      // The name is occupied again, or links are unavailable. The current occupant is live work
-      // either way, and we lose this round.
+      // Gone, or we cannot write here. Either way we did not break it.
+      return false;
+    }
+    const moved = await readClaim(aside);
+    const removed = moved?.token === judged?.token;
+    if (!removed) {
+      await putBack(aside, file, moved);
+    }
+    await fs.rm(aside, { force: true }).catch(() => undefined);
+    return removed;
+  } finally {
+    await removeOwnClaim(marker, own.token).catch(() => undefined);
+  }
+}
+
+/** Return a claim that was moved aside to its name, unless the name has been taken again. */
+async function putBack(aside: string, file: string, moved: ClaimRecord | null): Promise<void> {
+  try {
+    await fs.link(aside, file);
+  } catch {
+    if (moved) {
+      // The name is taken, or there are no hard links here; publishClaim refuses the first and
+      // handles the second. If it fails, the holder finds its claim gone when it releases it.
+      await publishClaim(file, moved).catch(() => false);
     }
   }
-  await fs.rm(aside, { force: true }).catch(() => undefined);
-  return !stolen;
+}
+
+/** Remove the record at `file` if it is still the one `token` names. */
+async function removeOwnClaim(file: string, token: string): Promise<void> {
+  // Anything else means ours was broken as stale while we ran. The name is then free or someone
+  // else's live work, and a free name can be taken before an unlink reaches it, so leave both alone.
+  if ((await readClaim(file))?.token === token) {
+    await fs.rm(file, { force: true });
+  }
+}
+
+function newClaimRecord(operation: string): ClaimRecord {
+  return {
+    token: crypto.randomUUID(),
+    pid: process.pid,
+    hostname: os.hostname(),
+    pidScope: currentPidScope(),
+    pidStart: pidStartTime(process.pid),
+    operation,
+    takenAt: new Date().toISOString(),
+  };
 }
 
 /**
@@ -329,28 +465,24 @@ export async function acquireDirectoryClaim(root: string, name: string, operatio
   const file = claimFilePath(root, name);
   await fs.mkdir(path.dirname(file), { recursive: true });
 
-  // Bounded retries: each round either publishes our record or breaks exactly one claim we have
-  // shown to be stale. A round is only ever repeated because someone else moved first, and the
-  // loser of that round sees a fresh live record and gives up.
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const record: ClaimRecord = {
-      token: crypto.randomUUID(),
-      pid: process.pid,
-      hostname: os.hostname(),
-      operation,
-      takenAt: new Date().toISOString(),
-    };
-
+  // Bounded: a round is repeated only when the name turned out to be free, or a stale claim is being
+  // broken by us or by someone else. A live record ends it.
+  for (let attempt = 0; attempt < ACQUIRE_ATTEMPTS; attempt += 1) {
+    const record = newClaimRecord(operation);
     if (await publishClaim(file, record)) {
       heldTokens.set(file, record.token);
+      keepClaimsFresh();
       return true;
     }
 
     const existing = await readClaim(file);
-    if (!(await isStaleClaim(file, existing))) {
+    const state = await judgeClaim(file, existing);
+    if (state === 'held') {
       return false;
     }
-    await breakStaleClaim(file, existing);
+    if (state === 'stale' && !(await breakStaleClaim(file, existing))) {
+      await sleep(BREAK_WAIT_MS);
+    }
   }
   return false;
 }
@@ -363,13 +495,7 @@ export async function releaseDirectoryClaim(root: string, name: string): Promise
     return;
   }
   heldTokens.delete(file);
-  const existing = await readClaim(file);
-  if (existing && existing.token !== token) {
-    // Broken as stale and retaken by someone else while we ran. Their claim is live work; deleting
-    // it here would hand a third party a directory that is in use.
-    return;
-  }
-  await fs.rm(file, { force: true });
+  await removeOwnClaim(file, token);
 }
 
 /** What the current holder says it is doing, for an error message. Never includes pid or host. */
@@ -432,19 +558,20 @@ export async function pruneOrphanedClaims(root: string, presentNames: Set<string
       }
       continue;
     }
-    if (!entry.endsWith(CLAIM_SUFFIX)) {
+    // A marker is left only by a breaker that crashed, and belongs to no directory either.
+    const isMarker = entry.endsWith(BREAKING_SUFFIX);
+    if (!isMarker && !entry.endsWith(CLAIM_SUFFIX)) {
       continue;
     }
-    const name = entry.slice(0, -CLAIM_SUFFIX.length);
-    if (presentNames.has(name)) {
-      continue;
-    }
-    if (heldTokens.has(file) || !(await isStaleClaim(file, await readClaim(file)))) {
+    if (heldTokens.has(file) || (!isMarker && presentNames.has(entry.slice(0, -CLAIM_SUFFIX.length)))) {
       continue;
     }
     try {
-      await fs.rm(file, { force: true });
-      removed += 1;
+      // Not a plain delete: the claim may have been broken and retaken since it was judged.
+      const record = await readClaim(file);
+      if ((await judgeClaim(file, record)) === 'stale' && (await breakStaleClaim(file, record))) {
+        removed += 1;
+      }
     } catch {
       // A claim file we cannot remove is a byte of litter, not a boot failure.
     }

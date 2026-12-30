@@ -27,6 +27,7 @@ import {
   signatureCoverageOf,
   type ShippedSigningKey,
 } from '../integrity/shipped-signing-keys';
+import { auditMaxRows } from '../integrity/archive-limits';
 import { assertSigningKeyMatches } from '../integrity/signing-key';
 
 const DATA_DIR = resolveDataDir();
@@ -43,7 +44,6 @@ export interface InsertPluginInput {
   name: string;
   version: string;
   manifest_json: string;
-  bundle_blob: Buffer;
   dist_hash: string;
   bundle_size_bytes: number;
   signature_data: string | null;
@@ -117,10 +117,24 @@ function seedBuiltinSigningKeys(database: Database.Database): void {
   const keyId = process.env.VIBEFORGE_PUBLIC_KEY_ID?.trim() || DEFAULT_VIBEFORGE_KEY_ID;
   const publicKeyPem = rawPem.replace(/\\n/g, '\n');
 
-  const existing = database.prepare('SELECT id FROM trusted_signing_keys WHERE id = ?').get(keyId) as
-    { id: string } | undefined;
+  const existing = database
+    .prepare('SELECT public_key_pem, is_active FROM trusted_signing_keys WHERE id = ?')
+    .get(keyId) as Pick<TrustedSigningKeyRow, 'public_key_pem' | 'is_active'> | undefined;
 
   if (existing) {
+    // Left alone, and SAID when it is not the key the environment asks for: the operator otherwise
+    // believes this server trusts one key while it trusts another, or none.
+    const difference = !isSamePublicKey(existing.public_key_pem, publicKeyPem)
+      ? `the trust store holds another key under that id${existing.is_active ? ', and trusts it' : ', revoked'}`
+      : existing.is_active
+        ? null
+        : 'that key was revoked on this server, and stays revoked';
+    if (difference) {
+      console.error(
+        `[Plugin DB] VIBEFORGE_PUBLIC_KEY_PEM was NOT seeded as trust anchor ${JSON.stringify(keyId)}: ${difference}. ` +
+          'mcp_od_registry_list_signing_keys shows who added it. Seed a new key under a new id.',
+      );
+    }
     return;
   }
 
@@ -131,6 +145,7 @@ function seedBuiltinSigningKeys(database: Database.Database): void {
       problem = `it is a ${keyType ?? 'unknown'} key, and this anchor is recorded as Ed25519`;
     }
     problem ??= shippedIdProblem(keyId, publicKeyPem);
+    problem ??= revokedKeyProblem(database, publicKeyPem);
   } catch (error) {
     problem = error instanceof Error ? error.message : String(error);
   }
@@ -219,6 +234,16 @@ function parseManifest(manifestJson: string): PluginManifestV2 {
   return JSON.parse(manifestJson) as PluginManifestV2;
 }
 
+/**
+ * Every column of `plugins` but bundle_blob. Releases before this one kept a copy of the whole archive
+ * there, which nothing ever read back, and `SELECT *` loaded it on every lifecycle call. New rows store
+ * none; an old row keeps its copy, and no query here reads it.
+ */
+const PLUGIN_COLUMNS =
+  'id, name, version, manifest_json, dist_hash, bundle_size_bytes, signature_data, signature_verified, ' +
+  'signer_key_id, signer_type, lifecycle_state, is_builtin, activation_count, last_activated, last_deactivated, ' +
+  'last_error, installed_at, installed_by, source_url, source_type, previous_version_id, update_pending';
+
 export function insertPlugin(pluginData: InsertPluginInput): void {
   const database = getDb();
   const manifest = parseManifest(pluginData.manifest_json);
@@ -231,7 +256,7 @@ export function insertPlugin(pluginData: InsertPluginInput): void {
       lifecycle_state, is_builtin, installed_at, installed_by, source_url, source_type,
       previous_version_id, update_pending
     ) VALUES (
-      @id, @name, @version, @manifest_json, @bundle_blob, @dist_hash, @bundle_size_bytes,
+      @id, @name, @version, @manifest_json, x'', @dist_hash, @bundle_size_bytes,
       @signature_data, @signature_verified, @signer_key_id, @signer_type,
       @lifecycle_state, @is_builtin, @installed_at, @installed_by, @source_url, @source_type,
       @previous_version_id, @update_pending
@@ -328,6 +353,11 @@ export function setPluginLifecycleState(pluginId: string, state: PluginLifecycle
  * Everything reading getActiveToolNames() inherited both errors, including the /health tool
  * count, which looked measured and was not.
  *
+ * A ROW THE OPERATOR SWITCHED OFF IS KEPT, inactive, when the plugin did not register the name this
+ * time. A plugin can register less than usual for one start (openapi-bridge, when a spec cannot be
+ * fetched), and the switch has to be there when the name comes back. Switching the name on again makes
+ * the row an ordinary one, which the next reconciliation removes.
+ *
  * Called from the one place that holds the truth: the captured registration set produced when the
  * plugin is loaded onto the template server.
  */
@@ -344,22 +374,16 @@ export function reconcilePluginCapabilities(
   ).map((row) => row.tool_name);
 
   const reconcile = (table: string, column: string, names: string[]): void => {
-    // Drop rows the plugin no longer registers. An empty set must clear the table for this
-    // plugin, so the NOT IN clause is skipped rather than built with zero placeholders — a bare
-    // `NOT IN ()` is a syntax error and would leave stale rows behind.
-    if (names.length === 0) {
-      database.prepare(`DELETE FROM ${table} WHERE plugin_id = ?`).run(pluginId);
-    } else {
-      const placeholders = names.map(() => '?').join(', ');
-      database
-        .prepare(`DELETE FROM ${table} WHERE plugin_id = ? AND ${column} NOT IN (${placeholders})`)
-        .run(pluginId, ...names);
-    }
-
+    // Everything starts as not registered, and each registered name is then put back.
+    database.prepare(`UPDATE ${table} SET is_active = 0 WHERE plugin_id = ?`).run(pluginId);
+    const register = database.prepare(
+      `INSERT INTO ${table} (plugin_id, ${column}, is_active) VALUES (?, ?, 1) ` +
+        `ON CONFLICT (plugin_id, ${column}) DO UPDATE SET is_active = 1`,
+    );
     for (const name of names) {
-      database.prepare(`INSERT OR IGNORE INTO ${table} (plugin_id, ${column}) VALUES (?, ?)`).run(pluginId, name);
+      register.run(pluginId, name);
     }
-    database.prepare(`UPDATE ${table} SET is_active = 1 WHERE plugin_id = ?`).run(pluginId);
+    database.prepare(`DELETE FROM ${table} WHERE plugin_id = ? AND is_active = 0 AND is_enabled = 1`).run(pluginId);
   };
 
   const transaction = database.transaction(() => {
@@ -468,8 +492,9 @@ export function getDisabledCapabilities(pluginId: string): DisabledCapabilities 
  * operator switched off is served in between.
  *
  * A row is created when the new version's manifest does not declare the name, because activation
- * registers what the code registers. If it does not register the name, reconcilePluginCapabilities
- * removes the row again. Only 'off' is copied: a capability already off on the target stays off.
+ * registers what the code registers. If it does not register the name, the row stays, inactive, for
+ * a version that does (reconcilePluginCapabilities). Only 'off' is copied: a capability already off on
+ * the target stays off.
  */
 export function copyDisabledCapabilities(fromPluginId: string, toPluginId: string): void {
   const database = getDb();
@@ -551,27 +576,34 @@ export function getCapabilityStates(pluginIds: string[]): PluginCapabilityState[
   return states;
 }
 
+/**
+ * Marks a plugin's capabilities served or not, with its lifecycle. Going active leaves a switched-off
+ * row as reconcilePluginCapabilities left it: only that knows whether the plugin registered the name.
+ */
 export function setPluginCapabilityActiveState(pluginId: string, isActive: boolean): void {
   const database = getDb();
   const activeValue = isActive ? 1 : 0;
+  const only = isActive ? ' AND is_enabled = 1' : '';
 
   const transaction = database.transaction(() => {
-    database.prepare('UPDATE plugin_tools SET is_active = ? WHERE plugin_id = ?').run(activeValue, pluginId);
-    database.prepare('UPDATE plugin_resources SET is_active = ? WHERE plugin_id = ?').run(activeValue, pluginId);
-    database.prepare('UPDATE plugin_prompts SET is_active = ? WHERE plugin_id = ?').run(activeValue, pluginId);
+    database.prepare(`UPDATE plugin_tools SET is_active = ? WHERE plugin_id = ?${only}`).run(activeValue, pluginId);
+    database.prepare(`UPDATE plugin_resources SET is_active = ? WHERE plugin_id = ?${only}`).run(activeValue, pluginId);
+    database.prepare(`UPDATE plugin_prompts SET is_active = ? WHERE plugin_id = ?${only}`).run(activeValue, pluginId);
   });
 
   transaction();
 }
 
 export function getPlugin(pluginId: string): PluginRecord | undefined {
-  return getDb().prepare('SELECT * FROM plugins WHERE id = ?').get(pluginId) as PluginRecord | undefined;
+  return getDb().prepare(`SELECT ${PLUGIN_COLUMNS} FROM plugins WHERE id = ?`).get(pluginId) as
+    PluginRecord | undefined;
 }
 
 export function getPluginByName(name: string): PluginRecord | undefined {
   return getDb()
     .prepare(
-      "SELECT * FROM plugins WHERE name = ? AND lifecycle_state != 'uninstalling' ORDER BY installed_at DESC LIMIT 1",
+      `SELECT ${PLUGIN_COLUMNS} FROM plugins WHERE name = ? AND lifecycle_state != 'uninstalling' ` +
+        'ORDER BY installed_at DESC LIMIT 1',
     )
     .get(name) as PluginRecord | undefined;
 }
@@ -585,7 +617,7 @@ export function getPluginByName(name: string): PluginRecord | undefined {
 export function getLastServedPlugin(name: string, exceptId = ''): PluginRecord | undefined {
   return getDb()
     .prepare(
-      "SELECT * FROM plugins WHERE name = ? AND id != ? AND lifecycle_state != 'uninstalling' " +
+      `SELECT ${PLUGIN_COLUMNS} FROM plugins WHERE name = ? AND id != ? AND lifecycle_state != 'uninstalling' ` +
         "ORDER BY CASE lifecycle_state WHEN 'active' THEN 0 WHEN 'updating' THEN 1 WHEN 'error' THEN 2 WHEN 'inactive' THEN 3 ELSE 4 END, last_activated DESC, installed_at DESC, id ASC LIMIT 1",
     )
     .get(name, exceptId) as PluginRecord | undefined;
@@ -761,12 +793,6 @@ export function getActiveToolNames(): string[] {
   ).map((row) => row.tool_name);
 }
 
-export function getBundleBlob(pluginId: string): Buffer | null {
-  const row = getDb().prepare('SELECT bundle_blob FROM plugins WHERE id = ?').get(pluginId) as
-    { bundle_blob: Buffer } | undefined;
-  return row?.bundle_blob ?? null;
-}
-
 /** A row as callers see it. What its signature covers is read from the key, never stored beside it. */
 function withCoverage(row: TrustedSigningKeyRow): TrustedSigningKey {
   return { ...row, signature_covers: signatureCoverageOf(row.public_key_pem) };
@@ -802,6 +828,18 @@ function shippedIdProblem(keyId: string, publicKeyPem: string): string | null {
     return null;
   }
   return `${JSON.stringify(keyId)} is the id of a key this server ships with, and this is another key`;
+}
+
+/**
+ * Why this key may not be added, or null: it is the key of a row that was revoked. A revocation is about
+ * the key, and storing it again under another id would undo it without anyone saying so.
+ */
+function revokedKeyProblem(database: Database.Database, publicKeyPem: string): string | null {
+  const revoked = database
+    .prepare('SELECT id, public_key_pem FROM trusted_signing_keys WHERE is_active = 0')
+    .all() as Array<Pick<TrustedSigningKeyRow, 'id' | 'public_key_pem'>>;
+  const match = revoked.find((row) => isSamePublicKey(row.public_key_pem, publicKeyPem));
+  return match ? `this key was revoked on this server, under the id ${JSON.stringify(match.id)}` : null;
 }
 
 /**
@@ -975,11 +1013,12 @@ function insertKeyRow(database: Database.Database, verb: 'INSERT' | 'INSERT OR I
 
 /**
  * Refuses a key that does not go with the algorithm it is given, a weak RSA key (see signing-key.ts),
- * and another key under the id of one the server ships with.
+ * another key under the id of one the server ships with, and a key that was revoked here.
  */
 export function insertTrustedKey(keyData: AddTrustedKeyInput): void {
   assertSigningKeyMatches(keyData.public_key_pem, keyData.algorithm);
-  const problem = shippedIdProblem(keyData.id, keyData.public_key_pem);
+  const problem =
+    shippedIdProblem(keyData.id, keyData.public_key_pem) ?? revokedKeyProblem(getDb(), keyData.public_key_pem);
   if (problem) {
     throw new Error(`${problem}. Nothing was added.`);
   }
@@ -1082,6 +1121,117 @@ export function getAllExtractionPaths(): Array<{ plugin_id: string; extraction_p
   }>;
 }
 
+/** Bytes of detail one audit entry keeps. */
+const AUDIT_DETAIL_MAX_BYTES = 2048;
+/** Longest text kept in one field of a detail, and in each identifying column. */
+const AUDIT_TEXT_MAX_LENGTH = 300;
+const AUDIT_LIST_MAX_ITEMS = 20;
+
+function boundedText(text: string): string {
+  return text.length > AUDIT_TEXT_MAX_LENGTH ? `${text.slice(0, AUDIT_TEXT_MAX_LENGTH)}…` : text;
+}
+
+/** An audit detail as JSON of at most AUDIT_DETAIL_MAX_BYTES, whatever the caller passed. */
+function boundedAuditDetail(detail: Record<string, unknown>): string {
+  const json = JSON.stringify(detail, (_key, value: unknown) => {
+    if (typeof value === 'string') return boundedText(value);
+    if (Array.isArray(value) && value.length > AUDIT_LIST_MAX_ITEMS) {
+      return [
+        ...(value as unknown[]).slice(0, AUDIT_LIST_MAX_ITEMS),
+        `and ${value.length - AUDIT_LIST_MAX_ITEMS} more`,
+      ];
+    }
+    return value;
+  });
+  if (Buffer.byteLength(json) <= AUDIT_DETAIL_MAX_BYTES) {
+    return json;
+  }
+  // Still too long: keep each plain field that fits, and say that the rest is gone.
+  const kept: Record<string, unknown> = { truncated: true };
+  for (const [key, value] of Object.entries(JSON.parse(json) as Record<string, unknown>)) {
+    if (Buffer.byteLength(JSON.stringify({ ...kept, [key]: value })) <= AUDIT_DETAIL_MAX_BYTES) {
+      kept[key] = value;
+    }
+  }
+  return JSON.stringify(kept);
+}
+
+/** The columns an audit entry is about when it is about no plugin. */
+const NO_PLUGIN = '-';
+
+interface AuditSummaryDetail {
+  entries: number;
+  from: string;
+  to: string;
+  events: Record<string, number>;
+}
+
+/**
+ * Keep the log within PLUGIN_AUDIT_MAX_ROWS. The oldest entries are replaced by ONE summary, which says
+ * how many there were, of which kind and from when to when, so what is gone is never silent. A tenth is
+ * removed at a time, so this does its work once in many writes.
+ *
+ * Refused installs have a tenth of the log to themselves: whoever can call the install tool can make as
+ * many as they like, and must not be able to push out what happened to the plugins.
+ */
+function pruneAuditLog(database: Database.Database, event: PluginAuditEvent): void {
+  const limit = auditMaxRows();
+  const count = (where: string): number =>
+    (database.prepare(`SELECT COUNT(*) AS n FROM plugin_audit_log ${where}`).get() as { n: number }).n;
+  const removeOldest = (where: string, excess: number): void => {
+    const oldest = database
+      .prepare(`SELECT id, event, occurred_at FROM plugin_audit_log ${where} ORDER BY id ASC LIMIT ?`)
+      .all(excess) as Array<Pick<PluginAuditEntry, 'id' | 'event' | 'occurred_at'>>;
+    const previous = database
+      .prepare("SELECT id, detail FROM plugin_audit_log WHERE event = 'log_summarised' ORDER BY id DESC LIMIT 1")
+      .get() as { id: number; detail: string } | undefined;
+    const first = oldest[0];
+    const last = oldest.at(-1);
+    if (!first || !last) {
+      return;
+    }
+    const before = previous ? (JSON.parse(previous.detail) as AuditSummaryDetail) : undefined;
+    const events: Record<string, number> = { ...before?.events };
+    for (const entry of oldest) {
+      events[entry.event] = (events[entry.event] ?? 0) + 1;
+    }
+    const summary: AuditSummaryDetail = {
+      entries: (before?.entries ?? 0) + oldest.length,
+      from: before && before.from < first.occurred_at ? before.from : first.occurred_at,
+      to: before && before.to > last.occurred_at ? before.to : last.occurred_at,
+      events,
+    };
+    const remove = database.prepare('DELETE FROM plugin_audit_log WHERE id = ?');
+    for (const entry of oldest) {
+      remove.run(entry.id);
+    }
+    if (previous) {
+      remove.run(previous.id);
+    }
+    // Under the id of the newest entry it stands for, so it sorts where those were.
+    database
+      .prepare(
+        'INSERT INTO plugin_audit_log (id, plugin_id, plugin_name, version, event, actor, detail, occurred_at) ' +
+          "VALUES (?, ?, ?, ?, 'log_summarised', 'system', ?, ?)",
+      )
+      .run(Math.max(last.id, previous?.id ?? 0), NO_PLUGIN, NO_PLUGIN, NO_PLUGIN, JSON.stringify(summary), summary.to);
+  };
+
+  if (event === 'install_refused') {
+    const allowed = Math.ceil(limit / 10);
+    const refused = count("WHERE event = 'install_refused'");
+    if (refused > allowed) {
+      removeOldest("WHERE event = 'install_refused'", refused - Math.floor(allowed * 0.9));
+    }
+  }
+  const total = count('');
+  if (total > limit) {
+    // One more than the excess: the summary takes a row too.
+    removeOldest("WHERE event != 'log_summarised'", total - Math.floor(limit * 0.9) + 1);
+  }
+}
+
+/** Write one entry. Every part of it is cut to size here, whoever wrote it. */
 export function auditLog(
   pluginId: string,
   pluginName: string,
@@ -1090,20 +1240,63 @@ export function auditLog(
   actor = 'system',
   detail: Record<string, unknown> | null = null,
 ): void {
-  getDb()
-    .prepare(
-      `
-      INSERT INTO plugin_audit_log (plugin_id, plugin_name, version, event, actor, detail, occurred_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      `,
-    )
-    .run(pluginId, pluginName, version, event, actor, detail ? JSON.stringify(detail) : null, new Date().toISOString());
+  const database = getDb();
+  database.transaction(() => {
+    database
+      .prepare(
+        `
+        INSERT INTO plugin_audit_log (plugin_id, plugin_name, version, event, actor, detail, occurred_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        `,
+      )
+      .run(
+        boundedText(pluginId),
+        boundedText(pluginName),
+        boundedText(version),
+        event,
+        boundedText(actor),
+        detail ? boundedAuditDetail(detail) : null,
+        new Date().toISOString(),
+      );
+    pruneAuditLog(database, event);
+  })();
 }
 
-export function getAuditLog(pluginId: string, limit = 50): PluginAuditEntry[] {
+/** Record an install that was refused. `plugin` is absent when it failed before the bundle was read. */
+export function auditRefusedInstall(
+  plugin: { id: string; name: string; version: string } | undefined,
+  actor: string,
+  detail: Record<string, unknown>,
+): void {
+  auditLog(
+    plugin?.id ?? NO_PLUGIN,
+    plugin?.name ?? NO_PLUGIN,
+    plugin?.version ?? NO_PLUGIN,
+    'install_refused',
+    actor,
+    detail,
+  );
+}
+
+/**
+ * Audit entries, newest first: of one plugin id, installed or not, or of every plugin when it is null.
+ * `beforeId` continues after a page: pass the id of its last entry.
+ */
+export function getAuditLog(pluginId: string | null, limit = 50, beforeId?: number): PluginAuditEntry[] {
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+  if (pluginId !== null) {
+    conditions.push('plugin_id = ?');
+    params.push(pluginId);
+  }
+  if (beforeId !== undefined) {
+    conditions.push('id < ?');
+    params.push(beforeId);
+  }
+  const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   return getDb()
-    .prepare('SELECT * FROM plugin_audit_log WHERE plugin_id = ? ORDER BY occurred_at DESC LIMIT ?')
-    .all(pluginId, limit) as PluginAuditEntry[];
+    .prepare(`SELECT * FROM plugin_audit_log ${where} ORDER BY id DESC LIMIT ?`)
+    .all(...params, limit) as PluginAuditEntry[];
 }
 
 /**
@@ -1139,8 +1332,8 @@ export function deletePlugin(pluginId: string): void {
     deleteExtractionRecords(pluginId);
     database.prepare('DELETE FROM plugins WHERE id = ?').run(pluginId);
   })();
-  // No audit entry here: uninstall() writes the one 'uninstalled' entry, with the caller's actor
-  // and what the removal did. This used to add a second, with the constant actor 'operator'.
+  // No audit entry here: uninstall() writes the one 'uninstalled' entry, with the caller's actor,
+  // what the removal did, and the capabilities that were switched off, whose rows go with this one.
 }
 
 // is_enabled = 1 for the same reason getActiveToolNames applies it: this is a count of what is

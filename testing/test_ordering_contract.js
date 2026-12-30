@@ -114,10 +114,22 @@ const CONTRACTS = [
     why: 'Picks the release a built-in is off for, which the boot log names: the one serving, then one that failed, then the one turned off that served last. A single-row pick, not a list order.',
   },
   {
-    clause: 'ORDER BY occurred_at DESC LIMIT ?',
+    clause: 'ORDER BY id DESC LIMIT ?',
     surface: 'getAuditLog',
     contract: 'ranked',
-    why: 'Newest entry first. Alphabetical would be meaningless.',
+    why: 'Newest entry first, by the id entries are written under, which also is the page cursor. Alphabetical would be meaningless.',
+  },
+  {
+    clause: 'ORDER BY id ASC LIMIT ?',
+    surface: 'pruneAuditLog (oldest)',
+    contract: 'ranked',
+    why: 'Picks the oldest audit entries to replace with a summary. Never returned to a caller.',
+  },
+  {
+    clause: 'ORDER BY id DESC LIMIT 1',
+    surface: 'pruneAuditLog (summary)',
+    contract: 'ranked',
+    why: 'Picks the one summary entry there is. A single-row pick, not a list order.',
   },
   {
     clause: 'ORDER BY is_active DESC, added_at ASC, id ASC',
@@ -201,7 +213,6 @@ function seed(
     name,
     version: id.split('@')[1],
     manifest_json: JSON.stringify({ capabilities: { tools, prompts } }),
-    bundle_blob: Buffer.from(''),
     dist_hash: 'sha256:test',
     bundle_size_bytes: 0,
     signature_data: null,

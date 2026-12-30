@@ -90,7 +90,6 @@ function seedRow(db, { manifest, isBuiltin, extractionPath }) {
     name: manifest.name,
     version: manifest.version,
     manifest_json: JSON.stringify(manifest),
-    bundle_blob: Buffer.from(''),
     dist_hash: manifest.dist.hash,
     bundle_size_bytes: 0,
     signature_data: null,

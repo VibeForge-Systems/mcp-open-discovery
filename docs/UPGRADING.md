@@ -369,6 +369,7 @@ and nothing has to be reinstalled.
 | set `PLUGIN_MAX_DOWNLOAD_BYTES`                                 | write a plain number of bytes, from 1 to `536870912`. The server does not start with a suffix, `0`, a negative or a larger number                                                                                         |
 | install archives over 50 MiB from a local path                  | raise `PLUGIN_MAX_ARCHIVE_FILE_BYTES`, or `PLUGIN_MAX_DOWNLOAD_BYTES` for both                                                                                                                                            |
 | download plugins that take longer than five minutes             | raise `PLUGIN_DOWNLOAD_TIMEOUT_MS`                                                                                                                                                                                        |
+| download more than three plugins at once                        | start the next one when one has finished. It is refused with `DOWNLOAD_BUSY` until then. No setting changes the number                                                                                                    |
 | edit a plugin in the directory it was installed from            | update it instead. A directory is copied when it is installed, and later changes to it have no effect                                                                                                                     |
 | publish plugins                                                 | keep every manifest field within the [schema's](reference/PLUGIN_MANIFEST.md) types, lengths and counts. An install is refused with `MANIFEST_INVALID` and the field's name. No setting turns this off                    |
 | pass `checksum` to `mcp_od_store_install`                       | use `sha256` or `sha512`. No other algorithm is accepted                                                                                                                                                                  |
@@ -380,6 +381,20 @@ after the upgrade. `dist/` is hashed again at every activation, so a changed fil
 the next start, as before. Removing such a plugin leaves your directory in place. To move one onto a
 copy of its own, so that nothing outside the server's store can change it, remove the plugin with
 `mcp_od_store_remove` and install it again from the same directory.
+
+## What an installed plugin may do
+
+| If you                                                | Then                                                                                                                                                                                                                                                        |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| run a plugin that was installed without a signature   | keep `PLUGIN_ALLOW_UNSIGNED_NETWORK=true`, with `REQUIRE_SIGNATURES` and `PLUGIN_REQUIRE_SIGNED` off, or install a signed release. Otherwise it no longer activates: the first start lists it as `error` with `PLUGIN_UNSIGNED`. Built-ins are not affected |
+| need more than 10,000 entries of the plugin audit log | set [`PLUGIN_AUDIT_MAX_ROWS`](ENVIRONMENT_VARIABLES.md#plugin-policy-and-packaging) before the first start, up to 1,000,000. The first entry the new version writes replaces the older ones with a count                                                    |
+| pass a source to `mcp_od_registry_update`             | make sure it is a release of the plugin you name. A bundle of another plugin is refused                                                                                                                                                                     |
+| revoked a key and set the same key in the environment | set a new key. A revoked key is not trusted again under another id, and each start logs an error that says so                                                                                                                                               |
+| read the plugin database yourself                     | do not expect the archive in `plugins.bundle_blob`. It is empty for a plugin installed from now on                                                                                                                                                          |
+| want a revoked key to stop the plugins it signed      | set `PLUGIN_REVERIFY_AT_ACTIVATION=true`. Off, each start warns and names them                                                                                                                                                                              |
+
+Before you upgrade, `mcp_od_store_security_report` shows which plugins are unsigned: those with
+`signatureVerified: false` that are not built-ins.
 
 ## The key the server ships with
 
