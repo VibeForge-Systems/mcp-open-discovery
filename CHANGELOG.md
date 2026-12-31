@@ -311,7 +311,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The child can still stop or suspend the server with a signal, which
     [Signals](docs/PLUGIN_SANDBOXING.md#signals) describes.
 - **A plugin in the sandbox cannot call the server's own `/mcp`.** The HTTP transport answers it with 403,
-  also with OAuth off; other local clients need no token, as before. This works on Linux. Elsewhere the
+  also with OAuth off; other local clients need no token, as before. `/health` tells it the status alone,
+  with a token or without. This works on Linux. Elsewhere the
   server warns at start-up when OAuth is off
   ([There is no network permission](docs/PLUGIN_SANDBOXING.md#there-is-no-network-permission)).
 - **The sandbox child restarts by itself** when it exits with no call in flight, at most 3 times in 10

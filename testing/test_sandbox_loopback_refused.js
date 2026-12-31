@@ -6,6 +6,7 @@
 // without a check a routed plugin could call every tool over HTTP. The transport asks the kernel who
 // holds the other end of a connection and refuses the child. A local client without a token is what
 // must keep working, so each refusal here is paired with the same request from another process.
+// The same goes for /health: the child gets the short answer and another local process the details.
 //
 // The child is the shipped one with a plugin that sends requests; the HTTP transport is the shipped one
 // with a server factory that counts what reaches it. The parsing is checked separately, on tables
@@ -43,7 +44,10 @@ async function check(name, body) {
   }
 }
 
-/** Sends one tools/call in the way `how` names. The same source runs in the child and in a local client. */
+/**
+ * Sends one tools/call in the way `how` names, or asks for /health and gives back the body. The same
+ * source runs in the child and in a local client.
+ */
 const SEND = `
 const http = require('node:http');
 const net = require('node:net');
@@ -59,6 +63,15 @@ const send = (host, port, how) => new Promise((resolve) => {
       });
     });
     socket.on('error', () => resolve(-1));
+    return;
+  }
+  if (how === 'health' || how === 'health-with-token') {
+    const headers = how === 'health' ? {} : { authorization: 'Bearer valid' };
+    http.get({ host, port, path: '/health', headers, agent: false }, (response) => {
+      let text = '';
+      response.on('data', (chunk) => (text += chunk));
+      response.on('end', () => resolve(text));
+    }).on('error', () => resolve(-1));
     return;
   }
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
@@ -83,12 +96,13 @@ const LOCAL_CLIENT = `${SEND}
 const [host, port, how] = process.argv.slice(1);
 send(host, Number(port), how).then((status) => console.log(status));`;
 
-const localClient = (host, port, how) =>
+const askLocally = (host, port, how) =>
   new Promise((resolve, reject) => {
     execFile(process.execPath, ['-e', LOCAL_CLIENT, host, String(port), how], { timeout: 30000 }, (error, stdout) =>
-      error ? reject(error) : resolve(Number(stdout)),
+      error ? reject(error) : resolve(stdout.trim()),
     );
   });
+const localClient = async (host, port, how) => Number(await askLocally(host, port, how));
 
 async function onARunningTransport() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcpod-loopback-'));
@@ -149,8 +163,9 @@ async function onARunningTransport() {
 
     await supervisor.start();
     const captured = await supervisor.activate('caller', root);
-    const fromChild = async (host, port, how) =>
-      Number((await captured.tools[0].handler({ host, port, how })).content[0].text);
+    const askFromChild = async (host, port, how) =>
+      (await captured.tools[0].handler({ host, port, how })).content[0].text;
+    const fromChild = async (host, port, how) => Number(await askFromChild(host, port, how));
 
     const targets = [['127.0.0.1', loopback], ['127.0.0.1', everywhere], ...(lan ? [[lan, everywhere]] : [])];
     for (const [host, port] of targets) {
@@ -166,6 +181,26 @@ async function onARunningTransport() {
         assert.equal(touched, 3);
       });
     }
+
+    for (const [host, port] of targets) {
+      await check(
+        `the child reads the status alone from /health, a local client the details (${host}:${port === loopback ? 'loopback' : 'every address'})`,
+        async () => {
+          assert.deepEqual(JSON.parse(await askFromChild(host, port, 'health')), { status: 'healthy' });
+          const details = JSON.parse(await askLocally(host, port, 'health'));
+          assert.equal(details.status, 'healthy');
+          assert.ok('version' in details && 'sandbox' in details, 'a local client lost the details');
+        },
+      );
+    }
+
+    await check('a token does not get the child the details of /health', async () => {
+      const acceptAnyToken = () => (_request, _response, next) => next();
+      const withOAuth = await listen('0.0.0.0', { oauthEnabled: true }, { oauthMiddleware: acceptAnyToken });
+      const answer = JSON.parse(await askFromChild('127.0.0.1', withOAuth, 'health-with-token'));
+      assert.deepEqual(answer, { status: 'healthy' });
+      assert.ok('version' in JSON.parse(await askLocally('127.0.0.1', withOAuth, 'health-with-token')));
+    });
 
     await check('with OAuth on, the child is refused before it is asked for a token', async () => {
       touched = 0;

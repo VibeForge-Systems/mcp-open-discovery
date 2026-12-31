@@ -86,12 +86,14 @@ what `permissions.network` does instead.
 **The child cannot use the server it runs under.** The server's own port is on the network the child can
 reach, and with `OAUTH_ENABLED=false` the server asks no caller for a token. So the HTTP transport asks
 the kernel which process holds the other end of a connection, and answers `/mcp` with 403 when it is the
-sandbox child (`refuseSandboxPeers` in `src/sandbox/loopback-guard.ts`). Other local clients need no
-token, as before. `testing/test_sandbox_loopback_refused.js` pins both.
+sandbox child (`refuseSandboxPeers` in `src/sandbox/loopback-guard.ts`). `/health` tells the child the
+status alone, where any other process on the host reads the details. Other local clients need no token,
+as before. `testing/test_sandbox_loopback_refused.js` pins all three.
 
 - **This needs Linux**, for `/proc`. On another system, or when `/proc` cannot be read, code in the child
   can call every tool of a server that has OAuth off. The server warns about it at start-up. Set
-  `OAUTH_ENABLED=true` there: the child holds no token.
+  `OAUTH_ENABLED=true` there: the child holds no token. It reads the details of `/health` there either
+  way.
 - **It does not see through another process.** A request that the child sends to a reverse proxy, a tunnel
   or a published container port in front of the server arrives as that process's connection. With OAuth
   off, let such a proxy authenticate its callers, or keep it out of the child's reach.
