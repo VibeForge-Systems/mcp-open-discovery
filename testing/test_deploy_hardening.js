@@ -9,6 +9,7 @@
 
 const assert = require('assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
@@ -156,6 +157,61 @@ check('Dependabot looks at everything it can raise', () => {
   // An image that is only built here is in no registry, and asking for it fails the whole run.
   const [image] = /(?<=^ {4}image: )vibeforgesystems\/[\w-]+/m.exec(read('docker', 'compose.yml'));
   assert.ok(read('.github', 'dependabot.yml').includes(`      - dependency-name: ${image}\n`), image);
+});
+
+// The documented backup and restore of Keycloak's database, run as an operator runs them: the block is
+// piped into a shell, line by line. docker is a stand-in whose `exec` reads all of its standard
+// input, as `docker compose exec -T` does, and that takes a dump for unreadable when it says so.
+check('the documented Keycloak backup and restore run to the end, and delete nothing for a bad dump', () => {
+  const page = read('docs', 'KEYCLOAK_PRODUCTION.md');
+  const section = page.slice(page.indexOf('\n## Backup and restore\n'));
+  const blocks = [...section.slice(0, section.indexOf('\n## ', 5)).matchAll(/^```bash\n([\s\S]*?)^```$/gm)].map(
+    (m) => m[1],
+  );
+  const [backup, restore] = ['pg_dump', 'dropdb'].map((word) => blocks.find((block) => block.includes(word)));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'od-restore-'));
+  const calls = path.join(dir, 'calls');
+  const text = (file) => fs.readFileSync(file, 'utf8');
+  const run = (block, dump) => {
+    fs.writeFileSync(calls, '');
+    fs.writeFileSync(path.join(dir, 'keycloak.dump'), dump);
+    const env = { ...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`, CALLS: calls };
+    const result = spawnSync('bash', ['-s'], {
+      cwd: dir,
+      env,
+      input: `${block}echo reached the end\n`,
+      encoding: 'utf8',
+    });
+    assert.match(result.stdout, /reached the end/, 'a command swallowed the ones after it');
+    return text(calls).trim().split('\n');
+  };
+  try {
+    fs.writeFileSync(
+      path.join(dir, 'docker'),
+      [
+        '#!/usr/bin/env bash',
+        'shift 5',
+        '[[ "$1" != exec ]] || { input="$(cat)"; shift 3; }',
+        'echo "$1${2:+ $2}" >>"$CALLS"',
+        '[[ "$1" == pg_dump ]] && echo good',
+        '[[ "$1" != pg_restore || "$input" == good ]]',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    assert.deepStrictEqual(run(backup, ''), ['pg_dump -U', 'pg_restore --list']);
+    assert.strictEqual(text(path.join(dir, 'keycloak.dump')), 'good\n');
+    assert.deepStrictEqual(run(restore, 'good\n'), [
+      'pg_restore --list',
+      'stop keycloak',
+      'dropdb -U',
+      'createdb -U',
+      'pg_restore -U',
+      'start keycloak',
+    ]);
+    assert.deepStrictEqual(run(restore, 'cut short\n'), ['pg_restore --list'], 'nothing is stopped or deleted');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 console.log(`\ndeploy hardening: ${checks} checks passed`);
