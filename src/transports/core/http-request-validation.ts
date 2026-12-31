@@ -1,5 +1,6 @@
 import { hostHeaderValidation } from '@modelcontextprotocol/sdk/server/middleware/hostHeaderValidation.js';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import type { IncomingMessage } from 'node:http';
 import { BlockList, isIPv4, isIPv6 } from 'node:net';
 
 import { createLogger } from '../../utils/logger';
@@ -340,4 +341,19 @@ export function describeHttpRequestValidation(policy: HttpRequestValidationPolic
     hostCheck: policy.allowedHosts ?? 'off',
     originCheck: describeOriginPolicy(policy.allowedOrigins),
   };
+}
+
+/** Set by proxies and tunnels to say whom they are asking for. */
+const FORWARDING_HEADERS = new Set([
+  'forwarded',
+  'via',
+  'x-real-ip',
+  'true-client-ip',
+  'cf-connecting-ip',
+  'cf-connecting-ipv6',
+]);
+
+/** Whether a proxy or tunnel says it passed this request on. */
+export function isForwarded(request: IncomingMessage): boolean {
+  return Object.keys(request.headers).some((name) => name.startsWith('x-forwarded-') || FORWARDING_HEADERS.has(name));
 }

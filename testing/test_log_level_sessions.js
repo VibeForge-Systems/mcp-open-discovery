@@ -11,7 +11,9 @@
 //   1. a session that sets its level holds one entry, keyed by its transport session id;
 //   2. the entry is removed when the session is deleted, and every entry when the transport stops;
 //   3. a `_meta.sessionId` the client invents adds no entry;
-//   4. a `_meta.sessionId` naming another session does not change that session's level.
+//   4. a `_meta.sessionId` naming another session does not change that session's level;
+//   5. a session's level decides what that session is sent and nothing else: another session, the
+//      stdio client and the AMQP exchange keep their own, and so does a session opened later.
 //
 // Binds only a kernel-assigned port (see helpers/ephemeral).
 
@@ -20,7 +22,11 @@ const assert = require('node:assert/strict');
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
-const { EmptyResultSchema, SetLevelRequestSchema } = require('@modelcontextprotocol/sdk/types.js');
+const {
+  EmptyResultSchema,
+  LoggingMessageNotificationSchema,
+  SetLevelRequestSchema,
+} = require('@modelcontextprotocol/sdk/types.js');
 const {
   startConfiguredTransports,
   stopConfiguredTransports,
@@ -137,6 +143,52 @@ async function main() {
       );
       assert.equal(logging.getSessionLevel(first.sessionId), 'error');
       assert.equal(logging.getSessionLevel(second.sessionId), 'debug');
+    });
+
+    await check('a level changes what its own session or transport is sent, and nothing else', async () => {
+      const received = { first: [], second: [], amqp: [], stdio: [] };
+      first.client.setNotificationHandler(LoggingMessageNotificationSchema, (n) => received.first.push(n.params.level));
+      second.client.setNotificationHandler(LoggingMessageNotificationSchema, (n) =>
+        received.second.push(n.params.level),
+      );
+      const setLevel = (transport, level) =>
+        logging.createSetLevelHandler(transport)({ params: { level } }, { sessionId: undefined });
+      const send = async () => {
+        for (const list of Object.values(received)) list.length = 0;
+        // `managed` is what emitLog sends through; these two stand in for the other transports.
+        managed.amqpRuntime = { send: async (message) => received.amqp.push(message.params.level) };
+        managed.stdioTransport = { send: async (message) => received.stdio.push(message.params.level) };
+        for (const level of ['debug', 'info', 'error', 'critical']) await logging.emitLog(level, { message: level });
+        await until(() => received.second.includes('critical') && received.first.includes('critical'), 'delivery');
+        delete managed.amqpRuntime;
+        delete managed.stdioTransport;
+        return JSON.parse(JSON.stringify(received));
+      };
+
+      await second.client.setLoggingLevel('critical');
+      await first.client.setLoggingLevel('debug');
+      const all = ['debug', 'info', 'error', 'critical'];
+      const byDefault = ['info', 'error', 'critical'];
+      assert.deepEqual(await send(), { first: all, second: ['critical'], amqp: byDefault, stdio: byDefault });
+
+      await setLevel('amqp', 'error');
+      assert.deepEqual(await send(), {
+        first: all,
+        second: ['critical'],
+        amqp: ['error', 'critical'],
+        stdio: byDefault,
+      });
+
+      await setLevel('stdio', 'debug');
+      await setLevel('http', 'emergency');
+      assert.deepEqual(await send(), { first: all, second: ['critical'], amqp: ['error', 'critical'], stdio: all });
+
+      const later = await connect(port);
+      open.push(later);
+      assert.equal(logging.getSessionLevel(later.sessionId), logging.getDefaultLevel());
+      await disconnect(later);
+      open.splice(open.indexOf(later), 1);
+      await second.client.setLoggingLevel('debug');
     });
 
     await check("deleting a session removes its entry and keeps the other session's", async () => {

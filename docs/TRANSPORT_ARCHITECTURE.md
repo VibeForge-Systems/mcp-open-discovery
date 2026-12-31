@@ -53,10 +53,10 @@ scope.
   (`src/plugins/plugin-manager.ts`) consults it per plugin at every apply. There is no session,
   connection or client column anywhere in that decision, so every session is served the same
   capability set.
-- **`Mcp-Session-Id` is transport routing only.** Over HTTP it is used solely as a lookup key into the
-  `sessions` record to find the transport that owns the request, in `handlePostRequest()` and in the
-  `GET` and `DELETE` handlers that `setupRoutes()` registers. No authorization or capability decision
-  reads it.
+- **`Mcp-Session-Id` grants nothing by itself.** Over HTTP it is a lookup key into the `sessions` record,
+  in `handlePostRequest()` and `handleSessionRequest()`. With OAuth on, the caller's token also has to
+  belong to the client and user that opened the session (`SessionOwners` in
+  `src/transports/core/session-owners.ts`). No capability decision reads it.
 
 Handles are tracked per `(server, plugin)` pair in `appliedRegistrations`
 (`src/plugins/plugin-manager.ts`), because a registration handle only removes a capability from the
@@ -97,7 +97,7 @@ handle sets.
 7. `startConfiguredTransports()` logs `Transport startup complete` with the transports it enabled,
    the ones that started and, under `failed`, each one that did not and why.
 
-On `SIGINT`, `SIGTERM`, an uncaught exception or an unhandled rejection, `installProcessHandlers()`
+On `SIGINT`, `SIGTERM`, an uncaught exception or too many unhandled rejections, `installProcessHandlers()`
 stops the sandbox child first and the transports after it, within a time limit, and exits; see
 [Shutting down](OPERATIONS.md#shutting-down).
 
@@ -141,7 +141,7 @@ Uses the streamable HTTP transport from the MCP SDK, on Express. Paths come from
 `/health` and `mcpPath` to `/mcp`; they are config fields, not literals, at every use site. Routes
 registered in `setupRoutes()` (`src/transports/core/streamable-http-transport.ts`):
 
-- `GET /`: service descriptor: name, version, the two endpoint paths, and an OAuth summary.
+- `GET /`: service descriptor: name, the two endpoint paths, and an OAuth summary.
 - `GET /health`: see [Health Model](#health-model).
 - `POST /mcp`, `GET /mcp`, `DELETE /mcp`: the MCP endpoint.
 - `GET /.well-known/oauth-protected-resource`, `GET /oauth-metadata`,
@@ -188,7 +188,7 @@ The `HTTP transport listening` log line states what is checked, and each refusal
 header it refused. `testing/test_http_exposure_default.js` (contract group) sends foreign and
 loopback `Host` and `Origin` headers over a real socket to each kind of bind.
 
-A request whose `Mcp-Session-Id` names no live session is answered `404` with JSON-RPC error `-32001`,
+A request whose `Mcp-Session-Id` names no live session, or one that belongs to another caller, is answered `404` with JSON-RPC error `-32001`,
 `Session not found`, whatever its method and body (`answerSessionNotFound()`). The MCP specification
 requires that status, and it is what tells a client to initialize again. `GET` and `DELETE /mcp`, which
 mean nothing without a session, are answered `400 Invalid or missing session ID` with no id.
@@ -320,8 +320,8 @@ the ones nobody uses (`src/transports/core/session-limits.ts`):
   its stream does not hold the session.
 - **Cap, `HTTP_MAX_SESSIONS`, 1000 by default.** An `initialize` that would pass the cap ends the
   session unused for longest. When every session is in use it is answered `503` with a `Retry-After`
-  header and JSON-RPC error `-32000`, `Too many open sessions; try again later`. One-shot requests are
-  not counted.
+  header and JSON-RPC error `-32000`, `Too many open sessions; try again later`. One-shot requests are not counted; they have
+  [a limit of their own](#limits-and-errors).
 
 `0` turns either off. A client whose session was ended is told so with a `404` on its next request, and
 opens another. The new session starts from the current tool list and the default log level. For a client
@@ -378,8 +378,16 @@ read timeout shorter than 15 seconds still closes an idle stream between keepali
 
 ### Limits and errors
 
-- **Body size and parsing.** Express's JSON parser (`express.json`, registered in `setupCors()`) runs
-  before the MCP layer, with a 10 MB limit. A body sent as `application/json` that does not parse is
+- **Order.** `POST /mcp` checks the token first, then takes a place among the requests in progress, and
+  only then reads the body (`setupRoutes()`). A request without a valid token costs no parsing and takes
+  no place.
+- **Requests in progress.** At most `HTTP_MAX_CONCURRENT_REQUESTS`, 256 by default, `POST` requests run
+  at once, and at most `HTTP_MAX_STATELESS_REQUESTS`, 64 by default, of them without a session. One more
+  is answered `503` with a `Retry-After` header and JSON-RPC error `-32000`,
+  `Too many requests in progress; try again later`. A place is held until the response ends, and a
+  one-shot request's until its server is released. `testing/test_http_request_limits.js` checks both.
+- **Body size and parsing.** Express's JSON parser (`express.json`) runs before the MCP layer, with a
+  limit of `HTTP_MAX_BODY_BYTES`, 1 MiB by default. A body sent as `application/json` that does not parse is
   answered `400` with JSON-RPC error `-32700`, `Parse error`. One over the limit is answered `413`, and
   one with an unknown `Content-Encoding` `415`, each with `-32600`. Any other error that reaches
   Express is answered `500` with `-32603`, `Internal server error`, and logged with its message.
@@ -397,9 +405,8 @@ read timeout shorter than 15 seconds still closes an idle stream between keepali
 
 ### Not provided
 
-- **Rate or connection limits per client.** Nothing limits requests or connections per client, the
-  [session cap](#session-limits) is shared by all of them, and every one-shot request builds and
-  releases a server of its own. A reverse proxy in front of the port is
+- **Rate or connection limits per client.** The [session cap](#session-limits) and the [limits on requests in progress](#limits-and-errors) are
+  shared by all clients, so one client can use them up. A reverse proxy in front of the port is
   where such a limit goes.
 - **Stream resumability.** No event store is configured, so `Last-Event-ID` is not honoured, even
   though CORS allows the header. A message sent while a stream is down is lost.
@@ -410,8 +417,9 @@ read timeout shorter than 15 seconds still closes an idle stream between keepali
   report that a request arrived over HTTPS ([Core Runtime](ENVIRONMENT_VARIABLES.md#core-runtime)).
 - **Authentication on stdio and AMQP.** OAuth guards the HTTP `/mcp` route only
   ([OAuth Integration](#oauth-integration)). Whoever can launch the server over stdio, or publish to
-  the broker it consumes from, can call every tool; [Who can call tools](SECURITY_MODEL.md#who-can-call-tools)
-  covers each transport.
+  the broker it consumes from, is a caller: over stdio with every permission level, over AMQP with the one
+  `AMQP_MAX_LEVEL` sets, `use` by default.
+  [Who can call tools](SECURITY_MODEL.md#who-can-call-tools) covers each transport.
 
 ## Protocol Versions
 
@@ -455,16 +463,18 @@ the image and in it.
 ## Health Model
 
 `GET /health` is assembled by `buildHealthResponse()` (`src/transports/core/transport-manager.ts`);
-[Health checks](OPERATIONS.md#health-checks) lists every field and what it means.
+[Health checks](OPERATIONS.md#health-checks) lists every field and what it means, and
+[who is sent more than `status`](OPERATIONS.md#who-sees-what).
 
 Its `oauth` field carries **only** `enabled`, `realm` and `protectedEndpoints`, which is the MCP path while
 OAuth is on and empty while it is off: a narrowed subset,
 not the config object. `config.oauth` carries `clientId`, `clientSecret`, and
-`introspectionEndpoint`, which `res.json()` would serialise onto this **unauthenticated** endpoint;
-the comment in `buildHealthResponse()` warns against widening it. Besides being registered outside
-the OAuth middleware's mount ([`GET /health`](OPERATIONS.md#get-health)), `/health` is in the
-middleware's own hard-coded skip set (`effectiveSkipPaths` in `createOauthMiddlewareFactory()`,
-`src/runtime/oauth.ts`), so it stays unprotected if the middleware is ever mounted at the root.
+`introspectionEndpoint`, which `res.json()` would serialise onto this endpoint;
+the comment in `buildHealthResponse()` warns against widening it. AMQP errors are replaced by a fixed set
+of words (`describeAmqpHealth()` in `src/transports/core/health-disclosure.ts`), because an error's text
+can carry a broker URL.
+`/health` is registered outside the middleware's mount on `/mcp`, and runs the same middleware for a caller
+on another host that sends an `Authorization` header.
 
 ## OAuth Integration
 

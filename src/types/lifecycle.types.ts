@@ -164,6 +164,8 @@ export type PluginAuditEvent =
   | 'activation_failed'
   // An install that installed nothing: what it was given was refused.
   | 'install_refused'
+  // A tool call whose caller lacks the permission level the tool needs.
+  | 'tool_call_refused'
   // Stands for entries removed to keep the log within PLUGIN_AUDIT_MAX_ROWS.
   | 'log_summarised'
   | 'hot_swap_started'

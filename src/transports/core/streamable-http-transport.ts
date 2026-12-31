@@ -1,3 +1,4 @@
+import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
@@ -15,6 +16,8 @@ import { sandboxStatus } from '../../plugins/plugin-tier-runtime';
 import { refuseSandboxPeers, warnIfSandboxCanCallServer } from '../../sandbox/loopback-guard';
 import { forgetSessionLevel } from '../../runtime/logging';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
+import { runAsHttpCaller, type CallerLevel } from '../../tool-levels/caller';
+import { levelFromScopes, unauthenticatedHttpLevel } from '../../tool-levels/levels';
 import { createLogger } from '../../utils/logger';
 import { assertHttpExposureAllowed } from './exposure';
 import {
@@ -22,7 +25,13 @@ import {
   describeHttpRequestValidation,
   isLoopbackAddress,
 } from './http-request-validation';
+import { isSameHostCaller } from './health-disclosure';
+import { DEFAULT_HTTP_REQUEST_LIMITS, Slots } from './request-limits';
 import { DEFAULT_HTTP_SESSION_LIMITS, SessionLimiter } from './session-limits';
+import { SessionOwners } from './session-owners';
+
+/** The longest delay a timer takes. A longer one fires at once. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** How long a connection is silent before the kernel starts asking whether its peer is still there. */
 const TCP_KEEPALIVE_DELAY_MS = 60 * 1000;
@@ -32,6 +41,22 @@ export interface HttpTransportRuntime {
   server: HttpServer;
   sessions: Record<string, StreamableHTTPServerTransport>;
   sessionLimiter: SessionLimiter;
+}
+
+/** What the routes of one listening server share. */
+interface HttpState {
+  sessions: Record<string, StreamableHTTPServerTransport>;
+  limiter: SessionLimiter;
+  owners: SessionOwners;
+  /** POST requests to the MCP path in progress. */
+  requests: Slots;
+  /** Those without a session, each of which holds a server until it is answered. */
+  stateless: Slots;
+}
+
+/** What the OAuth middleware found out about the caller. Undefined with OAuth off. */
+function callerOf(request: Request): AuthInfo | undefined {
+  return (request as Request & { auth?: AuthInfo }).auth;
 }
 
 /** Builds the OAuth middleware. `bindIsLoopback` is asked per request, once the socket is bound. */
@@ -89,7 +114,6 @@ function defaultHealthResponse(): HealthResponse {
  * exactly. `*` is sent only when HTTP_ALLOWED_ORIGINS is `*`, which the caller says with `anyOrigin`.
  */
 function setupCors(app: Express, anyOrigin: boolean): void {
-  app.use(express.json({ limit: '10mb' }));
   app.use((request, response, next) => {
     const { origin } = request.headers;
     if (anyOrigin) {
@@ -114,9 +138,8 @@ function setupCors(app: Express, anyOrigin: boolean): void {
 
 async function createSessionTransport(
   serverFactory: McpServerFactory,
-  sessions: Record<string, StreamableHTTPServerTransport>,
-  // The limiter and the initialize response for a session; null for a stateless one-shot.
-  session: { limiter: SessionLimiter; response: Response } | null,
+  // The shared state, the caller and the initialize response for a session; null for a stateless one-shot.
+  session: { state: HttpState; caller: AuthInfo | undefined; response: Response } | null,
 ): Promise<StreamableHTTPServerTransport> {
   // A stateless transport OMITS sessionIdGenerator, which is the SDK's
   // documented stateless mode: no session is created, no initialize handshake
@@ -126,9 +149,10 @@ async function createSessionTransport(
       ? {
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (sessionId) => {
-            sessions[sessionId] = transport;
-            session.limiter.opened(sessionId);
-            session.limiter.hold(sessionId, session.response);
+            session.state.sessions[sessionId] = transport;
+            session.state.owners.record(sessionId, session.caller);
+            session.state.limiter.opened(sessionId);
+            session.state.limiter.hold(sessionId, session.response);
           },
         }
       : {},
@@ -137,12 +161,13 @@ async function createSessionTransport(
   // One server per session. Connecting a shared server to a second transport is
   // rejected by the SDK, and is the reuse pattern behind its cross-client data
   // leak advisory — two sessions must not share a server instance.
-  const server = await serverFactory.create();
+  const server = await serverFactory.create('http');
 
   transport.onclose = () => {
     if (session && transport.sessionId) {
-      delete sessions[transport.sessionId];
-      session.limiter.closed(transport.sessionId);
+      delete session.state.sessions[transport.sessionId];
+      session.state.owners.forget(transport.sessionId);
+      session.state.limiter.closed(transport.sessionId);
     }
     forgetSessionLevel(transport.sessionId);
     serverFactory.release?.(server);
@@ -189,7 +214,8 @@ function withholdCredentialHeaders(request: Request): void {
 
 /**
  * Answer a request that names a session this server does not have: it expired, was deleted, gave way
- * at the cap, or belongs to an earlier run of the process.
+ * at the cap, or belongs to an earlier run of the process. A session of another caller is answered
+ * the same, so the answer does not say whether it exists.
  *
  * 404 IS THE ANSWER THE MCP SPECIFICATION REQUIRES, and what tells the client to initialize again.
  * A POST used to be served here as a stateless one-shot instead, which kept the client working and
@@ -204,19 +230,55 @@ function answerSessionNotFound(response: Response, requestId?: unknown): void {
   });
 }
 
+/** Answer a request that finds HTTP_MAX_CONCURRENT_REQUESTS or HTTP_MAX_STATELESS_REQUESTS in progress. */
+function answerBusy(response: Response, requestId?: unknown): void {
+  response
+    .status(503)
+    .set('Retry-After', '1')
+    .json({
+      jsonrpc: '2.0',
+      error: { code: -32000, message: 'Too many requests in progress; try again later' },
+      id: typeof requestId === 'string' || typeof requestId === 'number' ? requestId : null,
+    });
+}
+
+/**
+ * End a session's notification stream when the token that opened it expires. The session stays: the
+ * client opens another stream with a new token, as it does after any disconnect. A POST in progress
+ * is left to finish, because the call it answers was authorized when it started.
+ */
+function endStreamAtExpiry(caller: AuthInfo | undefined, transport: StreamableHTTPServerTransport, response: Response) {
+  const expiresAt = caller?.expiresAt;
+  if (expiresAt === undefined) {
+    return;
+  }
+  let timer: NodeJS.Timeout;
+  const arm = (): void => {
+    const remaining = expiresAt * 1000 - Date.now();
+    if (remaining <= 0) {
+      transport.closeStandaloneSSEStream();
+      return;
+    }
+    timer = setTimeout(arm, Math.min(remaining, MAX_TIMER_MS));
+    timer.unref();
+  };
+  response.once('close', () => clearTimeout(timer));
+  timer = setTimeout(arm, 0);
+}
+
 async function handlePostRequest(
   request: Request,
   response: Response,
   serverFactory: McpServerFactory,
-  sessions: Record<string, StreamableHTTPServerTransport>,
-  limiter: SessionLimiter,
+  state: HttpState,
 ): Promise<void> {
   const sessionIdHeader = request.headers['mcp-session-id'];
   const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
-  const existingTransport = sessionId ? sessions[sessionId] : undefined;
+  const { limiter } = state;
+  const existingTransport = sessionId ? state.sessions[sessionId] : undefined;
   const requestBody = request.body as { id?: unknown; method?: string; jsonrpc?: string } | undefined;
 
-  if (sessionId && existingTransport) {
+  if (sessionId && existingTransport && state.owners.permits(sessionId, callerOf(request))) {
     limiter.hold(sessionId, response);
     await existingTransport.handleRequest(request, response, requestBody);
     return;
@@ -261,7 +323,11 @@ async function handlePostRequest(
       return;
     }
     try {
-      const transport = await createSessionTransport(serverFactory, sessions, { limiter, response });
+      const transport = await createSessionTransport(serverFactory, {
+        state,
+        caller: callerOf(request),
+        response,
+      });
       try {
         await transport.handleRequest(request, response, requestBody);
       } catch (error) {
@@ -295,8 +361,14 @@ async function handlePostRequest(
     // used to do both (a synthetic initialize into a mock response, then a spread copy), which
     // is why every stateless POST answered 500 from the 1.26.0 bump onward. Only real
     // IncomingMessage/ServerResponse objects may be handed to the SDK.
-    const transport = await createSessionTransport(serverFactory, sessions, null);
+    const releaseSlot = state.stateless.take();
+    if (!releaseSlot) {
+      answerBusy(response, requestBody.id);
+      return;
+    }
+    let transport: StreamableHTTPServerTransport | undefined;
     try {
+      transport = await createSessionTransport(serverFactory, null);
       // One-shot clients (curl-style) often omit the Accept pair the streamable transport
       // insists on, so force it. @hono/node-server 1.x snapshots headers from rawHeaders and
       // never sees this override — under it, header-less clients get a descriptive 406 rather
@@ -304,7 +376,9 @@ async function handlePostRequest(
       request.headers.accept = 'application/json, text/event-stream';
       await transport.handleRequest(request, response, requestBody);
     } finally {
-      await Promise.resolve(transport.close?.()).catch(() => undefined);
+      await Promise.resolve(transport?.close?.()).catch(() => undefined);
+      // After the close, which releases the server: the number of servers is what this bounds.
+      releaseSlot();
     }
     return;
   }
@@ -320,12 +394,7 @@ async function handlePostRequest(
 }
 
 /** Serve a GET or DELETE, which only mean something for a live session. */
-async function handleSessionRequest(
-  request: Request,
-  response: Response,
-  sessions: Record<string, StreamableHTTPServerTransport>,
-  limiter: SessionLimiter,
-): Promise<void> {
+async function handleSessionRequest(request: Request, response: Response, state: HttpState): Promise<void> {
   withholdCredentialHeaders(request);
   const sessionIdHeader = request.headers['mcp-session-id'];
   const sessionId = Array.isArray(sessionIdHeader) ? sessionIdHeader[0] : sessionIdHeader;
@@ -333,32 +402,52 @@ async function handleSessionRequest(
     response.status(400).send('Invalid or missing session ID');
     return;
   }
-  const transport = sessions[sessionId];
-  if (!transport) {
+  const transport = state.sessions[sessionId];
+  if (!transport || !state.owners.permits(sessionId, callerOf(request))) {
     answerSessionNotFound(response);
     return;
   }
-  limiter.hold(sessionId, response);
+  state.limiter.hold(sessionId, response);
+  if (request.method === 'GET') {
+    endStreamAtExpiry(callerOf(request), transport, response);
+  }
   await transport.handleRequest(request, response);
 }
 
 function setupRoutes(
   app: Express,
   serverFactory: McpServerFactory,
-  sessions: Record<string, StreamableHTTPServerTransport>,
-  limiter: SessionLimiter,
+  state: HttpState,
   config: HttpTransportConfig,
   options: StartHttpTransportOptions,
   bindIsLoopback: () => boolean,
 ): void {
-  app.get(config.healthPath, (_request, response) => {
-    response.json(options.getHealthResponse?.() ?? defaultHealthResponse());
-  });
+  const authenticate = (config.oauthEnabled && options.oauthMiddleware) || null;
+
+  // The detailed body names versions, processes, counts and broker objects. It is for a caller on
+  // this host, or one that signs in; anyone else learns whether the server is up.
+  const health = (): HealthResponse => options.getHealthResponse?.() ?? defaultHealthResponse();
+  const authenticateHealth = authenticate?.({ requiredScope: 'mcp:read', skipPaths: [], bindIsLoopback });
+  app.get(
+    config.healthPath,
+    (request, response, next) => {
+      response.set('Cache-Control', 'no-store');
+      if (isSameHostCaller(request)) {
+        response.json(health());
+      } else if (authenticateHealth && request.headers.authorization !== undefined) {
+        void authenticateHealth(request, response, next);
+      } else {
+        response.json({ status: health().status });
+      }
+    },
+    (_request, response) => {
+      response.json(health());
+    },
+  );
 
   app.get('/', (_request, response) => {
     response.json({
       service: APP_DISPLAY_NAME,
-      version: APP_VERSION,
       endpoints: {
         health: config.healthPath,
         mcp: config.mcpPath,
@@ -388,14 +477,40 @@ function setupRoutes(
     response.redirect(302, `${options.authorizationServer}/.well-known/oauth-authorization-server`);
   });
 
-  if (config.oauthEnabled && options.oauthMiddleware) {
-    app.use(config.mcpPath, options.oauthMiddleware({ requiredScope: 'mcp:read', skipPaths: [], bindIsLoopback }));
+  // THE ORDER IS THE POINT: who is asking, then whether there is room, then the body. A request
+  // without a valid token costs no parsing, and takes no place from one that has a token.
+  if (authenticate) {
+    app.use(config.mcpPath, authenticate({ requiredScope: 'mcp:read', skipPaths: [], bindIsLoopback }));
   }
 
-  app.post(config.mcpPath, async (request, response) => {
+  const takeSlot: express.RequestHandler = (_request, response, next) => {
+    const release = state.requests.take();
+    if (!release) {
+      answerBusy(response);
+      return;
+    }
+    // 'close' follows every response, whether it finished or the client left.
+    response.once('close', release);
+    next();
+  };
+  const { maxBodyBytes } = config.requestLimits ?? DEFAULT_HTTP_REQUEST_LIMITS;
+  // Per request: a session's next request can carry a token with other scopes, or come through a proxy.
+  const callerLevelOf = (request: Request): CallerLevel =>
+    authenticate
+      ? { level: levelFromScopes(callerOf(request)?.scopes ?? []), decidedBy: 'token' }
+      : {
+          level: unauthenticatedHttpLevel(config.unauthenticatedLevel ?? null, {
+            sameHost: isSameHostCaller(request),
+            bindIsLoopback: bindIsLoopback(),
+          }),
+          decidedBy: 'http',
+        };
+  const parseBody = express.json({ limit: maxBodyBytes === 0 ? Number.POSITIVE_INFINITY : maxBodyBytes });
+
+  app.post(config.mcpPath, takeSlot, parseBody, async (request, response) => {
     withholdCredentialHeaders(request);
     try {
-      await handlePostRequest(request, response, serverFactory, sessions, limiter);
+      await runAsHttpCaller(callerLevelOf(request), () => handlePostRequest(request, response, serverFactory, state));
     } catch (error) {
       log('error', 'Failed to handle HTTP MCP request', {
         error: error instanceof Error ? error.message : 'Unknown error',
@@ -410,8 +525,8 @@ function setupRoutes(
     }
   });
 
-  app.get(config.mcpPath, (request, response) => handleSessionRequest(request, response, sessions, limiter));
-  app.delete(config.mcpPath, (request, response) => handleSessionRequest(request, response, sessions, limiter));
+  app.get(config.mcpPath, (request, response) => handleSessionRequest(request, response, state));
+  app.delete(config.mcpPath, (request, response) => handleSessionRequest(request, response, state));
 }
 
 /** The status an error asks for, when it names one in the 4xx or 5xx range; 500 otherwise. */
@@ -519,7 +634,15 @@ export async function startStreamableHttpTransport(
   setupCors(app, config.allowedOrigins?.includes('*') ?? false);
   // Known once the socket is bound. Until then the answer is the stricter one.
   let boundToLoopback = false;
-  setupRoutes(app, serverFactory, sessions, sessionLimiter, config, options, () => boundToLoopback);
+  const requestLimits = config.requestLimits ?? DEFAULT_HTTP_REQUEST_LIMITS;
+  const state: HttpState = {
+    sessions,
+    limiter: sessionLimiter,
+    owners: new SessionOwners(),
+    requests: new Slots(requestLimits.maxConcurrentRequests),
+    stateless: new Slots(requestLimits.maxStatelessRequests),
+  };
+  setupRoutes(app, serverFactory, state, config, options, () => boundToLoopback);
   // LAST, after every route, so every error any of them raises reaches it.
   app.use(answerUnhandledError);
 
@@ -550,6 +673,7 @@ export async function startStreamableHttpTransport(
         ...describeHttpRequestValidation(policy),
         sessionIdleTimeoutMs: limits.idleTimeoutMs,
         maxSessions: limits.maxSessions,
+        ...requestLimits,
       });
       warnIfSandboxCanCallServer(config.oauthEnabled);
       sessionLimiter.start();

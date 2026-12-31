@@ -60,6 +60,9 @@ The SDK calls a tool handler as `(args, extra)` when the tool registers an `inpu
 `(extra)` when it does not. [Tool Input Schemas](#tool-input-schemas) says what form the schema
 takes.
 
+A handler has to be a function. The server refuses every call of a tool registered with an object, such as
+the SDK's task handlers, because it cannot check who may call one, and it logs a warning.
+
 ### What Happens When It Settles
 
 When `createPlugin` returns, or its promise resolves, the server applies what was recorded. In the
@@ -202,6 +205,28 @@ zod 3 must build all of a shape's fields with it, because the SDK refuses a shap
 with the message `Mixed Zod versions detected in object shape.` The loader builds the flag fields it
 adds in the schema's own major (`isZod3Shape` in `src/plugins/plugin-loader.ts` for a raw shape).
 
+### Raising A Tool To Manage
+
+Every tool needs a [permission level](SECURITY_MODEL.md#who-can-call-tools) of its caller, and a tool of an
+installed plugin needs `use`. When one of yours changes how a system is administered, such as deleting
+accounts or replacing keys, raise it in `mcp-plugin.json`:
+
+```json
+{
+  "toolLevels": { "example_delete_account": "manage" }
+}
+```
+
+- The field only raises. `use` is what a tool has without it, `look` is ignored, and the server logs a
+  warning for it. Annotations such as `readOnlyHint` have no effect on the level.
+- The level is one for the whole tool. Where one argument makes a call much more powerful, make that a tool
+  of its own.
+- A name the plugin does not register is logged as a warning, so a typing error is noticed.
+- The field is protected like the rest of the manifest: only a signature by a key the server ships with
+  covers it ([The tools of an installed plugin](SECURITY_MODEL.md#the-tools-of-an-installed-plugin)).
+
+A server older than the permission levels ignores the field.
+
 ### Never Write To Stdout
 
 When the server runs the stdio transport, its standard output carries newline-delimited JSON-RPC
@@ -293,9 +318,9 @@ the child sees the bundle
 ## The Crash Contract
 
 An installed plugin runs in the server process, so its failures are the server's. A handler that
-throws or rejects fails that call, and the client gets the error's message. An uncaught exception or
-unhandled promise rejection from plugin code, such as one thrown from a timer or an unawaited
-promise, stops the whole server with status 1
+throws or rejects fails that call, and the client gets the error's message. An uncaught exception from plugin code, such as one
+thrown from a timer, stops the whole server with status 1. A promise rejection nobody handles is logged,
+and more than 10 of them within a minute stop the server the same way
 ([The shutdown sequence](OPERATIONS.md#the-shutdown-sequence)). The rest of this section applies to
 a routed built-in.
 

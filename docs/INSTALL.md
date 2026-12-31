@@ -261,7 +261,8 @@ host without Node.js can run the same commands directly.
    ```
 
 3. Check it. `ps` shows the container as `healthy` once its own health check against `/health`
-   passes.
+   passes. From the host, `/health` answers `{"status":"healthy"}`; the version and the counts are for
+   callers inside the container ([Who sees what](OPERATIONS.md#who-sees-what)).
 
    ```bash
    curl -s http://127.0.0.1:6270/health
@@ -319,10 +320,11 @@ docker compose -f docker/compose.yml --profile amqp --profile oauth --profile sn
 A profile does not change what the server does. It stays HTTP-only with OAuth off until
 `TRANSPORT_MODE` and `OAUTH_ENABLED` say otherwise.
 
-- **`amqp`.** RabbitMQ 3.13 with the management plugin. It ships the login `mcp` / `discovery`
+- **`amqp`.** RabbitMQ 4.3 with the management plugin. It ships the login `mcp` / `discovery`
   (`RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`), and the server's compose default `AMQP_URL`
   is `amqp://mcp:discovery@rabbitmq:5672`. Port `5672` is published on loopback, and
-  `AMQP_PUBLISH_ADDRESS` publishes it elsewhere. Whoever logs in to the broker can call every tool
+  `AMQP_PUBLISH_ADDRESS` publishes it elsewhere. Whoever logs in to the broker can call the
+  server's tools, up to `AMQP_MAX_LEVEL`
   ([The AMQP transport](SECURITY_MODEL.md#the-amqp-transport)), so before the first start set both in
   `docker/.env` with `AMQP_URL` to match. To run the server's AMQP transport against it:
 
@@ -330,7 +332,7 @@ A profile does not change what the server does. It stays HTTP-only with OAuth of
   TRANSPORT_MODE=http,amqp npm run docker:up:amqp
   ```
 
-- **`oauth`.** Keycloak 26.3.2 in production mode on PostgreSQL, importing the
+- **`oauth`.** Keycloak 26.8.4 in production mode on PostgreSQL, importing the
   `mcp-open-discovery` realm from `docker/keycloak-realm.json`. It ships the bootstrap admin
   `admin` / `admin` (`KEYCLOAK_ADMIN_USER` and `KEYCLOAK_ADMIN_PASSWORD`) and the database password
   `change_me_dev_only` (`KEYCLOAK_DB_PASSWORD`). The realm takes its client secret and the password
@@ -347,7 +349,7 @@ A profile does not change what the server does. It stays HTTP-only with OAuth of
 - **`snmp`.** Three Net-SNMP agents answering the read-only community `public`; `snmp-agent-3` also
   answers `testcommunity`. The server container reaches them by service name on the compose
   network, and the host reaches them on the UDP ports above.
-- **`zabbix`.** Zabbix 6.4 on PostgreSQL, two agents, an nginx test target, and `zabbix-bootstrap`,
+- **`zabbix`.** Zabbix 8.0 on PostgreSQL, two agents, an nginx test target, and `zabbix-bootstrap`,
   a one-shot container that registers the two agents as hosts in the group `MCP Open Discovery Lab`.
   The frontend ships the login `Admin` / `zabbix`, and its database the password
   `change_me_dev_only` (`POSTGRES_PASSWORD`). Compose passes the server
@@ -547,7 +549,7 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
 
 ### AMQP clients on other machines
 
-Whoever logs in to the broker can call every tool
+Whoever logs in to the broker can call the server's tools, up to `AMQP_MAX_LEVEL`
 ([The AMQP transport](SECURITY_MODEL.md#the-amqp-transport)). To let other machines reach it, name
 the address of this host they connect to, and a certificate for it:
 

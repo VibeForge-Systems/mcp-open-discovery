@@ -83,6 +83,9 @@ export const BOOLEAN_ENV_FLAGS = {
     effect: 'relaxes-protection',
   },
 
+  // Off, every accepted caller may call every tool (src/tool-levels/).
+  MCP_TOOL_LEVELS: { read: () => process.env.MCP_TOOL_LEVELS, fallback: true, effect: 'enables-protection' },
+
   // --- Plugin trust and loading (src/plugins/plugin-manager.ts, src/plugins/plugin-loader.ts) ---
   REQUIRE_SIGNATURES: { read: () => process.env.REQUIRE_SIGNATURES, fallback: false, effect: 'enables-protection' },
   PLUGIN_REQUIRE_SIGNED: {

@@ -1,3 +1,5 @@
+import type { ToolLevel } from '../tool-levels/levels';
+
 export type TransportMode = 'stdio' | 'http' | 'amqp';
 
 export interface BaseTransportConfig {
@@ -25,6 +27,16 @@ export interface HttpSessionLimits {
   maxSessions: number;
 }
 
+/** What one request, and all of them together, may cost. 0 turns a limit off. */
+export interface HttpRequestLimits {
+  /** The largest request body read. A larger one is answered 413. */
+  maxBodyBytes: number;
+  /** The most POST requests to the MCP path in progress at once. */
+  maxConcurrentRequests: number;
+  /** The most of those without a session, each of which builds a server of its own. */
+  maxStatelessRequests: number;
+}
+
 export interface HttpTransportConfig extends BaseTransportConfig {
   mode: 'http';
   host: string;
@@ -41,8 +53,11 @@ export interface HttpTransportConfig extends BaseTransportConfig {
   allowedOrigins?: string[] | null;
   /** Serve /mcp without a token on a bind wider than loopback. Off, starting such a transport fails. */
   allowUnauthenticated?: boolean;
+  /** HTTP_UNAUTHENTICATED_LEVEL. Null or absent when it is unset: see unauthenticatedHttpLevel. */
+  unauthenticatedLevel?: ToolLevel | null;
   /** HTTP_SESSION_IDLE_TIMEOUT_MS and HTTP_MAX_SESSIONS. Absent, the transport uses its defaults. */
   sessionLimits?: HttpSessionLimits | undefined;
+  requestLimits?: HttpRequestLimits | undefined;
 }
 
 export interface AmqpTransportConfig extends BaseTransportConfig {
@@ -85,6 +100,7 @@ export interface TransportManagerResult {
  * lets the owner stop tracking it once its transport has closed.
  */
 export interface McpServerFactory {
-  create(): Promise<import('@modelcontextprotocol/sdk/server/mcp.js').McpServer>;
+  /** `transport` is the one the server will be connected to. */
+  create(transport?: TransportMode): Promise<import('@modelcontextprotocol/sdk/server/mcp.js').McpServer>;
   release?(server: import('@modelcontextprotocol/sdk/server/mcp.js').McpServer): void;
 }

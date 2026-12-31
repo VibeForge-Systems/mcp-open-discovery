@@ -13,6 +13,8 @@ import { pinRuntimeRoots, resolveDataDir, resolvePluginsRoot } from './runtime/a
 import { APP_DESCRIPTION, APP_PACKAGE_NAME, APP_VERSION } from './runtime/metadata';
 import { assertBooleanEnvFlags, booleanEnv, optionalBooleanEnv } from './runtime/boolean-env';
 import { createSetLevelHandler, logAndNotify } from './runtime/logging';
+import { RejectionBudget } from './runtime/rejection-budget';
+import { DEFAULT_INTROSPECTION_TIMEOUT_MS } from './runtime/token-introspection';
 import {
   assertOAuthTokenChecks,
   createOauthMiddlewareFactory,
@@ -20,6 +22,8 @@ import {
   logTokenValidationPosture,
   parseAllowedClientIds,
 } from './runtime/oauth';
+import { callerLevelSourceFor, configureToolLevels } from './tool-levels/caller';
+import { DEFAULT_CALLER_LEVEL, DEFAULT_TOOL_LEVEL_SETTINGS, parseToolLevel } from './tool-levels/levels';
 import { clearManagedTransports } from './runtime/transport-state';
 import {
   isContainerEnvironment,
@@ -29,7 +33,9 @@ import {
 } from './transports';
 import { assertAmqpLoginAllowed, assertHttpExposureAllowed, lookupBindAddress } from './transports/core/exposure';
 import { parseAllowedHosts, parseAllowedOrigins } from './transports/core/http-request-validation';
-import { DEFAULT_HTTP_SESSION_LIMITS, parseSessionLimit } from './transports/core/session-limits';
+import { DEFAULT_HTTP_REQUEST_LIMITS } from './transports/core/request-limits';
+import { DEFAULT_HTTP_SESSION_LIMITS, parseHttpLimit } from './transports/core/session-limits';
+import type { TransportMode } from './types';
 import { createLogger } from './utils';
 
 let serverInstance: McpServer | null = null;
@@ -89,6 +95,7 @@ function detectDefaultTransportModes(): Array<'stdio' | 'http' | 'amqp'> {
   return isContainerEnvironment() ? ['http', 'amqp'] : ['stdio'];
 }
 
+/** Log to stderr, and send the same line to every client whose level includes it. */
 function serverLog(
   level: 'debug' | 'info' | 'warn' | 'error',
   message: string,
@@ -112,6 +119,29 @@ function serverLog(
 
   logger.info(message, context);
   void logAndNotify('info', message, context);
+}
+
+/**
+ * Log an error nothing in the server expected. The message, the stack and the paths in it go to
+ * stderr. Clients are told only that something went wrong: every connected client gets the same
+ * notification, whoever's request it was.
+ */
+function serverLogInternalError(message: string, context: Record<string, unknown>): void {
+  logger.error(message, context);
+  void logAndNotify('error', 'Internal server error');
+}
+
+function describeThrown(thrown: unknown): Record<string, unknown> {
+  return thrown instanceof Error ? { error: thrown.message, stack: thrown.stack } : { error: String(thrown) };
+}
+
+/** OAUTH_INTROSPECTION_TIMEOUT_MS. There is no "no deadline" value: a request would wait on it forever. */
+function parseIntrospectionTimeout(raw: string | undefined): number {
+  const timeoutMs = parseHttpLimit(raw, 'OAUTH_INTROSPECTION_TIMEOUT_MS', DEFAULT_INTROSPECTION_TIMEOUT_MS);
+  if (timeoutMs === 0 || timeoutMs > 60_000) {
+    throw new Error('OAUTH_INTROSPECTION_TIMEOUT_MS must be between 1 and 60000');
+  }
+  return timeoutMs;
 }
 
 // Parse a numeric env var, falling back to the default when the value is missing OR malformed.
@@ -155,15 +185,32 @@ export function createAppConfig(): AppConfig {
     allowedOrigins: parseAllowedOrigins(process.env.HTTP_ALLOWED_ORIGINS),
     allowUnauthenticated: booleanEnv('HTTP_ALLOW_UNAUTHENTICATED'),
     sessionLimits: {
-      idleTimeoutMs: parseSessionLimit(
+      idleTimeoutMs: parseHttpLimit(
         process.env.HTTP_SESSION_IDLE_TIMEOUT_MS,
         'HTTP_SESSION_IDLE_TIMEOUT_MS',
         DEFAULT_HTTP_SESSION_LIMITS.idleTimeoutMs,
       ),
-      maxSessions: parseSessionLimit(
+      maxSessions: parseHttpLimit(
         process.env.HTTP_MAX_SESSIONS,
         'HTTP_MAX_SESSIONS',
         DEFAULT_HTTP_SESSION_LIMITS.maxSessions,
+      ),
+    },
+    requestLimits: {
+      maxBodyBytes: parseHttpLimit(
+        process.env.HTTP_MAX_BODY_BYTES,
+        'HTTP_MAX_BODY_BYTES',
+        DEFAULT_HTTP_REQUEST_LIMITS.maxBodyBytes,
+      ),
+      maxConcurrentRequests: parseHttpLimit(
+        process.env.HTTP_MAX_CONCURRENT_REQUESTS,
+        'HTTP_MAX_CONCURRENT_REQUESTS',
+        DEFAULT_HTTP_REQUEST_LIMITS.maxConcurrentRequests,
+      ),
+      maxStatelessRequests: parseHttpLimit(
+        process.env.HTTP_MAX_STATELESS_REQUESTS,
+        'HTTP_MAX_STATELESS_REQUESTS',
+        DEFAULT_HTTP_REQUEST_LIMITS.maxStatelessRequests,
       ),
     },
     pluginsRoot: resolvePluginsRoot(),
@@ -172,6 +219,12 @@ export function createAppConfig(): AppConfig {
     oauth: {
       enabled: booleanEnv('OAUTH_ENABLED'),
       realm: process.env.OAUTH_REALM || 'mcp-open-discovery',
+      // What the metadata and an insufficient_scope challenge advertise, and what an app then registers
+      // for and asks for. mcp:admin is not in the default: an authorization server that does not define
+      // it answers a request that names it with invalid_scope, and nobody could sign in. A realm that
+      // scripts/keycloak-realm.js has provisioned defines it, and there it should be advertised, because
+      // an app that names scopes when it registers is given those and none of the realm's defaults.
+      // Tried on Keycloak 26.3.2 and 26.8.4 in testing/test_keycloak_levels_live.js, both ways.
       supportedScopes: (process.env.OAUTH_SUPPORTED_SCOPES || 'mcp:read mcp:tools mcp:resources')
         .split(' ')
         .filter(Boolean),
@@ -190,6 +243,7 @@ export function createAppConfig(): AppConfig {
       validateIssuer: booleanEnv('OAUTH_VALIDATE_ISSUER'),
       allowMissingIssuer: booleanEnv('OAUTH_ALLOW_MISSING_ISSUER'),
       tokenCacheTtl: parseIntEnv(process.env.OAUTH_TOKEN_CACHE_TTL, 300),
+      introspectionTimeoutMs: parseIntrospectionTimeout(process.env.OAUTH_INTROSPECTION_TIMEOUT_MS),
       requireHttps: optionalBooleanEnv('OAUTH_REQUIRE_HTTPS'),
     },
     amqp: {
@@ -226,6 +280,11 @@ export function createAppConfig(): AppConfig {
       allowInsecureHttp: booleanEnv('CLAIMS_ALLOW_INSECURE_HTTP'),
       allowCallerSources: booleanEnv('CLAIMS_ALLOW_CALLER_SOURCES'),
     }),
+    toolLevels: {
+      enforced: booleanEnv('MCP_TOOL_LEVELS'),
+      amqp: parseToolLevel('AMQP_MAX_LEVEL', process.env.AMQP_MAX_LEVEL) ?? DEFAULT_CALLER_LEVEL,
+      httpUnauthenticated: parseToolLevel('HTTP_UNAUTHENTICATED_LEVEL', process.env.HTTP_UNAUTHENTICATED_LEVEL),
+    },
   };
 
   assertOAuthTokenChecks(config.oauth, { allowAnyAudience: booleanEnv('OAUTH_ALLOW_ANY_AUDIENCE') });
@@ -233,6 +292,25 @@ export function createAppConfig(): AppConfig {
     assertAmqpLoginAllowed(config.amqp.url, booleanEnv('AMQP_ALLOW_GUEST_LOGIN'));
   }
   return config;
+}
+
+/** What a caller may do on each transport this server starts, stated once at start. */
+function logToolLevels({ toolLevels = DEFAULT_TOOL_LEVEL_SETTINGS, transportModes, oauth }: AppConfig): void {
+  if (!toolLevels.enforced) {
+    logger.warn(
+      'MCP_TOOL_LEVELS is off: every caller a transport accepts may call every tool, plugin installs included',
+    );
+    return;
+  }
+  const http = oauth.enabled
+    ? 'by the scopes of the token'
+    : (toolLevels.httpUnauthenticated ??
+      `${DEFAULT_CALLER_LEVEL}, or manage for a caller on this host at a loopback bind`);
+  logger.info('Tool permission levels', {
+    ...(transportModes.includes('stdio') ? { stdio: 'manage' } : {}),
+    ...(transportModes.includes('http') ? { http } : {}),
+    ...(transportModes.includes('amqp') ? { amqp: toolLevels.amqp } : {}),
+  });
 }
 
 function buildServerShell(): McpServer {
@@ -261,12 +339,12 @@ function buildServerShell(): McpServer {
  * Plugin bootstrap stays one-time via createMcpServer(); this only replays the
  * already-loaded capabilities onto the new instance, so it is cheap per session.
  */
-export async function createSessionServer(): Promise<McpServer> {
+export async function createSessionServer(transport?: TransportMode): Promise<McpServer> {
   await createMcpServer();
 
   const server = buildServerShell();
-  server.server.setRequestHandler(SetLevelRequestSchema, createSetLevelHandler() as never);
-  await attachSessionServer(server);
+  server.server.setRequestHandler(SetLevelRequestSchema, createSetLevelHandler(transport) as never);
+  await attachSessionServer(server, callerLevelSourceFor(transport));
   return server;
 }
 
@@ -342,6 +420,8 @@ export async function startServer(config: AppConfig = createAppConfig()): Promis
   // Which token checks are actually in force, stated once. A gap nobody can see is one nobody
   // closes, and "audience is not validated" is exactly that kind of gap.
   logTokenValidationPosture(config.oauth);
+  configureToolLevels(config.toolLevels);
+  logToolLevels(config);
 
   // BEFORE plugins bootstrap, so the very first activation fan-out already carries the sink. Wired
   // unconditionally: extraction and the per-call preview are always available, and the enabled
@@ -473,10 +553,7 @@ export function installProcessHandlers(): void {
       }
       process.exit(exitCode);
     } catch (error) {
-      serverLog('error', 'Error during graceful shutdown', {
-        signal,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      serverLogInternalError('Error during graceful shutdown', { signal, ...describeThrown(error) });
       process.exit(1);
     }
   };
@@ -488,18 +565,21 @@ export function installProcessHandlers(): void {
     void shutdown('SIGTERM');
   });
   process.on('uncaughtException', (error) => {
-    serverLog('error', 'Uncaught exception', {
-      error: error.message,
-      stack: error.stack,
-    });
+    serverLogInternalError('Uncaught exception', describeThrown(error));
     void shutdown('uncaughtException', 1);
   });
+  // Unlike an uncaught exception, which can leave any state half changed, a rejection nobody awaited
+  // is one failed operation. The server keeps serving everyone else until there are too many.
+  const rejections = new RejectionBudget();
+  let givingUp = false;
   process.on('unhandledRejection', (reason) => {
-    serverLog('error', 'Unhandled rejection', {
-      reason: reason instanceof Error ? reason.message : String(reason),
-      stack: reason instanceof Error ? reason.stack : undefined,
-    });
-    void shutdown('unhandledRejection', 1);
+    const { total, inWindow, exhausted } = rejections.record();
+    serverLogInternalError('Unhandled rejection', { ...describeThrown(reason), total, inWindow });
+    if (exhausted && !givingUp) {
+      givingUp = true;
+      logger.error('Too many unhandled rejections in a short time; exiting', { inWindow });
+      void shutdown('unhandledRejection', 1);
+    }
   });
 }
 

@@ -15,8 +15,8 @@ listed under [Profiles](INSTALL.md#profiles) and [Setting variables](INSTALL.md#
 The HTTP transport is an **RFC 7662 resource server**. Every bearer token on
 `/mcp` is POSTed to `OAUTH_INTROSPECTION_ENDPOINT`, authenticated with
 `OAUTH_CLIENT_ID` / `OAUTH_CLIENT_SECRET` over HTTP Basic, and the `active`
-field in the response decides the request. Accepted verdicts are cached in-process
-until the token's own `exp` ([Revocation and the verdict cache](#revocation-and-the-verdict-cache)).
+field in the response decides the request. Verdicts are cached in-process for a limited time
+([Revocation and the verdict cache](#revocation-and-the-verdict-cache)).
 
 It does **not** verify JWT signatures locally — there is no JWKS fetch. Two
 consequences:
@@ -48,13 +48,11 @@ it: `OAUTH_ALLOW_ANY_AUDIENCE=true`, or `OAUTH_VALIDATE_ISSUER=false`
 Tokens are accepted over HTTPS only, on every bind but loopback. See
 [`TRUST_PROXY`](#trust_proxy).
 
-Permission is a single scope check. The middleware is mounted once on `/mcp` and
-requires `mcp:read`. `mcp:tools` and `mcp:resources` are advertised, in
-`scopes_supported` and in the `insufficient_scope` challenge, but no code checks
-them, so a token carrying `mcp:read` reaches every tool, as
-[The HTTP transport](SECURITY_MODEL.md#the-http-transport) states.
-Deciding who can obtain a token with `mcp:read` is the access-control decision. In the shipped realm
-that is whoever holds the `mcp-access` role
+`/mcp` requires the scope `mcp:read` of every token. After that, the scopes in the token decide what it may
+do: `mcp:read` looks, `mcp:tools` uses, `mcp:admin` manages, and a call above that is answered with a tool
+error ([Who can call tools](SECURITY_MODEL.md#who-can-call-tools)). `mcp:resources` is advertised and
+decides nothing. Who can obtain which scopes is the access-control decision. In the shipped realm the roles
+`mcp-viewer`, `mcp-access` and `mcp-admin` decide
 ([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)). `OAUTH_ALLOWED_CLIENT_IDS` can narrow it
 further, to tokens issued to the clients it lists; a token from another client, or one whose
 introspection response names no `client_id`, is refused.
@@ -71,19 +69,32 @@ sets them itself.
 
 ### Revocation and the verdict cache
 
-An accepted verdict is cached in the server process, keyed by `OAUTH_AUTHORIZATION_SERVER` and the
-token, until the token's `exp`. For that time the server does not ask Keycloak about the token
-again, so a token revoked in Keycloak, or one whose user or session is ended there, is still
-accepted by this server until it expires.
-([`OAUTH_TOKEN_CACHE_TTL`](ENVIRONMENT_VARIABLES.md#http-and-oauth) applies only to an
-introspection response without `exp`.) A refused verdict is not cached, so a token that has never been accepted is
-checked on every request (`TokenCache` and `introspectToken` in `src/runtime/oauth.ts`).
+The server remembers what the authorization server said about a token, so that not every request costs
+a call (`src/runtime/token-introspection.ts`):
 
-A revoked token therefore keeps working for the rest of its lifetime, which is at most the realm's
-access token lifespan; `expires_in` in the token response states it. The shipped realm sets no
-lifespan, so Keycloak's default applies. Shorten that lifespan in the realm to shorten the window.
+- **Accepted:** for [`OAUTH_TOKEN_CACHE_TTL`](ENVIRONMENT_VARIABLES.md#http-and-oauth) seconds, 300 by
+  default, or until the token's `exp` when that is sooner. A token revoked in Keycloak, or one whose
+  user or session is ended there, is accepted for at most that long.
+- **Refused:** for 30 seconds. Requests that arrive together with one token share one call.
+- **No answer:** not at all. The request is answered `503`, and the next one asks again.
+
+A call has [`OAUTH_INTROSPECTION_TIMEOUT_MS`](ENVIRONMENT_VARIABLES.md#http-and-oauth) to finish, does
+not follow a redirect, and at most 32 run at once; past that, a request with a token the server does
+not remember is answered `503`. The cache is keyed by a hash of the token and of the authorization
+server's addresses, and holds up to 10,000 tokens of each kind.
+
 To cut off accepted tokens at once, revoke them in Keycloak and restart the server, which empties
 the cache.
+
+### Sessions belong to the caller who opened them
+
+With OAuth on, an MCP session can be used only with a token of the same client (`client_id`) and user
+(`sub`). Any other token is answered `404` `Session not found`, as for a session that does not exist
+(`src/transports/core/session-owners.ts`). A session opened with a token that names no user takes the
+first user its client presents, so sessions stay open when the realm starts to send `sub`.
+
+A `GET /mcp` stream is closed when the token that opened it expires. The session stays, and the client
+opens another stream with a new token. A tool call that is running then finishes.
 
 ### Not an authorization server, and not an OAuth client
 
@@ -173,14 +184,16 @@ Keycloak admin, database, realm-user and client secrets, and saves them to
 It then waits for realm `mcp-open-discovery` to publish its OIDC discovery
 document, applies the realm provisioning described in
 [MCP client onboarding](KEYCLOAK_PRODUCTION.md#mcp-client-onboarding-dynamic-client-registration)
-(the `mcp-access` role, default client scopes, the audience and subject mappers, the
+(the roles and the `mcp:admin` scope, default client scopes, the audience and subject mappers, the
 client-registration policies), and writes the OAuth block into `/etc/mcp-open-discovery/server.env`. Once the server is
 up it registers a client the way an unapproved caller would and checks that `/mcp` refuses it. If
 `/mcp` accepts it, the installer stops the server and fails
 ([Checking the gate](KEYCLOAK_PRODUCTION.md#checking-the-gate)).
 
-A person needs the `mcp-access` role to use the server. The seeded `mcpuser` has it; give it to
-everyone else as [Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access) shows.
+A person needs one of three roles: `mcp-viewer` to look, `mcp-access` to use the tools, `mcp-admin` to manage
+plugins and credentials as well. The seeded `mcpuser` has the last two; give everyone else theirs as
+[Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access) shows. Every app a person signs in to can do what
+that person can.
 
 `--public-url` names the URL clients reach the server on. It sets `OAUTH_RESOURCE_SERVER_URI`, is
 the audience the `mcp-audience` mapper emits (and `OAUTH_AUDIENCE` once the mapper is read back),
@@ -418,13 +431,13 @@ and Keycloak as `https://auth.example.com` through a TLS-terminating proxy on th
 
 5. Check what the server enforces. The posture line must read
    `"issuer":"enforced (https://auth.example.com/realms/mcp-open-discovery)"` and
-   `"audience":"enforced (https://mcp.example.com)"`, and `/health` must report `enabled` as
+   `"audience":"enforced (https://mcp.example.com)"`, and `GET /` must report `enabled` as
    `true`.
 
    ```bash
    docker compose -f docker/compose.yml logs mcp-server \
      | grep 'token validation posture'
-   curl -s http://127.0.0.1:6270/health | jq .oauth
+   curl -s http://127.0.0.1:6270/ | jq .oauth
    ```
 
 6. Get a token from the Docker host and call the server through the proxy:
@@ -492,9 +505,9 @@ host's primary IP, which external clients cannot resolve.
 
 ## Getting a token
 
-The realm has `mcp:read`, `mcp:tools`, and `mcp:resources` as _default_ scopes, so the token of a
-user or service account that holds the `mcp-access` role carries all three without asking. Without
-the role it carries none ([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)).
+The realm has the `mcp:` scopes as _default_ scopes, so a token carries the ones its user or service
+account has a role for without asking: `mcp:read`, `mcp:tools` and `mcp:resources` with `mcp-access`, and
+`mcp:admin` as well with `mcp-admin`. Without a role it carries none ([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)).
 
 Machine-to-machine, via the service account, on the systemd install:
 
@@ -522,8 +535,34 @@ that names no MCP session with that `400`. A `401` or `403` means the token was 
 `HTTPS required for OAuth protected resources` means the request was refused before its token was
 read.
 
-`/health` answers without a token ([Health checks](OPERATIONS.md#health-checks)), so probes and
+`/health` answers without a token, in full to a caller on the same host
+([Who sees what](OPERATIONS.md#who-sees-what)), so probes and
 the installer's post-install check work without credentials.
+
+## Scopes to issue from another authorization server
+
+The authorization server has to answer the server's client, `OAUTH_CLIENT_ID`, about tokens issued to other
+clients. Some answer a client only about tokens whose `aud` names it, as Keycloak does from 26.6.2; have
+those put it there, beside `OAUTH_AUDIENCE`.
+
+The server reads the level from the token's `scope`, as introspection returns it. An authorization server
+other than the shipped realm has to define these scopes and issue them by who the account is, not by what
+the app asks for:
+
+| The account may | Issue                          |
+| --------------- | ------------------------------ |
+| look            | `mcp:read`                     |
+| use             | `mcp:read mcp:tools`           |
+| manage          | `mcp:read mcp:tools mcp:admin` |
+
+- **Always issue `mcp:read`.** `/mcp` answers a token without it with `403`, whatever else it carries.
+- **A provider that never issues `mcp:admin` leaves nobody who can manage over HTTP.** Every such call is
+  refused with a text that names `mcp:admin`. Define the scope there, manage over stdio, or set
+  `MCP_TOOL_LEVELS=off`, which gives every accepted token every tool.
+- Add `mcp:admin` to `OAUTH_SUPPORTED_SCOPES` once the provider defines it and answers an app that asks for
+  it on behalf of an account without the permission by leaving it out. Where such a request is an error
+  instead, keep it out of the list and have the provider add the scope by itself.
+- An account's new permission counts from its next token on.
 
 ## Token format
 
@@ -537,7 +576,7 @@ this, along with the `X-Forwarded-Proto` behaviour above.
 - [ ] `OAUTH_ENABLED` on (`true`, `1`, `yes` or `on`, any case). A value that
       is neither on nor off stops the server from starting rather than leaving
       `/mcp` unauthenticated ([Boolean values](ENVIRONMENT_VARIABLES.md#boolean-values)). Confirm with
-      `/health`, which reports `"oauth":{"enabled":true,...}`.
+      `GET /`, which reports `"oauth":{"enabled":true,...}`.
 - [ ] `OAUTH_AUTHORIZATION_SERVER` set to the issuer the realm publishes
       ([Changing a public URL or the authorization server](#changing-a-public-url-or-the-authorization-server)
       shows how to compare them), and `OAUTH_VALIDATE_ISSUER` not turned off. The startup posture
@@ -547,19 +586,20 @@ this, along with the `X-Forwarded-Proto` behaviour above.
       emitting the same value, and `OAUTH_ALLOW_ANY_AUDIENCE` off. The posture line then reads
       `"audience":"enforced (<url>)"`; `NOT CHECKED — set OAUTH_AUDIENCE to enable` means a token the realm issued for any other
       resource is accepted here.
-- [ ] Only the users and services that need the server hold the `mcp-access` role, and
+- [ ] Only the users and services that need the server hold one of its roles, only those who manage it
+      hold `mcp-admin`, and
       `node scripts/keycloak-realm.js verify` exits `0`
       ([Checking the gate](KEYCLOAK_PRODUCTION.md#checking-the-gate)).
 - [ ] Where every client is set up by hand, `OAUTH_ALLOWED_CLIENT_IDS` names them. The posture line
       then reads `"clients":"only <ids>"`, and `"clients":"any"` otherwise.
-- [ ] The realm's access token lifespan as short as its clients tolerate. A token revoked in
-      Keycloak keeps working here until it expires
-      ([Revocation and the verdict cache](#revocation-and-the-verdict-cache)).
+- [ ] The realm's access token lifespan as short as its clients tolerate. `OAUTH_TOKEN_CACHE_TTL` as low as
+      the authorization server can bear: a token revoked in Keycloak keeps working here for up to that
+      long ([Revocation and the verdict cache](#revocation-and-the-verdict-cache)).
 - [ ] `OAUTH_REQUIRE_HTTPS` not turned off, so a token that arrives over plain HTTP is refused, and
       `TRUST_PROXY` no wider than the proxy's own address.
 - [ ] `OAUTH_ALLOW_DEV_TOKENS` unset or `false`. With no
       `OAUTH_INTROSPECTION_ENDPOINT` configured, it accepts any `mcp_`-prefixed
-      bearer as full-scope without verification
+      bearer without verification, with every scope in `OAUTH_SUPPORTED_SCOPES`
       ([HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)).
 - [ ] AMQP off (`--no-amqp`), or the broker reachable only from trusted hosts. OAuth guards HTTP
       `/mcp` only.
@@ -586,17 +626,18 @@ The `401` and `403` answers carry the `WWW-Authenticate` challenge described und
 [What it publishes](#what-it-publishes). Each row links the entry in
 [Troubleshooting](TROUBLESHOOTING.md#oauth) that gives the fix.
 
-| Response                                                 | Check that refused it                              | Usual cause in this deployment                                                                                                                                                                              |
-| -------------------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `400 HTTPS required for OAuth protected resources`       | `OAUTH_REQUIRE_HTTPS` and the request is not HTTPS | `TRUST_PROXY` does not cover the proxy hop, or the client reached the port over plain HTTP ([fix](TROUBLESHOOTING.md#400-https-required-for-oauth-protected-resources))                                     |
-| `401 Bearer token required`                              | no `Authorization: Bearer` header                  | the client sends no token, or another scheme ([fix](TROUBLESHOOTING.md#401-bearer-token-required))                                                                                                          |
-| `401 Token format invalid`                               | the token's length and characters                  | a quoted or wrapped token, or `null` from a failed token request ([fix](TROUBLESHOOTING.md#401-token-format-invalid))                                                                                       |
-| `401 Token is invalid or expired` on a token just minted | introspection                                      | the server's own introspection credential is wrong, or the endpoint is unreachable; the log says which ([fix](TROUBLESHOOTING.md#401-token-is-invalid-or-expired))                                          |
-| `401 Token has expired`                                  | the token's `exp`                                  | introspection accepted a token whose `exp` has passed by this server's clock, or a cached verdict outlived it by under a second ([fix](TROUBLESHOOTING.md#401-token-is-invalid-or-expired))                 |
-| `401 Token issuer not accepted`                          | `iss` against `OAUTH_AUTHORIZATION_SERVER`         | `OAUTH_AUTHORIZATION_SERVER` and Keycloak's hostname disagree: the hostname changed, or the server's value names another URL ([fix](TROUBLESHOOTING.md#401-token-issuer-not-accepted))                      |
-| `401 Token audience not accepted`                        | `aud` against `OAUTH_AUDIENCE`                     | the user or service account lacks the `mcp-access` role, or the audience mapper is missing or names another URL ([fix](TROUBLESHOOTING.md#401-token-audience-not-accepted))                                 |
-| `401 Token client not accepted`                          | `client_id` against `OAUTH_ALLOWED_CLIENT_IDS`     | the token was issued to a client the list does not name ([fix](TROUBLESHOOTING.md#401-token-client-not-accepted))                                                                                           |
-| `403 Scope 'mcp:read' required`                          | the `mcp:read` scope                               | the user or service account lacks the `mcp-access` role, or `mcp:read` is not a default scope on the client; seen with `OAUTH_ALLOW_ANY_AUDIENCE` on ([fix](TROUBLESHOOTING.md#403-scope-mcpread-required)) |
+| Response                                                           | Check that refused it                              | Usual cause in this deployment                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400 HTTPS required for OAuth protected resources`                 | `OAUTH_REQUIRE_HTTPS` and the request is not HTTPS | `TRUST_PROXY` does not cover the proxy hop, or the client reached the port over plain HTTP ([fix](TROUBLESHOOTING.md#400-https-required-for-oauth-protected-resources))                                                                                                 |
+| `401 Bearer token required`                                        | no `Authorization: Bearer` header                  | the client sends no token, or another scheme ([fix](TROUBLESHOOTING.md#401-bearer-token-required))                                                                                                                                                                      |
+| `401 Token format invalid`                                         | the token's length and characters                  | a quoted or wrapped token, or `null` from a failed token request ([fix](TROUBLESHOOTING.md#401-token-format-invalid))                                                                                                                                                   |
+| `503 The authorization server could not be asked about this token` | introspection                                      | the server's own introspection credential is wrong, or the endpoint is unreachable or too slow; the log says which ([fix](TROUBLESHOOTING.md#503-the-authorization-server-could-not-be-asked-about-this-token-try-again-later))                                         |
+| `401 Token is invalid or expired` on a token just minted           | introspection                                      | the token is from another realm, or does not name the server's own client, which Keycloak 26.6.2 and later ask for, or it was presented before Keycloak knew it and is remembered as refused for 30 seconds ([fix](TROUBLESHOOTING.md#401-token-is-invalid-or-expired)) |
+| `401 Token has expired`                                            | the token's `exp`                                  | introspection accepted a token whose `exp` has passed by this server's clock ([fix](TROUBLESHOOTING.md#401-token-is-invalid-or-expired))                                                                                                                                |
+| `401 Token issuer not accepted`                                    | `iss` against `OAUTH_AUTHORIZATION_SERVER`         | `OAUTH_AUTHORIZATION_SERVER` and Keycloak's hostname disagree: the hostname changed, or the server's value names another URL ([fix](TROUBLESHOOTING.md#401-token-issuer-not-accepted))                                                                                  |
+| `401 Token audience not accepted`                                  | `aud` against `OAUTH_AUDIENCE`                     | the user or service account has none of the three roles, or the audience mapper is missing or names another URL ([fix](TROUBLESHOOTING.md#401-token-audience-not-accepted))                                                                                             |
+| `401 Token client not accepted`                                    | `client_id` against `OAUTH_ALLOWED_CLIENT_IDS`     | the token was issued to a client the list does not name ([fix](TROUBLESHOOTING.md#401-token-client-not-accepted))                                                                                                                                                       |
+| `403 Scope 'mcp:read' required`                                    | the `mcp:read` scope                               | the user or service account has none of the three roles, or `mcp:read` is not a default scope on the client; seen with `OAUTH_ALLOW_ANY_AUDIENCE` on ([fix](TROUBLESHOOTING.md#403-scope-mcpread-required))                                                             |
 
 A `401 Token is invalid or expired` on a fresh token usually means the **resource server's** own
 introspection credentials are wrong, not the caller's. The two secrets are easy to conflate when

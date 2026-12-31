@@ -189,24 +189,38 @@ The server no longer starts in a configuration that leaves it open, or leaves a 
 a setting says that is intended. When it refuses, the error in its log names the setting. On a host
 that deploys with `od-deploy`, a release that refuses is rolled back, so change `server.env` first.
 
-| Deployment                                                                                                                     | What happens now                                                                                | What to change                                                                                                                                                                        |
-| ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| OAuth off and `HTTP_HOST` wider than loopback, such as an installer host with the old default bind                             | The server does not start                                                                       | Turn OAuth on, or set `HTTP_HOST=127.0.0.1`. `HTTP_ALLOW_UNAUTHENTICATED=true` restores the old behaviour. Re-running the installer writes it for a host that already has such a bind |
-| The image started with `docker run`, or in a pod, without OAuth                                                                | The server does not start                                                                       | The same. `HTTP_HOST` has to stay `0.0.0.0` there, so publish the port on loopback with `-p 127.0.0.1:6270:6270`                                                                      |
-| `docker/compose.yml`, reached from another machine                                                                             | Ports `6270` and `5672` are published on `127.0.0.1`                                            | `MCP_PUBLISH_ADDRESS=0.0.0.0` and `AMQP_PUBLISH_ADDRESS=0.0.0.0` in `docker/.env` restore the old behaviour. Turn OAuth on, and replace the broker's login, first                     |
-| OAuth on and `OAUTH_AUDIENCE` unset or empty                                                                                   | The server does not start                                                                       | Set it to the audience the realm emits. `OAUTH_ALLOW_ANY_AUDIENCE=true` restores the old behaviour                                                                                    |
-| OAuth on and `OAUTH_AUTHORIZATION_SERVER` unset                                                                                | The server does not start                                                                       | Set it to the issuer. `OAUTH_VALIDATE_ISSUER=false` restores the old behaviour                                                                                                        |
-| An authorization server whose introspection response has no `iss`                                                              | Tokens are refused with `401` `Token issuer not accepted`                                       | `OAUTH_ALLOW_MISSING_ISSUER=true` restores the old behaviour. Keycloak sends `iss`                                                                                                    |
-| OAuth on, a bind wider than loopback, and clients that reach the port over plain HTTP, with `NODE_ENV` other than `production` | Requests to `/mcp` are refused with `400` `HTTPS required for OAuth protected resources`        | Put a TLS-terminating proxy in front and name its hop in `TRUST_PROXY`. `OAUTH_REQUIRE_HTTPS=false` restores the old behaviour                                                        |
-| OAuth on, a loopback bind, and `NODE_ENV=production`                                                                           | Plain HTTP from this host is accepted. A request a proxy reports as plain HTTP is still refused | `OAUTH_REQUIRE_HTTPS=true` restores the old behaviour                                                                                                                                 |
-| A browser client, such as MCP Inspector, of a server bound wider than loopback, or of one with `HTTP_ALLOWED_HOSTS=*`          | Requests are refused with `403` `Invalid Origin: <origin>`                                      | List its origin in `HTTP_ALLOWED_ORIGINS`. `*` restores the old behaviour. Clients that are not browsers send no `Origin` and see no change                                           |
-| AMQP with `AMQP_URL` unset, or with the broker's `guest` login                                                                 | The server does not start                                                                       | Give the server a broker account of its own. `AMQP_ALLOW_GUEST_LOGIN=true` restores the old behaviour                                                                                 |
-| Podman, toolbox, distrobox or Kubernetes without this project's image, and `TRANSPORT_MODE` unset                              | The server serves stdio only, and `HTTP_HOST` defaults to `127.0.0.1`                           | Set `TRANSPORT_MODE=http,amqp` and `HTTP_HOST=0.0.0.0` to restore the old behaviour                                                                                                   |
-| `OAUTH_PROTECTED_ENDPOINTS` set                                                                                                | The variable is gone. It never protected a path                                                 | Remove it. OAuth protects `/mcp`, and `/health` reports that while OAuth is on                                                                                                        |
+| Deployment                                                                                                                     | What happens now                                                                                                       | What to change                                                                                                                                                                        |
+| ------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OAuth off and `HTTP_HOST` wider than loopback, such as an installer host with the old default bind                             | The server does not start                                                                                              | Turn OAuth on, or set `HTTP_HOST=127.0.0.1`. `HTTP_ALLOW_UNAUTHENTICATED=true` restores the old behaviour. Re-running the installer writes it for a host that already has such a bind |
+| The image started with `docker run`, or in a pod, without OAuth                                                                | The server does not start                                                                                              | The same. `HTTP_HOST` has to stay `0.0.0.0` there, so publish the port on loopback with `-p 127.0.0.1:6270:6270`                                                                      |
+| `docker/compose.yml`, reached from another machine                                                                             | Ports `6270` and `5672` are published on `127.0.0.1`                                                                   | `MCP_PUBLISH_ADDRESS=0.0.0.0` and `AMQP_PUBLISH_ADDRESS=0.0.0.0` in `docker/.env` restore the old behaviour. Turn OAuth on, and replace the broker's login, first                     |
+| OAuth on and `OAUTH_AUDIENCE` unset or empty                                                                                   | The server does not start                                                                                              | Set it to the audience the realm emits. `OAUTH_ALLOW_ANY_AUDIENCE=true` restores the old behaviour                                                                                    |
+| OAuth on and `OAUTH_AUTHORIZATION_SERVER` unset                                                                                | The server does not start                                                                                              | Set it to the issuer. `OAUTH_VALIDATE_ISSUER=false` restores the old behaviour                                                                                                        |
+| An authorization server whose introspection response has no `iss`                                                              | Tokens are refused with `401` `Token issuer not accepted`                                                              | `OAUTH_ALLOW_MISSING_ISSUER=true` restores the old behaviour. Keycloak sends `iss`                                                                                                    |
+| OAuth on, a bind wider than loopback, and clients that reach the port over plain HTTP, with `NODE_ENV` other than `production` | Requests to `/mcp` are refused with `400` `HTTPS required for OAuth protected resources`                               | Put a TLS-terminating proxy in front and name its hop in `TRUST_PROXY`. `OAUTH_REQUIRE_HTTPS=false` restores the old behaviour                                                        |
+| OAuth on, a loopback bind, and `NODE_ENV=production`                                                                           | Plain HTTP from this host is accepted. A request a proxy passed on without `X-Forwarded-Proto: https` is still refused | `OAUTH_REQUIRE_HTTPS=true` restores the old behaviour                                                                                                                                 |
+| A browser client, such as MCP Inspector, of a server bound wider than loopback, or of one with `HTTP_ALLOWED_HOSTS=*`          | Requests are refused with `403` `Invalid Origin: <origin>`                                                             | List its origin in `HTTP_ALLOWED_ORIGINS`. `*` restores the old behaviour. Clients that are not browsers send no `Origin` and see no change                                           |
+| AMQP with `AMQP_URL` unset, or with the broker's `guest` login                                                                 | The server does not start                                                                                              | Give the server a broker account of its own. `AMQP_ALLOW_GUEST_LOGIN=true` restores the old behaviour                                                                                 |
+| Podman, toolbox, distrobox or Kubernetes without this project's image, and `TRANSPORT_MODE` unset                              | The server serves stdio only, and `HTTP_HOST` defaults to `127.0.0.1`                                                  | Set `TRANSPORT_MODE=http,amqp` and `HTTP_HOST=0.0.0.0` to restore the old behaviour                                                                                                   |
+| `OAUTH_PROTECTED_ENDPOINTS` set                                                                                                | The variable is gone. It never protected a path                                                                        | Remove it. OAuth protects `/mcp`, and `/health` reports that while OAuth is on                                                                                                        |
 
 A host installed with `--with-oauth --public-url` has the audience, the issuer and a proxy already, and
 starts as it is. A fresh install without `--with-oauth` binds `127.0.0.1` (was `0.0.0.0`), and a re-run
 keeps the bind `server.env` has.
+
+## Limits on requests, tokens and sessions
+
+No setting has to change for the server to start. These clients and monitors see a difference:
+
+| Who                                                                                        | What happens now                                                                                                                                           | What to change                                                                                                                                                                         |
+| ------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A monitor on another host, or behind a proxy, that reads more than `status` from `/health` | It is sent `{"status":"healthy"}` alone                                                                                                                    | Run it on the server's host, or inside the container, or send a token with `mcp:read` ([Who sees what](OPERATIONS.md#who-sees-what)). `od-deploy` runs on the host and needs no change |
+| Anything that parses `amqp.error` or `amqp.recovery.lastError`                             | Each is one of a fixed set of words                                                                                                                        | Read the server's log for the text                                                                                                                                                     |
+| A client that sends a body over 1 MiB                                                      | `413`                                                                                                                                                      | `HTTP_MAX_BODY_BYTES=10485760` restores the old limit                                                                                                                                  |
+| Clients with more than 256 `POST /mcp` requests running at once, or 64 without a session   | `503` with `Retry-After` for the excess                                                                                                                    | `HTTP_MAX_CONCURRENT_REQUESTS=0` and `HTTP_MAX_STATELESS_REQUESTS=0` turn the limits off                                                                                               |
+| OAuth on, and an authorization server that is down or slow                                 | `503` instead of `401`, after at most 5 seconds. Tokens accepted in the last `OAUTH_TOKEN_CACHE_TTL` seconds keep working                                  | `OAUTH_INTROSPECTION_TIMEOUT_MS` gives a slow server longer                                                                                                                            |
+| OAuth on, and `OAUTH_TOKEN_CACHE_TTL`                                                      | It now limits how long every accepted token goes unchecked, so each token is asked about every 300 seconds. It used to apply only to a token without `exp` | A higher value means fewer calls, and a revocation noticed later                                                                                                                       |
+| OAuth on, and clients that share one session between users or OAuth clients                | `404` for all but the one that opened it                                                                                                                   | Open a session per caller                                                                                                                                                              |
 
 ## Moving to mcpod-dist-v2
 
@@ -356,6 +370,8 @@ tools refuse input they used to ignore. A spec that no longer loads does not sto
 | pass times to `mcp_od_zabbix_get_events` in another form than its description gives                | use an ISO 8601 date, Unix seconds, `now`, or an age such as `6h`. Any other text is now an error                                               |
 | filter Zabbix events or triggers by a host that may not exist                                      | expect an error. The filter used to be left out                                                                                                 |
 | treat a Zabbix host's `unavailable` as a fault                                                     | expect `unknown` for a host that Zabbix has not checked. It used to say `unavailable`                                                           |
+| pass `hostFilter` with `eventType` `discovery` or `autoregistration`                               | leave it out. These events belong to no host, and the call is now an error                                                                      |
+| read `value` of a Zabbix event that is not about a trigger                                         | expect `UP`, `DOWN`, `DISCOVERED` or `LOST` for `discovery`, `NORMAL` or `UNKNOWN` for `internal`, and `null` for `autoregistration`            |
 | run Zabbix queries that take longer than 45 seconds                                                | lower `limit` or narrow the filter. A call now ends then                                                                                        |
 | pass a Zabbix `limit` over 10,000, or not a whole number                                           | use 1 to 10,000                                                                                                                                 |
 | read `structuredContent` of a Zabbix list                                                          | expect a `query` next to `items`, with the hosts, window and limit used, and `limitReached`                                                     |
@@ -495,6 +511,91 @@ copy of the script, run step 1 once more. It changes nobody's access.
 Entries read `oauth:<user ID>` from each connection's next token on, with no new sign-in. Entries
 written before keep the client's ID. Anything you match on `oauth-client:` for a person has to match
 `oauth:` as well.
+
+## Permission levels
+
+Every tool call now needs a permission level: look, use or manage
+([Who can call tools](SECURITY_MODEL.md#who-can-call-tools)). Until now every accepted caller could call
+every tool. `MCP_TOOL_LEVELS=off` restores that, for all transports at once.
+
+| If callers connect                                                                        | What stops working after the upgrade                                                                                    | What to do                                                                                                                                  |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| with OAuth and this project's realm                                                       | Managing plugins, signing keys and stored credentials, and clearing the CMDB, for everybody. Looking and scanning go on | Provision the realm once, as below                                                                                                          |
+| with OAuth and another authorization server                                               | The same                                                                                                                | Have it issue `mcp:admin` to the accounts that manage ([the scopes](OAUTH_DEPLOYMENT.md#scopes-to-issue-from-another-authorization-server)) |
+| with OAuth and tokens that carry `mcp:read` but not `mcp:tools`                           | Scans and every other `use` tool as well                                                                                | Issue `mcp:tools` to the accounts that use the tools                                                                                        |
+| over AMQP                                                                                 | Managing                                                                                                                | `AMQP_MAX_LEVEL=manage` restores it, for everyone who can publish to the broker                                                             |
+| over HTTP without OAuth, to a server bound to loopback, from the same host                | Nothing                                                                                                                 | Nothing                                                                                                                                     |
+| over HTTP without OAuth in any other way, such as Docker Compose, a wider bind or a proxy | Managing                                                                                                                | `HTTP_UNAUTHENTICATED_LEVEL=manage` restores it, for everyone who can reach the port. Under Compose, set it in `docker/.env`                |
+| over stdio                                                                                | Nothing                                                                                                                 | Nothing                                                                                                                                     |
+
+### Provision the realm once
+
+Upgrade the server and run this in either order. A server that is upgraded first serves look and use to
+everyone who has access now, and its refusals name this command. A realm that is provisioned first works
+with the earlier server.
+
+1. From a checkout of this release, on an installer host as root:
+
+   ```bash
+   export KEYCLOAK_ADMIN_PASSWORD="$(sed -n 's/^KEYCLOAK_ADMIN_PASSWORD=//p' /etc/mcp-open-discovery/keycloak-admin.env)"
+   node scripts/keycloak-realm.js provision
+   ```
+
+   Under Compose alone, read the password from `docker/.env`. This creates the roles `mcp-viewer` and
+   `mcp-admin` beside `mcp-access`, which keeps look and use, and the scope `mcp:admin`. It gives
+   **`mcp-admin` to `mcpuser` alone**. If your own account has another name, add `--grant-admin NAME`, and
+   `mcpuser` does not get it. Add `--grant-admin-client ID` for a service that manages. Re-running the
+   installer does the same, for `mcpuser`.
+
+2. Have the server advertise the scope: set
+   `OAUTH_SUPPORTED_SCOPES=mcp:read mcp:tools mcp:resources mcp:admin` in
+   `/etc/mcp-open-discovery/server.env`, where the installer leaves a value it finds, or the same in quotes
+   in `docker/.env`, and restart the server. Do this after step 1, never before it. Without it, apps that
+   connect from now on do not register for the scope
+   ([Advertising `mcp:admin`](KEYCLOAK_PRODUCTION.md#advertising-mcpadmin)).
+
+3. See who has which level:
+
+   ```bash
+   node scripts/keycloak-realm.js verify
+   ```
+
+**Connections that exist need no new sign-in.** An app that a person with `mcp-admin` has connected can
+manage from its next token refresh on, within five minutes unless you raised the access token lifespan.
+
+**Every app a person signs in to has that person's level.** The consent page does not list `mcp:admin`; the
+text for `mcp:tools` says that it covers management when the account may manage. To give an app less, make an
+account for it with `mcp-access` or `mcp-viewer` only.
+
+## Keycloak 26.8
+
+`docker/compose.yml` runs Keycloak 26.8.4 (was 26.3.2). Compose recreates the container on the next `up`,
+and the installer on its next run. Keycloak then migrates its database, which the older release cannot use
+afterwards, so [back it up](KEYCLOAK_PRODUCTION.md#backup-and-restore) first.
+
+**Provision the realm once, before the new Keycloak starts.** Keycloak 26.6.2 and later let the server ask
+about a token only when the token names the server's own client. A realm set up earlier does not have that
+yet, and with the new Keycloak every request is then refused with `401 Token is invalid or expired`. The
+command is the one under [Permission levels](#provision-the-realm-once), and one run covers both. The
+installer runs it for you, right after it has started Keycloak.
+
+| If you                                                 | Then                                                                                                                                                    |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| run a Keycloak of your own, at any release             | run `provision` before you upgrade it to 26.6.2 or later ([Upgrading Keycloak](KEYCLOAK_PRODUCTION.md#upgrading-keycloak))                              |
+| set the realm up by hand                               | add an Audience mapper to the scope `mcp:read`, with **Included Client Audience** set to the client in `OAUTH_CLIENT_ID` and **Add to access token** on |
+| read `aud` in the realm's tokens in a program of yours | expect a list of two, the client and the public URL, where there was one text                                                                           |
+| keep Keycloak 26.3.2 for now                           | name that image in an [override file](INSTALL.md#overrides). The server works with both                                                                 |
+
+## The lab services
+
+The Compose profiles for a lab run RabbitMQ 4.3 (was 3.13), Zabbix 8.0 (was 6.4) and Alpine 3.25.
+
+| If you                                                       | Then                                                                                                                                 |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| added users or queues to the `amqp` profile's broker         | export the definitions first and import them after. A recreated broker container starts empty, whatever its release                  |
+| keep a RabbitMQ of your own                                  | follow its upgrade guide: 4.3 takes over the data of 4.2 only. The server works with 3.13 and 4.x                                    |
+| want to keep the `zabbix` profile's data                     | back up the volume `zabbix_postgres_data` first. Zabbix migrates its database when it first starts, and 6.4 cannot use it afterwards |
+| lower memory limits of `postgres-zabbix` in an override file | give it 1.5 GB, at least for the first start. Zabbix 8.0 loads its schema in one step that 512 MB is too little for                  |
 
 ## The `--disable-sigusr1` flag
 

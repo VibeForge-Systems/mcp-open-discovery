@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `scripts/creds-store.js migrate` only.
   - The key is not rotated while a stored secret cannot be read, as before, and the error now names the
     credential.
+- **`docker/compose.yml` runs Keycloak 26.8.4** (was 26.3.2). A realm set up by an earlier release has to
+  be **provisioned once more before the new Keycloak starts**, or every token is refused:
+  `node scripts/keycloak-realm.js provision`. The installer does it for you. Keycloak migrates its database,
+  so back it up first. [Upgrading](docs/UPGRADING.md#keycloak-268) has the steps.
+- **The lab profiles run RabbitMQ 4.3, Zabbix 8.0 and Alpine 3.25** (were 3.13, 6.4 and 3.24).
+  [Upgrading](docs/UPGRADING.md#the-lab-services) says how to keep data you have in them.
 - **Public names drop the internal `-3` suffix.** The defaults change; a deployment that sets these
   variables keeps its values. [Upgrading](docs/UPGRADING.md) lists what a deployment changes.
   - The AMQP exchange is `mcp-open-discovery.notifications` (`AMQP_EXCHANGE`, was
@@ -59,7 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `OAUTH_ALLOW_ANY_AUDIENCE=true` and `OAUTH_VALIDATE_ISSUER=false` waive them. A token without `iss`
     is refused unless `OAUTH_ALLOW_MISSING_ISSUER=true`.
   - With OAuth on, HTTPS is required on every bind but loopback, whatever `NODE_ENV` says.
-    `OAUTH_REQUIRE_HTTPS` decides it when set, and `false` accepts tokens over plain HTTP.
+    `OAUTH_REQUIRE_HTTPS` decides it when set, and `false` accepts tokens over plain HTTP. On a loopback
+    bind, a request that a proxy passed on needs `X-Forwarded-Proto: https`.
   - A request that carries an `Origin` header is refused on a bind wider than loopback unless
     `HTTP_ALLOWED_ORIGINS` lists the origin. `HTTP_ALLOWED_HOSTS=*` no longer turns the `Origin` check
     off, and `Access-Control-Allow-Origin` echoes the allowed origin. `HTTP_ALLOWED_ORIGINS=*`
@@ -69,6 +76,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     another image, a server without `TRANSPORT_MODE` serves stdio only.
   - `OAUTH_PROTECTED_ENDPOINTS` is gone. It changed what `/health` reported and protected nothing;
     `oauth.protectedEndpoints` now lists the path that needs a token, and is empty with OAuth off.
+- **`/health` sends its details to callers on the same host or with a token.** Anyone else, a proxy or
+  tunnel on the same host included, is sent `{"status":"healthy"}`. A monitor on another host that reads
+  other fields needs a token, or has to run on the server's host; under Docker, inside the container.
+  AMQP errors in it are one of a fixed set of words, and `GET /` no longer names the version
+  ([Upgrading](docs/UPGRADING.md#limits-on-requests-tokens-and-sessions)).
+- **A `POST /mcp` body over 1 MiB is answered `413`** (was 10 MB). `HTTP_MAX_BODY_BYTES` sets the limit.
+- **Requests in progress are limited.** Past 256 `POST /mcp` requests at once, or 64 without a session,
+  one more is answered `503`. `HTTP_MAX_CONCURRENT_REQUESTS` and `HTTP_MAX_STATELESS_REQUESTS` set the
+  limits, and `0` turns one off.
+- **Every tool call needs a permission level: look, use or manage.** Until now every accepted caller could
+  call every tool. `MCP_TOOL_LEVELS=off` restores that. [Who can call
+  tools](docs/SECURITY_MODEL.md#who-can-call-tools) lists the level of every built-in tool, and
+  [Upgrading](docs/UPGRADING.md#permission-levels) says what each deployment does.
+  - With OAuth, the token's scopes decide, at every call: `mcp:read` looks, `mcp:tools` uses and `mcp:admin`,
+    a new scope, manages. **Nobody can manage plugins or credentials over HTTP until the realm has been
+    provisioned once more**: `node scripts/keycloak-realm.js provision`. It adds the roles `mcp-admin`, for
+    `mcpuser` or the account `--grant-admin` names, and `mcp-viewer`. Connected apps need no new sign-in.
+    Then set `OAUTH_SUPPORTED_SCOPES` to advertise `mcp:admin`, so that apps which connect later get it.
+  - Another authorization server has to issue `mcp:admin` to the accounts that manage.
+  - AMQP callers have use. `AMQP_MAX_LEVEL=manage` restores the old behaviour.
+  - HTTP callers without OAuth have use, except a caller on the same host as a server bound to loopback.
+    `HTTP_UNAUTHENTICATED_LEVEL=manage` restores the old behaviour, under Docker Compose too.
+  - The tools of an installed plugin need use, and `toolLevels` in its manifest can raise one to manage.
+  - A refused call is a tool error with the code `insufficient_scope`, and the plugin audit log records it as
+    `tool_call_refused`.
 - **The plugin manifest schema's `$id`** is
   `https://www.mcp-open-discovery.org/schemas/mcp-plugin.schema.v2.json` (was on
   `mcp-open-discovery.io`), and the project website serves the schema at that URL. Manifests
@@ -298,6 +330,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - A plugin's description and capability names stay on one line in logs and in tool answers, and
     `mcp_od_store_verify` reports malformed checksum entries instead of failing.
   - The marketplace catalogue is read under limits on time and size.
+- **`POST /mcp` checks the token before it reads the body.** A request without a valid token is answered
+  while its body is still arriving, and takes none of the places for requests in progress.
+- **A revoked token is refused within `OAUTH_TOKEN_CACHE_TTL` seconds**, 300 by default. The setting now
+  bounds how long any accepted token goes unchecked. The cache is keyed by a hash of the token and has a
+  maximum size.
+- **Introspection is bounded.** A call has `OAUTH_INTROSPECTION_TIMEOUT_MS` to finish, 5 seconds by
+  default, follows no redirect, and reads a limited answer. A refused token is remembered for 30
+  seconds, requests with one token share one call, and at most 32 calls run at once. When the
+  authorization server gives no answer the request is refused with `503`.
+- **An HTTP session can be used only by the OAuth client and user that opened it.** Any other token is
+  answered `404`, like a session that does not exist. A notification stream is closed when the token
+  that opened it expires.
+- **`logging/setLevel` changes what the caller receives and nothing else.** `LOG_LEVEL` stays the level
+  every session starts from.
+- **Clients are not sent the message or stack of an unexpected server error.** They get
+  `Internal server error`; the details are in the server's log.
+- **One unhandled promise rejection no longer stops the server.** It is logged and counted, and more than
+  10 within a minute still stop it with status 1.
+
 - **Access to `/mcp` through the Keycloak realm is a role.** The realm issues the `mcp:` scopes, and the
   audience that comes with them, only to users and service accounts that hold the new realm role
   `mcp-access`. MCP clients still register themselves. **An existing realm has to be updated once, and
@@ -461,6 +512,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version. hono, which the MCP SDK brings in, moves to 4.13.28 for
   [GHSA-fchq-xxfc-3c5m](https://github.com/advisories/GHSA-fchq-xxfc-3c5m) (low); this server does
   not use its AWS Lambda adapters.
+- **`docker/keycloak-master-realm.json` is gone.** Nothing used it, and importing an export of the
+  `master` realm would give a Keycloak the administrator setup of another one.
 
 ### Changed
 
@@ -573,6 +626,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release was left `updating`, and no later boot activated it.
 - **An expired Zabbix session is renewed.** The tools looked for the reason in the wrong part of
   Zabbix's error, so calls failed until the server restarted.
+- **The server works with Keycloak 26.6.2 and later.** Those releases answer a client only about tokens
+  that name it, and the realm's tokens named the server's public URL alone, so every request was refused.
+  `scripts/keycloak-realm.js provision` now puts the server's own client in the audience as well, and
+  `verify` says when it is missing.
+- **The Zabbix lab's bootstrap can run again on Zabbix 8.0**, which has no `hostinterface.update`.
+- **The Zabbix tools work with Zabbix 7.0, 7.2 and 8.0.** They sent parameters that Zabbix does not
+  have, which 6.4 ignores and later versions refuse. Every tool was tried on 6.0, 6.4, 7.0, 7.2 and 8.0.
+  - Every call failed from 7.2 on, because the session was sent in a field that is gone. It is now sent
+    in the `Authorization` header there, and as before to older versions.
+  - `mcp_od_zabbix_get_problems` failed from 7.0 on. On older versions the hosts of a problem were always
+    empty, and are now given.
+  - `mcp_od_zabbix_get_alerts` with `actionIds` or `eventIds` failed from 7.0 on. **On older versions it
+    returned every alert.** It now returns the alerts asked for.
+  - `mcp_od_zabbix_host_discover` always returned an empty list of templates, and from 7.2 on an empty
+    list of groups. Both are now filled, also in the discovery claims.
+  - `mcp_od_zabbix_get_events` returned nothing for `discovery` and `autoregistration`, and only events
+    about triggers for `internal`. It now returns them all, and `value` uses the words of each kind.
+  - A list that Zabbix leaves out of its answer is now an error, not an empty list.
 - **Proxmox tables keep one row per record** when a name or a setting contains a line break, and show
   links and HTML in one as text. An answer that is not the list or object asked for is an error.
 - **SNMP lookups no longer hold up other sessions.** The check for the Net-SNMP programs and their
@@ -593,10 +664,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `mcp-request-message-id` on `notifications/cancelled` to the cancelled request's
     `correlationId`, and the server aborts that request. A cancellation without the header,
     from an older client, is acked and dropped, and the call runs to completion, as before.
-
-  A request that carries no correlation properties can no longer be cancelled at all, because a
-  cancellation naming the client's own id is now dropped. Such a request already received no
-  response. [Operating notes](docs/AMQP_SESSION_MODEL.md#8-operating-notes) has the details.
+    A request that carries no correlation properties can no longer be cancelled at all, because a
+    cancellation naming the client's own id is now dropped. Such a request already received no
+    response. [Operating notes](docs/AMQP_SESSION_MODEL.md#8-operating-notes) has the details.
 
   The client-side changes in 1.5.0 do not touch this server, which uses no `AMQPClientTransport`:
   `client.connect()` performs the `initialize` handshake, and `AMQPClientTransport.sessionId` is gone.
@@ -667,6 +737,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   regular expression that backtracks quadratically on a long run of slashes not at the end of the
   string; 100,000 of them took about 4 s. The server's own `MARKETPLACE_URL` is operator
   configuration, but the class is exported, so a caller could pass it untrusted input.
+- **With `LOG_LEVEL` unset, clients are sent log notifications from `info` up**, as documented. `debug`
+  ones were sent too.
 
 ### Added
 

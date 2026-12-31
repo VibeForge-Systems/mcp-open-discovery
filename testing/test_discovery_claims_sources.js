@@ -29,7 +29,9 @@ const LOGIN = { username: 'example-user', password: 'example-password' };
 function startZabbix(host) {
   return startHttp((res, hit) => {
     const { method, id } = JSON.parse(hit.body);
-    const result = method === 'user.login' ? 'session' : [{ hostid: '10', host, name: host, status: '0' }];
+    const lists = { hostgroups: [], parentTemplates: [], interfaces: [], tags: [] };
+    const results = { 'apiinfo.version': '6.4.21', 'user.login': 'session' };
+    const result = results[method] ?? [{ ...lists, hostid: '10', host, name: host, status: '0' }];
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ jsonrpc: '2.0', result, id }));
   });

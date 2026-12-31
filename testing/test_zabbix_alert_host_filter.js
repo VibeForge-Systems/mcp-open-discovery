@@ -84,6 +84,9 @@ function stubZabbix(resultsByMethod) {
   globalThis.fetch = async (url, init) => {
     const payload = JSON.parse(init.body);
     calls.push({ url: String(url), method: payload.method, params: payload.params });
+    if (payload.method === 'apiinfo.version') {
+      return jsonRpcOk('6.4.21');
+    }
     if (payload.method === 'user.login') {
       return jsonRpcOk('synthetic-session-id');
     }

@@ -30,7 +30,7 @@
     "start:http": "npm run build:ts && node --disable-sigusr1 -e \"process.env.TRANSPORT_MODE='http'; process.env.HTTP_PORT=process.env.HTTP_PORT || '6270'; require('./dist-ts/src/main.js')\"",
     "start:amqp": "npm run build:ts && node --disable-sigusr1 -e \"process.env.TRANSPORT_MODE='http,amqp'; process.env.HTTP_PORT=process.env.HTTP_PORT || '6270'; require('./dist-ts/src/main.js')\"",
     "test": "npm run build:ts && npm run test:smoke && npm run test:policy",
-    "test:smoke": "node testing/test_health_func.js && node testing/test_oauth_enforcement.js && node testing/test_oauth_scope_enforcement.js && node testing/test_oauth_token_identity.js && node testing/test_oauth_jwt_and_proxy.js && node testing/test_oauth_caller_identity.js && node testing/test_oauth_start_checks.js && node testing/test_transport_shutdown_releases_port.js && node testing/test_per_session_servers.js && node testing/test_config_env_parsing.js && node testing/test_transport_manager.js && node testing/test_transport_integration.js && node testing/test_amqp_transport.js && node testing/test_amqp_health_recovery.js && node testing/test_amqp_consumer_cancel.js && node testing/test_amqp_transport_errors_logged.js",
+    "test:smoke": "node testing/test_health_func.js && node testing/test_oauth_enforcement.js && node testing/test_oauth_scope_enforcement.js && node testing/test_oauth_token_identity.js && node testing/test_oauth_jwt_and_proxy.js && node testing/test_oauth_caller_identity.js && node testing/test_oauth_start_checks.js && node testing/test_oauth_introspection_limits.js && node testing/test_transport_shutdown_releases_port.js && node testing/test_per_session_servers.js && node testing/test_config_env_parsing.js && node testing/test_transport_manager.js && node testing/test_transport_integration.js && node testing/test_amqp_transport.js && node testing/test_amqp_health_recovery.js && node testing/test_amqp_consumer_cancel.js && node testing/test_amqp_transport_errors_logged.js",
     "test:ci": "npm run build && npm run test:smoke && npm run test:policy",
     "test:policy": "keep() { [ $r -eq 0 ] && r=$1 || true; }; r=0; npm run build:ts && npm run build:plugins && { npm run test:policy:integrity || keep $?; npm run test:policy:sandbox || keep $?; npm run test:policy:capabilities || keep $?; npm run test:policy:plugins || keep $?; npm run test:policy:contract || keep $?; exit $r; }",
     "test:policy:integrity": "node testing/run-suites.js integrity",
@@ -117,29 +117,28 @@
     "node": "^22.15.0 || >=24"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.1",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@vibeforge-systems/amqp-mcp-transport": "1.5.0",
     "adm-zip": "^0.6.0",
-    "ajv": "^8.17.1",
+    "ajv": "^8.21.0",
     "amqplib": "^2.4.3",
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "better-sqlite3": "^12.8.0",
     "express": "^5.1.0",
-    "net-snmp": "^3.10.1",
+    "net-snmp": "^3.29.3",
     "zod": "^4.6.7",
     "zod-to-json-schema": "^3.24.6"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/adm-zip": "^0.5.8",
     "@types/better-sqlite3": "^7.6.13",
     "@types/express": "^5.0.6",
     "@types/node": "^24.0.0",
-    "eslint": "^10.8.0",
-    "eslint-config-prettier": "^9.1.2",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
     "json-schema-to-zod": "^2.6.1",
-    "prettier": "^3.9.5",
+    "prettier": "^3.10.3",
     "typescript": "~5.5.4",
-    "typescript-eslint": "^8.63.0"
+    "typescript-eslint": "^8.77.0"
   }
 }
