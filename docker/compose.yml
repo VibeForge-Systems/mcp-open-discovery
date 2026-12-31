@@ -143,7 +143,7 @@ services:
       mcp-network:
 
   rabbitmq:
-    image: rabbitmq:3.13-management@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69
+    image: rabbitmq:4.3-management@sha256:4dd5091df47a8845d0f25425ffed8597a19921d60921d262709cead0405167f0
     profiles: ['amqp']
     ports:
       # The broker's accounts are the only access control the AMQP transport has,
@@ -206,7 +206,7 @@ services:
     # cleanly. Upstream regression, fixed for the 26.2.0 milestone —
     # keycloak/keycloak#36284. Pinned to a patch release so the runtime is
     # reproducible rather than drifting with a floating minor tag.
-    image: quay.io/keycloak/keycloak:26.3.2@sha256:98fab020a3a490aba0978f237e2a06cd0ea42bf149c6cf10f11c0aaf27728ff2
+    image: quay.io/keycloak/keycloak:26.8.4-2@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
     profiles: ['oauth']
     # Production mode. `start-dev` used an in-container H2 file database and
     # relaxed hostname checks, which is unsuitable for an instance reachable
@@ -329,7 +329,7 @@ services:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.40
 
   snmp-agent-1:
-    image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     profiles: ['snmp']
     ports:
       - '1161:161/udp'
@@ -351,7 +351,7 @@ services:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.10
 
   snmp-agent-2:
-    image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     profiles: ['snmp']
     ports:
       - '2161:161/udp'
@@ -373,7 +373,7 @@ services:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.11
 
   snmp-agent-3:
-    image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+    image: alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
     profiles: ['snmp']
     ports:
       - '3161:161/udp'
@@ -420,7 +420,7 @@ services:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.20
 
   zabbix-server:
-    image: zabbix/zabbix-server-pgsql:alpine-6.4-latest@sha256:3f71a3af492b4ba09b4232a7783fd4e1d8f316a5be6192b8f2d1eb6b2b312717
+    image: zabbix/zabbix-server-pgsql:alpine-8.0-latest@sha256:df488d6cf5335c650a44e07f0b86cd51c2fd4582f970491883902e3a3b1853ef
     profiles: ['zabbix']
     depends_on:
       postgres-zabbix:
@@ -458,7 +458,7 @@ services:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.21
 
   zabbix-web:
-    image: zabbix/zabbix-web-nginx-pgsql:alpine-6.4-latest@sha256:e809ef99abaaed4907750ec1365d92c37ed577e8b0c9b8af28f90ca93c0b7278
+    image: zabbix/zabbix-web-nginx-pgsql:alpine-8.0-latest@sha256:15cc88b2f7f8736de7d986240469b3336cfc75523c71a6e7346a62a62abdea8d
     profiles: ['zabbix']
     depends_on:
       - postgres-zabbix
@@ -527,7 +527,7 @@ services:
       mcp-network:
 
   zabbix-agent:
-    image: zabbix/zabbix-agent:alpine-6.4-latest@sha256:fde7bc129dec3a5b4991121a3c31c987065ad43065f06b3c8e9fa906765ea078
+    image: zabbix/zabbix-agent:alpine-8.0-latest@sha256:6140637b904820835525cd6d38d457ca55044b70f882a397d94745da821ba1fe
     profiles: ['zabbix']
     depends_on:
       - zabbix-server
@@ -554,7 +554,7 @@ services:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.23
 
   zabbix-agent-2:
-    image: zabbix/zabbix-agent:alpine-6.4-latest@sha256:fde7bc129dec3a5b4991121a3c31c987065ad43065f06b3c8e9fa906765ea078
+    image: zabbix/zabbix-agent:alpine-8.0-latest@sha256:6140637b904820835525cd6d38d457ca55044b70f882a397d94745da821ba1fe
     profiles: ['zabbix']
     depends_on:
       - zabbix-server
