@@ -203,42 +203,54 @@ export function sandboxPeerCheckProblem(platform: NodeJS.Platform = process.plat
   }
 }
 
-/** Refuses a request that the sandbox child sent. The verdict holds for the life of the connection. */
+const verdicts = new WeakMap<Socket, boolean>();
+let checkFailureLogged = false;
+
+/**
+ * Whether the sandbox child sent what arrives on this connection. The verdict holds for the life of
+ * the connection. Where the check cannot be made the answer is no, and the log says so once.
+ */
+export function isFromSandbox(socket: Socket): boolean {
+  if (childPids.size === 0) {
+    return false;
+  }
+  let fromSandbox = verdicts.get(socket);
+  if (fromSandbox === undefined) {
+    try {
+      fromSandbox = isSandboxPeer(socket);
+    } catch (error) {
+      fromSandbox = false;
+      if (!checkFailureLogged) {
+        checkFailureLogged = true;
+        logger.warn('Could not check whether a request came from the sandbox child, and served it', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    verdicts.set(socket, fromSandbox);
+  }
+  return fromSandbox;
+}
+
+/** Refuses a request that the sandbox child sent. */
 export function refuseSandboxPeers(): RequestHandler {
-  const verdicts = new WeakMap<Socket, boolean>();
-  let failureLogged = false;
+  const refusedConnections = new WeakSet<Socket>();
   let refusals = 0;
   let refusalLoggedAt = -Infinity;
   return (request, response, next) => {
     const { socket } = request;
-    let refused = verdicts.get(socket);
-    if (refused === undefined) {
-      try {
-        refused = isSandboxPeer(socket);
-      } catch (error) {
-        refused = false;
-        if (!failureLogged) {
-          failureLogged = true;
-          logger.warn('Could not check whether a request came from the sandbox child, and served it', {
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
-      if (childPids.size > 0) {
-        verdicts.set(socket, refused);
-      }
-      if (refused) {
-        refusals += 1;
-        const now = Date.now();
-        if (now - refusalLoggedAt >= REFUSAL_LOG_INTERVAL_MS) {
-          refusalLoggedAt = now;
-          logger.warn('Refused a connection to this server from its sandbox child', { sinceStart: refusals });
-        }
-      }
-    }
-    if (!refused) {
+    if (!isFromSandbox(socket)) {
       next();
       return;
+    }
+    if (!refusedConnections.has(socket)) {
+      refusedConnections.add(socket);
+      refusals += 1;
+      const now = Date.now();
+      if (now - refusalLoggedAt >= REFUSAL_LOG_INTERVAL_MS) {
+        refusalLoggedAt = now;
+        logger.warn('Refused a connection to this server from its sandbox child', { sinceStart: refusals });
+      }
     }
     response.status(403).json({
       jsonrpc: '2.0',
