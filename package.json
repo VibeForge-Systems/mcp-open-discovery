@@ -117,29 +117,28 @@
     "node": "^22.15.0 || >=24"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.1",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@vibeforge-systems/amqp-mcp-transport": "1.5.0",
     "adm-zip": "^0.6.0",
-    "ajv": "^8.17.1",
+    "ajv": "^8.21.0",
     "amqplib": "^2.4.3",
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "better-sqlite3": "^12.8.0",
     "express": "^5.1.0",
-    "net-snmp": "^3.10.1",
+    "net-snmp": "^3.29.3",
     "zod": "^4.6.7",
     "zod-to-json-schema": "^3.24.6"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/adm-zip": "^0.5.8",
     "@types/better-sqlite3": "^7.6.13",
     "@types/express": "^5.0.6",
     "@types/node": "^24.0.0",
-    "eslint": "^10.8.0",
-    "eslint-config-prettier": "^9.1.2",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
     "json-schema-to-zod": "^2.6.1",
-    "prettier": "^3.9.5",
+    "prettier": "^3.10.3",
     "typescript": "~5.5.4",
-    "typescript-eslint": "^8.63.0"
+    "typescript-eslint": "^8.77.0"
   }
 }
