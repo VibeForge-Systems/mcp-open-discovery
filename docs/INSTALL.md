@@ -242,9 +242,10 @@ the client that launches it.
 ## Docker Compose
 
 `docker/compose.yml` builds the image locally from this repository; no image is published to a
-registry. It needs Docker Engine with the Compose v2 plugin (`docker compose`). The
-`npm run docker:*` scripts wrap `docker compose -f docker/compose.yml`, so a host without Node.js
-can run the same commands directly.
+registry, and compose does not ask one for it (`pull_policy: never`). Do not start the stack with
+`--pull always`, which overrides that. It needs Docker Engine with the Compose v2 plugin
+(`docker compose`). The `npm run docker:*` scripts wrap `docker compose -f docker/compose.yml`, so a
+host without Node.js can run the same commands directly.
 
 1. Build the image. The build installs the dependencies and compiles the runtime and the built-in
    plugins inside the image, with the network access listed under [Network access](#network-access).

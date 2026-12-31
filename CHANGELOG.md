@@ -266,6 +266,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checked before use, and better-sqlite3 is compiled instead of downloaded in the installer,
   `od-deploy`, the image and CI. Dependabot raises images, actions and npm packages.
   [What is pinned](docs/INSTALL.md#what-is-pinned) also lists what is not.
+- **Compose builds the server image and never downloads it.** `docker compose up` builds it when it is
+  not there. Before, compose first asked a registry for an image with that name.
 - **The installer keeps secrets off command lines and out of readable files.** The broker password
   goes to `rabbitmqctl` on standard input, and a file with secrets has mode `0600` or `0640` from the
   moment it exists.

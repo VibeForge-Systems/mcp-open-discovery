@@ -4,6 +4,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
     image: vibeforgesystems/mcp-open-discovery:1.0.0-beta.1
+    pull_policy: never
     ports:
       - '127.0.0.1:6270:6270'
     environment:
