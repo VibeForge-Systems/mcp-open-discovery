@@ -322,7 +322,8 @@ A profile does not change what the server does. It stays HTTP-only with OAuth of
 - **`amqp`.** RabbitMQ 3.13 with the management plugin. It ships the login `mcp` / `discovery`
   (`RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`), and the server's compose default `AMQP_URL`
   is `amqp://mcp:discovery@rabbitmq:5672`. Port `5672` is published on loopback, and
-  `AMQP_PUBLISH_ADDRESS` publishes it elsewhere. Whoever logs in to the broker can call every tool
+  `AMQP_PUBLISH_ADDRESS` publishes it elsewhere. Whoever logs in to the broker can call the
+  server's tools, up to `AMQP_MAX_LEVEL`
   ([The AMQP transport](SECURITY_MODEL.md#the-amqp-transport)), so before the first start set both in
   `docker/.env` with `AMQP_URL` to match. To run the server's AMQP transport against it:
 
@@ -547,7 +548,7 @@ These are the options `scripts/install_ubuntu.sh --help` lists.
 
 ### AMQP clients on other machines
 
-Whoever logs in to the broker can call every tool
+Whoever logs in to the broker can call the server's tools, up to `AMQP_MAX_LEVEL`
 ([The AMQP transport](SECURITY_MODEL.md#the-amqp-transport)). To let other machines reach it, name
 the address of this host they connect to, and a certificate for it:
 

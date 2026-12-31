@@ -79,6 +79,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Requests in progress are limited.** Past 256 `POST /mcp` requests at once, or 64 without a session,
   one more is answered `503`. `HTTP_MAX_CONCURRENT_REQUESTS` and `HTTP_MAX_STATELESS_REQUESTS` set the
   limits, and `0` turns one off.
+- **Every tool call needs a permission level: look, use or manage.** Until now every accepted caller could
+  call every tool. `MCP_TOOL_LEVELS=off` restores that. [Who can call
+  tools](docs/SECURITY_MODEL.md#who-can-call-tools) lists the level of every built-in tool, and
+  [Upgrading](docs/UPGRADING.md#permission-levels) says what each deployment does.
+  - With OAuth, the token's scopes decide, at every call: `mcp:read` looks, `mcp:tools` uses and `mcp:admin`,
+    a new scope, manages. **Nobody can manage plugins or credentials over HTTP until the realm has been
+    provisioned once more**: `node scripts/keycloak-realm.js provision`. It adds the roles `mcp-admin`, for
+    `mcpuser` or the account `--grant-admin` names, and `mcp-viewer`. Connected apps need no new sign-in.
+    Then set `OAUTH_SUPPORTED_SCOPES` to advertise `mcp:admin`, so that apps which connect later get it.
+  - Another authorization server has to issue `mcp:admin` to the accounts that manage.
+  - AMQP callers have use. `AMQP_MAX_LEVEL=manage` restores the old behaviour.
+  - HTTP callers without OAuth have use, except a caller on the same host as a server bound to loopback.
+    `HTTP_UNAUTHENTICATED_LEVEL=manage` restores the old behaviour, under Docker Compose too.
+  - The tools of an installed plugin need use, and `toolLevels` in its manifest can raise one to manage.
+  - A refused call is a tool error with the code `insufficient_scope`, and the plugin audit log records it as
+    `tool_call_refused`.
 - **The plugin manifest schema's `$id`** is
   `https://www.mcp-open-discovery.org/schemas/mcp-plugin.schema.v2.json` (was on
   `mcp-open-discovery.io`), and the project website serves the schema at that URL. Manifests

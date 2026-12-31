@@ -22,6 +22,8 @@ import {
   logTokenValidationPosture,
   parseAllowedClientIds,
 } from './runtime/oauth';
+import { callerLevelSourceFor, configureToolLevels } from './tool-levels/caller';
+import { DEFAULT_CALLER_LEVEL, DEFAULT_TOOL_LEVEL_SETTINGS, parseToolLevel } from './tool-levels/levels';
 import { clearManagedTransports } from './runtime/transport-state';
 import {
   isContainerEnvironment,
@@ -217,6 +219,12 @@ export function createAppConfig(): AppConfig {
     oauth: {
       enabled: booleanEnv('OAUTH_ENABLED'),
       realm: process.env.OAUTH_REALM || 'mcp-open-discovery',
+      // What the metadata and an insufficient_scope challenge advertise, and what an app then registers
+      // for and asks for. mcp:admin is not in the default: an authorization server that does not define
+      // it answers a request that names it with invalid_scope, and nobody could sign in. A realm that
+      // scripts/keycloak-realm.js has provisioned defines it, and there it should be advertised, because
+      // an app that names scopes when it registers is given those and none of the realm's defaults.
+      // Tried on Keycloak 26.3.2 in testing/test_keycloak_levels_live.js, both ways.
       supportedScopes: (process.env.OAUTH_SUPPORTED_SCOPES || 'mcp:read mcp:tools mcp:resources')
         .split(' ')
         .filter(Boolean),
@@ -272,6 +280,11 @@ export function createAppConfig(): AppConfig {
       allowInsecureHttp: booleanEnv('CLAIMS_ALLOW_INSECURE_HTTP'),
       allowCallerSources: booleanEnv('CLAIMS_ALLOW_CALLER_SOURCES'),
     }),
+    toolLevels: {
+      enforced: booleanEnv('MCP_TOOL_LEVELS'),
+      amqp: parseToolLevel('AMQP_MAX_LEVEL', process.env.AMQP_MAX_LEVEL) ?? DEFAULT_CALLER_LEVEL,
+      httpUnauthenticated: parseToolLevel('HTTP_UNAUTHENTICATED_LEVEL', process.env.HTTP_UNAUTHENTICATED_LEVEL),
+    },
   };
 
   assertOAuthTokenChecks(config.oauth, { allowAnyAudience: booleanEnv('OAUTH_ALLOW_ANY_AUDIENCE') });
@@ -279,6 +292,25 @@ export function createAppConfig(): AppConfig {
     assertAmqpLoginAllowed(config.amqp.url, booleanEnv('AMQP_ALLOW_GUEST_LOGIN'));
   }
   return config;
+}
+
+/** What a caller may do on each transport this server starts, stated once at start. */
+function logToolLevels({ toolLevels = DEFAULT_TOOL_LEVEL_SETTINGS, transportModes, oauth }: AppConfig): void {
+  if (!toolLevels.enforced) {
+    logger.warn(
+      'MCP_TOOL_LEVELS is off: every caller a transport accepts may call every tool, plugin installs included',
+    );
+    return;
+  }
+  const http = oauth.enabled
+    ? 'by the scopes of the token'
+    : (toolLevels.httpUnauthenticated ??
+      `${DEFAULT_CALLER_LEVEL}, or manage for a caller on this host at a loopback bind`);
+  logger.info('Tool permission levels', {
+    ...(transportModes.includes('stdio') ? { stdio: 'manage' } : {}),
+    ...(transportModes.includes('http') ? { http } : {}),
+    ...(transportModes.includes('amqp') ? { amqp: toolLevels.amqp } : {}),
+  });
 }
 
 function buildServerShell(): McpServer {
@@ -312,7 +344,7 @@ export async function createSessionServer(transport?: TransportMode): Promise<Mc
 
   const server = buildServerShell();
   server.server.setRequestHandler(SetLevelRequestSchema, createSetLevelHandler(transport) as never);
-  await attachSessionServer(server);
+  await attachSessionServer(server, callerLevelSourceFor(transport));
   return server;
 }
 
@@ -388,6 +420,8 @@ export async function startServer(config: AppConfig = createAppConfig()): Promis
   // Which token checks are actually in force, stated once. A gap nobody can see is one nobody
   // closes, and "audience is not validated" is exactly that kind of gap.
   logTokenValidationPosture(config.oauth);
+  configureToolLevels(config.toolLevels);
+  logToolLevels(config);
 
   // BEFORE plugins bootstrap, so the very first activation fan-out already carries the sink. Wired
   // unconditionally: extraction and the per-call preview are always available, and the enabled

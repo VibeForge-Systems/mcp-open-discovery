@@ -153,7 +153,8 @@ dynamically, which a per-client mapper would not.
 So a token without `mcp:read` is refused either way: it fails the
 audience check first (401), or with `OAUTH_ALLOW_ANY_AUDIENCE` on the scope check (403). If you create a dedicated
 ServiceNow client rather than reusing the shipped one, assign `mcp:read`, `mcp:tools` and
-`mcp:resources` as **default** client scopes, and give its service account the `mcp-access` role,
+`mcp:resources` as **default** client scopes, and give its service account the `mcp-access` role (or `mcp-admin`, with `--grant-admin-client`, if
+ServiceNow is to manage plugins or credentials),
 without which Keycloak leaves those scopes out of the token:
 `node scripts/keycloak-realm.js provision --grant-client <client id>`
 ([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)). With Authorization Code, the user who

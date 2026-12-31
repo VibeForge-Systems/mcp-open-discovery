@@ -24,6 +24,7 @@ import type {
 } from '../types';
 import {
   auditLog,
+  auditRefusedCall,
   auditRefusedInstall,
   deleteExtractionRecords,
   copyDisabledCapabilities,
@@ -47,10 +48,13 @@ import {
 import {
   applyCapturedRegistrations,
   createAppliedRegistrations,
+  createCaptureProxy,
   type AppliedRegistrations,
   type CapturedRegistrations,
+  type ToolCallGuard,
   type TrackedRegistration,
 } from './plugin-loader';
+import { singleLine } from './manifest-validation';
 import { describeActivationFailure } from './activation-failure';
 import { booleanEnv } from '../runtime/boolean-env';
 import { BUILTIN_SOURCE_ROOT, APP_ROOT, resolvePluginsRoot } from '../runtime/app-root';
@@ -62,6 +66,10 @@ import {
   withDirectoryClaim,
 } from './directory-claims';
 import { getDiscoveryClaimSink, registerDiscoveryClaimToolsOn } from '../discovery-claims/runtime';
+import type { CallerLevelSource } from '../tool-levels/caller';
+import { createToolCallGuard, type RefusedCall } from '../tool-levels/guard';
+import { LEVEL_SCOPES } from '../tool-levels/levels';
+import { requiredLevelOfHostTool, requiredLevelsOf, type RequiredLevel } from '../tool-levels/table';
 import { primeCapabilityHandlers } from './capability-priming';
 import { assertContainedIn, pluginId, PLUGIN_ID_MAX_LENGTH } from './manifest-identity';
 import type { SandboxRestartResult } from '../sandbox/supervisor';
@@ -94,6 +102,11 @@ let mcpServerRef: McpServer | null = null;
 const sessionServers = new Set<McpServer>();
 
 const activeRegistrations = new Map<string, CapturedRegistrations>();
+
+// The level each active plugin's tools need, and where each session server gets its callers' levels.
+// A server with no entry is one nothing checks: the template, or a session attached with null.
+const requiredLevels = new Map<string, RequiredLevel>();
+const callerLevels = new WeakMap<McpServer, CallerLevelSource>();
 
 // The reverse of activeRegistrations: what each server would have to be told to
 // forget. Keyed by server first because a handle only removes a capability from
@@ -393,6 +406,39 @@ function applyCapabilityGates(server: McpServer, pluginIdValue: string): void {
   }
 }
 
+/**
+ * The check for one plugin's tools on one session server, or undefined where nothing is checked. A
+ * plugin whose levels are not known needs the highest.
+ */
+function toolCallGuardFor(server: McpServer, pluginIdValue: string): ToolCallGuard | undefined {
+  const callerLevel = callerLevels.get(server);
+  return (
+    callerLevel &&
+    createToolCallGuard(callerLevel, requiredLevels.get(pluginIdValue) ?? (() => 'manage'), (call) =>
+      recordRefusedCall(call, pluginIdValue),
+    )
+  );
+}
+
+/** Log and audit a refused call. It stays refused when the audit cannot be written. */
+function recordRefusedCall({ toolName, actor, needed, caller }: RefusedCall, pluginIdValue: string | null): void {
+  const detail = {
+    tool: toolName,
+    needed: LEVEL_SCOPES[needed],
+    held: caller.level ? LEVEL_SCOPES[caller.level] : 'none',
+    decidedBy: caller.decidedBy,
+  };
+  logger.warn('Refused a tool call: the caller lacks the permission level', { ...detail, actor });
+  try {
+    auditRefusedCall(pluginIdValue === null ? undefined : getPlugin(pluginIdValue), actor, detail);
+  } catch (error) {
+    logger.error('Could not record a refused tool call in the audit log', {
+      tool: toolName,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
 // Apply a captured set to one server and keep the handles that reverse it.
 async function applyTracked(server: McpServer, pluginIdValue: string, captured: CapturedRegistrations): Promise<void> {
   const applied = beginTracking(server, pluginIdValue);
@@ -418,7 +464,13 @@ async function applyTracked(server: McpServer, pluginIdValue: string, captured: 
     // never connected to a transport and therefore could never emit anything. The sandbox child
     // calls that function with three arguments and so is handed no sink at all, which is what
     // makes observing a routed tool call happen exactly once, in this process.
-    await applyCapturedRegistrations(server, captured, applied, getDiscoveryClaimSink(pluginIdValue));
+    await applyCapturedRegistrations(
+      server,
+      captured,
+      applied,
+      getDiscoveryClaimSink(pluginIdValue),
+      toolCallGuardFor(server, pluginIdValue),
+    );
     // Before this server can serve anyone: these registrations are brand new and default to
     // enabled, so a capability the operator gated off would otherwise be live here.
     applyCapabilityGates(server, pluginIdValue);
@@ -850,6 +902,7 @@ function unregisterCaptured(pluginIdValue: string): CapturedRemovalOutcome {
   // plugin being deactivated — and, because the entry is gone by the time it
   // finishes, could never have it removed again.
   activeRegistrations.delete(pluginIdValue);
+  requiredLevels.delete(pluginIdValue);
 
   // Targets are read after the delete so sessions that attached during it are
   // included rather than missed by a stale snapshot. The sweep itself never
@@ -1154,10 +1207,17 @@ export function setMcpServer(server: McpServer): void {
  * after startup sees the same tools as one that connected before. Safe to call
  * more than once for the same server: the set de-duplicates, and the replay is
  * skipped when it is already known.
+ *
+ * `callerLevel` says what the caller of each tool call may do. It is a required argument so that every
+ * place in this server that opens a session has to decide; null checks nothing.
  */
-export async function attachSessionServer(server: McpServer): Promise<void> {
+export async function attachSessionServer(server: McpServer, callerLevel: CallerLevelSource | null): Promise<void> {
   if (sessionServers.has(server)) {
     return;
+  }
+  // First: a plugin that activates while this runs reaches the server through the set.
+  if (callerLevel) {
+    callerLevels.set(server, callerLevel);
   }
   sessionServers.add(server);
 
@@ -1194,16 +1254,25 @@ export async function attachSessionServer(server: McpServer): Promise<void> {
   // The claims verbs are HOST capabilities: they read a store that lives in this process and they
   // open an outbound connection, neither of which is a plugin's business. Registered per session
   // for the same reason the priming above is, and a no-op until claims are configured.
-  const claimTools = registerDiscoveryClaimToolsOn(server, (message) =>
+  //
+  // Captured and applied like a plugin's, so they pass the same permission check.
+  const reportClaimTools = (message: string): void =>
     logger.warn('Could not register the discovery-claim tools on a new session server', {
       target: describeTarget(server),
       error: message,
-    }),
-  );
-  if (claimTools === 'registered') {
-    logger.debug('Registered the discovery-claim tools on a new session server', {
-      target: describeTarget(server),
     });
+  const claimTools: CapturedRegistrations = { tools: [], resources: [], prompts: [] };
+  if (registerDiscoveryClaimToolsOn(createCaptureProxy(server, claimTools), reportClaimTools) === 'registered') {
+    const guard =
+      callerLevel && createToolCallGuard(callerLevel, requiredLevelOfHostTool, (call) => recordRefusedCall(call, null));
+    try {
+      await applyCapturedRegistrations(server, claimTools, undefined, undefined, guard ?? undefined);
+      logger.debug('Registered the discovery-claim tools on a new session server', {
+        target: describeTarget(server),
+      });
+    } catch (error) {
+      reportClaimTools(error instanceof Error ? error.message : String(error));
+    }
   }
 
   for (const [pluginIdValue, captured] of activeRegistrations) {
@@ -1740,6 +1809,12 @@ async function activatePluginCapabilities(
     disabled.prompts,
   );
 
+  requiredLevels.set(
+    pluginIdValue,
+    requiredLevelsOf({ manifest, isBuiltin, toolNames: produced.captured.tools.map((tool) => tool.name) }, (problem) =>
+      logger.warn(`Permission levels of plugin ${pluginIdValue}: ${singleLine(problem)}`),
+    ),
+  );
   activeRegistrations.set(pluginIdValue, produced.captured);
   await fanOutCaptured(pluginIdValue, produced.captured);
 

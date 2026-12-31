@@ -10,10 +10,76 @@ cost.
 
 ## Who can call tools
 
-The server authorizes no caller per tool. Every tool it serves, plugin installs and the use of
-stored credentials among them, is open to every caller a transport accepts. Which transports run, and who can reach them, is the whole of the access control.
-[Who sees what](OPERATIONS.md#who-sees-what) lists what the HTTP routes outside `/mcp` answer without a
-token.
+Two things decide it: which callers a transport accepts, and which **permission level** each of them has.
+Every tool needs one of three levels, and a level includes the ones before it.
+
+| Level  | Scope       | What it allows                                                                                                                        |
+| ------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| look   | `mcp:read`  | Read what the server has stored and its own status. Prompts and resources need no more                                                |
+| use    | `mcp:tools` | Everything that touches the network or another system, or that writes discovery data. A scan is here although it changes nothing      |
+| manage | `mcp:admin` | Install, update, remove and switch plugins and capabilities, change signing keys and stored credentials, and wipe or migrate the CMDB |
+
+| Caller                                                          | Level                                                                                                                                           |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| HTTP with OAuth on                                              | The highest of the three scopes in the token of **this request**. A refreshed token counts from the next call on, in the same session           |
+| HTTP with OAuth off                                             | use, or what `HTTP_UNAUTHENTICATED_LEVEL` says                                                                                                  |
+| HTTP with OAuth off, a loopback bind, and a caller on this host | manage, unless `HTTP_UNAUTHENTICATED_LEVEL` is set. A request with a forwarding header came through a proxy, so it is not a caller on this host |
+| AMQP                                                            | use, or what `AMQP_MAX_LEVEL` says                                                                                                              |
+| stdio                                                           | manage: it is the person who started the server                                                                                                 |
+
+[Permission levels](ENVIRONMENT_VARIABLES.md#permission-levels) defines the settings, `MCP_TOOL_LEVELS=off`
+among them, which turns the levels off.
+
+**A refused call is a tool error.** It has `isError: true`, a text that names the missing permission and
+who can give it, and `structuredContent` with `code: "insufficient_scope"`, `required_level`,
+`required_scope` and `caller_level`. It is not an HTTP `403` with a challenge: a client answers one of
+those with a new sign-in, which cannot add a permission that belongs to the account. The plugin audit log
+records it as `tool_call_refused`, with who called which tool and what was missing, never the arguments.
+`tools/list` shows every tool to everyone.
+
+**An app has the level of the person who signed in to it.** Every app that a person signs in to can do
+all that the person can, plugin installs included if the account may manage, and the consent page does not
+list `mcp:admin` by name. To give an app less, sign in to it with an account that has less
+([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)).
+
+### The level of each tool
+
+The table is in the host, `src/tool-levels/table.ts`. A tool's own annotations describe it to a client and
+never decide its level. `host` stands for the two tools the server registers itself.
+
+| Plugin           | Look                                                                                                                                                                        | Use                                                                                                                                                                                                                                                                                                                                    | Manage                                                                                                                                                                                                                                                            |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `credentials`    | `mcp_od_credentials_list`, `mcp_od_credentials_get`                                                                                                                         | none                                                                                                                                                                                                                                                                                                                                   | `mcp_od_credentials_add`, `mcp_od_credentials_update`, `mcp_od_credentials_remove`, `mcp_od_credentials_rotate_key`, `mcp_od_credentials_reveal`                                                                                                                  |
+| `marketplace`    | `mcp_od_store_list`, `mcp_od_store_list_policies`, `mcp_od_store_search`, `mcp_od_store_show`, `mcp_od_store_verify`, `mcp_od_store_rescan`, `mcp_od_store_security_report` | none                                                                                                                                                                                                                                                                                                                                   | `mcp_od_store_install`, `mcp_od_store_remove`                                                                                                                                                                                                                     |
+| `memory-cmdb`    | `mcp_od_memory_get`, `mcp_od_memory_query`, `mcp_od_memory_stats`                                                                                                           | `mcp_od_memory_set`, `mcp_od_memory_merge`, `mcp_od_memory_save`                                                                                                                                                                                                                                                                       | `mcp_od_memory_clear`, `mcp_od_memory_rotate_key`, `mcp_od_memory_migrate_from_filesystem`                                                                                                                                                                        |
+| `net-utils`      | none                                                                                                                                                                        | `mcp_od_net_arp`, `mcp_od_net_ifconfig`, `mcp_od_net_netstat`, `mcp_od_net_nslookup`, `mcp_od_net_ping`, `mcp_od_net_route`, `mcp_od_net_telnet`, `mcp_od_net_wget`, `mcp_od_net_whois`                                                                                                                                                | none                                                                                                                                                                                                                                                              |
+| `nmap`           | none                                                                                                                                                                        | `mcp_od_nmap_ping_scan`, `mcp_od_nmap_tcp_connect_scan`, `mcp_od_nmap_tcp_syn_scan`, `mcp_od_nmap_udp_scan`, `mcp_od_nmap_version_scan`                                                                                                                                                                                                | none                                                                                                                                                                                                                                                              |
+| `openapi-bridge` | `openapi_bridge_list_specs`, `openapi_bridge_status`                                                                                                                        | none                                                                                                                                                                                                                                                                                                                                   | none                                                                                                                                                                                                                                                              |
+| `proxmox`        | none                                                                                                                                                                        | `mcp_od_proxmox_cluster_resources`, `mcp_od_proxmox_get_container_details`, `mcp_od_proxmox_get_metrics`, `mcp_od_proxmox_get_node_details`, `mcp_od_proxmox_get_vm_details`, `mcp_od_proxmox_list_containers`, `mcp_od_proxmox_list_networks`, `mcp_od_proxmox_list_nodes`, `mcp_od_proxmox_list_storage`, `mcp_od_proxmox_list_vms`  | none                                                                                                                                                                                                                                                              |
+| `registry-tools` | `mcp_od_registry_list_plugins`, `mcp_od_registry_list_signing_keys`, `mcp_od_registry_audit_log`                                                                            | `mcp_od_registry_list_available`                                                                                                                                                                                                                                                                                                       | `mcp_od_registry_install`, `mcp_od_registry_update`, `mcp_od_registry_activate`, `mcp_od_registry_deactivate`, `mcp_od_registry_enable_capability`, `mcp_od_registry_disable_capability`, `mcp_od_registry_add_signing_key`, `mcp_od_registry_revoke_signing_key` |
+| `snmp`           | none                                                                                                                                                                        | `mcp_od_snmp_close_session`, `mcp_od_snmp_create_session`, `mcp_od_snmp_device_inventory`, `mcp_od_snmp_discover`, `mcp_od_snmp_get`, `mcp_od_snmp_get_next`, `mcp_od_snmp_interface_discovery`, `mcp_od_snmp_network_topology`, `mcp_od_snmp_service_discovery`, `mcp_od_snmp_system_health`, `mcp_od_snmp_table`, `mcp_od_snmp_walk` | none                                                                                                                                                                                                                                                              |
+| `zabbix`         | none                                                                                                                                                                        | `mcp_od_zabbix_get_alerts`, `mcp_od_zabbix_get_events`, `mcp_od_zabbix_get_inventory`, `mcp_od_zabbix_get_metrics`, `mcp_od_zabbix_get_problems`, `mcp_od_zabbix_get_triggers`, `mcp_od_zabbix_host_discover`                                                                                                                          | none                                                                                                                                                                                                                                                              |
+| `host`           | `mcp_od_claims_pending`                                                                                                                                                     | `mcp_od_claims_assert`                                                                                                                                                                                                                                                                                                                 | none                                                                                                                                                                                                                                                              |
+
+- `mcp_od_credentials_get` returns masked values. The secret comes only from `mcp_od_credentials_reveal`,
+  which exists with `MCP_CREDS_ALLOW_REVEAL` on. An argument named `reveal` on the first would need manage
+  too; it takes none now.
+- A tool that `openapi-bridge` makes from an operation in your API description needs use, whatever its HTTP
+  method. Leave operations out of the description, or `exclude` them, to keep them from people with use.
+- A built-in tool that has no row needs manage, and `testing/test_tool_levels.js` fails for it.
+
+### The tools of an installed plugin
+
+Every tool of a plugin that is not built in needs use. `toolLevels` in its manifest can raise one to manage
+([Raising a tool to manage](PLUGIN_AUTHORING.md#raising-a-tool-to-manage)). It cannot lower one: `look` is
+ignored and logged. A tool that takes the name of a built-in tool needs at least what the built-in needs,
+so an updated copy of a built-in plugin does not open anything.
+
+The field is as well protected as the rest of the manifest. A signature by
+[a key the server ships with](#the-keys-the-server-ships-with) covers it. A signature by a key you added
+covers `dist.hash` alone, so whoever can alter such a bundle on its way to you can remove the raise, and the
+tool then needs use. That plugin's code runs with the server's privileges in either case
+([Plugin execution](#plugin-execution-what-the-permission-model-does-and-does-not-do)).
 
 ### The HTTP transport
 
@@ -22,7 +88,7 @@ token.
 loopback. `scripts/install_ubuntu.sh` binds loopback, or `0.0.0.0` with `--with-oauth`, unless
 `--bind` names another address. OAuth is off unless `OAUTH_ENABLED` turns it on.
 
-With OAuth off, `/mcp` serves every tool to anyone who can reach the port, so on a bind wider than
+With OAuth off, `/mcp` serves anyone who can reach the port, so on a bind wider than
 loopback the server refuses to start unless `HTTP_ALLOW_UNAUTHENTICATED` is on
 (`src/transports/core/exposure.ts`). What decides is the address the socket bound. Compose sets the
 variable, because its published port is on loopback, and the installer writes it for an explicit
@@ -30,14 +96,15 @@ variable, because its published port is on loopback, and the installer writes it
 `docker run` without OAuth stops with an error that names it.
 
 With OAuth on, `/mcp` requires a bearer token that carries `mcp:read`
-(`startStreamableHttpTransport` in `src/transports/core/streamable-http-transport.ts`), and that
-one scope reaches every tool. The token's issuer and audience are checked,
+(`startStreamableHttpTransport` in `src/transports/core/streamable-http-transport.ts`), and the token's
+scopes decide the level. The token's issuer and audience are checked,
 and the server does not start until both are configured or their opt-outs are set. On every bind but
 loopback a request that did not arrive over HTTPS is refused before its token is read
 (`OAUTH_REQUIRE_HTTPS`).
 [What the server is, and what it is not](OAUTH_DEPLOYMENT.md#what-the-server-is-and-what-it-is-not)
 lists every check and what turns it on. In the installer's realm MCP clients register themselves, and
-a token carries `mcp:read` only when the user or service account behind it holds the `mcp-access` role
+a token carries `mcp:read` only when the user or service account behind it holds one of the roles
+`mcp-viewer`, `mcp-access` and `mcp-admin`
 ([Who gets access](KEYCLOAK_PRODUCTION.md#who-gets-access)). Never set
 `OAUTH_ALLOW_DEV_TOKENS` on a server anything
 else can reach: [HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth) says what it accepts
@@ -93,8 +160,8 @@ the server whatever address is published.
 ### The AMQP transport
 
 OAuth covers the HTTP `/mcp` route only. The AMQP transport (`src/transports/amqp/amqp-transport.ts`)
-checks no token, so anyone who can publish to the broker the server consumes from can call every
-tool. The broker's accounts and its network reach are the access control, so the server does not start
+checks no token, so anyone who can publish to the broker the server consumes from is a caller, with the
+level `AMQP_MAX_LEVEL` gives all of them. The broker's accounts and its network reach are the access control, so the server does not start
 AMQP on the broker's built-in `guest` login unless `AMQP_ALLOW_GUEST_LOGIN` is on. The `amqp` compose
 profile's are under [Shipped default credentials](#shipped-default-credentials), and the Ubuntu
 installer's broker, which listens on loopback unless it is told otherwise, is under
@@ -417,10 +484,8 @@ external binaries, it is the one control the server itself offers over whether a
   because the SDK's own gate does not cover templates. For a routed plugin the sandbox supervisor's
   gate refuses the read ([How the gate is wired](PLUGIN_SANDBOX_DESIGN.md#61-how-the-gate-is-wired)).
   Every installed plugin is in-process, and no built-in plugin registers a template.
-- **It is not an access control.** `mcp_od_registry_enable_capability` checks nothing beyond what
-  the transport checked, so any client that can call tools, with OAuth on any token carrying
-  `mcp:read`, can serve again what an operator disabled. The gate decides what is served, not who
-  may change that. The audit log records each change under the caller's actor
+- **It is not an access control.** Every caller with the manage level can serve again what an operator
+  disabled. The gate decides what is served, not who may change that. The audit log records each change under the caller's actor
   ([the audit trail](#the-audit-trail)).
 - **It covers registry-tools' own tools too.** With `mcp_od_registry_enable_capability` disabled, no
   caller can serve a disabled capability again over MCP, across restarts as well. The decision is
@@ -443,7 +508,7 @@ external binaries, it is the one control the server itself offers over whether a
   anything that can read the data directory while the key file is there, or from code in the
   server process, which holds the key.
 - **No tool returns a secret unless the operator allows it.** `mcp_od_credentials_get` masks every
-  secret. `mcp_od_credentials_reveal` returns them, to any caller that can call tools, and is
+  secret. `mcp_od_credentials_reveal` returns them, to any caller with the manage level, and is
   registered only with `MCP_CREDS_ALLOW_REVEAL` on.
 - **A secret stays with the destination it was stored for.** Changing the scheme, host or port a
   credential is sent to, or turning `verify_ssl` off, needs every secret the record holds in the same
@@ -487,7 +552,7 @@ shipped:
 The other logins listen on loopback or on no published port, so the host itself and every container on
 the compose network can use them. The `amqp` profile's broker accepts `mcp` / `discovery`
 (`RABBITMQ_DEFAULT_USER` and `RABBITMQ_DEFAULT_PASS`), and once the server runs its AMQP transport
-against it, whoever logs in can call every tool. Replace that login before the first start, and always
+against it, whoever logs in can scan with it and use the stored credentials. Replace that login before the first start, and always
 before setting `AMQP_PUBLISH_ADDRESS`. The rest are Keycloak's bootstrap admin `admin` / `admin`, the
 Zabbix frontend's `Admin` / `zabbix`, the RabbitMQ management UI's `mcp` / `discovery`, and the
 database passwords `change_me_dev_only`. Replace each before a profile holds anything you care
@@ -495,7 +560,7 @@ about.
 
 ## The audit trail
 
-Plugin installs, refused ones included, activations, deactivations, updates, capability gates and
+Tool calls refused for the caller's level, plugin installs, refused ones included, activations, deactivations, updates, capability gates and
 uninstalls, and every change to the trust store, are recorded under the caller's actor. The plugin audit
 log keeps the newest 10,000 entries and a count of the older ones.
 [Who an entry names](PLUGIN_OPERATIONS.md#auditing-installed-plugins) defines the actors. An actor

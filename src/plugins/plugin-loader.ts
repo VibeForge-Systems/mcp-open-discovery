@@ -1083,6 +1083,14 @@ export interface DiscoveryClaimSink {
   }): void;
 }
 
+/**
+ * Puts the permission check in front of one tool handler (src/tool-levels/guard.ts).
+ *
+ * A PARAMETER FOR THE SAME REASON THE SINK IS ONE: the sandbox child applies registrations too, and it
+ * neither knows who is calling nor may decide. A routed call is checked in the host, before it is sent.
+ */
+export type ToolCallGuard = (toolName: string, handler: unknown, takesArguments: boolean) => unknown;
+
 /** Whether a captured tool declared an input schema. Decides the handler's ARITY — see below. */
 function toolDeclaresInputSchema(config: unknown): boolean {
   return Boolean(config && typeof config === 'object' && (config as { inputSchema?: unknown }).inputSchema);
@@ -1281,6 +1289,8 @@ export async function applyCapturedRegistrations(
    * observed exactly once, in the host, around the supervisor's proxy closure.
    */
   sink?: DiscoveryClaimSink,
+  /** Outermost, so a refused call reaches neither the plugin nor the claims staging. */
+  guard?: ToolCallGuard,
 ): Promise<AppliedRegistrations> {
   const extendedServer = server as ExtendedMcpServer;
 
@@ -1310,7 +1320,7 @@ export async function applyCapturedRegistrations(
       reportUnflaggedTool(tool.name);
     }
     const config = extended.config;
-    const handler = sink
+    const observed = sink
       ? observeDiscoveryClaims(
           tool.name,
           classifyRuntimeRefusals(tool.name, tool.handler),
@@ -1319,6 +1329,7 @@ export async function applyCapturedRegistrations(
           declaresInputSchema,
         )
       : classifyRuntimeRefusals(tool.name, tool.handler);
+    const handler = guard ? guard(tool.name, observed, declaresInputSchema) : observed;
     if (typeof server.registerTool === 'function') {
       // The plugin tool-definition shapes are structurally compatible with the SDK's
       // registerTool at runtime but don't line up with its generic overloads. Use the

@@ -1171,8 +1171,8 @@ interface AuditSummaryDetail {
  * how many there were, of which kind and from when to when, so what is gone is never silent. A tenth is
  * removed at a time, so this does its work once in many writes.
  *
- * Refused installs have a tenth of the log to themselves: whoever can call the install tool can make as
- * many as they like, and must not be able to push out what happened to the plugins.
+ * Refused installs have a tenth of the log to themselves, and refused tool calls another: a caller can
+ * make as many of either as they like, and must not be able to push out what happened to the plugins.
  */
 function pruneAuditLog(database: Database.Database, event: PluginAuditEvent): void {
   const limit = auditMaxRows();
@@ -1217,11 +1217,11 @@ function pruneAuditLog(database: Database.Database, event: PluginAuditEvent): vo
       .run(Math.max(last.id, previous?.id ?? 0), NO_PLUGIN, NO_PLUGIN, NO_PLUGIN, JSON.stringify(summary), summary.to);
   };
 
-  if (event === 'install_refused') {
+  if (event === 'install_refused' || event === 'tool_call_refused') {
     const allowed = Math.ceil(limit / 10);
-    const refused = count("WHERE event = 'install_refused'");
+    const refused = count(`WHERE event = '${event}'`);
     if (refused > allowed) {
-      removeOldest("WHERE event = 'install_refused'", refused - Math.floor(allowed * 0.9));
+      removeOldest(`WHERE event = '${event}'`, refused - Math.floor(allowed * 0.9));
     }
   }
   const total = count('');
@@ -1273,6 +1273,22 @@ export function auditRefusedInstall(
     plugin?.name ?? NO_PLUGIN,
     plugin?.version ?? NO_PLUGIN,
     'install_refused',
+    actor,
+    detail,
+  );
+}
+
+/** Record a tool call that was refused for its caller's level. `plugin` is absent for a tool of the host. */
+export function auditRefusedCall(
+  plugin: { id: string; name: string; version: string } | null | undefined,
+  actor: string,
+  detail: Record<string, unknown>,
+): void {
+  auditLog(
+    plugin?.id ?? NO_PLUGIN,
+    plugin?.name ?? NO_PLUGIN,
+    plugin?.version ?? NO_PLUGIN,
+    'tool_call_refused',
     actor,
     detail,
   );

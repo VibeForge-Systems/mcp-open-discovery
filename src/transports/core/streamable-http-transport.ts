@@ -16,6 +16,8 @@ import { sandboxStatus } from '../../plugins/plugin-tier-runtime';
 import { refuseSandboxPeers, warnIfSandboxCanCallServer } from '../../sandbox/loopback-guard';
 import { forgetSessionLevel } from '../../runtime/logging';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
+import { runAsHttpCaller, type CallerLevel } from '../../tool-levels/caller';
+import { levelFromScopes, unauthenticatedHttpLevel } from '../../tool-levels/levels';
 import { createLogger } from '../../utils/logger';
 import { assertHttpExposureAllowed } from './exposure';
 import {
@@ -492,12 +494,23 @@ function setupRoutes(
     next();
   };
   const { maxBodyBytes } = config.requestLimits ?? DEFAULT_HTTP_REQUEST_LIMITS;
+  // Per request: a session's next request can carry a token with other scopes, or come through a proxy.
+  const callerLevelOf = (request: Request): CallerLevel =>
+    authenticate
+      ? { level: levelFromScopes(callerOf(request)?.scopes ?? []), decidedBy: 'token' }
+      : {
+          level: unauthenticatedHttpLevel(config.unauthenticatedLevel ?? null, {
+            sameHost: isSameHostCaller(request),
+            bindIsLoopback: bindIsLoopback(),
+          }),
+          decidedBy: 'http',
+        };
   const parseBody = express.json({ limit: maxBodyBytes === 0 ? Number.POSITIVE_INFINITY : maxBodyBytes });
 
   app.post(config.mcpPath, takeSlot, parseBody, async (request, response) => {
     withholdCredentialHeaders(request);
     try {
-      await handlePostRequest(request, response, serverFactory, state);
+      await runAsHttpCaller(callerLevelOf(request), () => handlePostRequest(request, response, serverFactory, state));
     } catch (error) {
       log('error', 'Failed to handle HTTP MCP request', {
         error: error instanceof Error ? error.message : 'Unknown error',
