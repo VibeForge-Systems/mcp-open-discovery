@@ -18,6 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `scripts/creds-store.js migrate` only.
   - The key is not rotated while a stored secret cannot be read, as before, and the error now names the
     credential.
+- **`docker/compose.yml` runs Keycloak 26.8.4** (was 26.3.2). A realm set up by an earlier release has to
+  be **provisioned once more before the new Keycloak starts**, or every token is refused:
+  `node scripts/keycloak-realm.js provision`. The installer does it for you. Keycloak migrates its database,
+  so back it up first. [Upgrading](docs/UPGRADING.md#keycloak-268) has the steps.
+- **The lab profiles run RabbitMQ 4.3, Zabbix 8.0 and Alpine 3.25** (were 3.13, 6.4 and 3.24).
+  [Upgrading](docs/UPGRADING.md#the-lab-services) says how to keep data you have in them.
 - **Public names drop the internal `-3` suffix.** The defaults change; a deployment that sets these
   variables keeps its values. [Upgrading](docs/UPGRADING.md) lists what a deployment changes.
   - The AMQP exchange is `mcp-open-discovery.notifications` (`AMQP_EXCHANGE`, was
@@ -618,6 +624,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release was left `updating`, and no later boot activated it.
 - **An expired Zabbix session is renewed.** The tools looked for the reason in the wrong part of
   Zabbix's error, so calls failed until the server restarted.
+- **The server works with Keycloak 26.6.2 and later.** Those releases answer a client only about tokens
+  that name it, and the realm's tokens named the server's public URL alone, so every request was refused.
+  `scripts/keycloak-realm.js provision` now puts the server's own client in the audience as well, and
+  `verify` says when it is missing.
+- **The Zabbix lab's bootstrap can run again on Zabbix 8.0**, which has no `hostinterface.update`.
+- **The Zabbix tools work with Zabbix 7.0, 7.2 and 8.0.** They sent parameters that Zabbix does not
+  have, which 6.4 ignores and later versions refuse. Every tool was tried on 6.0, 6.4, 7.0, 7.2 and 8.0.
+  - Every call failed from 7.2 on, because the session was sent in a field that is gone. It is now sent
+    in the `Authorization` header there, and as before to older versions.
+  - `mcp_od_zabbix_get_problems` failed from 7.0 on. On older versions the hosts of a problem were always
+    empty, and are now given.
+  - `mcp_od_zabbix_get_alerts` with `actionIds` or `eventIds` failed from 7.0 on. **On older versions it
+    returned every alert.** It now returns the alerts asked for.
+  - `mcp_od_zabbix_host_discover` always returned an empty list of templates, and from 7.2 on an empty
+    list of groups. Both are now filled, also in the discovery claims.
+  - `mcp_od_zabbix_get_events` returned nothing for `discovery` and `autoregistration`, and only events
+    about triggers for `internal`. It now returns them all, and `value` uses the words of each kind.
+  - A list that Zabbix leaves out of its answer is now an error, not an empty list.
 - **Proxmox tables keep one row per record** when a name or a setting contains a line break, and show
   links and HTML in one as text. An answer that is not the list or object asked for is an error.
 - **SNMP lookups no longer hold up other sessions.** The check for the Net-SNMP programs and their

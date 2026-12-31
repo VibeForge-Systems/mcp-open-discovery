@@ -5,7 +5,10 @@
 //
 // By hand, because it needs Docker, the Keycloak image and two minutes:
 //
-//   npm run build:ts && node testing/test_keycloak_levels_live.js
+//   npm run build && node testing/test_keycloak_levels_live.js
+//
+// KEYCLOAK_IMAGE names another release: keycloak/keycloak:26.3.2 is the last one this project shipped that
+// answers a client about any token of the realm.
 //
 // The realm starts as a release without the levels left it: that release's realm file and its
 // scripts/keycloak-realm.js, taken from git at BEFORE. A person signs in through an app that
@@ -13,14 +16,16 @@
 // tree's script upgrades the realm, and the same connection carries on.
 //
 //   1. a connection made before the upgrade keeps look and use on a server that has the levels, and a
-//      refusal for manage names the command to run;
+//      refusal for manage names the command to run. On Keycloak 26.6.2 and later that connection is
+//      refused until provision has run;
 //   2. provision gives mcp-admin to the seeded user alone, adds mcp:admin to the clients that have
 //      mcp:tools, and changes nothing the second time;
 //   3. that connection has manage after its next refresh, in the same MCP session, and loses it at the
 //      refresh after the role is taken away. A later provision does not give it back;
 //   4. an app that registers afterwards works for an account with each role, whether it names no scopes
 //      or every one the server advertises, and the consent page says what mcp:tools covers. An app that
-//      names scopes without mcp:admin has no manage until provision runs again;
+//      names scopes without mcp:admin has no manage until provision runs again, or, from Keycloak 26.8,
+//      has it as a default scope of the realm;
 //   5. why the script does it this way: a scope that needs consent ends existing connections, a
 //      request for mcp:admin fails on a realm that lacks it, and a role inside mcp-admin would hand
 //      mcp:admin to its holders.
@@ -33,7 +38,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { REPO, httpClient, startRealServer } = require('./helpers/real_server.js');
 
-const IMAGE = process.env.KEYCLOAK_IMAGE || 'keycloak/keycloak:26.3.2';
+const IMAGE = process.env.KEYCLOAK_IMAGE || 'keycloak/keycloak:26.8.4-2';
 /** The last commit on main before the permission levels. */
 const BEFORE = process.env.LEVELS_BEFORE_REF || 'a86cc5c';
 const REALM = 'mcp-open-discovery';
@@ -101,6 +106,15 @@ async function startKeycloak() {
 async function form(url, fields) {
   const response = await fetch(url, { method: 'POST', body: new URLSearchParams(fields) });
   return { status: response.status, data: await response.json() };
+}
+
+/** Whether this Keycloak is the given release or a later one, by what it says of itself. */
+async function isAtLeast(...release) {
+  const { systemInfo } = await admin('GET', '/../../serverinfo');
+  const own = systemInfo.version.split('.').map((part) => Number.parseInt(part, 10));
+  assert.ok(own.length >= 3 && own.every(Number.isInteger), systemInfo.version);
+  const first = own.findIndex((part, at) => part !== release[at]);
+  return first === -1 || first >= release.length || own[first] > release[first];
 }
 
 async function admin(method, at, body) {
@@ -230,8 +244,10 @@ async function signIn(clientId, username, scope = SCOPES) {
       response = await visit(new URL(unescape(action), keycloak), profile);
     } else {
       consent = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
-      const code = html.match(/name="code" value="([^"]+)"/)[1];
-      response = await visit(new URL(unescape(action), keycloak), { code, accept: 'Yes' });
+      // The hidden field was named `code` and is `session_code` in later releases.
+      const hidden = [...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)];
+      const fields = Object.fromEntries(hidden.map(([, name, value]) => [name, unescape(value)]));
+      response = await visit(new URL(unescape(action), keycloak), { ...fields, accept: 'Yes' });
     }
   }
   throw new Error('the sign-in did not end');
@@ -260,6 +276,10 @@ async function main() {
   fs.writeFileSync(before, git('scripts/keycloak-realm.js'));
   await startKeycloak();
   console.log(`  Keycloak ${IMAGE} is up, with the realm file of ${BEFORE}`);
+  // From this release a client may ask only about tokens whose audience names it.
+  const checksAudience = await isAtLeast(26, 6, 2);
+  // From this one a client that names scopes when it registers has the realm's default ones as well.
+  const addsDefaults = await isAtLeast(26, 8, 0);
   const oauth = {
     TRANSPORT_MODE: 'http',
     OAUTH_ENABLED: 'true',
@@ -302,6 +322,11 @@ async function main() {
       'before the realm is provisioned again: look and use stay, and the refusal names the command',
       async () => {
         assert.deepEqual(levels(connection.access), ['mcp:read', 'mcp:resources', 'mcp:tools']);
+        if (checksAudience) {
+          const refused = httpClient(server.port, () => ({ Authorization: `Bearer ${connection.access}` }));
+          assert.equal((await refused.open()).status, 401, 'this Keycloak calls every token of that realm invalid');
+          return;
+        }
         client = await session(connection);
         assert.deepEqual(await may(client), ['look', 'use']);
         const refused = await client.call(...MANAGE);
@@ -319,6 +344,7 @@ async function main() {
       const result = realmScript(path.join(REPO, 'scripts/keycloak-realm.js'), 'verify');
       assert.equal(result.status, 0, result.text);
       assert.match(result.text, /does not issue mcp:admin yet/);
+      assert.match(result.text, /tokens do not name the server's own client/);
     });
 
     await admin('POST', '/users', {
@@ -370,8 +396,9 @@ async function main() {
     await check(
       'a connection made before the upgrade has manage after its next refresh, in the same session',
       async () => {
-        assert.deepEqual(await may(client), ['look', 'use'], 'not before the refresh');
+        if (client) assert.deepEqual(await may(client), ['look', 'use'], 'not before the refresh');
         assert.deepEqual(await refresh(connection), {});
+        client ??= await session(connection);
         assert.deepEqual(levels(connection.access), ['mcp:admin', 'mcp:read', 'mcp:resources', 'mcp:tools']);
         assert.deepEqual(await may(client), ['look', 'use', 'manage']);
         assert.deepEqual(await refresh(connection), {}, 'and a second refresh keeps it');
@@ -394,6 +421,9 @@ async function main() {
       assert.match(result.text, /: plain, mcp-open-discovery \(service account\)$/m);
       assert.match(result.text, /may look \(mcp-viewer\): viewer$/m);
       assert.match(result.text, /users without access: outsider/);
+      assert.doesNotMatch(result.text, /tokens do not name/);
+      const { aud } = JSON.parse(Buffer.from(connection.access.split('.')[1], 'base64url'));
+      assert.deepEqual([aud].flat().sort(), [AUDIENCE, REALM].sort(), 'the server and the client that checks');
     });
 
     for (const [username, expected] of Object.entries({
@@ -426,6 +456,10 @@ async function main() {
         assert.deepEqual(await may(await session(inherits)), ['look', 'use', 'manage']);
         const names = await signIn(await register(SCOPES), 'mcpuser');
         const its = await session(names);
+        if (addsDefaults) {
+          assert.deepEqual(await may(its), ['look', 'use', 'manage']);
+          return;
+        }
         assert.deepEqual(await may(its), ['look', 'use']);
         assert.match((await its.call(...MANAGE)).content[0].text, /its app registered without the scope/);
         const found = realmScript(path.join(REPO, 'scripts/keycloak-realm.js'), 'verify');

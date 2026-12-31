@@ -431,6 +431,11 @@ the two hosts' clocks agree.
 ([Getting a token](OAUTH_DEPLOYMENT.md#getting-a-token)), and check that it comes from the realm that
 `OAUTH_INTROSPECTION_ENDPOINT` names.
 
+If every token is refused since Keycloak was upgraded, the tokens do not name the server's own client.
+Keycloak 26.6.2 and later then call them invalid, and log `INTROSPECT_TOKEN_ERROR` with
+`is not in the token audience`. Run `node scripts/keycloak-realm.js provision` once
+([Upgrading Keycloak](KEYCLOAK_PRODUCTION.md#upgrading-keycloak)).
+
 ### `503` `The authorization server could not be asked about this token; try again later`
 
 **Cause.** The server got no usable answer about the token, so it neither accepts nor refuses it. The

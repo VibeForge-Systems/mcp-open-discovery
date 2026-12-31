@@ -4910,8 +4910,8 @@ Parameters:
 - `baseUrl`: string. Zabbix server base URL. Unless both username and password are passed, it must equal the server-configured ZABBIX\_BASE\_URL; omit it to use that
 - `username`: string. Zabbix username for authentication
 - `password`: string. Zabbix password for authentication
-- `hostFilter`: string. Filter events by hostname
-- `eventType`: string; one of `"trigger"`, `"discovery"`, `"autoregistration"`, `"internal"`. Filter by event source type
+- `hostFilter`: string. Filter events by hostname; only trigger and internal events have a host
+- `eventType`: string; one of `"trigger"`, `"discovery"`, `"autoregistration"`, `"internal"`. Which kind of event to return, default trigger
 - `timeFrom`: string. Start time for events: an ISO 8601 date or time, Unix seconds, now, or a time ago such as 6h, 2d, 1w, 3m (30-day months) or 1y
 - `timeTill`: string. End time for events: an ISO 8601 date or time, Unix seconds, now, or a time ago such as 6h, 2d, 1w, 3m (30-day months) or 1y
 - `acknowledged`: boolean. Filter by acknowledgment status
@@ -4939,11 +4939,11 @@ Parameters:
       "type": "string"
     },
     "hostFilter": {
-      "description": "Filter events by hostname",
+      "description": "Filter events by hostname; only trigger and internal events have a host",
       "type": "string"
     },
     "eventType": {
-      "description": "Filter by event source type",
+      "description": "Which kind of event to return, default trigger",
       "type": "string",
       "enum": ["trigger", "discovery", "autoregistration", "internal"]
     },

@@ -11,7 +11,7 @@
 // ACCESS IS A ROLE. MCP clients register themselves, so a client existing in the realm says nothing
 // about who runs it. Keycloak issues a client scope that has a role mapped to it only to a user, or
 // a service account, that holds the role. Every mcp: scope is mapped to the roles below, and so is
-// the audience, whose mapper hangs off mcp:read. A client nobody approved can still register and
+// the audiences, whose mappers hang off mcp:read. A client nobody approved can still register and
 // send a person to the login page; what its token can do depends on that person's role, and its own
 // service account has none.
 //
@@ -57,6 +57,8 @@ const TOOLS_CONSENT_TEXT =
 const SEEDED_USER = 'mcpuser';
 const DEFAULT_SCOPES = [...MCP_SCOPES, 'profile', 'email', 'roles', 'web-origins', 'acr'];
 const AUDIENCE_MAPPER = 'mcp-audience';
+const OWN_AUDIENCE_MAPPER = 'mcp-introspection';
+const CLIENT_AUDIENCE = 'included.client.audience';
 const SUBJECT_MAPPER = 'mcp-subject';
 const CHECK_CLIENT_NAME = 'mcp-registration-check';
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -372,28 +374,45 @@ async function addDefaultScope(api, client, scope) {
   await api.call('PUT', `/clients/${client.id}/default-client-scopes/${scope.id}`);
 }
 
-async function setAudience(api, scopeId, audience) {
+/**
+ * Have every access token with the scope name `audience` in its aud claim. `kind` is the setting that
+ * says what it is: a client of the realm, or any other name.
+ */
+async function setAudience(api, scopeId, name, kind, audience) {
   const path = `/client-scopes/${scopeId}/protocol-mappers/models`;
   const config = {
-    'included.custom.audience': audience,
+    [kind]: audience,
     'access.token.claim': 'true',
     'id.token.claim': 'false',
     'introspection.token.claim': 'true',
   };
-  const present = (await api.get(path)).filter((mapper) => mapper.name === AUDIENCE_MAPPER);
+  const present = (await api.get(path)).filter((mapper) => mapper.name === name);
   if (present.length !== 1 || Object.entries(config).some(([key, value]) => present[0].config?.[key] !== value)) {
     for (const mapper of present) await api.call('DELETE', `${path}/${mapper.id}`);
     await api.call('POST', path, {
-      name: AUDIENCE_MAPPER,
+      name,
       protocol: 'openid-connect',
       protocolMapper: 'oidc-audience-mapper',
       config,
     });
   }
   // Read back: OAUTH_AUDIENCE set for an audience Keycloak does not emit refuses every token.
-  const stored = (await api.get(path)).find((mapper) => mapper.name === AUDIENCE_MAPPER);
-  if (stored?.config?.['included.custom.audience'] !== audience) throw new Error('the audience mapper did not hold');
-  ok(`audience mapper emits aud=${audience}`);
+  const stored = (await api.get(path)).find((mapper) => mapper.name === name);
+  if (stored?.config?.[kind] !== audience) throw new Error(`the audience mapper ${name} did not hold`);
+}
+
+/**
+ * Whether tokens for the server name its own client. Keycloak 26.6.2 and later let a client ask about a
+ * token only when they do, and tell it that any other token is not valid. The server asks about every
+ * token, so without this it refuses everybody. Keycloak can be told to skip that check. This does not
+ * do so, because the check keeps a client from asking about tokens that were not meant for it.
+ */
+async function reportOwnAudience(api, clientId) {
+  const scope = (await api.get('/client-scopes')).find((entry) => entry.name === 'mcp:read');
+  const mappers = scope ? await api.get(`/client-scopes/${scope.id}/protocol-mappers/models`) : [];
+  if (mappers.some((mapper) => mapper.config?.[CLIENT_AUDIENCE] === clientId)) return;
+  warn(`tokens do not name the server's own client '${clientId}', so Keycloak 26.6.2 and later refuse every one`);
+  warn('  set it up once, before you upgrade Keycloak, with: node scripts/keycloak-realm.js provision');
 }
 
 /**
@@ -554,7 +573,13 @@ async function provision(options) {
 
   await ensureAdminScope(api, scopes);
   await gateScopes(api, roles, scopes, defaultRole);
-  if (options.audience) await setAudience(api, scopes.get('mcp:read').id, options.audience);
+  const read = scopes.get('mcp:read').id;
+  await setAudience(api, read, OWN_AUDIENCE_MAPPER, CLIENT_AUDIENCE, options.clientId);
+  ok(`the server's own client '${options.clientId}' may check the tokens that people present`);
+  if (options.audience) {
+    await setAudience(api, read, AUDIENCE_MAPPER, 'included.custom.audience', options.audience);
+    ok(`audience mapper emits aud=${options.audience}`);
+  }
 
   // A client that registers itself inherits the realm's default client scopes. Without the mcp:
   // ones its authorization request is refused with invalid_scope, and without the standard ones its
@@ -625,11 +650,12 @@ async function verify(options) {
   const api = await connect(options);
   const code = await verifyGate(options, api);
   try {
+    await reportOwnAudience(api, options.clientId);
     await reportAdminScope(api);
     await reportLevels(api);
   } catch (error) {
     // The exit code answers one question, whether an outsider gets in, and that has been answered.
-    warn(`could not read who holds which permission level: ${error.message}`);
+    warn(`could not read all of the realm's setup: ${error.message}`);
   }
   return code;
 }

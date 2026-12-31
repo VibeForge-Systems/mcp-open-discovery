@@ -117,7 +117,7 @@ results back. There is no separate API to learn.
 | `nmap`           | ping sweep, TCP SYN and connect scans, UDP scan, service-version detection                                                                                |
 | `snmp`           | v1/v2c/v3 sessions, GET, GETNEXT, WALK and TABLE, agent discovery, device inventory, interface and service discovery, topology mapping, system health     |
 | `proxmox`        | nodes, VMs, containers, storage, networks, metrics and cluster resources                                                                                  |
-| `zabbix`         | host discovery, metrics, alerts, problems, events, triggers and inventory                                                                                 |
+| `zabbix`         | host discovery, metrics, alerts, problems, events, triggers and inventory, from Zabbix 6.0 to 8.0                                                         |
 | `memory-cmdb`    | CMDB-shaped memory keyed `ci:type:identifier`, persisted in SQLite. **Not encrypted at rest:** keep secrets out of it                                     |
 | `credentials`    | an encrypted credential store with key rotation; the `proxmox` tools take their credentials from it                                                       |
 | `openapi-bridge` | turns an OpenAPI 3.x spec into MCP tools, one per operation, with per-spec upstream auth                                                                  |

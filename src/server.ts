@@ -224,7 +224,7 @@ export function createAppConfig(): AppConfig {
       // it answers a request that names it with invalid_scope, and nobody could sign in. A realm that
       // scripts/keycloak-realm.js has provisioned defines it, and there it should be advertised, because
       // an app that names scopes when it registers is given those and none of the realm's defaults.
-      // Tried on Keycloak 26.3.2 in testing/test_keycloak_levels_live.js, both ways.
+      // Tried on Keycloak 26.3.2 and 26.8.4 in testing/test_keycloak_levels_live.js, both ways.
       supportedScopes: (process.env.OAUTH_SUPPORTED_SCOPES || 'mcp:read mcp:tools mcp:resources')
         .split(' ')
         .filter(Boolean),
