@@ -150,7 +150,8 @@ step 3 here.
    ([HTTP and OAuth](ENVIRONMENT_VARIABLES.md#http-and-oauth)) must name the same one. Tokens issued
    before the mapper existed carry no such audience; request new ones. Without
    `--dcr-trusted-hosts` the script leaves the realm's client-registration policies as they are,
-   which suits a realm that only machine clients use.
+   which suits a realm that only machine clients use. `--dcr-default-hosts` names the hosts for a realm
+   that has none yet, and keeps the list of one that has.
    [MCP client onboarding](#mcp-client-onboarding-dynamic-client-registration) explains each setting.
 
 5. With the MCP server running, check that a client nobody approved gets no access:
@@ -168,7 +169,8 @@ Both commands are safe to repeat, and `--help` lists their options.
 
 The installer generates these and stores them in
 `/etc/mcp-open-discovery/keycloak-admin.env` (mode 0600), with a copy in
-`/opt/mcp-open-discovery/docker/.env` (0600) so Compose can be run without it. Under Compose
+`/opt/mcp-open-discovery/docker/.env` (0600) so Compose can be run without it. A
+[pushed deploy](OPERATIONS.md#push-to-deploy) takes that copy along. Under Compose
 alone, `docker/.env` is the only copy.
 
 - `KEYCLOAK_ADMIN_PASSWORD` — the bootstrap admin account.
@@ -243,14 +245,23 @@ The dump holds client secrets and password hashes. Store it as you store the sec
 `kc.sh export` is not a substitute here: Keycloak's import and export guide requires the server to
 be stopped while it runs.
 
-To restore into the same stack, stop Keycloak, replace the database's contents, and start it again:
+To restore into the same stack, stop Keycloak, replace the database with an empty one, load the dump
+into it, and start Keycloak again. This deletes what the database holds now, so take a dump of that
+first if you may want it back:
 
 ```bash
 docker compose -f docker/compose.yml --profile oauth stop keycloak
 docker compose -f docker/compose.yml --profile oauth exec -T postgres-keycloak \
-  pg_restore -U keycloak -d keycloak --clean --if-exists < keycloak.dump
+  dropdb -U keycloak --maintenance-db=postgres --force keycloak
+docker compose -f docker/compose.yml --profile oauth exec -T postgres-keycloak \
+  createdb -U keycloak --maintenance-db=postgres -O keycloak keycloak
+docker compose -f docker/compose.yml --profile oauth exec -T postgres-keycloak \
+  pg_restore -U keycloak -d keycloak --exit-on-error < keycloak.dump
 docker compose -f docker/compose.yml --profile oauth start keycloak
 ```
+
+`pg_restore --clean` into the existing database does not do. It drops only what the dump contains, and
+stops at a table that something a newer Keycloak added depends on.
 
 To restore on a new host, put the saved secrets file in place first:
 `/etc/mcp-open-discovery/keycloak-admin.env` before running the installer, or `docker/.env` for
@@ -546,8 +557,9 @@ Policy 'Trusted Hosts' rejected request to client-registration service.
 Details: Host not trusted.
 ```
 
-The installer scopes the policy to the client's domain (`--dcr-trusted-hosts`,
-default `claude.ai`) with:
+The installer scopes the policy to the client's domain. A realm that names no host yet gets
+`claude.ai`, a re-run keeps the hosts it finds, and `--dcr-trusted-hosts` replaces the list, so name
+every host with it. The policy is set with:
 
 - `host-sending-registration-request-must-match: false` — clients register from
   cloud IP ranges that cannot be allowlisted and change without notice.
@@ -564,7 +576,7 @@ This keeps a sign-in from sending its code to a host you did not list. It does n
 registering: the caller writes the redirect URI, and need not own the host it names.
 [Who gets access](#who-gets-access) is what decides that.
 
-Add `localhost` to `--dcr-trusted-hosts` if you also want Claude Code, which
+Pass `--dcr-trusted-hosts claude.ai,localhost` if you also want Claude Code, which
 uses a loopback redirect rather than a hosted callback.
 
 ### Allowed Client Scopes policy

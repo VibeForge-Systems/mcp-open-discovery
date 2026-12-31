@@ -716,7 +716,8 @@ the refs before the hook runs and ignores the hook's exit status.
    `/var/lib/mcp-open-discovery` and `server.env` to
    `/var/backups/mcp-open-discovery/<time>-<commit>/`, renames the live tree to
    `/opt/mcp-open-discovery.prev-<time>` and the new one into place, and starts the service. The
-   server is down for these seconds. If one of these steps fails before the new release starts (a
+   server is down for these seconds. `docker/.env`, which the installer writes for Keycloak and git
+   does not track, goes along into the new tree. If one of these steps fails before the new release starts (a
    full disk, a rename that fails), it puts the previous tree and its record back, removes the
    partial state copy, and starts the previous release. The new tree becomes root's in this step, when
    nothing of the `mcpod` account runs any more, so the service only reads what it runs. A start that systemd reports as failed is
@@ -739,7 +740,9 @@ because something else replaced the tree (an installer run replaces it, drops `R
 the record), `od-deploy` refuses every tag, the recorded one included, until root has checked what
 is live and runs `od-deploy --allow-older <tag>`. Each run's output is also kept in
 `/var/log/mcp-open-discovery-deploy/`, and a deploy carries on when the connection that started it
-drops. One previous tree and one state copy are kept, and each deploy removes the older ones. The
+drops. One previous tree and one state copy are kept, and each deploy removes the older ones. Only
+directories named `<time>-<commit>` count as state copies, so a backup of your own in
+`/var/backups/mcp-open-discovery` stays. The
 build needs the npm registry ([Network access](INSTALL.md#network-access)).
 
 | Last line of the push                     | Status | What happened                                                                         |

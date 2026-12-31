@@ -288,6 +288,34 @@ async function main() {
     );
   });
 
+  await check('a realm keeps the hosts it trusts, and one that trusts none gets the default', async () => {
+    const byDefault = () => run('provision', ['--dcr-default-hosts', 'claude.ai']);
+    realm.policies[0].config['trusted-hosts'] = ['claude.ai', 'claude.com', 'localhost'];
+    const { code, err } = await byDefault();
+    assert.equal(code, 0, err);
+    assert.deepEqual(trustedHosts(), ['claude.ai', 'claude.com', 'localhost']);
+    assert.match(err, /redirect URIs on: claude\.ai, claude\.com, localhost/);
+    const { config } = realm.policies.find((policy) => policy.id === 'p1');
+    assert.deepEqual(config['host-sending-registration-request-must-match'], ['false'], 'the rest is still set');
+    assert.deepEqual(config['client-uris-must-match'], ['true']);
+
+    for (const none of [[], [''], undefined]) {
+      config['trusted-hosts'] = none;
+      assert.equal((await byDefault()).code, 0);
+      assert.deepEqual(trustedHosts(), ['claude.ai']);
+    }
+    // Named outright, the list is replaced, whatever the default says.
+    config['trusted-hosts'] = ['localhost'];
+    assert.equal((await provision('--dcr-default-hosts', 'other.example')).code, 0);
+    assert.deepEqual(trustedHosts(), ['claude.ai']);
+    // With neither, the policies are left alone.
+    realm = openRealm();
+    assert.equal((await run('provision', [])).code, 0);
+    assert.deepEqual(trustedHosts(), ['old.example']);
+    assert.equal(realm.policies.length, 3);
+    assert.equal((await run('provision', ['--dcr-default-hosts', ' , '])).code, 64);
+  });
+
   await check('the seeded user and the own client keep access, and everyone shut out is named', async () => {
     const { err } = await provision();
     assert.ok(rolesOf('mcpuser').includes('mcp-access'));

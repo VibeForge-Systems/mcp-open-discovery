@@ -584,6 +584,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Running the installer again changes less.**
+  - The compose network keeps its address range. The installer took its own network for another stack's and
+    moved to the next free range, which recreated the Keycloak containers at new addresses.
+  - The hosts that may register OAuth clients stay as the realm has them. They were reset to `claude.ai`.
+    `--dcr-trusted-hosts` still replaces the list.
+- **Push to deploy keeps `docker/.env`.** The installer writes Keycloak's passwords and network there, and
+  a deploy left the file behind, so a later `docker compose` run by hand used the defaults.
+- **Push to deploy leaves other backups alone.** Any directory in `/var/backups/mcp-open-discovery` counted
+  as one of its own state copies: it could be removed, or push out the copy `od-deploy --rollback` needs.
+  Only `<time>-<commit>` directories count now. For both, run `setup-push-deploy.sh` again.
+- **The documented way to restore Keycloak's database works after an upgrade.** `pg_restore --clean` failed
+  on a database a newer Keycloak had migrated. [Keycloak in production
+  mode](docs/KEYCLOAK_PRODUCTION.md#backup-and-restore) now replaces the database first.
 - **Waiting for the credential store no longer stops the server.** While another process holds the lock,
   for up to 15 seconds, other calls go on. A lock dated in the future is broken like any other that is
   old.
