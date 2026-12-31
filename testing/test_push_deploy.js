@@ -127,6 +127,9 @@ stub(
     'if [[ "$1 $2" == "run build" ]]; then',
     '  grep -q \'"nobuild"\' package.json && { echo "build failed" >&2; exit 3; }',
     '  mkdir -p dist-ts/src && echo "// built" >dist-ts/src/main.js',
+    // What a build leaves behind, and whether it could read the live tree's docker/.env by then.
+    '  [[ -z "${STUB_BUILD:-}" ]] || eval "$STUB_BUILD"',
+    '  [[ ! -e docker/.env || -L docker/.env ]] || echo compose-env >>"$STUB_CALLS.npm-context"',
     'fi',
     'exit 0',
   ].join('\n'),
@@ -180,6 +183,8 @@ function commit(tag, pkg) {
   git('tag', tag);
   commits[tag] = git('rev-parse', 'HEAD');
 }
+fs.mkdirSync(path.join(WORK, 'docker'));
+fs.writeFileSync(path.join(WORK, 'docker', 'compose.yml'), 'services: {}\n');
 commit('v1.0.0', { name: 'fixture', version: '1.0.0' });
 commit('v1.0.1', { name: 'fixture', version: '1.0.1' });
 commit('v1.0.2', { name: 'fixture', version: '1.0.2', broken: true });
@@ -916,6 +921,69 @@ check('the deploy log is readable by its owner only', () => {
   assert.strictEqual(fs.statSync(box.logs).mode & 0o777, 0o700);
   const [log] = fs.readdirSync(box.logs);
   assert.strictEqual(fs.statSync(path.join(box.logs, log)).mode & 0o077, 0);
+});
+
+check('a backup somebody else put beside the state copies is left alone and never restored', () => {
+  const box = sandbox();
+  // Names that sort before, between and after od-deploy's own, and one that starts like them.
+  const others = ['0-before', 'keycloak', 'zz-mine', '29991231T235959Z-before-the-upgrade'].map((name) =>
+    path.join(box.backups, name),
+  );
+  for (const dir of others) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'keep'), 'mine\n');
+  }
+  assert.strictEqual(deploy(box, ['v1.0.0']).status, 0);
+  nextSecond();
+  assert.strictEqual(deploy(box, ['v1.0.1']).status, 0);
+  assert.strictEqual(backups(box).length, others.length + 1, "one state copy of od-deploy's own");
+  nextSecond();
+
+  const back = deploy(box, ['--rollback']);
+  assert.strictEqual(back.status, 0, back.output);
+  assert.strictEqual(revision(box), commits['v1.0.0']);
+  for (const dir of others) assert.strictEqual(read(path.join(dir, 'keep')), 'mine\n');
+
+  const twice = deploy(box, ['--rollback']);
+  assert.strictEqual(twice.status, 1);
+  assert.match(twice.output, /nothing to roll back to/);
+});
+
+check("a deploy takes docker/.env, Keycloak's settings, along, and follows no link to do it", () => {
+  const box = sandbox();
+  const secrets = path.join(box.app, 'docker', '.env');
+  fs.mkdirSync(path.dirname(secrets));
+  fs.writeFileSync(secrets, 'KEYCLOAK_DB_PASSWORD=one\n', { mode: 0o600 });
+  assert.strictEqual(deploy(box, ['v1.0.0']).status, 0);
+  assert.strictEqual(read(secrets), 'KEYCLOAK_DB_PASSWORD=one\n');
+  assert.strictEqual(fs.statSync(secrets).mode & 0o777, 0o600);
+  // It came once the build was over, so no build step could read it.
+  assert.ok(!read(`${box.calls}.npm-context`).includes('compose-env'), 'the build saw docker/.env');
+
+  // The build left links where the file and its directory go: root writes through neither.
+  const outside = path.join(box.root, 'outside');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, '.env'), 'outside\n');
+  for (const link of [`ln -s '${outside}/.env' docker/.env`, `rm -r docker; ln -s '${outside}' docker`]) {
+    nextSecond();
+    fs.rmSync(box.envVars.OD_LIVE_RECORD, { force: true });
+    fs.writeFileSync(path.join(box.app, 'REVISION'), 'initial\n');
+    const result = deploy(box, ['--allow-older', 'v1.0.1'], { STUB_BUILD: link });
+    assert.strictEqual(result.status, 0, result.output);
+    assert.strictEqual(read(path.join(outside, '.env')), 'outside\n');
+    if (link.startsWith('ln')) assert.strictEqual(read(secrets), 'KEYCLOAK_DB_PASSWORD=one\n');
+    else assert.match(result.output, /not carried over/);
+  }
+
+  // A link in the live tree is not read through either: a tree an earlier release left may have one.
+  const other = sandbox();
+  const live = path.join(other.app, 'docker', '.env');
+  fs.mkdirSync(path.dirname(live));
+  fs.symlinkSync(path.join(outside, '.env'), live);
+  const result = deploy(other, ['v1.0.0']);
+  assert.strictEqual(result.status, 0, result.output);
+  assert.match(result.output, /not carried over/);
+  assert.ok(!fs.existsSync(live));
 });
 
 check('one rollback point is kept, and --rollback returns to it', () => {

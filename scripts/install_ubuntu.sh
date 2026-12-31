@@ -65,7 +65,9 @@ OAUTH_CLIENT_ID="mcp-open-discovery"
 PUBLIC_URL=""
 KEYCLOAK_PUBLIC_URL=""
 DOCKER_SUBNET_PREFIX=""
-DCR_TRUSTED_HOSTS="claude.ai"
+# Empty keeps the hosts the realm names already. A realm that names none gets DCR_DEFAULT_HOSTS.
+DCR_TRUSTED_HOSTS=""
+DCR_DEFAULT_HOSTS="claude.ai"
 NODE_ENV_VALUE=""
 
 FORCE_CLONE=false
@@ -141,8 +143,9 @@ usage() {
 	echo "                     OAuth requires HTTPS; OAUTH_REQUIRE_HTTPS does."
 	echo "  --dcr-trusted-hosts H,H"
 	echo "                     Hosts whose redirect URIs may register OAuth clients."
-	echo "                     Registering gives no access by itself"
-	echo "                     (default: ${DCR_TRUSTED_HOSTS}). Add localhost for Claude Code."
+	echo "                     Registering gives no access by itself. Replaces the list the"
+	echo "                     realm has; without this option a realm keeps its list, and a"
+	echo "                     new one gets ${DCR_DEFAULT_HOSTS}. Add localhost for Claude Code."
 	echo "  --keycloak-public-url URL"
 	echo "                     Public URL for Keycloak, when clients must reach it to"
 	echo "                     obtain tokens. Sets KC_HOSTNAME and the advertised"
@@ -275,6 +278,37 @@ build_step() {
 		-p ProtectClock=yes \
 		-p ProtectHostname=yes \
 		-- "$@" </dev/null
+}
+
+# Prints the first three numbers of the /24 for the compose network, or nothing when none is free.
+#
+# A fixed subnet collides on any host already running Docker workloads: the daemon then refuses the
+# network with "Pool overlaps with other one on this address space" and nothing starts. So a free one
+# is picked. A network an earlier run made keeps its own: moving it would stop and recreate every
+# container on it, and break what an operator has pointed at their addresses.
+compose_subnet_prefix() {
+	local own in_use candidate
+	own="$(docker network ls -q --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-docker}" \
+		--filter label=com.docker.compose.network=mcp-network 2>/dev/null | head -n 1 || true)"
+	if [[ -n "$own" ]]; then
+		own="$(docker network inspect "$own" --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null || true)"
+		if [[ "$own" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.0/24\ *$ ]]; then
+			printf '%s\n' "${BASH_REMATCH[1]}"
+			return 0
+		fi
+	fi
+	# shellcheck disable=SC2046 # one argument per network id is what is wanted
+	in_use="$(docker network inspect $(docker network ls -q) \
+		--format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null | tr ' ' '\n' | grep -v '^$' || true)"
+	for candidate in 10.253.0 10.199.0 10.198.0 172.31.240 192.168.243; do
+		grep -q "^${candidate//./\\.}\." <<<"$in_use" && continue
+		if [[ "$candidate" != 10.253.0 ]]; then
+			warn "default subnet 10.253.0.0/24 is already in use on this host" >&2
+			info "using ${candidate}.0/24 for the compose network instead" >&2
+		fi
+		printf '%s\n' "$candidate"
+		return 0
+	done
 }
 
 # Read a key back from an existing env file.
@@ -674,25 +708,9 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	fi
 	ok "docker compose $(docker compose version --short 2>/dev/null || echo v2)"
 
-	# A fixed subnet collides on any host already running Docker workloads; the
-	# daemon then refuses the network with "Pool overlaps with other one on this
-	# address space" and nothing starts. Collect the pools already in use and
-	# pick a free /24 rather than failing.
 	if [[ -z "$DOCKER_SUBNET_PREFIX" ]]; then
-		# shellcheck disable=SC2046 # one argument per network id is what is wanted
-		in_use="$(docker network inspect $(docker network ls -q) \
-			--format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null | tr ' ' '\n' | grep -v '^$' || true)"
-		for candidate in 10.253.0 10.199.0 10.198.0 172.31.240 192.168.243; do
-			if ! grep -q "^${candidate}\." <<<"$in_use"; then
-				DOCKER_SUBNET_PREFIX="$candidate"
-				break
-			fi
-		done
+		DOCKER_SUBNET_PREFIX="$(compose_subnet_prefix)"
 		[[ -n "$DOCKER_SUBNET_PREFIX" ]] || die "no free /24 found for the compose network; pass --docker-subnet-prefix"
-		if [[ "$DOCKER_SUBNET_PREFIX" != "10.253.0" ]]; then
-			warn "default subnet 10.253.0.0/24 is already in use on this host"
-			info "using ${DOCKER_SUBNET_PREFIX}.0/24 for the compose network instead"
-		fi
 	fi
 	info "compose network: ${DOCKER_SUBNET_PREFIX}.0/24"
 
@@ -845,7 +863,9 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	realm_script="${APP_DIR}/scripts/keycloak-realm.js"
 	[[ -f "$realm_script" ]] || die "missing ${realm_script} (is the checkout complete?)"
 	realm_args=(--keycloak-url "http://127.0.0.1:${KEYCLOAK_PORT}" --realm "$KEYCLOAK_REALM"
-		--client-id "$OAUTH_CLIENT_ID" --dcr-trusted-hosts "$DCR_TRUSTED_HOSTS")
+		--client-id "$OAUTH_CLIENT_ID")
+	provision_args=(--dcr-default-hosts "$DCR_DEFAULT_HOSTS")
+	[[ -z "$DCR_TRUSTED_HOSTS" ]] || provision_args=(--dcr-trusted-hosts "$DCR_TRUSTED_HOSTS")
 	# The server does not start with OAuth on and no audience, so one is always
 	# provisioned: the public URL, else the one this host already uses, else the
 	# address the metadata advertises.
@@ -858,7 +878,7 @@ if [[ "$WITH_OAUTH" == true ]]; then
 	# started decides whether the result is safe.
 	verified_audience=""
 	if realm_output="$(KEYCLOAK_ADMIN_PASSWORD="$keycloak_admin_password" \
-		node "$realm_script" provision "${realm_args[@]}" "${audience_args[@]}")"; then
+		node "$realm_script" provision "${realm_args[@]}" "${provision_args[@]}" "${audience_args[@]}")"; then
 		verified_audience="$(sed -n 's/^audience=//p' <<<"$realm_output")"
 	else
 		warn "realm provisioning did not finish. MCP clients may fail to connect, and"

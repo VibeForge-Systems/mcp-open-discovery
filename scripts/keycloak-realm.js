@@ -80,6 +80,9 @@ Options for both:
                          trusts already.
 
 provision:
+  --dcr-default-hosts H,H
+                         The same, for a realm that names no trusted host yet. One that does keeps
+                         its own.
   --audience URL         The server's public URL, for the audience mapper. Without it the mapper is
                          left as it is.
   --grant-viewer NAME    Let this realm user look, and nothing more. Repeatable.
@@ -120,21 +123,25 @@ function parseArgs(argv) {
     clientId: 'mcp-open-discovery',
     audience: null,
     trustedHosts: null,
+    defaultHosts: null,
     mcpUrl: null,
     grantUsers: [],
     grantClients: [],
+  };
+  const hosts = (flag, value) => {
+    const list = value
+      .split(',')
+      .map((host) => host.trim())
+      .filter(Boolean);
+    if (!list.length) throw new UsageError(`${flag} names no host`);
+    return list;
   };
   const set = {
     '--keycloak-url': (value) => (options.keycloakUrl = value.replace(/\/+$/, '')),
     '--realm': (value) => (options.realm = value),
     '--client-id': (value) => (options.clientId = value),
-    '--dcr-trusted-hosts': (value) => {
-      options.trustedHosts = value
-        .split(',')
-        .map((host) => host.trim())
-        .filter(Boolean);
-      if (!options.trustedHosts.length) throw new UsageError('--dcr-trusted-hosts names no host');
-    },
+    '--dcr-trusted-hosts': (value) => (options.trustedHosts = hosts('--dcr-trusted-hosts', value)),
+    '--dcr-default-hosts': (value) => (options.defaultHosts = hosts('--dcr-default-hosts', value)),
     '--audience': (value) => (options.audience = value),
     '--grant-viewer': (value) => options.grantUsers.push([VIEWER_ROLE, value]),
     '--grant-user': (value) => options.grantUsers.push([ACCESS_ROLE, value]),
@@ -444,16 +451,21 @@ async function anonymousPolicies(api) {
   return policies.filter((policy) => policy.subType === 'anonymous');
 }
 
+const namedHosts = (policy) => (policy?.config?.['trusted-hosts'] ?? []).filter(Boolean);
+
 /**
  * Let MCP clients register themselves, when their redirect URIs are on a trusted host. The sending
  * host is not matched, because clients register from cloud addresses nobody can list. The Allowed
  * Client Scopes policy goes, because it refuses every registration that names a scope, which MCP
- * clients do. Neither policy decides access: the role does.
+ * clients do. Neither policy decides access: the role does. Without hosts to set, the realm keeps
+ * the ones it names, and one that names none gets the default.
  */
-async function openRegistration(api, trustedHosts) {
+async function openRegistration(api, { trustedHosts: chosen, defaultHosts }) {
   const policies = await anonymousPolicies(api);
   const trusted = policies.find((policy) => policy.providerId === 'trusted-hosts');
   if (!trusted) throw new Error('the realm has no Trusted Hosts registration policy; restore it first');
+  const present = namedHosts(trusted);
+  const trustedHosts = chosen ?? (present.length ? present : defaultHosts);
   const config = {
     'trusted-hosts': trustedHosts,
     'host-sending-registration-request-must-match': ['false'],
@@ -596,7 +608,7 @@ async function provision(options) {
   // The consent screen does not list mcp:admin. A text an operator wrote is left as it is.
   const tools = await api.get(`/client-scopes/${scopes.get('mcp:tools').id}`);
   if (!tools.attributes?.[CONSENT_TEXT]) await setScopeAttributes(api, tools, { [CONSENT_TEXT]: TOOLS_CONSENT_TEXT });
-  if (options.trustedHosts) await openRegistration(api, options.trustedHosts);
+  if (options.trustedHosts ?? options.defaultHosts) await openRegistration(api, options);
   await setSubject(api, scopes.get('mcp:read').id);
 
   await reportLevels(api);
@@ -664,7 +676,7 @@ async function verifyGate(options, api) {
   // A redirect URI on a host the realm does not trust is refused before the gate is reached, and that
   // refusal says nothing about what a client on a trusted host gets. So ask the realm.
   const policy = (await anonymousPolicies(api)).find((entry) => entry.providerId === 'trusted-hosts');
-  const trusted = (policy?.config?.['trusted-hosts'] ?? []).filter(Boolean);
+  const trusted = namedHosts(policy);
   const [host] = options.trustedHosts ?? [...trusted, 'claude.ai'];
 
   if (options.mcpUrl) {

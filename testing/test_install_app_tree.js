@@ -314,6 +314,55 @@ check('no command line of the installer holds a secret', () => {
   assert.deepStrictEqual(odd, []);
 });
 
+check('the compose network keeps its range on a second run, and a first run picks a free one', () => {
+  // docker, for the two questions the function asks: which networks there are, and their ranges.
+  // Each network is "<id> <range> [own]"; the filters name the one compose made for this stack.
+  const pick = (...networks) => {
+    const box = fs.mkdtempSync(path.join(TMP, 'networks-'));
+    write(path.join(box, 'networks'), networks.map((line) => `${line}\n`).join(''));
+    write(
+      path.join(box, 'docker'),
+      [
+        '#!/usr/bin/env bash',
+        `list='${path.join(box, 'networks')}'`,
+        'if [[ "$2" == ls ]]; then',
+        '  case "$*" in',
+        '    *compose.project=docker*compose.network=mcp-network*) awk \'$3 == "own" { print $1 }\' "$list" ;;',
+        '    *--filter*) exit 0 ;;',
+        '    *) awk \'{ print $1 }\' "$list" ;;',
+        '  esac',
+        'else',
+        '  shift 2',
+        '  [[ "$1" != --format ]] || { echo "requires at least 1 argument" >&2; exit 1; }',
+        '  while [[ $# -gt 0 && "$1" != --format ]]; do awk -v id="$1" \'$1 == id { print $2 " " }\' "$list"; shift; done',
+        'fi',
+      ].join('\n'),
+      0o755,
+    );
+    const helpers = `info() { echo "$*"; }\nwarn() { echo "$*"; }\n${installerFunction('compose_subnet_prefix')}`;
+    const env = { ...ENV, PATH: `${box}${path.delimiter}${ENV.PATH}` };
+    return must(`${helpers}\ncompose_subnet_prefix`, [], { env });
+  };
+  assert.strictEqual(pick(), '10.253.0');
+  assert.strictEqual(pick('a 172.17.0.0/16', 'b 10.253.0.0/24'), '10.199.0', "another stack's network is in the way");
+  assert.strictEqual(pick('a 172.17.0.0/16', 'b 10.253.0.0/24 own'), '10.253.0');
+  assert.strictEqual(pick('b 10.253.0.0/24', 'c 10.77.8.0/24 own'), '10.77.8', 'one passed as an option stays too');
+  assert.strictEqual(pick('b 10.253.0.0/16 own'), '10.199.0', 'a range this file could not have made is not kept');
+  const all = ['10.253.0', '10.199.0', '10.198.0', '172.31.240', '192.168.243'];
+  assert.strictEqual(pick(...all.map((prefix, i) => `n${i} ${prefix}.0/24`)), '', 'none is free');
+});
+
+check('the installer changes who may register clients only when it is told to', () => {
+  const at = installer.indexOf('\tprovision_args=(');
+  const lines = installer.slice(at, installer.indexOf('\n\t#', at));
+  const args = (chosen) =>
+    must(`DCR_DEFAULT_HOSTS=claude.ai; DCR_TRUSTED_HOSTS="$1"\n${lines}\necho "\${provision_args[@]}"`, [chosen]);
+  assert.strictEqual(args(''), '--dcr-default-hosts claude.ai');
+  assert.strictEqual(args('a.example,b.example'), '--dcr-trusted-hosts a.example,b.example');
+  assert.match(installer, /^DCR_TRUSTED_HOSTS=""$/m, 'nothing is chosen unless the option is given');
+  assert.match(installer, /provision "\$\{realm_args\[@\]\}" "\$\{provision_args\[@\]\}"/);
+});
+
 check('no script that runs as root writes to a fixed name in a shared directory', () => {
   for (const name of must('git ls-files "scripts/*.sh"', [], { cwd: REPO }).split('\n')) {
     const code = fs

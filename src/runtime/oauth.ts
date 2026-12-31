@@ -13,7 +13,7 @@ function extractBearerToken(authHeader?: string): string | null {
     return null;
   }
 
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  const match = authHeader.match(/^Bearer\s+(\S.*)$/i);
   return match?.[1] ?? null;
 }
 

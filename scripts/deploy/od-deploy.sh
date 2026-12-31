@@ -432,6 +432,12 @@ existing_dir() {
 # shellcheck disable=SC2012 # the names are od-deploy's own, without spaces or newlines
 newest_first() { ls -1d "$@" 2>/dev/null | sort -r || true; }
 
+# The state copies this script made, newest first. Only names it gives them count: a backup somebody
+# put in the same directory is neither removed nor taken for a copy to roll back to.
+state_copies() {
+	newest_first "${BACKUP_ROOT}"/*/ | grep -E '/[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}/$' || true
+}
+
 # Keep the newest $KEEP of each kind and remove the rest, so a host does not
 # collect a tree per deploy. A tree a rollback withdrew is kept, for
 # inspection, until the next one replaces it.
@@ -453,7 +459,7 @@ prune_old() {
 			info "removing old state copy ${d}"
 			rm -rf -- "$d"
 		fi
-	done < <(newest_first "${BACKUP_ROOT}"/*/)
+	done < <(state_copies)
 	n=0
 	while read -r d; do
 		[[ -n "$d" ]] || continue
@@ -496,7 +502,7 @@ restore_previous() {
 
 if [[ "$MODE" == rollback ]]; then
 	say "Rolling back"
-	backup="$(newest_first "${BACKUP_ROOT}"/*/ | head -n 1)"
+	backup="$(state_copies | head -n 1)"
 	backup="${backup%/}"
 	[[ -n "$backup" && -f "${backup}/prev-dir" ]] || die "no state copy under ${BACKUP_ROOT}; nothing to roll back to"
 	# It names the tree to put live, so it has to be one this account wrote.
@@ -708,6 +714,24 @@ chmod 700 "$BACKUP_ROOT"
 }
 started_at="$(date +%s)"
 
+# docker/.env holds Keycloak's secrets and the network it runs on. The installer writes it into the
+# tree and git does not track it, so a deploy has to take it along: without it the next `docker
+# compose` run by hand would start on the defaults. Called once the new tree is root's and that
+# account has no process left. The build may have left a link in either place, so neither is followed.
+keep_compose_env() {
+	local from="${APP_DIR}/docker/.env" to="${new_dir}/docker/.env"
+	[[ -e "$from" || -L "$from" ]] || return 0
+	if [[ -L "$from" || ! -f "$from" || ! -O "$from" ]]; then
+		info "warning: ${from} is not a file of uid ${EUID}'s; not carried over"
+		return 0
+	fi
+	[[ -d "${new_dir}/docker" && ! -L "${new_dir}/docker" ]] || {
+		info "warning: ${TAG} has no docker directory; ${from} is not carried over"
+		return 0
+	}
+	rm -rf -- "$to" && cp -p -- "$from" "$to"
+}
+
 # From the stop to the start the service is down, so no step here may end the
 # script, as `set -e` would: each one says it failed, and the caller puts back
 # what was done. SWITCHED says how far it got, and STEP what it was doing.
@@ -719,6 +743,8 @@ switch_in() {
 	end_app_processes
 	STEP="taking ownership of ${new_dir}"
 	seal_tree "$new_dir" || return 1
+	STEP="copying ${APP_DIR}/docker/.env to ${new_dir}"
+	keep_compose_env || return 1
 	# Copied with the server stopped, so the SQLite files and the credential
 	# store are one consistent set (docs/OPERATIONS.md, "Taking a consistent copy").
 	STEP="copying ${DATA_DIR} to ${backup}/data"
