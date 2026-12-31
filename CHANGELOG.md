@@ -745,6 +745,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Each release publishes a container image,** `ghcr.io/vibeforge-systems/mcp-open-discovery:<version>`,
+  for `linux/amd64` and `linux/arm64`. It is signed, and carries a list of the packages in it.
+  `docker/compose.release.yml` runs it without a checkout. The image has no Nmap;
+  `docker/compose.nmap.yml` adds it on your machine. The image `docker/compose.yml` builds has it as before
+  ([The published image](docs/INSTALL.md#the-published-image)).
 - **The credential store can be protected against changes on disk.** `scripts/creds-store.js migrate`
   ties each secret to its record and gives each record a checksum under the key. A record that was
   changed outside the server is then not used. The server keeps the old format until the command is

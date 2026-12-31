@@ -32,12 +32,12 @@ function check(name, fn) {
 }
 
 check('every image is named by tag and digest', () => {
-  const OWN = /^vibeforgesystems\/mcp-open-discovery:/; // built here, never pulled
+  const OWN = /^(?:vibeforgesystems|ghcr\.io\/vibeforge-systems)\/mcp-open-discovery:/; // what this project builds
   const PINNED = /^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$/;
   const composeFiles = fs.readdirSync(path.join(REPO, 'docker')).filter((name) => /^compose.*\.ya?ml$/.test(name));
   assert.ok(composeFiles.length >= 2);
   const images = composeFiles
-    .flatMap((name) => [...read('docker', name).matchAll(/^\s*image:\s*(\S+)/gm)])
+    .flatMap((name) => [...read('docker', name).matchAll(/^\s*image:\s*(?!!reset)(\S+)/gm)])
     .map((m) => m[1]);
   const bases = [...read('docker', 'Dockerfile').matchAll(/^FROM\s+(\S+)/gm)].map((m) => m[1]);
   assert.ok(images.length > 5 && bases.length === 2, 'the files hold the images this test looks for');
@@ -58,6 +58,13 @@ check('every action is named by commit', () => {
     uses.map((m) => m[1]).filter((name) => !/^[\w./-]+@[0-9a-f]{40}$/.test(name)),
     [],
   );
+});
+
+check('every image a workflow runs is named by tag and digest', () => {
+  const workflow = read('.github', 'workflows', 'release-image.yml');
+  const images = [...workflow.matchAll(/^ {6}(?:BUILDKIT|SBOM_SCANNER): (\S+)$/gm)].map((m) => m[1]);
+  assert.strictEqual(images.length, 2);
+  for (const image of images) assert.match(image, /^[\w./-]+:v?\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/);
 });
 
 check('every tool the merge bar downloads has a checksum', () => {

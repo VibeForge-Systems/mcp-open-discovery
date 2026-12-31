@@ -63,3 +63,4 @@ test_download_pins.js
 test_tool_levels_matrix.js
 test_broker_listener.js
 test_deploy_hardening.js
+test_release_image.js

@@ -14,6 +14,7 @@ to run `npm run build`.
 
 ## Docker
 
+- the published image of a release, without a checkout: [The published image](INSTALL.md#the-published-image)
 - build the image: `npm run docker:build`
 - `mcp-server` container alone: `npm run docker:up`
 - that container plus one profile: `npm run docker:up:amqp`, `npm run docker:up:oauth`; a profile leaves the server HTTP-only with OAuth off, so start AMQP with `TRANSPORT_MODE=http,amqp npm run docker:up:amqp`, and set `OAUTH_ENABLED=true` for OAuth ([Profiles](INSTALL.md#profiles))

@@ -46,9 +46,6 @@ LABEL org.opencontainers.image.title="MCP Open Discovery Server" \
     org.opencontainers.image.version="1.0.0-beta.1" \
     org.opencontainers.image.licenses="MPL-2.0 AND MIT"
 
-RUN sed -i -E 's#https?://[^/]+/alpine#https://dl-4.alpinelinux.org/alpine#g' /etc/apk/repositories \
-    && apk update
-
 RUN set -eux; \
     for i in 1 2 3; do \
         apk add --no-cache \
@@ -58,12 +55,23 @@ RUN set -eux; \
             libcap \
             net-snmp \
             net-snmp-tools \
-            nmap \
             wget \
-        && setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap \
         && break \
         || (echo 'apk add failed, retrying...' && apk update && sleep 3); \
-    done
+    done; \
+    command -v snmpget
+
+# Nmap goes only into an image that stays on the machine that builds it, as docker/compose.yml asks.
+# The published image has none: Nmap's licence sets terms for distributing it together with software
+# made to run it and read its output (docs/INSTALL.md, "The published image").
+ARG WITH_NMAP=false
+RUN set -eux; \
+    [ "$WITH_NMAP" = true ] || exit 0; \
+    for i in 1 2 3; do \
+        apk add --no-cache nmap && break \
+        || (echo 'apk add failed, retrying...' && apk update && sleep 3); \
+    done; \
+    setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap
 
 RUN mkdir -p /etc/snmp /usr/share/snmp/mibs \
     && echo 'mibs +ALL' > /etc/snmp/snmp.conf

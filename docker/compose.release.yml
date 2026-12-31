@@ -1,0 +1,46 @@
+# The server from the image a release publishes. Nothing is built, so this file works without a
+# checkout: put it in a directory of its own. docker/compose.yml builds the image from source instead,
+# and has the services to try the server against.
+#
+# Every variable in a .env file beside this one reaches the server (docs/ENVIRONMENT_VARIABLES.md),
+# except the ones set below.
+services:
+  mcp-server:
+    # To run exactly the image you verified, put its digest behind the version in MCP_IMAGE_TAG:
+    # <version>@sha256:<digest> (docs/INSTALL.md, "The published image").
+    image: ghcr.io/vibeforge-systems/mcp-open-discovery:${MCP_IMAGE_TAG:-1.0.0-beta.1}
+    # On this host's loopback, as in docker/compose.yml. Before MCP_PUBLISH_ADDRESS is wider, turn
+    # OAuth on and set HTTP_ALLOW_UNAUTHENTICATED=false.
+    ports:
+      - '${MCP_PUBLISH_ADDRESS:-127.0.0.1}:6270:6270'
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      HTTP_HOST: 0.0.0.0
+      HTTP_PORT: 6270
+      HTTP_ALLOW_UNAUTHENTICATED: ${HTTP_ALLOW_UNAUTHENTICATED:-true}
+      DATA_DIR: /home/mcpuser/app/data
+      PLUGINS_ROOT: /home/mcpuser/plugins
+    volumes:
+      - mcp_data:/home/mcpuser/app/data
+      - mcp_plugins:/home/mcpuser/plugins
+    restart: unless-stopped
+    # Longer than the server's own limit for a shutdown (SHUTDOWN_TIMEOUT_MS in src/server.ts).
+    stop_grace_period: 20s
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/lib/net-snmp
+    # Tighter than docker/compose.yml: without Nmap nothing here needs a capability, or a file that
+    # grants one. docker/compose.nmap.yml gives both back.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${MCP_MEM_LIMIT:-1g}
+    pids_limit: ${MCP_PIDS_LIMIT:-512}
+
+volumes:
+  mcp_data:
+  mcp_plugins:

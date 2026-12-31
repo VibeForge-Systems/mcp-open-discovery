@@ -3,8 +3,11 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
+      args:
+        # The image a release publishes has no Nmap (docker/compose.release.yml).
+        WITH_NMAP: 'true'
     image: vibeforgesystems/mcp-open-discovery:1.0.0-beta.1
-    # Built here and published nowhere. Without this, compose asks a registry for the name first.
+    # Built here. No registry has this name, and without this compose asks one for it first.
     pull_policy: never
     # Published on this host's loopback. The server inside listens on every
     # interface, because a published port reaches nothing else, so this line is

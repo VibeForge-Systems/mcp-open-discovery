@@ -147,13 +147,13 @@ shows, states the same choice explicitly.
 
 ### Under Docker Compose
 
-`docker/compose.yml` and `docker/compose.amqp-smoke.yml` set `HTTP_HOST: 0.0.0.0` as a literal,
-with no `${...}` slot, because a published port reaches nothing else. What limits who can reach the
-server is the address the port is published on, which is the host's `127.0.0.1`. That is why both
-files set `HTTP_ALLOW_UNAUTHENTICATED`.
+`docker/compose.yml`, `docker/compose.release.yml` and `docker/compose.amqp-smoke.yml` set
+`HTTP_HOST: 0.0.0.0` as a literal, with no `${...}` slot, because a published port reaches nothing
+else. What limits who can reach the server is the address the port is published on, which is the
+host's `127.0.0.1`. That is why all three set `HTTP_ALLOW_UNAUTHENTICATED`.
 
-`MCP_PUBLISH_ADDRESS=0.0.0.0` in `docker/.env` publishes the port of `docker/compose.yml` to the
-network. Set `HTTP_ALLOW_UNAUTHENTICATED=false` with it, and the server then starts only with OAuth on
+`MCP_PUBLISH_ADDRESS=0.0.0.0` in the `.env` file beside the compose file publishes the port of the
+first two to the network. Set `HTTP_ALLOW_UNAUTHENTICATED=false` with it, and the server then starts only with OAuth on
 ([Docker Compose](OAUTH_DEPLOYMENT.md#docker-compose)). Other containers on the compose network reach
 the server whatever address is published.
 
@@ -232,6 +232,9 @@ wrapper is the outer boundary. `testing/test_exec_boundary_parity.js` pins the c
   three, and `nmap` gains them through its file capabilities. Inside the boundary are every binary
   in the image (`nmap`, `net-snmp-tools`, `wget`, `curl`, `bash`), the mounted data volume with the
   credential store, and every network the container joins.
+- **The published image (`docker/compose.release.yml`)** runs the same way, with every capability
+  dropped and `no-new-privileges` on. It has no `nmap`; `docker/compose.nmap.yml` adds it, and gives back
+  the three capabilities and the use of file capabilities.
 - **The systemd unit (`scripts/install_ubuntu.sh`)** runs the dedicated `mcpod` account under
   `ProtectSystem=strict`, which leaves `DATA_DIR` and the unit's private `/tmp` writable, with
   `CapabilityBoundingSet=CAP_NET_RAW CAP_NET_ADMIN`, `NoNewPrivileges`, limits on memory and

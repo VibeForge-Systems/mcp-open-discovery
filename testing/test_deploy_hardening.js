@@ -53,7 +53,7 @@ check('every compose service has a memory and a process limit, and gains no priv
 });
 
 check('compose never downloads an image it builds', () => {
-  for (const file of ['compose.yml', 'compose.amqp-smoke.yml']) {
+  for (const file of ['compose.yml', 'compose.amqp-smoke.yml', 'compose.nmap.yml']) {
     const built = services(file).filter(({ text }) => /^ {4}build:/m.test(text));
     assert.ok(built.length >= 1, `${file} builds nothing, or not the way this test reads`);
     for (const { name, text } of built) {
@@ -76,7 +76,7 @@ check('the smoke stack confines the server as the main one does', () => {
 check('Docker gives the server longer to stop than the server gives itself', () => {
   const limit = /const SHUTDOWN_TIMEOUT_MS = (\d+);/.exec(read('src', 'server.ts'));
   assert.ok(limit, 'src/server.ts no longer states its limit the way this test reads');
-  for (const file of ['compose.yml', 'compose.amqp-smoke.yml']) {
+  for (const file of ['compose.yml', 'compose.amqp-smoke.yml', 'compose.release.yml']) {
     const { text } = services(file).find(({ name }) => name === 'mcp-server');
     const grace = /^ {4}stop_grace_period: (\d+)s$/m.exec(text);
     assert.ok(grace, `${file} sets no stop_grace_period in seconds`);
