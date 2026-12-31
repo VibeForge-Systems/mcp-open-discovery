@@ -67,11 +67,11 @@ The second line suits a deployment that runs the AMQP transport; on any other it
 
 ### Who sees what
 
-| Caller                                                                                   | Body of `GET /health`  |
-| ---------------------------------------------------------------------------------------- | ---------------------- |
-| On the same host: the connection comes from loopback, or from the address it was made to | Every field            |
-| With OAuth on, any caller that sends a token `/mcp` would accept                         | Every field            |
-| Anyone else                                                                              | `{"status":"healthy"}` |
+| Caller                                                                                    | Body of `GET /health`  |
+| ----------------------------------------------------------------------------------------- | ---------------------- |
+| On the same host: the connection comes from loopback, or from the address it was made to  | Every field            |
+| With OAuth on, any caller that sends a token `/mcp` would accept                          | Every field            |
+| Anyone else, and [the sandbox child](PLUGIN_SANDBOXING.md#there-is-no-network-permission) | `{"status":"healthy"}` |
 
 A request that carries a forwarding header, such as `X-Forwarded-For`, `Forwarded` or
 `CF-Connecting-IP`, was sent by a proxy or tunnel for somebody else, so it counts as "anyone else" even

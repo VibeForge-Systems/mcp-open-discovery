@@ -13,7 +13,7 @@ import type {
   TransportStartResult,
 } from '../../types';
 import { sandboxStatus } from '../../plugins/plugin-tier-runtime';
-import { refuseSandboxPeers, warnIfSandboxCanCallServer } from '../../sandbox/loopback-guard';
+import { isFromSandbox, refuseSandboxPeers, warnIfSandboxCanCallServer } from '../../sandbox/loopback-guard';
 import { forgetSessionLevel } from '../../runtime/logging';
 import { APP_DISPLAY_NAME, APP_PACKAGE_NAME, APP_VERSION } from '../../runtime/metadata';
 import { runAsHttpCaller, type CallerLevel } from '../../tool-levels/caller';
@@ -425,14 +425,17 @@ function setupRoutes(
   const authenticate = (config.oauthEnabled && options.oauthMiddleware) || null;
 
   // The detailed body names versions, processes, counts and broker objects. It is for a caller on
-  // this host, or one that signs in; anyone else learns whether the server is up.
+  // this host, or one that signs in; anyone else learns whether the server is up. The sandbox child
+  // is on this host and is not such a caller, with a token or without: /mcp refuses it as well.
   const health = (): HealthResponse => options.getHealthResponse?.() ?? defaultHealthResponse();
   const authenticateHealth = authenticate?.({ requiredScope: 'mcp:read', skipPaths: [], bindIsLoopback });
   app.get(
     config.healthPath,
     (request, response, next) => {
       response.set('Cache-Control', 'no-store');
-      if (isSameHostCaller(request)) {
+      if (isFromSandbox(request.socket)) {
+        response.json({ status: health().status });
+      } else if (isSameHostCaller(request)) {
         response.json(health());
       } else if (authenticateHealth && request.headers.authorization !== undefined) {
         void authenticateHealth(request, response, next);

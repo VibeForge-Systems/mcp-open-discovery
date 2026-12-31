@@ -45,3 +45,10 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
         exclude-patterns: ['@modelcontextprotocol/sdk', '@vibeforge-systems/*', 'amqplib']
+    ignore:
+      # The memory-cmdb plugin asks its host for 12.x and does not load on 13. It has to accept both first.
+      - dependency-name: better-sqlite3
+        update-types: ['version-update:semver-major']
+      # typescript-eslint does not install beside TypeScript 7.
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']

@@ -668,4 +668,5 @@ lists the names the child receives and why each withheld name is withheld, and
   plugin's claim, where waiting on a second plugin's claim could deadlock unseen. Reconciliations are
   serialised against each other and both restart paths by the startup claim, but an operator
   activate or deactivate of the same plugin is not serialised against a reconciliation.
-- **The child's pid is on `/health`** (§4.4), for callers on the same host or with a token.
+- **The child's pid is on `/health`** (§4.4), for callers on the same host or with a token. The child
+  itself is told the status alone.
