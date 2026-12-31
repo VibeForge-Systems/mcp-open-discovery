@@ -92,3 +92,13 @@ jobs:
       # It is a real gate, so it runs here as its own job — still invoked
       # through the manifest rather than restating the build command.
       - run: .vibeforge/gate.sh --only docker-image
+
+  # A release publishes an image for Arm too (release-image.yml), so the same check runs on one.
+  docker-build-arm64:
+    runs-on: ubuntu-24.04-arm
+    needs: merge-bar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .vibeforge/gate.sh --only docker-image

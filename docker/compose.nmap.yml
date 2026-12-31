@@ -1,0 +1,23 @@
+# Nmap for the published image, built on this machine from the image docker/compose.release.yml names.
+# Beside that file:
+#
+#   docker compose -f compose.release.yml -f compose.nmap.yml up -d --build
+#
+# The result is for this machine: Nmap's licence sets terms for distributing the two together.
+services:
+  mcp-server:
+    image: !reset null
+    pull_policy: never
+    build:
+      dockerfile_inline: |
+        FROM ghcr.io/vibeforge-systems/mcp-open-discovery:${MCP_IMAGE_TAG:-1.0.0-beta.1}
+        USER root
+        RUN apk add --no-cache nmap \
+            && setcap cap_net_raw,cap_net_admin,cap_net_bind_service+eip /usr/bin/nmap
+        USER mcpuser
+    # What the file capabilities above need, for the reasons docker/compose.yml gives.
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+      - NET_BIND_SERVICE
+    security_opt: !reset []

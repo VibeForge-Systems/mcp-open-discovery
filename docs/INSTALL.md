@@ -56,8 +56,9 @@ is missing fails when it is called.
 | `snmp`      | `snmpget`, `snmpgetnext`, `snmpwalk`, `snmptable`, `snmptranslate` | `snmp`                                           |
 | `net-utils` | `ping`, `whois`, `arp`, `ifconfig`, `netstat`, `route`, `ip`       | `iputils-ping`, `whois`, `net-tools`, `iproute2` |
 
-The Ubuntu installer installs these packages. The Docker image adds `nmap` and `net-snmp-tools` to
-its Alpine base, which already provides the `net-utils` binaries.
+The Ubuntu installer installs these packages. The Docker image adds `net-snmp-tools` to its Alpine
+base, which already provides the `net-utils` binaries. The one `docker/compose.yml` builds also has
+`nmap`, and [the published image](#the-published-image) does not.
 
 - **Net-SNMP through a container.** Outside a container, the `snmp` tools look for a running compose
   `mcp-server` container in the Compose project that `COMPOSE_PROJECT_NAME` names, or the server's
@@ -101,8 +102,7 @@ Each step downloads from the hosts listed for it.
     `node -p process.release.headersUrl` prints: `nodejs.org` for the official Node.js builds.
 - **The image build** (`docker/Dockerfile`):
   - the `node:24-alpine` base image from Docker Hub, by digest;
-  - the Alpine package mirrors, `dl-cdn.alpinelinux.org` in the build stage and
-    `dl-4.alpinelinux.org` in the final stage;
+  - the Alpine packages, from `cdn.alpinelinux.org`, the mirror the base image names;
   - the npm registry. The build always compiles better-sqlite3, with the Node.js headers the base
     image carries;
   - the MIB files from the LibreNMS repository, on `raw.githubusercontent.com`, at one commit. A
@@ -132,6 +132,7 @@ upstream does not change it, and a download that does not match is not used:
 | `cloudflared`                                     | version and SHA-256, in `scripts/lib/pins.env`; the values are the ones its release notes list                                   |
 | MIB files                                         | commit and SHA-256, in `scripts/lib/pins.env`. LibreNMS publishes no checksums; the values are those of the files at that commit |
 | the merge bar's gitleaks, and the actions CI uses | SHA-256 in `.vibeforge/gates.yaml`, and commit                                                                                   |
+| what builds and scans the published image         | digest, in `.github/workflows/release-image.yml`                                                                                 |
 
 These are not:
 
@@ -239,11 +240,85 @@ the key file it cannot be decrypted without.
 The server reads no `.env` file. Set variables in the shell that starts it, or in the `env` block of
 the client that launches it.
 
+## The published image
+
+Each release publishes the server as a container image for `linux/amd64` and `linux/arm64`:
+`ghcr.io/vibeforge-systems/mcp-open-discovery:<version>`. The
+[releases](https://github.com/VibeForge-Systems/mcp-open-discovery/releases) are the versions it
+exists for. There is no `latest` tag, so name one. For any other commit, and for the services to try the
+server against, build the image as under [Docker Compose](#docker-compose).
+
+`docker/compose.release.yml` runs it, and needs Docker Engine with Compose 2.24 or later, but no
+checkout:
+
+1. Download the file of that release into a directory of its own.
+
+   ```bash
+   version=<version>
+   mkdir mcp-open-discovery && cd mcp-open-discovery
+   curl -fsSLO "https://raw.githubusercontent.com/VibeForge-Systems/mcp-open-discovery/v${version}/docker/compose.release.yml"
+   ```
+
+2. Check who built the image, with the [GitHub CLI](https://cli.github.com/). The release workflow
+   signs each image as it publishes it, and this fails for one that anything else built.
+
+   ```bash
+   gh attestation verify "oci://ghcr.io/vibeforge-systems/mcp-open-discovery:${version}" \
+     --repo VibeForge-Systems/mcp-open-discovery \
+     --signer-workflow VibeForge-Systems/mcp-open-discovery/.github/workflows/release-image.yml
+   ```
+
+   It prints the image's digest. To run that image and no other, whatever the tag names later, put
+   both in a `.env` file beside the compose file: `MCP_IMAGE_TAG=<version>@sha256:<digest>`.
+
+3. Put the server's own settings in the same `.env` file
+   ([Environment variables](ENVIRONMENT_VARIABLES.md)). Without any, the server runs with OAuth off and
+   is published on the host's loopback, as under [What the container runs](#what-the-container-runs).
+
+4. Start it, and check it.
+
+   ```bash
+   docker compose -f compose.release.yml up -d --wait
+   curl -s http://127.0.0.1:6270/health
+   ```
+
+The container is confined as the built one is, and further: it has no capability at all, and
+`no-new-privileges` is on.
+
+### Nmap in the published image
+
+It has none, so the `nmap` tools are listed and fail when they are called. The
+[Nmap licence](https://nmap.org/npsl/) sets terms for distributing Nmap together with software that is
+made to run it and read its output, which the `nmap` plugin is. Installing Nmap yourself is another
+matter, and `docker/compose.nmap.yml` does that: it builds an image on your machine from the published
+one, with Nmap and the three capabilities its raw scans need. Download it as in step 1, and name both
+files in every command:
+
+```bash
+docker compose -f compose.release.yml -f compose.nmap.yml up -d --build --wait
+```
+
+The image `docker/compose.yml` builds has Nmap from the start. Keep both to machines of your own.
+
+### What is in it
+
+Each image carries a list of every package in it, with versions and licences, in SPDX format. The
+signature covers the list:
+
+```bash
+docker buildx imagetools inspect "ghcr.io/vibeforge-systems/mcp-open-discovery:${version}" \
+  --format '{{json (index .SBOM "linux/amd64").SPDX}}'
+```
+
+The Alpine Linux packages among them have licences of their own, the GPL for some. Alpine publishes
+the source of each: the recipe in [aports](https://gitlab.alpinelinux.org/alpine/aports), which names
+the upstream release and holds the patches.
+
 ## Docker Compose
 
-`docker/compose.yml` builds the image locally from this repository; no image is published to a
-registry, and compose does not ask one for it (`pull_policy: never`). Do not start the stack with
-`--pull always`, which overrides that. It needs Docker Engine with the Compose v2 plugin
+`docker/compose.yml` builds the image locally from this repository, and does not ask a registry for it
+(`pull_policy: never`). Do not start the stack with `--pull always`, which overrides that. It needs
+Docker Engine with the Compose v2 plugin
 (`docker compose`). The `npm run docker:*` scripts wrap `docker compose -f docker/compose.yml`, so a
 host without Node.js can run the same commands directly.
 

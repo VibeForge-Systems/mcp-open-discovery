@@ -290,6 +290,9 @@ new download is not. Raise a pin in a pull request of its own.
   downloaded packages.
 - **The MIB files.** Set `MIBS_COMMIT` to the commit of a LibreNMS release, read what changed in the
   files the list names, and replace their checksums with `sha256sum` of the files at that commit.
+- **What builds the published image.** `BUILDKIT` and `SBOM_SCANNER` in
+  `.github/workflows/release-image.yml`, which Dependabot does not read there. Take the digests as for
+  the container images above.
 - **gitleaks.** Change `tool_version`, `fetch` and `fetch_sha256` in `.vibeforge/gates.yaml`, in every
   check that has them. The checksum is in the `checksums.txt` of the gitleaks release.
 
@@ -351,18 +354,23 @@ MCPOD_TEST_SNMP_IMAGE=<the image> node testing/test_snmp_container_live.js
 ## Releasing
 
 The product version is the `version` field of `package.json`. A release sets the same string in
-eight files, and no test checks that they agree:
+ten files:
 
 - `package.json` and `package-lock.json`: `npm version <version> --no-git-tag-version` writes both
   without committing or tagging;
 - `src/runtime/metadata.ts`, `APP_VERSION`: the version the server reports as `serverInfo.version`
   and in the `version` field of `GET /health`;
 - `docker/Dockerfile`: the `org.opencontainers.image.version` label;
+- `docker/compose.release.yml` and `docker/compose.nmap.yml`: the default of `MCP_IMAGE_TAG`;
 - `docker/compose.yml` and `docker/compose.amqp-smoke.yml`: the tag of the `mcp-server` image,
   `vibeforgesystems/mcp-open-discovery:<version>`;
 - `README.md`: the Version badge, whose shields.io label writes each `-` in the version as `--`;
 - `SECURITY.md`: the current version under Supported Versions. Check its table, and the support
   window in `SUPPORT.md`, as well when the release changes which versions receive fixes.
+
+`testing/test_release_image.js` checks the two published-image files, and the merge bar's
+`docker-image` check compares the label and what the server reports with `package.json`. Nothing checks
+the rest.
 
 The same release commit also updates `CHANGELOG.md`:
 
@@ -378,8 +386,24 @@ Look for newer versions of what [Dependabot does not raise](#raising-a-pin) befo
 
 Run every check on the release commit, the manual ones included: `.vibeforge/gate.sh --all`. That
 adds the container image build and the gitleaks scan of the whole history to the push stage. Once
-the release commit is on `main`, tag it `v<version>` and push the tag. Release tags follow the
-convention `v<version>`, such as `v1.0.0-beta.1`.
+the release commit is on `main` and CI has passed on it there, tag it `v<version>` and push the tag.
+Release tags follow the convention `v<version>`, such as `v1.0.0-beta.1`.
+
+### The container image
+
+The tag starts `.github/workflows/release-image.yml`. It builds the image for each architecture, checks
+it, and then waits: nothing is published until a reviewer of the `release` environment approves the run,
+under **Actions** in the repository. A published version never changes, so a mistake in one is repaired by
+the next version.
+
+Before the first release, someone who administers the repository creates that environment, under
+**Settings**, **Environments**: name it `release`, add the maintainers as required reviewers, and limit
+it to tags that match `v*`. The workflow stops when the environment is missing or requires no reviewer.
+After the first release, someone who administers the organization opens the package's settings and makes
+it public: GitHub creates every package private, and one that is public stays so.
+
+After each release, verify the image as an operator would, with the command under
+[The published image](docs/INSTALL.md#the-published-image).
 
 ## Writing documentation
 

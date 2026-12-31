@@ -583,6 +583,19 @@ new build at its next connection. After a Node.js upgrade, run `npm ci` again so
 addon matches
 ([Troubleshooting](TROUBLESHOOTING.md#the-server-stops-at-startup-with-node_module_version-or-could-not-locate-the-bindings-file)).
 
+### The published image
+
+Replace `compose.release.yml`, and `compose.nmap.yml` if you use it, with the files of the new release,
+check its image, and change `MCP_IMAGE_TAG` in `.env` if you set it
+([The published image](INSTALL.md#the-published-image)). Then start it with the command you used before:
+
+```bash
+docker compose -f compose.release.yml up -d --wait
+```
+
+It downloads the new image and recreates the container. The volumes, and with them `DATA_DIR` and
+`PLUGINS_ROOT`, carry over.
+
 ### Docker Compose
 
 The image is built from the repository, so an upgrade is a new checkout and a rebuild:

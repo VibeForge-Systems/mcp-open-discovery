@@ -270,8 +270,10 @@ infer the rest from this page:
 
 - **From source**, as in the [Quick start](#quick-start).
   [From source](docs/INSTALL.md#from-source) has the full procedure.
-- **Docker Compose.** `docker/compose.yml` builds the image locally, and no image is published to a
-  registry. `npm run docker:up` starts the `mcp-server` container alone, and `npm run docker:up:lab`
+- **The published image.** Each release has one on GitHub's container registry, signed, for 64-bit Intel
+  and Arm. `docker/compose.release.yml` runs it without a checkout. It leaves Nmap out, and adding it takes
+  one more file. See [The published image](docs/INSTALL.md#the-published-image).
+- **Docker Compose.** `docker/compose.yml` builds the image locally. `npm run docker:up` starts the `mcp-server` container alone, and `npm run docker:up:lab`
   adds the AMQP, OAuth, SNMP and Zabbix lab profiles. See
   [Docker Compose](docs/INSTALL.md#docker-compose).
 - **Ubuntu 26.04 LTS with systemd.** `sudo ./scripts/install_ubuntu.sh` sets up a dedicated

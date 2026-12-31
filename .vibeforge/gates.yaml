@@ -850,11 +850,11 @@ checks:
   # ===========================================================================
 
   - id: docker-image
-    desc: the server container image builds
+    desc: the server container image builds, and the one a release publishes may be published
     stage: manual
     probe: docker compose version
     install: 'apt install docker-compose-plugin  (Debian/Ubuntu), or see docs.docker.com/compose/install'
-    mirrors: .github/workflows/ci.yml — docker-build job (runs only where Actions is enabled; see NOT COVERED at top)
+    mirrors: .github/workflows/ci.yml — docker-build and docker-build-arm64 jobs (run only where Actions is enabled; see NOT COVERED at top)
     why: |
       Where Actions is disabled, nothing builds this image unless you do; the
       ci.yml docker-build job builds it only where Actions is enabled (see NOT
@@ -874,6 +874,10 @@ checks:
       than the missing tool it is.
     run: |
       docker compose -f "$VF_ROOT/docker/compose.yml" build mcp-server
+      # The image a release publishes: the same Dockerfile without Nmap. See scripts/release/check-image.sh.
+      docker build --file "$VF_ROOT/docker/Dockerfile" \
+        --tag ghcr.io/vibeforge-systems/mcp-open-discovery:release-check "$VF_ROOT"
+      "$VF_ROOT/scripts/release/check-image.sh" release-check
 
   - id: secret-scan-history
     desc: no credential values anywhere in git history
