@@ -7,7 +7,7 @@
 // `verify`, which registers a client the way a stranger would and tries to use it.
 //
 // Keycloak is a stub here that models the rules the script relies on. testing/test_keycloak_levels_live.js
-// checks them against Keycloak 26.3.2, by hand. What is asserted, by running the script as the installer does:
+// checks them against a real Keycloak, by hand. What is asserted, by running the script as the installer does:
 //   1. on a realm as earlier installers left it, verify reports the opening and exits 1;
 //   2. provision closes it, for clients registered before as well, and verify then exits 0;
 //   3. the server's own client and the seeded user keep access, and others are named;
@@ -21,7 +21,9 @@
 //  10. access tokens name the user, through one mapper however often provision runs;
 //  11. three roles carry the three permission levels, the first run gives mcp-admin to one user, and a
 //      run that has nothing to do writes nothing;
-//  12. mcp:admin reaches clients that exist without a consent they never gave.
+//  12. mcp:admin reaches clients that exist without a consent they never gave;
+//  13. tokens name the server's own client as well, which Keycloak 26.6.2 and later ask for, and verify
+//      says so when they do not.
 
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -431,7 +433,7 @@ async function main() {
     realm.fail = (method, at) => at.endsWith('/composite');
     const unread = await run('verify');
     assert.equal(unread.code, 0, 'the answer to the question it asks stands');
-    assert.match(unread.err, /could not read who holds/);
+    assert.match(unread.err, /could not read all of the realm/);
   });
 
   await check('an mcp:admin scope that anyone gets is an opening too', async () => {
@@ -469,11 +471,37 @@ async function main() {
     );
   });
 
+  await check('tokens name the client that has to check them, and verify says so when they do not', async () => {
+    const read = realm.scopes.find((scope) => scope.name === 'mcp:read');
+    const mappers = () => read.mappers;
+    const clientsNamed = () => mappers().flatMap((mapper) => mapper.config['included.client.audience'] ?? []);
+    await provision();
+    read.mappers = mappers().filter((mapper) => mapper.name !== 'mcp-introspection');
+    const before = await verify();
+    assert.match(before.err, /tokens do not name the server's own client 'mcp-open-discovery'/);
+    assert.equal(before.code, 0, 'the exit code is about outsiders, and none gets in');
+    assert.equal((await run('provision')).code, 0, 'a run without options adds it too');
+    assert.deepEqual(clientsNamed(), ['mcp-open-discovery']);
+    assert.doesNotMatch((await verify()).err, /tokens do not name/);
+    const writes = realm.writes.length;
+    assert.equal((await run('provision')).code, 0);
+    assert.equal(realm.writes.length, writes, 'a second run writes nothing');
+    assert.equal((await provision('--client-id', 'another')).code, 0);
+    assert.deepEqual(clientsNamed(), ['another'], 'one mapper, and it follows --client-id');
+    const names = mappers().flatMap((mapper) => mapper.config['included.custom.audience'] ?? []);
+    assert.deepEqual(names, ['https://mcp.example'], 'the public URL stays an audience of its own');
+    for (const mapper of mappers()) assert.equal(mapper.config['access.token.claim'], 'true');
+  });
+
   await check('a subject mapper an operator added is left alone', async () => {
     const own = { id: 'own', name: 'their-sub', protocolMapper: 'oidc-sub-mapper', config: {} };
     realm.scopes.find((scope) => scope.name === 'mcp:read').mappers.push(own);
     assert.equal((await run('provision')).code, 0);
-    assert.deepEqual(realm.scopes.find((scope) => scope.name === 'mcp:read').mappers, [own]);
+    const { mappers } = realm.scopes.find((scope) => scope.name === 'mcp:read');
+    assert.deepEqual(
+      mappers.filter((mapper) => mapper.protocolMapper === 'oidc-sub-mapper'),
+      [own],
+    );
   });
 
   await check('the gate stands even when the subject mapper cannot be added', async () => {

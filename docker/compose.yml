@@ -201,11 +201,15 @@ services:
         ipv4_address: ${MCP_NETWORK_PREFIX:-10.253.0}.41
 
   keycloak:
-    # 26.3.2, not 26.0: realm import at startup is broken across 26.0/26.1 with
+    # Not 26.0 or 26.1: realm import at startup is broken there with
     # "Session not bound to a realm" raised immediately AFTER the realm imports
     # cleanly. Upstream regression, fixed for the 26.2.0 milestone —
     # keycloak/keycloak#36284. Pinned to a patch release so the runtime is
     # reproducible rather than drifting with a floating minor tag.
+    #
+    # From 26.6.2 on, a realm this project set up earlier needs
+    # `node scripts/keycloak-realm.js provision` once, or every token is refused
+    # (docs/UPGRADING.md, Keycloak 26.8).
     image: quay.io/keycloak/keycloak:26.8.4-2@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
     profiles: ['oauth']
     # Production mode. `start-dev` used an in-container H2 file database and
@@ -411,7 +415,9 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-    mem_limit: 512m
+    # The Zabbix 8.0 image loads its schema as one statement, which 512m is too little for: Postgres is
+    # killed, and the server starts over without end.
+    mem_limit: 1536m
     pids_limit: 256
     security_opt:
       - no-new-privileges:true

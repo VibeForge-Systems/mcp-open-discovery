@@ -567,6 +567,36 @@ manage from its next token refresh on, within five minutes unless you raised the
 text for `mcp:tools` says that it covers management when the account may manage. To give an app less, make an
 account for it with `mcp-access` or `mcp-viewer` only.
 
+## Keycloak 26.8
+
+`docker/compose.yml` runs Keycloak 26.8.4 (was 26.3.2). Compose recreates the container on the next `up`,
+and the installer on its next run. Keycloak then migrates its database, which the older release cannot use
+afterwards, so [back it up](KEYCLOAK_PRODUCTION.md#backup-and-restore) first.
+
+**Provision the realm once, before the new Keycloak starts.** Keycloak 26.6.2 and later let the server ask
+about a token only when the token names the server's own client. A realm set up earlier does not have that
+yet, and with the new Keycloak every request is then refused with `401 Token is invalid or expired`. The
+command is the one under [Permission levels](#provision-the-realm-once), and one run covers both. The
+installer runs it for you, right after it has started Keycloak.
+
+| If you                                                 | Then                                                                                                                                                    |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| run a Keycloak of your own, at any release             | run `provision` before you upgrade it to 26.6.2 or later ([Upgrading Keycloak](KEYCLOAK_PRODUCTION.md#upgrading-keycloak))                              |
+| set the realm up by hand                               | add an Audience mapper to the scope `mcp:read`, with **Included Client Audience** set to the client in `OAUTH_CLIENT_ID` and **Add to access token** on |
+| read `aud` in the realm's tokens in a program of yours | expect a list of two, the client and the public URL, where there was one text                                                                           |
+| keep Keycloak 26.3.2 for now                           | name that image in an [override file](INSTALL.md#overrides). The server works with both                                                                 |
+
+## The lab services
+
+The Compose profiles for a lab run RabbitMQ 4.3 (was 3.13), Zabbix 8.0 (was 6.4) and Alpine 3.25.
+
+| If you                                                       | Then                                                                                                                                 |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| added users or queues to the `amqp` profile's broker         | export the definitions first and import them after. A recreated broker container starts empty, whatever its release                  |
+| keep a RabbitMQ of your own                                  | follow its upgrade guide: 4.3 takes over the data of 4.2 only. The server works with 3.13 and 4.x                                    |
+| want to keep the `zabbix` profile's data                     | back up the volume `zabbix_postgres_data` first. Zabbix migrates its database when it first starts, and 6.4 cannot use it afterwards |
+| lower memory limits of `postgres-zabbix` in an override file | give it 1.5 GB, at least for the first start. Zabbix 8.0 loads its schema in one step that 512 MB is too little for                  |
+
 ## The `--disable-sigusr1` flag
 
 The server is started with `--disable-sigusr1`, so that a plugin in the sandbox child cannot open its
