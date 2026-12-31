@@ -165,7 +165,7 @@ checks:
           2016 registry package named `tsc` and runs that.
         - a bare `tsc` falls through PATH to whatever the OS provides — on a
           Debian-family box that is /usr/bin/tsc from the node-typescript
-          package, 5.2.2 against this project's pinned 5.5.4, and it compiles
+          package, 5.2.2 against this project's pinned 5.9.3, and it compiles
           the whole tree without a word.
         - a bare `eslint` likewise finds /usr/bin/eslint, v6, which cannot
           read the flat config this repo uses.
@@ -798,7 +798,8 @@ checks:
       stripping unknown keys), and the majors with no advisory behind them
       (better-sqlite3 13, eslint-config-prettier 10). None carries an
       advisory, so none is this check's business. amqplib has moved since: it
-      is on 2.x, in step with the AMQP transport 1.4 (#37).
+      is on 2.x, in step with the AMQP transport 1.4 (#37). So has typescript,
+      to ~5.9.3; typescript-eslint does not install beside 7.
 
       What this does NOT cover: vendored or non-npm code, and anything nobody
       has reported yet. npm audit only knows the advisory database.

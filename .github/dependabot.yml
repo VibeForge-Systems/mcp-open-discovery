@@ -54,3 +54,6 @@ updates:
       # typescript-eslint does not install beside TypeScript 7.
       - dependency-name: typescript
         update-types: ['version-update:semver-major']
+      # The types of a newer Node.js than engines.node allows accept calls that are not there at run time.
+      - dependency-name: '@types/node'
+        update-types: ['version-update:semver-major']

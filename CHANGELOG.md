@@ -494,6 +494,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   larger than `maxFrameSize` (64 MiB, or the negotiated `frameMax` if larger) closes the
   connection. `@types/amqplib` is gone, because amqplib 2 ships its own types, and `npm ci` no
   longer downloads from GitHub for the transport.
+- **amqplib 2.4.5.** A user name or password in `AMQP_URL` with characters outside ASCII is sent as UTF-8,
+  written as it is or percent-encoded. Before, such a login was refused.
 - **`dist.hash` is `mcpod-dist-v2`, and a bundle holds only what its signature covers.** Each
   `dist/` tree has one canonical encoding, every site computes it the same way, and nothing but
   `mcp-plugin.json` may sit beside `dist/`. The retired `sha256:` format is refused everywhere.
