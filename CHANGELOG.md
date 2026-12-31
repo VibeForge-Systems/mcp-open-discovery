@@ -596,7 +596,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Only `<time>-<commit>` directories count now. For both, run `setup-push-deploy.sh` again.
 - **The documented way to restore Keycloak's database works after an upgrade.** `pg_restore --clean` failed
   on a database a newer Keycloak had migrated. [Keycloak in production
-  mode](docs/KEYCLOAK_PRODUCTION.md#backup-and-restore) now replaces the database first.
+  mode](docs/KEYCLOAK_PRODUCTION.md#backup-and-restore) now replaces the database first, and only when the
+  dump can be read. The backup and restore blocks can be pasted as a whole: a command no longer swallows
+  the ones after it.
 - **Waiting for the credential store no longer stops the server.** While another process holds the lock,
   for up to 15 seconds, other calls go on. A lock dated in the future is broken like any other that is
   old.

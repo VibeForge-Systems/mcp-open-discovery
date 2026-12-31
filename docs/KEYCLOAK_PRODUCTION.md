@@ -238,8 +238,13 @@ commands as root from `/opt/mcp-open-discovery`.
 
 ```bash
 docker compose -f docker/compose.yml --profile oauth exec -T postgres-keycloak \
-  pg_dump -U keycloak -d keycloak --format=custom > keycloak.dump
+  pg_dump -U keycloak -d keycloak --format=custom </dev/null > keycloak.dump
+docker compose -f docker/compose.yml --profile oauth exec -T postgres-keycloak \
+  pg_restore --list < keycloak.dump | grep -c 'TABLE DATA'
 ```
+
+The second command counts the tables in the dump and has to print more than `0`. `exec -T` passes its
+standard input on, so without `</dev/null` it would swallow the commands pasted or piped in after it.
 
 The dump holds client secrets and password hashes. Store it as you store the secrets file.
 `kc.sh export` is not a substitute here: Keycloak's import and export guide requires the server to
@@ -247,16 +252,19 @@ be stopped while it runs.
 
 To restore into the same stack, stop Keycloak, replace the database with an empty one, load the dump
 into it, and start Keycloak again. This deletes what the database holds now, so take a dump of that
-first if you may want it back:
+first if you may want it back. Paste the block as a whole: each command runs only when the one before it
+succeeded, and nothing is deleted unless the dump can be read.
 
 ```bash
-docker compose -f docker/compose.yml --profile oauth stop keycloak
 docker compose -f docker/compose.yml --profile oauth exec -T postgres-keycloak \
-  dropdb -U keycloak --maintenance-db=postgres --force keycloak
+  pg_restore --list < keycloak.dump > /dev/null &&
+docker compose -f docker/compose.yml --profile oauth stop keycloak &&
 docker compose -f docker/compose.yml --profile oauth exec -T postgres-keycloak \
-  createdb -U keycloak --maintenance-db=postgres -O keycloak keycloak
+  dropdb -U keycloak --maintenance-db=postgres --force keycloak </dev/null &&
 docker compose -f docker/compose.yml --profile oauth exec -T postgres-keycloak \
-  pg_restore -U keycloak -d keycloak --exit-on-error < keycloak.dump
+  createdb -U keycloak --maintenance-db=postgres -O keycloak keycloak </dev/null &&
+docker compose -f docker/compose.yml --profile oauth exec -T postgres-keycloak \
+  pg_restore -U keycloak -d keycloak --exit-on-error < keycloak.dump &&
 docker compose -f docker/compose.yml --profile oauth start keycloak
 ```
 
