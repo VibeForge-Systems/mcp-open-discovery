@@ -31,7 +31,7 @@ const ESTATE = [
   { hostid: '2001', host: 'synthetic-host-alpha', name: 'Synthetic Host Alpha', status: '0', available: '1' },
   { hostid: '2002', host: 'synthetic-host-beta', name: 'Synthetic Host Beta', status: '0', available: '1' },
   { hostid: '2003', host: 'synthetic-host-gamma', name: 'Synthetic Host Gamma', status: '0', available: '0' },
-];
+].map((host) => ({ ...host, hostgroups: [], parentTemplates: [], interfaces: [], tags: [] }));
 const IN_GROUP = [ESTATE[0]];
 const ALL_GROUPS = [
   { groupid: '1001', name: 'Synthetic Group One' },
@@ -62,6 +62,9 @@ function stubZabbix(handlers) {
   global.fetch = async (url, init) => {
     const payload = JSON.parse(init.body);
     calls.push({ url: String(url), method: payload.method, params: payload.params });
+    if (payload.method === 'apiinfo.version') {
+      return jsonResponse(payload.id, '6.4.21');
+    }
     if (payload.method === 'user.login') {
       return jsonResponse(payload.id, SESSION);
     }

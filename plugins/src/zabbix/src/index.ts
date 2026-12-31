@@ -105,6 +105,56 @@ function pick(value: unknown, fields: Record<string, string>): UnknownRecord[] {
 
 const HOST_FIELDS = { hostId: 'hostid', hostname: 'host', displayName: 'name' };
 
+interface EventObject {
+  code: number;
+  name: string;
+  /** Asked only where event.get has it to give. For the hosts of a discovery event it fails with an SQL error. */
+  select: UnknownRecord;
+}
+
+const HOSTS_OF_EVENT = { selectHosts: Object.values(HOST_FIELDS) };
+const TRIGGER_OBJECT: EventObject = {
+  code: 0,
+  name: 'Trigger',
+  select: { ...HOSTS_OF_EVENT, selectRelatedObject: ['triggerid', 'description', 'priority'] },
+};
+const ITEM_SELECT = { ...HOSTS_OF_EVENT, selectRelatedObject: ['itemid', 'name', 'key_'] };
+
+const hasHosts = (object: EventObject): boolean => 'selectHosts' in object.select;
+
+/**
+ * The event sources of Zabbix, the objects each has events about, and its words for `value`. event.get
+ * answers for one object at a time, and for triggers unless told otherwise.
+ */
+const EVENT_SOURCES: Record<string, { code: number; name: string; objects: EventObject[]; values: string[] }> = {
+  trigger: { code: 0, name: 'Trigger', objects: [TRIGGER_OBJECT], values: ['OK', 'PROBLEM'] },
+  discovery: {
+    code: 1,
+    name: 'Discovery',
+    objects: [
+      { code: 1, name: 'Discovered host', select: { selectRelatedObject: ['dhostid', 'status'] } },
+      { code: 2, name: 'Discovered service', select: { selectRelatedObject: ['dserviceid', 'port', 'status'] } },
+    ],
+    values: ['UP', 'DOWN', 'DISCOVERED', 'LOST'],
+  },
+  autoregistration: {
+    code: 2,
+    name: 'Auto registration',
+    objects: [{ code: 3, name: 'Auto-registered host', select: {} }],
+    values: [],
+  },
+  internal: {
+    code: 3,
+    name: 'Internal',
+    objects: [
+      TRIGGER_OBJECT,
+      { code: 4, name: 'Item', select: ITEM_SELECT },
+      { code: 5, name: 'LLD rule', select: ITEM_SELECT },
+    ],
+    values: ['NORMAL', 'UNKNOWN'],
+  },
+};
+
 /**
  * Resolves hostFilter to host IDs, or returns undefined when no filter was given.
  *
@@ -129,6 +179,20 @@ async function resolveHostIds(client: ZabbixCall, hostFilter: unknown, what: str
     );
   }
   return hostIds;
+}
+
+/** The hosts of each trigger. problem.get names the trigger of a problem and cannot name its hosts. */
+async function hostsOfTriggers(client: ZabbixCall, triggerIds: string[]): Promise<Map<string, unknown>> {
+  if (!triggerIds.length) {
+    return new Map();
+  }
+  const triggers = await client.getRecords(
+    'trigger.get',
+    { triggerids: [...new Set(triggerIds)], output: ['triggerid'], selectHosts: Object.values(HOST_FIELDS) },
+    ['triggerid'],
+    ['hosts'],
+  );
+  return new Map(triggers.map((trigger) => [asString(trigger.triggerid) ?? '', trigger.hosts]));
 }
 
 /** A record's time field. Zabbix uses 0 for something that has not happened. */
@@ -212,8 +276,9 @@ const toolDefinitions: ToolRegistration[] = [
         const client = getZabbixClient(config).startCall(extra?.signal);
         const options: UnknownRecord = {
           output: ['hostid', 'host', 'name', 'status', 'available', 'error'],
-          selectGroups: ['name'],
-          selectTemplates: ['name'],
+          // 6.2 renamed selectGroups, and 7.2 ignores the old name.
+          [(await client.isAtLeast(6, 2)) ? 'selectHostGroups' : 'selectGroups']: ['name'],
+          selectParentTemplates: ['name'],
           selectInterfaces: ['type', 'ip', 'dns', 'port', 'available', 'error', 'main'],
           selectTags: ['tag', 'value'],
           limit: limitOf(args),
@@ -275,7 +340,18 @@ const toolDefinitions: ToolRegistration[] = [
           options.templateids = firstTemplateId;
         }
 
-        const hosts = await client.getRecords('host.get', options, ['hostid', 'host', 'status']);
+        const groupList = 'selectHostGroups' in options ? 'hostgroups' : 'groups';
+        const records = await client.getRecords(
+          'host.get',
+          options,
+          ['hostid', 'host', 'status'],
+          [groupList, 'parentTemplates', 'interfaces', 'tags'],
+        );
+        const hosts = records.map((host): UnknownRecord => ({
+          ...host,
+          groups: host[groupList],
+          templates: host.parentTemplates,
+        }));
         const result = hosts.map((host) => ({
           hostId: asString(host.hostid),
           hostname: asString(host.host),
@@ -413,13 +489,17 @@ const toolDefinitions: ToolRegistration[] = [
     handler: async ({ response_format, ...args }, extra) => {
       try {
         const client = openCall(args, extra);
-        // OPEN QUESTION, deliberately not changed here: Zabbix's `filter` matches column names
-        // (`actionid`/`eventid`, singular) whereas `actionids`/`eventids` are top-level alert.get
-        // parameters, and Zabbix drops unrecognised filter keys silently — so these two may never
-        // have narrowed anything. Confirming that needs a live Zabbix, and swapping the placement
-        // unverified would trade a silent drop for silently-WRONG results against a CMDB, which is
-        // worse. Tracked apart from the hostFilter fix below; do not "tidy" it in passing.
-        const filter: UnknownRecord = {};
+        const options: UnknownRecord = {
+          output: ['alertid', 'actionid', 'eventid', 'clock', 'sendto', 'subject', 'message', 'status', 'alerttype'],
+          selectHosts: ['host', 'name'],
+          selectUsers: ['userid', 'name'],
+          limit: limitOf(args),
+          sortfield: 'clock',
+          sortorder: 'DESC',
+        };
+        // actionids and eventids belong beside `filter`, not in it: there, Zabbix 6.4 ignores them and
+        // answers with every alert, and 7.0 refuses the call.
+        //
         // An empty ID list is a filter that can match nothing, so honouring it as "unset" turns
         // `actionIds: []` into "every alert in the estate" — the caller asked to narrow and got
         // the opposite. The old `&& args.actionIds.length` guard did exactly that, silently.
@@ -432,7 +512,7 @@ const toolDefinitions: ToolRegistration[] = [
               'actionIds was supplied as an empty array, which cannot match any alert. Omit actionIds to search all actions, or supply at least one action ID.',
             );
           }
-          filter.actionids = args.actionIds;
+          options.actionids = args.actionIds;
         }
         if (Array.isArray(args.eventIds)) {
           if (!args.eventIds.length) {
@@ -440,22 +520,13 @@ const toolDefinitions: ToolRegistration[] = [
               'eventIds was supplied as an empty array, which cannot match any alert. Omit eventIds to search all events, or supply at least one event ID.',
             );
           }
-          filter.eventids = args.eventIds;
+          options.eventids = args.eventIds;
         }
-        const options: UnknownRecord = {
-          output: ['alertid', 'actionid', 'eventid', 'clock', 'sendto', 'subject', 'message', 'status', 'alerttype'],
-          selectHosts: ['host', 'name'],
-          selectUsers: ['userid', 'name'],
-          filter,
-          limit: limitOf(args),
-          sortfield: 'clock',
-          sortorder: 'DESC',
-        };
         const hostIds = await resolveHostIds(client, args.hostFilter, 'alerts');
         if (hostIds) {
           options.hostids = hostIds;
         }
-        const alerts = await client.getRecords('alert.get', options, ['alertid']);
+        const alerts = await client.getRecords('alert.get', options, ['alertid'], ['hosts', 'users']);
         const statusNames = ['Not sent', 'Sent', 'Failed'];
         const alertTypeNames = ['Message', 'Command'];
         const result = alerts.map((alert) => ({
@@ -545,7 +616,6 @@ const toolDefinitions: ToolRegistration[] = [
         const client = openCall(args, extra);
         const options: UnknownRecord = {
           output: ['eventid', 'objectid', 'clock', 'name', 'severity', 'acknowledged'],
-          selectHosts: ['hostid', 'host', 'name'],
           selectAcknowledges: ['clock', 'message', 'userid'],
           limit: limitOf(args),
         };
@@ -562,7 +632,11 @@ const toolDefinitions: ToolRegistration[] = [
         if (args.recent === true) {
           options.time_from = Math.floor((Date.now() - 86400000) / 1000);
         }
-        const problems = await client.getRecords('problem.get', options, ['eventid']);
+        const problems = await client.getRecords('problem.get', options, ['eventid', 'objectid'], ['acknowledges']);
+        const hostsByTrigger = await hostsOfTriggers(
+          client,
+          problems.map((problem) => asString(problem.objectid) ?? ''),
+        );
         const severityNames = ['Not classified', 'Information', 'Warning', 'Average', 'High', 'Disaster'];
         const result = problems.map((problem) => ({
           eventId: asString(problem.eventid),
@@ -571,7 +645,7 @@ const toolDefinitions: ToolRegistration[] = [
           name: asString(problem.name),
           severity: severityNames[Number.parseInt(asString(problem.severity) ?? '-1', 10)] ?? 'Unknown',
           acknowledged: asBooleanString(problem.acknowledged),
-          hosts: pick(problem.hosts, HOST_FIELDS),
+          hosts: pick(hostsByTrigger.get(asString(problem.objectid) ?? ''), HOST_FIELDS),
           acknowledges: asArray(problem.acknowledges).map((ack) => ({
             timestamp: timeOf(ack.clock),
             message: ack.message,
@@ -607,11 +681,18 @@ const toolDefinitions: ToolRegistration[] = [
         if (timeFrom !== undefined && timeTill !== undefined && timeFrom > timeTill) {
           throw new Error('timeFrom is later than timeTill, so no event can match.');
         }
+        const eventType = filterOf(args.eventType) ?? 'trigger';
+        const source = EVENT_SOURCES[eventType];
+        if (!source) {
+          throw new Error(`Unknown eventType '${eventType}'.`);
+        }
+        if (filterOf(args.hostFilter) && !source.objects.some(hasHosts)) {
+          // Zabbix 6.4 ignores the filter here and answers with every event, and 8.0 fails with a database error.
+          throw new Error(`hostFilter cannot be used with eventType '${eventType}': these events belong to no host.`);
+        }
         const client = openCall(args, extra);
         const options: UnknownRecord = {
           output: ['eventid', 'source', 'object', 'objectid', 'clock', 'value', 'acknowledged', 'name'],
-          selectHosts: ['hostid', 'host', 'name'],
-          selectRelatedObject: ['triggerid', 'description', 'priority'],
           sortfield: 'clock',
           sortorder: 'DESC',
           limit: limitOf(args),
@@ -619,10 +700,6 @@ const toolDefinitions: ToolRegistration[] = [
         const hostIds = await resolveHostIds(client, args.hostFilter, 'events');
         if (hostIds) {
           options.hostids = hostIds;
-        }
-        if (typeof args.eventType === 'string') {
-          const sourceMap: Record<string, number> = { trigger: 0, discovery: 1, autoregistration: 2, internal: 3 };
-          options.source = sourceMap[args.eventType];
         }
         if (typeof timeFrom === 'number') {
           options.time_from = timeFrom;
@@ -633,23 +710,26 @@ const toolDefinitions: ToolRegistration[] = [
         if (typeof args.acknowledged === 'boolean') {
           options.acknowledged = args.acknowledged;
         }
-        const events = await client.getRecords('event.get', options, ['eventid', 'value']);
-        const sources = ['Trigger', 'Discovery', 'Auto registration', 'Internal'];
-        const objectTypes = [
-          'Trigger',
-          'Discovered host',
-          'Discovered service',
-          'Auto-registered host',
-          'Item',
-          'LLD rule',
-        ];
-        const result = events.map((event) => ({
+        const found: Array<{ event: UnknownRecord; object: EventObject }> = [];
+        for (const object of source.objects) {
+          const events = await client.getRecords(
+            'event.get',
+            { ...options, ...object.select, source: source.code, object: object.code },
+            ['eventid', 'clock', 'value'],
+            hasHosts(object) ? ['hosts'] : [],
+          );
+          found.push(...events.map((event) => ({ event, object })));
+        }
+        const newestFirst = (field: string) => (left: { event: UnknownRecord }, right: { event: UnknownRecord }) =>
+          Number(right.event[field]) - Number(left.event[field]);
+        found.sort((left, right) => newestFirst('clock')(left, right) || newestFirst('eventid')(left, right));
+        const result = found.slice(0, limitOf(args)).map(({ event, object }) => ({
           eventId: asString(event.eventid),
-          source: sources[Number.parseInt(asString(event.source) ?? '-1', 10)] ?? 'Unknown',
-          objectType: objectTypes[Number.parseInt(asString(event.object) ?? '-1', 10)] ?? 'Unknown',
+          source: source.name,
+          objectType: object.name,
           objectId: asString(event.objectid),
           timestamp: timeOf(event.clock),
-          value: asString(event.value) === '1' ? 'PROBLEM' : 'OK',
+          value: source.values[Number(event.value)] ?? null,
           acknowledged: asBooleanString(event.acknowledged),
           name: asString(event.name),
           hosts: pick(event.hosts, HOST_FIELDS),
@@ -660,7 +740,7 @@ const toolDefinitions: ToolRegistration[] = [
           `Historical events (${result.length} events)`,
           {
             hosts: filterOf(args.hostFilter) ?? 'all',
-            eventType: args.eventType ?? 'all',
+            eventType,
             acknowledged: args.acknowledged ?? 'all',
             timeFrom: timeFrom === undefined ? 'any' : isoTime(timeFrom),
             timeTill: timeTill === undefined ? 'any' : isoTime(timeTill),
@@ -710,7 +790,12 @@ const toolDefinitions: ToolRegistration[] = [
         if (typeof args.templated === 'boolean') {
           options.templated = args.templated;
         }
-        const triggers = await client.getRecords('trigger.get', options, ['triggerid', 'status', 'value']);
+        const triggers = await client.getRecords(
+          'trigger.get',
+          options,
+          ['triggerid', 'status', 'value'],
+          ['hosts', 'items'],
+        );
         const severityNames = ['Not classified', 'Information', 'Warning', 'Average', 'High', 'Disaster'];
         const result = triggers.map((trigger) => ({
           triggerId: asString(trigger.triggerid),

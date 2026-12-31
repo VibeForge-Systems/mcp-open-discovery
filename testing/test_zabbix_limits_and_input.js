@@ -22,11 +22,14 @@ const TOOLS = [
   'get_triggers',
 ];
 const KNOWN = 'synthetic-host';
+/** What host.get adds to a host that has none of what was asked for. */
+const EMPTY_LISTS = { hostgroups: [], parentTemplates: [], interfaces: [], tags: [] };
 
 /** A Zabbix whose methods answer from `methods`; a function gets the params and the whole payload. */
 async function withZabbix(methods, fn) {
   const calls = [];
   const all = {
+    'apiinfo.version': '6.4.21',
     'user.login': 'session-1',
     'host.get': ({ filter }) =>
       filter && Object.values(filter)[0] === KNOWN ? [{ hostid: '1', host: KNOWN, name: KNOWN }] : [],
@@ -34,7 +37,7 @@ async function withZabbix(methods, fn) {
   };
   const server = await startHttp((res, hit) => {
     const payload = JSON.parse(hit.body);
-    calls.push(payload);
+    calls.push({ ...payload, sentHeader: hit.headers.authorization });
     const answer = all[payload.method] ?? [];
     const result = typeof answer === 'function' ? answer(payload.params, payload, res) : answer;
     if (result !== undefined) {
@@ -68,8 +71,8 @@ runChecks('test_zabbix_limits_and_input', [
           const response = await call('get_problems');
           assert.match(textOf(response), /problem\.get failed: no complete answer within 45 seconds/);
         });
-        assert.equal(asked.length, 2, 'the login and the query');
-        assert.ok(asked[0] <= 45_000 && asked[1] <= asked[0] - 250, `deadlines of ${asked.join(' and ')} ms`);
+        assert.equal(asked.length, 3, 'the version, the login and the query');
+        assert.ok(asked[0] <= 45_000 && asked[2] <= asked[0] - 250, `deadlines of ${asked.join(', ')} ms`);
       }),
   ],
   [
@@ -151,24 +154,27 @@ runChecks('test_zabbix_limits_and_input', [
   [
     'a result says which hosts, window and limit it is for, and whether the limit was reached',
     () =>
-      withZabbix({ 'event.get': ['1', '2'].map((eventid) => ({ eventid, value: '0' })) }, async ({ call }) => {
-        const args = { hostFilter: KNOWN, timeFrom: '2026-01-01', timeTill: '2026-01-02', limit: 2 };
-        const { structuredContent, content } = await call('get_events', args);
-        assert.equal(structuredContent.items.length, 2);
-        assert.deepEqual(structuredContent.query, {
-          hosts: KNOWN,
-          eventType: 'all',
-          acknowledged: 'all',
-          timeFrom: '2026-01-01T00:00:00.000Z',
-          timeTill: '2026-01-02T00:00:00.000Z',
-          limit: 2,
-          limitReached: true,
-        });
-        assert.equal(JSON.parse(content[0].text).length, 2, 'the json text stays a list');
-        const markdown = textOf(await call('get_events', { ...args, response_format: 'markdown' }));
-        assert.ok(markdown.includes('"timeFrom":"2026-01-01T00:00:00.000Z"') && /limit was reached/.test(markdown));
-        assert.equal((await call('get_problems')).structuredContent.query.hosts, 'all');
-      }),
+      withZabbix(
+        { 'event.get': ['1', '2'].map((eventid) => ({ eventid, value: '0', clock: '1', hosts: [] })) },
+        async ({ call }) => {
+          const args = { hostFilter: KNOWN, timeFrom: '2026-01-01', timeTill: '2026-01-02', limit: 2 };
+          const { structuredContent, content } = await call('get_events', args);
+          assert.equal(structuredContent.items.length, 2);
+          assert.deepEqual(structuredContent.query, {
+            hosts: KNOWN,
+            eventType: 'trigger',
+            acknowledged: 'all',
+            timeFrom: '2026-01-01T00:00:00.000Z',
+            timeTill: '2026-01-02T00:00:00.000Z',
+            limit: 2,
+            limitReached: true,
+          });
+          assert.equal(JSON.parse(content[0].text).length, 2, 'the json text stays a list');
+          const markdown = textOf(await call('get_events', { ...args, response_format: 'markdown' }));
+          assert.ok(markdown.includes('"timeFrom":"2026-01-01T00:00:00.000Z"') && /limit was reached/.test(markdown));
+          assert.equal((await call('get_problems')).structuredContent.query.hosts, 'all');
+        },
+      ),
   ],
   [
     'get_metrics refuses a time window, which it cannot apply',
@@ -217,8 +223,15 @@ runChecks('test_zabbix_limits_and_input', [
       withZabbix(
         {
           'host.get': () =>
-            ['0', '1', '2', undefined].map((available) => ({ hostid: '1', host: 'h', status: '0', available })),
-          'problem.get': () => ['soon', '0', '1700000000'].map((clock) => ({ eventid: '1', clock })),
+            ['0', '1', '2', undefined].map((available) => ({
+              ...EMPTY_LISTS,
+              hostid: '1',
+              host: 'h',
+              status: '0',
+              available,
+            })),
+          'problem.get': () =>
+            ['soon', '0', '1700000000'].map((clock) => ({ eventid: '1', objectid: '9', clock, acknowledges: [] })),
         },
         async ({ call }) => {
           const hosts = (await call('host_discover')).structuredContent.items;
@@ -274,6 +287,59 @@ runChecks('test_zabbix_limits_and_input', [
         await call('get_problems');
         assert.match(textOf(await call('get_problems')), /Invalid parameter "\/1\/limit"/);
         assert.equal(logins, 1, 'an ordinary error does not log in again');
+      });
+    },
+  ],
+  [
+    'the session goes where the version of the server takes it, and nowhere else',
+    async () => {
+      const session = 'session-1';
+      for (const [version, inHeader] of [
+        ['6.0.44', false],
+        ['6.4.21', false],
+        ['7.0.9', false],
+        ['7.2.0', true],
+        ['7.4.1', true],
+        ['8.0.1', true],
+        ['8.2.0rc1', true],
+        ['10.0.0', true],
+        [[], false],
+      ]) {
+        await withZabbix({ 'apiinfo.version': version }, async ({ call, calls }) => {
+          assert.notEqual((await call('get_problems')).isError, true, String(version));
+          const [asked, login, query] = calls;
+          assert.deepEqual(
+            [asked.method, login.method, query.method],
+            ['apiinfo.version', 'user.login', 'problem.get'],
+          );
+          for (const early of [asked, login]) {
+            assert.deepEqual([early.auth, early.sentHeader], [undefined, undefined], 'no session before the login');
+          }
+          const expected = inHeader ? [undefined, `Bearer ${session}`] : [session, undefined];
+          assert.deepEqual([query.auth, query.sentHeader], expected, String(version));
+        });
+      }
+    },
+  ],
+  [
+    'a server that is upgraded while its client is kept is asked for its version again',
+    async () => {
+      let version = '7.0.9';
+      const gone = {
+        code: -32600,
+        message: 'Invalid request.',
+        data: 'Invalid parameter "/": unexpected parameter "auth".',
+      };
+      const methods = {
+        'apiinfo.version': () => version,
+        'user.login': () => `session-for-${version}`,
+        'problem.get': (_params, payload) => (version === '8.0.1' && payload.auth ? { error: gone } : []),
+      };
+      await withZabbix(methods, async ({ call, asked }) => {
+        await call('get_problems');
+        version = '8.0.1';
+        assert.notEqual((await call('get_problems')).isError, true);
+        assert.equal(asked('problem.get').at(-1).sentHeader, 'Bearer session-for-8.0.1');
       });
     },
   ],

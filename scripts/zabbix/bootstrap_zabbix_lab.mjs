@@ -18,7 +18,8 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function callZabbix(method, params, auth) {
+// Zabbix 7.2 removed the `auth` field; 6.4 already reads the session from the header.
+async function callZabbix(method, params, session) {
   const payload = {
     jsonrpc: '2.0',
     method,
@@ -26,14 +27,11 @@ async function callZabbix(method, params, auth) {
     id: Date.now(),
   };
 
-  if (auth) {
-    payload.auth = auth;
-  }
-
   const response = await fetch(`${config.baseUrl}/api_jsonrpc.php`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json-rpc',
+      ...(session ? { Authorization: `Bearer ${session}` } : {}),
     },
     body: JSON.stringify(payload),
   });

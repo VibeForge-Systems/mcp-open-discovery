@@ -123,8 +123,14 @@ async function main() {
         const realFetch = global.fetch;
         global.fetch = async (_url, init) => {
           const { method } = JSON.parse(init.body);
-          const host = { hostid: '1', host: 'h', name: HOSTILE, status: '0' };
-          const results = { 'user.login': 'session', 'host.get': [host], 'hostgroup.get': [{ name: HOSTILE }] };
+          const lists = { hostgroups: [], parentTemplates: [], interfaces: [], tags: [] };
+          const host = { ...lists, hostid: '1', host: 'h', name: HOSTILE, status: '0' };
+          const results = {
+            'apiinfo.version': '6.4.21',
+            'user.login': 'session',
+            'host.get': [host],
+            'hostgroup.get': [{ name: HOSTILE }],
+          };
           return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: results[method] }));
         };
         try {

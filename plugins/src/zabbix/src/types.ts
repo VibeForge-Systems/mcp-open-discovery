@@ -116,11 +116,11 @@ export const ProblemsInputShape = {
 
 export const EventsInputShape = {
   ...CredentialsShape,
-  hostFilter: z.string().optional().describe('Filter events by hostname'),
+  hostFilter: z.string().optional().describe('Filter events by hostname; only trigger and internal events have a host'),
   eventType: z
     .enum(['trigger', 'discovery', 'autoregistration', 'internal'])
     .optional()
-    .describe('Filter by event source type'),
+    .describe('Which kind of event to return, default trigger'),
   timeFrom: z.string().optional().describe(`Start time for events: ${TIME_FORMATS}`),
   timeTill: z.string().optional().describe(`End time for events: ${TIME_FORMATS}`),
   acknowledged: z.boolean().optional().describe('Filter by acknowledgment status'),

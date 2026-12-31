@@ -27,7 +27,8 @@ class ZabbixApiError extends Error {
   constructor(error: UnknownRecord) {
     const text = [error.message, error.data].filter((part) => typeof part === 'string' && part).join(' ');
     super(`Zabbix API error: ${forError(text) || 'no details given'}`);
-    this.sessionEnded = /session|re-?login|not authori[sz]ed/i.test(text);
+    // The last one: the server was upgraded to a version that takes the session elsewhere.
+    this.sessionEnded = /session|re-?login|not authori[sz]ed|parameter "auth"/i.test(text);
   }
 }
 
@@ -36,8 +37,12 @@ export interface ZabbixCall {
   /**
    * Runs a method that answers with a list of objects, as every *.get method does. Each object must
    * have the `required` fields: a result that is missing one would be reported with a made-up value.
+   * It must also have each of `lists`, the related objects that were asked for. Some versions of Zabbix
+   * ignore a parameter they do not know, and the missing list would be reported as an empty one.
    */
-  getRecords(method: string, params: UnknownRecord, required?: string[]): Promise<UnknownRecord[]>;
+  getRecords(method: string, params: UnknownRecord, required?: string[], lists?: string[]): Promise<UnknownRecord[]>;
+  /** Whether the server is this version of Zabbix or a later one. Logs in when that has not been done. */
+  isAtLeast(major: number, minor: number): Promise<boolean>;
 }
 
 interface CallLimits {
@@ -50,6 +55,7 @@ class ZabbixApiClient {
   private readonly username: string;
   private readonly password: string;
   private sessionId: string | null = null;
+  private version: readonly [major: number, minor: number] = [0, 0];
 
   constructor(config: ZabbixClientConfig) {
     this.endpoint = endpointFor(config.baseUrl);
@@ -60,12 +66,20 @@ class ZabbixApiClient {
   startCall(signal?: AbortSignal): ZabbixCall {
     const limits: CallLimits = { startedAt: Date.now(), signal };
     return {
-      getRecords: async (method, params, required = []) => {
+      isAtLeast: async (major, minor) => {
+        if (!this.sessionId) {
+          await this.authenticate(limits);
+        }
+        return this.isAtLeast(major, minor);
+      },
+      getRecords: async (method, params, required = [], lists = []) => {
         const result = await this.apiRequest(method, params, limits);
         if (!Array.isArray(result) || !result.every(isRecord)) {
           throw new Error(`Zabbix answered ${method} with something other than a list of objects`);
         }
-        const missing = required.find((field) => result.some((record) => typeof record[field] !== 'string'));
+        const missing =
+          required.find((field) => result.some((record) => typeof record[field] !== 'string')) ??
+          lists.find((field) => result.some((record) => !Array.isArray(record[field])));
         if (missing) {
           throw new Error(`Zabbix answered ${method} with a record that has no ${missing}`);
         }
@@ -75,6 +89,10 @@ class ZabbixApiClient {
   }
 
   private async authenticate(limits: CallLimits): Promise<string> {
+    // Asked at every login, because a server can be upgraded while this client is kept.
+    const version = await this.post({ jsonrpc: '2.0', method: 'apiinfo.version', params: {}, id: 1 }, limits);
+    const [, major, minor] = /^(\d+)\.(\d+)/.exec(typeof version === 'string' ? version : '') ?? [];
+    this.version = [Number(major ?? 0), Number(minor ?? 0)];
     const params = { username: this.username, password: this.password };
     const session = await this.post({ jsonrpc: '2.0', method: 'user.login', params, id: 1 }, limits);
     if (typeof session !== 'string' || !session) {
@@ -84,9 +102,19 @@ class ZabbixApiClient {
     return session;
   }
 
+  private isAtLeast(major: number, minor: number): boolean {
+    return this.version[0] > major || (this.version[0] === major && this.version[1] >= minor);
+  }
+
   private async apiRequest(method: string, params: UnknownRecord, limits: CallLimits): Promise<unknown> {
-    const send = (auth: string): Promise<unknown> =>
-      this.post({ jsonrpc: '2.0', method, params, id: Date.now(), auth }, limits);
+    const send = (session: string): Promise<unknown> => {
+      const request = { jsonrpc: '2.0' as const, method, params, id: Date.now() };
+      // 7.2 removed the `auth` field. Older servers keep it: some web servers in front of them do not
+      // pass the Authorization header on.
+      return this.isAtLeast(7, 2)
+        ? this.post(request, limits, { Authorization: `Bearer ${session}` })
+        : this.post({ ...request, auth: session }, limits);
+    };
     const session = this.sessionId;
     if (!session) {
       return send(await this.authenticate(limits));
@@ -105,14 +133,18 @@ class ZabbixApiClient {
     }
   }
 
-  private async post(payload: JsonRpcRequest<UnknownRecord>, limits: CallLimits): Promise<unknown> {
+  private async post(
+    payload: JsonRpcRequest<UnknownRecord>,
+    limits: CallLimits,
+    sessionHeader: Record<string, string> = {},
+  ): Promise<unknown> {
     let reply;
     try {
       reply = await boundedFetch(
         this.endpoint,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json-rpc' },
+          headers: { 'Content-Type': 'application/json-rpc', ...sessionHeader },
           body: JSON.stringify(payload),
         },
         { ...limits, deadlineMs: CALL_DEADLINE_MS, maxBytes: MAX_RESPONSE_BYTES },
@@ -122,9 +154,9 @@ class ZabbixApiClient {
       throw new Error(`Zabbix ${payload.method} failed: ${reason}`, { cause: error });
     }
 
-    // Every request carries either the password (user.login) or a session ID (the auth field), and a
-    // 307 or 308 asks for the body to be sent again wherever its Location points. That would carry them
-    // past the check in resolveZabbixConfig, so a redirect is refused instead of followed.
+    // A request can carry the password (user.login) or a session ID, and a 307 or 308 asks for it to be
+    // sent again wherever its Location points. That would carry them past the check in
+    // resolveZabbixConfig, so a redirect is refused instead of followed.
     if (reply.status >= 300 && reply.status < 400) {
       throw new Error(
         `Zabbix answered HTTP ${reply.status} with a redirect, which is not followed because the request carries credentials. ` +
