@@ -146,38 +146,24 @@ async function ensureHost(auth, hostDefinition) {
     return { action: 'created', hostId: created.hostids[0] };
   }
 
+  // Zabbix 8.0 has no hostinterface.update. host.update removes an interface it is not given.
+  const primary = existing.interfaces.find((item) => Number(item.main) === 1) || existing.interfaces[0];
+  const others = existing.interfaces.filter((item) => item !== primary);
   await callZabbix(
     'host.update',
     {
       hostid: existing.hostid,
       name: hostDefinition.name,
       status: 0,
+      interfaces: [
+        { ...(primary ? { interfaceid: primary.interfaceid } : {}), ...desiredInterface },
+        ...others.map(({ interfaceid }) => ({ interfaceid })),
+      ],
       groups: [{ groupid: hostDefinition.groupId }],
       templates: [{ templateid: hostDefinition.templateId }],
     },
     auth,
   );
-
-  const primaryInterface = existing.interfaces.find((item) => Number(item.main) === 1) || existing.interfaces[0];
-  if (primaryInterface) {
-    await callZabbix(
-      'hostinterface.update',
-      {
-        interfaceid: primaryInterface.interfaceid,
-        ...desiredInterface,
-      },
-      auth,
-    );
-  } else {
-    await callZabbix(
-      'hostinterface.create',
-      {
-        hostid: existing.hostid,
-        ...desiredInterface,
-      },
-      auth,
-    );
-  }
 
   return { action: 'updated', hostId: existing.hostid };
 }
