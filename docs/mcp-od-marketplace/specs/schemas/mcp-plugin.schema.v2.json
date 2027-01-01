@@ -117,26 +117,40 @@
         }
       }
     },
-    "author": {
-      "type": "string",
-      "maxLength": 120,
-      "description": "Informational. The server only checks its type and size."
-    },
+    "author": { "type": "string", "maxLength": 120 },
     "license": {
       "type": "string",
       "maxLength": 50,
-      "description": "Informational. The server only checks its type and size."
+      "description": "SPDX license expression, such as MIT or MIT OR Apache-2.0. LicenseRef-<name> for terms that are not on the SPDX list. The license text is in dist/LICENSE."
     },
-    "homepage": {
+    "copyright": {
       "type": "string",
-      "format": "uri",
-      "description": "Informational. The server only checks its type and size."
+      "minLength": 1,
+      "maxLength": 120,
+      "description": "The name of the copyright holder, a person or an organisation."
     },
-    "repository": {
-      "type": "string",
-      "maxLength": 200,
-      "description": "Informational. The server only checks its type and size."
+    "maintainers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "description": "Who maintains this version, as the author states it. It gives nobody any rights on a marketplace or a server.",
+      "items": {
+        "type": "object",
+        "required": ["name"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "url": {
+            "type": "string",
+            "maxLength": 200,
+            "pattern": "^https://[^\\s]+$",
+            "description": "A profile or a page. No email address: a published version cannot be changed."
+          }
+        }
+      }
     },
+    "homepage": { "type": "string", "format": "uri" },
+    "repository": { "type": "string", "maxLength": 200, "description": "The https address of the source." },
     "keywords": {
       "type": "array",
       "items": { "type": "string", "maxLength": 30 },

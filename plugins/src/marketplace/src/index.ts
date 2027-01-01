@@ -11,7 +11,7 @@ import { computeDistHashDetailed, rootLayoutIssues, type DetailedHashResult } fr
 import { getPluginDb, getPluginManager, setHostServices } from './host-adapter';
 import type { HostServices } from './host-adapter';
 import { describeInstallLock, inspectInstallLock } from './install-lock';
-import { tableCell } from './markdown-text';
+import { inlineText, tableCell } from './markdown-text';
 import { assertContainedIn } from './path-safety';
 import { buildErrorResponse, buildJsonResponse, buildTextResponse, type ToolResponse } from './shared';
 import {
@@ -229,6 +229,32 @@ function databaseSignatureVerdict(plugin: HostPluginRecord): {
 /** True when install verified a signature whose key is no longer trusted, or cannot be shown to be. */
 function signerNoLongerTrusted(verdict: ReturnType<typeof databaseSignatureVerdict>): boolean {
   return verdict.verified && verdict.signerKey !== null && verdict.signerKey.state !== 'active';
+}
+
+/**
+ * Who made a plugin and on what terms it may be used, in its author's words, with null where the manifest
+ * does not say. The server does not verify any of it, and it gives nobody a right. Each value is one
+ * bounded line, also when the row was written before these fields were checked.
+ */
+function declaredByAuthor(manifest: PluginManifest): {
+  license: string | null;
+  copyright: string | null;
+  repository: string | null;
+  maintainers: Array<{ name: string; url: string | null }> | null;
+} {
+  const line = (value: unknown): string | null => (typeof value === 'string' && inlineText(value)) || null;
+  const listed: unknown[] = Array.isArray(manifest.maintainers) ? manifest.maintainers.slice(0, 20) : [];
+  const maintainers = listed.flatMap((entry) => {
+    const { name, url } = (entry ?? {}) as { name?: unknown; url?: unknown };
+    const shownName = line(name);
+    return shownName ? [{ name: shownName, url: line(url) }] : [];
+  });
+  return {
+    license: line(manifest.license),
+    copyright: line(manifest.copyright),
+    repository: line(manifest.repository),
+    maintainers: maintainers.length ? maintainers : null,
+  };
 }
 
 function toMarkdownTable(headers: string[], rows: string[][]): string {
@@ -546,7 +572,8 @@ const toolDefinitions: ToolRegistration[] = [
   },
   {
     name: 'mcp_od_store_show',
-    description: 'Show detailed metadata for a plugin: manifest, capabilities, and database-recorded signature status.',
+    description:
+      'Show detailed metadata for a plugin: manifest, license and maintainers as its author declares them, capabilities, and database-recorded signature status.',
     inputSchema: ShowInputShape,
     annotations: ReadAnnotations,
     handler: async ({ pluginId, response_format }) => {
@@ -572,6 +599,7 @@ const toolDefinitions: ToolRegistration[] = [
           lifecycle_state: plugin.lifecycle_state,
           is_builtin: plugin.is_builtin,
           installed_at: plugin.installed_at,
+          declaredByAuthor: declaredByAuthor(plugin.manifest),
           manifest: plugin.manifest,
           signature,
           installLockFile,

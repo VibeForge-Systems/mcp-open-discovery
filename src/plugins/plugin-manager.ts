@@ -1604,6 +1604,15 @@ async function performInstall(
     }
   });
 
+  // A built-in ships inside this repository, whose own LICENSE covers it.
+  const licenseMissing = !options.isBuiltin && !manifest.license?.trim();
+  const warnings = licenseMissing
+    ? [`${id} declares no license: its manifest does not say on what terms it may be used`]
+    : [];
+  for (const warning of warnings) {
+    logger.warn(warning);
+  }
+
   let replacedVersion: string | undefined;
   if (autoActivate) {
     try {
@@ -1637,6 +1646,7 @@ async function performInstall(
     payloadChecksumVerified: artifact.payloadChecksumVerified,
     payloadSignatureVerified: artifact.payloadSignatureVerified,
     ...(replacedVersion ? { replacedVersion } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
 }
 

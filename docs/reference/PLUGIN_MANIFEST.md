@@ -30,6 +30,10 @@ Manifest of an MCP Open Discovery plugin bundle: the mcp-plugin.json file beside
 | [`capabilities.prompts`](#capabilitiesprompts)                           | array of string         | no                                          |
 | [`author`](#author)                                                      | string                  | no                                          |
 | [`license`](#license)                                                    | string                  | no                                          |
+| [`copyright`](#copyright)                                                | string                  | no                                          |
+| [`maintainers`](#maintainers)                                            | array of object         | no                                          |
+| [`maintainers[].name`](#maintainersname)                                 | string                  | yes, in each item of `maintainers`          |
+| [`maintainers[].url`](#maintainersurl)                                   | string                  | no                                          |
 | [`homepage`](#homepage)                                                  | string                  | no                                          |
 | [`repository`](#repository)                                              | string                  | no                                          |
 | [`keywords`](#keywords)                                                  | array of string         | no                                          |
@@ -142,15 +146,43 @@ The names of the tools, resources and prompts the plugin registers, each without
 - **Required:** no
 - **Constraints:** maxLength `120`
 
-Informational. The server only checks its type and size.
-
 ### `license`
 
 - **Type:** string
 - **Required:** no
 - **Constraints:** maxLength `50`
 
-Informational. The server only checks its type and size.
+SPDX license expression, such as MIT or MIT OR Apache-2.0. LicenseRef-&lt;name&gt; for terms that are not on the SPDX list. The license text is in dist/LICENSE.
+
+### `copyright`
+
+- **Type:** string
+- **Required:** no
+- **Constraints:** minLength `1`, maxLength `120`
+
+The name of the copyright holder, a person or an organisation.
+
+### `maintainers`
+
+- **Type:** array of object
+- **Required:** no
+- **Constraints:** minItems `1`, maxItems `20`, each item: no other properties
+
+Who maintains this version, as the author states it. It gives nobody any rights on a marketplace or a server.
+
+#### `maintainers[].name`
+
+- **Type:** string
+- **Required:** yes, in each item of `maintainers`
+- **Constraints:** minLength `1`, maxLength `100`
+
+#### `maintainers[].url`
+
+- **Type:** string
+- **Required:** no
+- **Constraints:** maxLength `200`, pattern `^https://[^\s]+$`
+
+A profile or a page. No email address: a published version cannot be changed.
 
 ### `homepage`
 
@@ -158,15 +190,13 @@ Informational. The server only checks its type and size.
 - **Required:** no
 - **Constraints:** format `uri`
 
-Informational. The server only checks its type and size.
-
 ### `repository`
 
 - **Type:** string
 - **Required:** no
 - **Constraints:** maxLength `200`
 
-Informational. The server only checks its type and size.
+The https address of the source.
 
 ### `keywords`
 

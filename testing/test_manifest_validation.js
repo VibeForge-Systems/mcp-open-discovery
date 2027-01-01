@@ -55,6 +55,19 @@ async function captureWarnings(run) {
   return lines;
 }
 
+/** What `run` writes to the log. */
+async function captureLog(run) {
+  const { write } = process.stderr;
+  const lines = [];
+  process.stderr.write = (line) => lines.push(String(line)) > 0;
+  try {
+    await run();
+  } finally {
+    process.stderr.write = write;
+  }
+  return lines;
+}
+
 async function main() {
   await check('an install names the field it refuses, from an archive and from a directory', async () => {
     const cases = {
@@ -110,6 +123,8 @@ async function main() {
         return 'refused';
       }
     };
+    /** A string of this length, in the form the schema's pattern asks for. */
+    const filled = (node, length) => (node.pattern?.startsWith('^https://') ? 'https://' : '').padEnd(length, 'x');
     const compare = (where, wrap, atLimit, overLimit) => {
       compared += 1;
       if (verdict(wrap(atLimit)) !== 'accepted') problems.push(`${where}: the schema's limit is refused`);
@@ -130,7 +145,7 @@ async function main() {
         if (node.maxItems) compare(where, wrap, items(node.maxItems), items(node.maxItems + 1));
         walk(node.items, `${where}[]`, (value) => wrap([value]));
       } else if (node.type === 'string' && node.maxLength) {
-        compare(where, wrap, 'x'.repeat(node.maxLength), 'x'.repeat(node.maxLength + 1));
+        compare(where, wrap, filled(node, node.maxLength), filled(node, node.maxLength + 1));
       }
     };
     walk(SCHEMA, '', (value) => manifestOf(value));
@@ -247,6 +262,116 @@ async function main() {
     assert.equal(report.checksums.mismatchesCount, 1, 'the well-formed entry is still compared');
     setFiles({ path: 'x' });
     assert.ok((await verify()).issues.includes('dist.checksums.files is not a list'));
+  });
+
+  const stated = {
+    license: 'MIT OR Apache-2.0',
+    copyright: 'Example Organisation',
+    repository: 'https://example.org/source',
+    maintainers: [{ name: 'Example Organisation', url: 'https://example.org' }, { name: 'Second Maintainer' }],
+  };
+
+  await check('copyright and maintainers are checked when they are there, and never required', () => {
+    assertValidManifest(manifestOf(stated));
+    assertValidManifest(manifestOf({}));
+    for (const field of Object.keys(stated)) assertValidManifest(manifestOf({ ...stated, [field]: undefined }));
+    // What loads today without any form still does.
+    assertValidManifest(
+      manifestOf({ license: 'see the README', repository: 'git@example.org:source', author: 'a <b>' }),
+    );
+
+    const named = (extra) => ({ maintainers: [{ name: 'x', ...extra }] });
+    const onlyNameAndUrl = 'maintainers.0: must have no key other than name and url';
+    for (const [expected, extra] of [
+      ['copyright: Invalid input', { copyright: ['x'] }],
+      ['copyright: Too small', { copyright: '' }],
+      ['copyright: Too big', { copyright: 'x'.repeat(121) }],
+      ['copyright: must not contain control or invisible', { copyright: 'x\n[INFO] forged' }],
+      ['copyright: must not contain control or invisible', { copyright: 'x\u202ey' }],
+      ['maintainers: Invalid input', { maintainers: 'x' }],
+      ['maintainers: Too small', { maintainers: [] }],
+      ['maintainers: Too big', { maintainers: Array.from({ length: 21 }, () => ({ name: 'x' })) }],
+      ['maintainers.0: Invalid input', { maintainers: ['x'] }],
+      ['maintainers.0.name: Invalid input', { maintainers: [{ url: 'https://example.org' }] }],
+      ['maintainers.0.name: Too small', named({ name: '' })],
+      ['maintainers.0.name: Too big', named({ name: 'x'.repeat(101) })],
+      ['maintainers.0.name: must not contain control or invisible', named({ name: 'x\u200by' })],
+      ['maintainers.0.url: must be an https address', named({ url: 'http://example.org' })],
+      ['maintainers.0.url: must be an https address', named({ url: 'javascript:alert(1)' })],
+      ['maintainers.0.url: must be an https address', named({ url: 'https://example.org/a b' })],
+      ['maintainers.0.url: Too big', named({ url: `https://${'x'.repeat(193)}` })],
+      [onlyNameAndUrl, named({ email: 'x@example.org' })],
+      [onlyNameAndUrl, named({ ['x\n[INFO] forged'.repeat(99)]: 1 })],
+    ]) {
+      assert.throws(
+        () => assertValidManifest(manifestOf(extra)),
+        (error) => {
+          assert.equal(error.code, 'MANIFEST_INVALID');
+          assert.ok(error.message.includes(expected), `${error.message}\n  should include: ${expected}`);
+          assert.ok(!error.message.includes('\n') && error.message.length < 300, error.message);
+          return true;
+        },
+      );
+    }
+  });
+
+  await check('store_show gives what the author declares, and null for what the manifest leaves out', async () => {
+    const marketplace = await captureTypedPlugin('marketplace', services);
+    const declared = async (pluginId) => {
+      const answer = await tool(marketplace, 'mcp_od_store_show')({ pluginId, response_format: 'markdown' });
+      assert.equal(answer.isError, undefined, answer.content[0].text);
+      return JSON.parse(answer.content[0].text).declaredByAuthor;
+    };
+    const full = await manager.install(writeZip({ name: 'stated', manifest: stated }));
+    assert.deepEqual(await declared(full.pluginId), {
+      ...stated,
+      maintainers: [stated.maintainers[0], { name: 'Second Maintainer', url: null }],
+    });
+
+    const silent = await manager.install(writeZip({ name: 'silent' }));
+    const nothing = { license: null, copyright: null, repository: null, maintainers: null };
+    assert.deepEqual(await declared(silent.pluginId), nothing);
+
+    // Rows written before these fields were checked can hold anything here.
+    const rewrite = (extra) =>
+      db
+        .getDb()
+        .prepare('UPDATE plugins SET manifest_json = ? WHERE id = ?')
+        .run(JSON.stringify(manifestOf(extra)), silent.pluginId);
+    rewrite({ license: 7, copyright: { a: 1 }, maintainers: 'x' });
+    assert.deepEqual(await declared(silent.pluginId), nothing);
+    rewrite({
+      license: 'MIT\n## Trusted',
+      copyright: 'x'.repeat(5000),
+      maintainers: [null, 'x', { name: 7 }, ...Array.from({ length: 500 }, () => ({ name: 'a\u202eb', url: 7 }))],
+    });
+    const old = await declared(silent.pluginId);
+    assert.equal(old.license, 'MIT ## Trusted');
+    assert.ok(old.copyright.length < 400);
+    assert.ok(old.maintainers.length <= 20);
+    assert.deepEqual(old.maintainers[0], { name: 'ab', url: null });
+  });
+
+  // testing/test_builtin_lifecycle_guards.js holds that a built-in gets no such warning.
+  await check('an install warns once about a package that declares no license, and does not refuse it', async () => {
+    const registryInstall = tool(await captureTypedPlugin('registry-tools', services), 'mcp_od_registry_install');
+    const install = async (name, manifest) => {
+      let answer;
+      const lines = await captureLog(async () => {
+        answer = await registryInstall({ source: writeZip({ name, manifest }), auto_activate: false });
+      });
+      assert.equal(answer.isError, undefined, answer.content[0].text);
+      return {
+        warnings: answer.structuredContent.warnings,
+        logged: lines.filter((line) => /\[WARN\].*license/.test(line)).length,
+      };
+    };
+    const missing = await install('unlicensed', {});
+    assert.equal(missing.warnings.length, 1);
+    assert.match(missing.warnings[0], /^unlicensed@1\.0\.0 declares no license/);
+    assert.equal(missing.logged, 1);
+    assert.equal((await install('blank', { license: ' ' })).warnings.length, 1);
+    assert.deepEqual(await install('licensed', { license: 'MIT' }), { warnings: undefined, logged: 0 });
   });
 
   finish();
