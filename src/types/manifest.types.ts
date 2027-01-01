@@ -7,6 +7,9 @@ export interface PluginManifestV2 {
   capabilities?: PluginCapabilities;
   author?: string;
   license?: string;
+  copyright?: string;
+  /** The author's own statement. It gives nobody a right on this server. */
+  maintainers?: PluginMaintainer[];
   homepage?: string;
   repository?: string;
   keywords?: string[];
@@ -27,6 +30,11 @@ export interface PluginManifestV2 {
   hostRequirements?: HostRequirements;
   engines?: PluginEngines;
   [key: `x-${string}`]: unknown;
+}
+
+export interface PluginMaintainer {
+  name: string;
+  url?: string;
 }
 
 export interface PluginCapabilities {

@@ -146,6 +146,8 @@ async function main() {
     await check('CONTROL: an isBuiltin install from the built-in directory itself is accepted', async () => {
       const result = await manager.install(builtinDir, { actor: 'suite', isBuiltin: true, autoActivate: true });
       assert.equal(result.pluginId, BUILTIN_ID);
+      // Its manifest declares no license, and the repository's own LICENSE covers it.
+      assert.equal(result.warnings, undefined);
       const row = db.getPlugin(BUILTIN_ID);
       assert.equal(row.is_builtin, 1);
       assert.equal(row.lifecycle_state, 'active');

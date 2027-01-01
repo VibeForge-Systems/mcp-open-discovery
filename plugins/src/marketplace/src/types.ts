@@ -95,6 +95,11 @@ export interface PluginManifest {
   manifestVersion?: string;
   type?: string;
   description?: string;
+  license?: string;
+  copyright?: string;
+  repository?: string;
+  /** As the manifest has it: a row written before this field was checked may hold anything here. */
+  maintainers?: unknown;
   dependenciesPolicy?: string;
   permissions?: Record<string, unknown>;
   signatures?: unknown[];
@@ -166,4 +171,5 @@ export interface PluginInstallResult {
   signatureVerified?: boolean;
   payloadChecksumVerified?: boolean;
   payloadSignatureVerified?: boolean;
+  warnings?: string[];
 }

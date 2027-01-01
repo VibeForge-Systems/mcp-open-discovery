@@ -21,8 +21,8 @@ built-ins use this layout under `plugins/src/<plugin>/`:
 type, constraints and description. It is generated from
 `docs/mcp-od-marketplace/specs/schemas/mcp-plugin.schema.v2.json`, which is the published contract
 for the format. The server does not validate a manifest against that schema as a whole: it reads
-the fields it uses and checks those in code, and each field's description says whether the server
-reads it.
+the fields it uses and checks those in code. A field's description, or
+[License, Source And Maintainers](#license-source-and-maintainers), says whether the server reads it.
 
 ## The Entry Point
 
@@ -437,7 +437,9 @@ plugin runs is inside `dist/`:
 - Ship `mcp-plugin.json` and a single `dist/` at the archive root, or both inside one top-level
   folder that holds the `mcp-plugin.json`, and nothing else. A README, `LICENSE`, `package.json`, a
   root `node_modules/`, a second `dist/` nested deeper, `__MACOSX/` or a dotfile beside `dist/` is
-  refused (`ENTRY_OUTSIDE_DIST`). Put a README or licence text under `dist/` if it should ship.
+  refused (`ENTRY_OUTSIDE_DIST`). Put the license text at `dist/LICENSE`
+  ([License, Source And Maintainers](#license-source-and-maintainers)), and a README under `dist/` if
+  it should ship.
 - Put every file the plugin loads under that `dist/`, vendored dependencies included
   (`dist/node_modules/`). `manifest.entry` must be `dist/` followed by the path of a file in
   `dist/`, byte for byte (`MANIFEST_ENTRY_INVALID`), and `sbom.path`, when present, must start with
@@ -498,8 +500,8 @@ Each of these stops an install, with an error that names the rule:
 - **A manifest field of the wrong type or over its size** (`MANIFEST_INVALID`, naming the field). The
   types, lengths and counts are the [schema's](reference/PLUGIN_MANIFEST.md): for example, a
   description of at most 300 characters, at most 500 tools, each named once, in at most 200 characters
-  without control characters, and at most 16 signatures. Keys the schema does not name are allowed
-  (`assertValidManifest` in `src/plugins/manifest-validation.ts`).
+  without control characters, and at most 16 signatures. Keys the schema does not name are allowed,
+  except in an entry of `maintainers` (`assertValidManifest` in `src/plugins/manifest-validation.ts`).
 - **A local source that is not a plain file or a directory** (`INSTALL_SOURCE_NOT_REGULAR`), or an
   archive over [`PLUGIN_MAX_ARCHIVE_FILE_BYTES`](ENVIRONMENT_VARIABLES.md#plugin-archive-expansion-limits)
   (`INSTALL_SOURCE_TOO_LARGE`). Neither is read (`openLocalInstallSource` in
@@ -570,6 +572,40 @@ A bundle refused at activation stays installed and inactive.
 A distributed plugin is an archive that holds `mcp-plugin.json` and `dist/` as
 [Bundle Layout](#bundle-layout) describes, with a `dist` block written by the packager and a
 signature from a key the operator trusts.
+
+### License, Source And Maintainers
+
+Say in the manifest who made the plugin and on what terms others may use it:
+
+```json
+"license": "MIT",
+"copyright": "Example Organisation",
+"repository": "https://example.org/source",
+"maintainers": [{ "name": "Example Organisation", "url": "https://example.org" }]
+```
+
+| Field         | What to write                                                                                                                                                                                                                                                         |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `license`     | An SPDX license expression of at most 50 characters, such as `MIT` or `MIT OR Apache-2.0`. Use `LicenseRef-<name>` for terms that are not on the SPDX list, and `LicenseRef-Proprietary` for "all rights reserved"                                                    |
+| `copyright`   | The name of the copyright holder, a person or an organisation, in 1 to 120 characters. Only the name: no "Copyright" and no year                                                                                                                                      |
+| `repository`  | The `https` address of the source, at most 200 characters. It is needed when the license asks for source, as MPL, GPL, LGPL, AGPL, EPL, EUPL, CDDL and OSL do                                                                                                         |
+| `maintainers` | 1 to 20 entries, each with a `name` of 1 to 100 characters and, if you like, a `url`, an `https` address of at most 200 characters. No other key is allowed, and so no email address: a published version cannot be changed, so an address in it cannot be taken back |
+
+Put the license text itself at `dist/LICENSE`. `LICENSE.txt`, `LICENSE.md` or `COPYING`, directly under
+`dist/`, will do as well. It is under `dist/` because nothing else may sit beside the manifest, and
+because the hash and the signature then cover it. Copy it there after compiling and before packaging.
+The server does not look for the file.
+
+All four fields are optional. The server never refuses a plugin because one is missing, but it warns when
+it installs one that declares no license. A marketplace may require them for new uploads. Where
+`copyright` or `maintainers` is present, its form is checked as the table says, and a name with control or
+invisible characters in it is refused too. Of `license`, `repository` and the free text in `author`, only
+the type and the length are checked, and of `homepage` only the type.
+
+`mcp_od_store_show` gives the four fields under `declaredByAuthor`, with `null` for one that the manifest
+leaves out. They are your own statement: the server does not verify them, and they give nobody a right.
+[A signature by a key the operator added](SECURITY_MODEL.md#what-a-signature-covers) does not cover them,
+because it covers `dist/` only.
 
 ### Packaging A Bundle
 

@@ -68,6 +68,8 @@ export interface PluginInstallResult {
   payloadSignatureVerified?: boolean;
   /** The built-in this release took over from, when the install activated it and one was serving. */
   replacedVersion?: string | undefined;
+  /** What the operator should know about the package. Nothing here stopped the install. */
+  warnings?: string[];
 }
 
 export interface PluginActivateResult {

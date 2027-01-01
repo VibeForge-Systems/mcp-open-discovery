@@ -80,6 +80,14 @@ archive whose caller-supplied signature and key match, and is always false for a
 checksum or signature that does not match fails the install. Neither field says anything about
 trust.
 
+`warnings` is there when something about the package is worth knowing that did not stop the install. A
+plugin that declares no license gets one, and the same line is in the server's log. An update writes it
+to the log only. `mcp_od_store_show` gives the license, the copyright holder, the source and the
+maintainers of an installed plugin under `declaredByAuthor`, and `null` means that the manifest does not
+say. They are the author's own statement, which the server does not verify
+([License, Source And Maintainers](PLUGIN_AUTHORING.md#license-source-and-maintainers)). The built-ins are
+covered by this repository's [LICENSE](../LICENSE), whatever their manifests say.
+
 An unsigned URL install, which only `PLUGIN_ALLOW_UNSIGNED_NETWORK` allows, is left installed and
 inactive for review unless `PLUGIN_ALLOW_NETWORK_AUTOACTIVATE` is on. Activate it with
 `mcp_od_registry_activate` once you have reviewed it.

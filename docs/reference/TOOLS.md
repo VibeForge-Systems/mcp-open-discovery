@@ -939,7 +939,7 @@ Parameters:
 
 ### `mcp_od_store_show`
 
-Show detailed metadata for a plugin: manifest, capabilities, and database-recorded signature status.
+Show detailed metadata for a plugin: manifest, license and maintainers as its author declares them, capabilities, and database-recorded signature status.
 
 Annotations: `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`.
 

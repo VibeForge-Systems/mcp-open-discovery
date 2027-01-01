@@ -760,6 +760,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A plugin can say who holds its copyright and who maintains it.** The manifest takes `copyright` and
+  `maintainers` beside `license` and `repository`, and the license text goes in `dist/LICENSE`
+  ([License, Source And Maintainers](docs/PLUGIN_AUTHORING.md#license-source-and-maintainers)).
+  `mcp_od_store_show` gives all four under `declaredByAuthor`, with `null` for what the manifest leaves
+  out, and an install of a plugin that declares no license returns and logs a warning. All four are
+  optional, so every package without them installs as before. One that already has a `copyright` or
+  `maintainers` in another form is refused with `MANIFEST_INVALID` when it is installed; where it is
+  installed already, it keeps working.
 - **Each release publishes a container image,** `ghcr.io/vibeforge-systems/mcp-open-discovery:<version>`,
   for `linux/amd64` and `linux/arm64`. It is signed, and carries a list of the packages in it.
   `docker/compose.release.yml` runs it without a checkout. The image has no Nmap;
