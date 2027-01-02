@@ -6,9 +6,13 @@
 //   3. The mcp_ dev-token backdoor must be disabled unless OAUTH_ALLOW_DEV_TOKENS=true.
 //   4. That flag follows the one boolean rule: `yes` opts in (it used to be ignored), and a value
 //      that is neither on nor off fails CLOSED — the token is refused, never accepted on a guess.
+//   5. The protected-resource metadata's resource_documentation names a page that exists: a file of
+//      this repository, and not an address on this server, which serves no documentation.
 
 const http = require('http');
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
 const {
   startConfiguredTransports,
@@ -19,6 +23,8 @@ const {
   createProtectedResourceMetadataHandler,
 } = require('../dist-ts/src/runtime/oauth.js');
 const { boundPort } = require('./helpers/ephemeral');
+
+const REPO_ROOT = path.resolve(__dirname, '..');
 
 // Assigned once the transport has bound; every request below runs after that.
 // A stale 0 would surface as ECONNREFUSED, never as a silent pass.
@@ -125,8 +131,18 @@ async function main() {
       `Expected OAUTH_ALLOW_DEV_TOKENS=maybe to fail closed (401), got ${devMaybe.status}`,
     );
 
+    // 6. The documentation address in the metadata leads to a file in this repository.
+    const metadata = JSON.parse((await request('GET', '/.well-known/oauth-protected-resource')).body);
+    const { repository } = require('../package.json');
+    const docsBase = `${repository.url.replace(/^git\+/, '').replace(/\.git$/, '')}/blob/main/`;
+    const documentation = String(metadata.resource_documentation);
+    assert.ok(
+      documentation.startsWith(docsBase) && fs.existsSync(path.join(REPO_ROOT, documentation.slice(docsBase.length))),
+      `Expected resource_documentation to name a file under ${docsBase}, got ${documentation}`,
+    );
+
     console.log(
-      'PASS test_oauth_enforcement (bypass=401, no secret leak, dev-token rejected, yes opts in, unreadable fails closed)',
+      'PASS test_oauth_enforcement (bypass=401, no secret leak, dev-token rejected, yes opts in, unreadable fails closed, documentation address exists)',
     );
   } finally {
     delete process.env.OAUTH_ALLOW_DEV_TOKENS;

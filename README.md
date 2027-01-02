@@ -174,11 +174,12 @@ removing and auditing installed plugins, and withdrawing trust in a key.
 ### Connect a server
 
 A server connected to a marketplace lists its catalogue and installs from it. The project's hosted
-marketplace, `www.mcp-open-discovery.com`, is not serving listings yet. With a marketplace that serves
-listings:
+marketplace is at [www.mcp-open-discovery.com](https://www.mcp-open-discovery.com). To connect a server
+to it, or to another marketplace:
 
-1. **Point the server at it.** Set `MARKETPLACE_URL`, and `MARKETPLACE_TOKEN` if the marketplace asks
-   for one ([Plugin Database And Marketplace](docs/ENVIRONMENT_VARIABLES.md#plugin-database-and-marketplace)
+1. **Point the server at it.** Set `MARKETPLACE_URL`, which is `https://www.mcp-open-discovery.com` for
+   the hosted marketplace, and `MARKETPLACE_TOKEN` if the marketplace asks for one
+   ([Plugin Database And Marketplace](docs/ENVIRONMENT_VARIABLES.md#plugin-database-and-marketplace)
    gives the exact shape).
 2. **Trust its signing key.** VibeForge's own plugins need no step here
    ([The keys the server ships with](docs/SECURITY_MODEL.md#the-keys-the-server-ships-with)). For

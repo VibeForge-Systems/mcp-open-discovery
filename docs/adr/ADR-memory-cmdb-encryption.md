@@ -1,6 +1,6 @@
 # ADR: Should memory-cmdb encrypt at rest?
 
-- **Status:** Proposed. The decision belongs to the maintainer, and none is recorded.
+- **Status:** Ratified 2026-08-19 by the maintainer, as Option D; proposed 2026-08-16.
 - **Current behaviour:** memory-cmdb does not encrypt. It writes each configuration item as
   plaintext JSON (`JSON.stringify`) into the `memory_store` table of a SQLite database at
   `MEMORY_DB_PATH`, or `<DATA_DIR>/mcp_memory.db` by default. `mcp_od_memory_rotate_key` changes
@@ -9,7 +9,7 @@
   description says the data is not encrypted at rest.
   [Credentials and data at rest](../SECURITY_MODEL.md#credentials-and-data-at-rest) states the
   server's data-at-rest position, this database included.
-- **Date:** 2026-08-16
+- **Date:** 2026-08-16 (proposed); ratified 2026-08-19
 - **Deciders:** maintainer
 - **Related:** `b01908f` (the manifest's encryption claim retracted), `385f4e7` (`rotate_key`
   refuses), `61a9de2` (the installer preserves `MCP_CREDS_KEY`),
@@ -20,7 +20,7 @@
 
 memory-cmdb stores CMDB data as plaintext JSON in SQLite, and says so: the manifest discloses
 plaintext, `rotate_key` refuses, and `testing/test_memory_cmdb_claims.js` pins both with an on-disk
-plaintext canary. The open question is whether to **build** encryption at rest, and if so which
+plaintext canary. The question is whether to **build** encryption at rest, and if so which
 kind, or to adopt plaintext plus disk encryption as the documented tier.
 
 **Recommendation (§6): adopt Option D, which documents plaintext as the tier and points deployments
@@ -243,5 +243,6 @@ threat, with most of the same manifest, test and custody obligations.
 
 ## Decision
 
-_Pending: maintainer._ To decide: agree or disagree with the sensitivity class (§1) and the threat
-model (§2). If both are agreed, the choice is D now or C now, per §6.
+**Option D**, as §6 recommends. memory-cmdb does not encrypt its database, and
+[SECURITY_MODEL.md](../SECURITY_MODEL.md#credentials-and-data-at-rest) states that the confidentiality
+of `DATA_DIR` at rest is a property of the deployment.

@@ -652,14 +652,13 @@ request must carry are in the extension contract, §6 of
 - `MARKETPLACE_URL is not set, so there is no marketplace to list.` No marketplace is configured.
 - `Request failed with status code 404`, or
   `Marketplace at <url> did not return a listings catalogue from /api/listings (page 1)`. The URL
-  answers but serves no catalogue at `/api/listings`. The project's hosted marketplace,
-  `www.mcp-open-discovery.com`, is not serving listings yet and answers this way. A
-  `MARKETPLACE_URL` that ends in `/api` sends the request to `/api/api/listings`.
+  answers but serves no catalogue at `/api/listings`. A `MARKETPLACE_URL` that ends in `/api` sends the
+  request to `/api/api/listings`.
 
-**Fix.** Install plugins from a local archive or a URL
-([Installing A Plugin](PLUGIN_OPERATIONS.md#installing-a-plugin)). For a
-marketplace that does serve listings, [Plugin Database And Marketplace](ENVIRONMENT_VARIABLES.md#plugin-database-and-marketplace)
-gives the shape of `MARKETPLACE_URL`.
+**Fix.** Set `MARKETPLACE_URL` to a marketplace's address, in the shape
+[Plugin Database And Marketplace](ENVIRONMENT_VARIABLES.md#plugin-database-and-marketplace) gives. The
+project's hosted marketplace is `https://www.mcp-open-discovery.com`. Without a marketplace, install
+plugins from a local archive or a URL ([Installing A Plugin](PLUGIN_OPERATIONS.md#installing-a-plugin)).
 
 ### `Signature verification failed for plugin <id>: No valid signature found against trusted keys (<detail>)`
 
