@@ -4,7 +4,9 @@
 //
 // The settings are checked when the server starts: the scheme, http to another host, the headers and
 // the time limit. An export goes to the configured host only, so a redirect is a failure, and a
-// configured header is sent without appearing in any message.
+// configured header is sent without appearing in any message. The collector's answer is read up to a
+// limit; the status decides whether the batch was accepted, and an answer over the limit is not read on.
+// Neither that answer nor one that breaks off counts as a full acceptance.
 
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -183,9 +185,103 @@ async function onExport() {
   }
 }
 
+async function onAnswer() {
+  const LIMIT = 64 * 1024;
+  const PARTIAL = JSON.stringify({ partialSuccess: { rejectedLogRecords: '1', errorMessage: 'one bad record' } });
+  let answer;
+  const collector = await startHttp((res) => answer(res));
+  /** Starts an answer one byte over the limit and never ends it. Resolves when the server drops the connection. */
+  const overLimit = (status, headers) =>
+    new Promise((resolve) => {
+      answer = (res) => {
+        res.on('close', resolve);
+        res.writeHead(status, headers).write(PARTIAL.padEnd(LIMIT + 1));
+      };
+    });
+  try {
+    await check('an answer up to the limit is read', async () => {
+      answer = (res) => res.writeHead(200).end('{}'.padEnd(LIMIT));
+      assert.deepEqual(await post(collector.url), { kind: 'success', recordCount: 2 });
+      for (const text of [PARTIAL, PARTIAL.padEnd(LIMIT), `\uFEFF${PARTIAL}`]) {
+        answer = (res) => res.writeHead(200).end(text);
+        assert.deepEqual(await post(collector.url), {
+          kind: 'partial',
+          recordCount: 2,
+          rejected: 1,
+          message: 'one bad record',
+        });
+      }
+    });
+
+    for (const [sent, headers] of [
+      ['with a Content-Length', { 'Content-Length': String(1024 * LIMIT) }],
+      ['without a Content-Length', {}],
+    ]) {
+      await check(`a success answer over the limit, ${sent}, is accepted without its details`, async () => {
+        const closed = overLimit(200, headers);
+        const started = Date.now();
+        const outcome = await post(collector.url);
+        assert.equal(outcome.kind, 'accepted-details-unread');
+        assert.equal(outcome.recordCount, 2);
+        assert.match(outcome.message, /longer than 65536 bytes/);
+        await closed;
+        assert.ok(Date.now() - started < 4000, 'the connection stayed open until the time limit of the export');
+      });
+
+      await check(`a failure answer over the limit, ${sent}, is still that failure`, async () => {
+        const closed = overLimit(503, headers);
+        const started = Date.now();
+        const outcome = await post(collector.url);
+        assert.equal(outcome.kind, 'failed');
+        assert.equal(outcome.status, 503);
+        await closed;
+        assert.ok(Date.now() - started < 4000, 'the connection stayed open until the time limit of the export');
+      });
+    }
+
+    const half = (res, status) => {
+      res.writeHead(status, { 'Content-Length': String(PARTIAL.length) });
+      res.write(PARTIAL.slice(0, PARTIAL.length / 2));
+    };
+    for (const [how, breakOff, options] of [
+      ['whose connection is cut', (res) => setTimeout(() => res.destroy(), 50), {}],
+      ['that does not end within the time limit', () => {}, { timeoutMs: 1000 }],
+    ]) {
+      await check(`a success answer ${how} is accepted without its details, and a failure stays one`, async () => {
+        answer = (res) => {
+          half(res, 200);
+          breakOff(res);
+        };
+        assert.deepEqual(await post(collector.url, options), {
+          kind: 'accepted-details-unread',
+          recordCount: 2,
+          message: 'the answer broke off and was not read to its end, so claims it rejects are not counted',
+        });
+        answer = (res) => {
+          half(res, 503);
+          breakOff(res);
+        };
+        const failed = await post(collector.url, options);
+        assert.equal(failed.kind, 'failed');
+        assert.equal(failed.status, 503);
+      });
+    }
+
+    await check('a complete answer that is not JSON is still a success', async () => {
+      for (const text of ['', 'accepted', PARTIAL.slice(0, -1)]) {
+        answer = (res) => res.writeHead(200).end(text);
+        assert.deepEqual(await post(collector.url), { kind: 'success', recordCount: 2 });
+      }
+    });
+  } finally {
+    await collector.close();
+  }
+}
+
 async function main() {
   await atStart();
   await onExport();
+  await onAnswer();
   if (failures) {
     console.error(`FAIL test_discovery_claims_collector (${failures} check(s) failed)`);
     process.exit(1);
