@@ -109,7 +109,7 @@ rests on: the sandbox, the plugin manager, the runtime with OAuth, the installer
 The pre-commit hook runs `.vibeforge/gate.sh --stage commit`, the fast subset:
 
 - `gate-manifest-parses`: `.vibeforge/gates.yaml` itself parses;
-- `gate-summary-selftest`: the last lines of a run do not say that every check ran when one was skipped;
+- `gate-summary-selftest`: the last lines of a run claim no more than the run proved;
 - `no-merge-markers` and `no-crlf`: no conflict markers in tracked files, and no CRLF line endings
   in the index;
 - `shell-syntax`: every tracked shell script and hook parses under `bash -n`;

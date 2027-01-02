@@ -20,10 +20,12 @@
 #     gate you reviewed.
 #   * A DELIBERATE skip (the operator set the check's skip_env) is reported
 #     separately and does NOT block — you chose it, with the choice on screen.
-#     The closing line names it, and does not claim that every check ran.
 #   * A check declared `enforce: false` is advisory: it runs, a failure is
 #     reported WARN, and it does not block. That is shadow mode, for a check
 #     you are still tuning. It is a lie only if you forget it is on.
+#   * The closing verdict says every declared check ran and passed only when
+#     that is so. Otherwise it names what was skipped, what failed without
+#     blocking, and with --only which checks ran.
 #
 # DEPENDENCIES: bash 4+, coreutils, git. No YAML library, no runtime, no
 # package manager. The manifest parser accepts a deliberately small YAML subset
@@ -630,23 +632,26 @@ if [ "$BLOCKING_SKIP" -ne 0 ] && [ "${VF_GATE_ALLOW_SKIP:-0}" != "1" ]; then
   printf '   Install the tool it named, or accept the gap explicitly with VF_GATE_ALLOW_SKIP=1.\n'
   exit 2
 fi
-# From here the run exits 0, but the verdict must not claim coverage the run did
-# not provide. Name every check that did not run.
-skipped_ids=(); requested_ids=()
-for i in "${!R_ID[@]}"; do
-  case "${R_VERDICT[$i]}" in SKIP) skipped_ids+=("${R_ID[$i]}") ;; skip) requested_ids+=("${R_ID[$i]}") ;; esac
-done
-skipped_list="${skipped_ids[*]:-}"; requested_list="${requested_ids[*]:-}"
-if [ "$BLOCKING_SKIP" -ne 0 ]; then
-  # Only reachable with VF_GATE_ALLOW_SKIP=1.
-  printf '\n%s⚠ GATE PASSED WITH ACCEPTED GAPS%s — %s check(s) skipped: %s\n' "$ylw" "$rst" "${#skipped_ids[@]}" "${skipped_list// /, }"
-  printf '   VF_GATE_ALLOW_SKIP=1 accepted the gap; those checks did NOT run for stage '\''%s'\''.\n' "$STAGE"
-  [ "${#requested_ids[@]}" -eq 0 ] || printf '   Also skipped on request: %s\n' "${requested_list// /, }"
-  exit 0
+
+# --- verdict ------------------------------------------------------------------
+# Exit 0 from here, but the verdict must not claim more than the run proved. Each
+# thing that limits the claim is one line, and together they replace the clean one.
+limits=()
+limit() { # <title> <what happened> <verdict>... — name the checks with such a verdict, if any
+  local title="$1" what="$2" n=0 ids="" i; shift 2
+  for i in "${!R_ID[@]}"; do
+    case " $* " in *" ${R_VERDICT[$i]} "*) n=$((n + 1)); ids+="${ids:+, }${R_ID[$i]}" ;; esac
+  done
+  [ "$n" -eq 0 ] || limits+=("$title — $n check(s) $what: $ids")
+}
+[ -z "$ONLY" ] || limit "NAMED CHECKS ONLY" "ran" PASS WARN
+limit "ACCEPTED GAPS"     "skipped"                 SKIP   # with VF_GATE_ALLOW_SKIP=1
+limit "DELIBERATE SKIPS"  "skipped on request"      skip   # through their skip_env
+limit "ADVISORY WARNINGS" "failed without blocking" WARN
+
+printf '\n'
+if [ "${#limits[@]}" -eq 0 ]; then
+  printf '%s✓ GATE PASSED%s — every declared check for stage '\''%s'\'' ran and passed.\n' "$grn" "$rst" "$STAGE"
+else
+  for line in "${limits[@]}"; do printf '%s⚠ GATE PASSED WITH %s%s\n' "$ylw" "$line" "$rst"; done
 fi
-if [ "${#requested_ids[@]}" -ne 0 ]; then
-  printf '\n%s⚠ GATE PASSED WITH DELIBERATE SKIPS%s — %s check(s) skipped on request: %s\n' "$ylw" "$rst" "${#requested_ids[@]}" "${requested_list// /, }"
-  printf '   Each was turned off by its skip_env; those checks did NOT run for stage '\''%s'\''.\n' "$STAGE"
-  exit 0
-fi
-printf '\n%s✓ GATE PASSED%s — every declared check for stage '\''%s'\'' ran and passed.\n' "$grn" "$rst" "$STAGE"
