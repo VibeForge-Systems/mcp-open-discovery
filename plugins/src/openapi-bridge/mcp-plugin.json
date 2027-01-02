@@ -3,7 +3,7 @@
   "name": "openapi-bridge",
   "version": "0.1.0",
   "entry": "dist/index.js",
-  "description": "Enterprise OpenAPI-to-MCP bridge. Ingests OpenAPI 3.x specs and registers MCP tools with per-spec upstream auth and AMQP-native delivery.",
+  "description": "Enterprise OpenAPI-to-MCP bridge. Ingests OpenAPI 3.x specs and registers MCP tools with per-spec upstream auth.",
   "author": "VibeForge Systems",
   "license": "MPL-2.0",
   "engines": {

@@ -465,10 +465,11 @@ passes on and does not check.
 #### Process limits
 
 The child has no heap, CPU or memory limit of its own. It runs as the server's account in the
-server's control group, so the systemd unit's `MemoryMax=1G` counts the server and the child
-together, and the compose service sets no memory limit. Each request the host sends the child times
-out after 60 seconds (`DEFAULT_REQUEST_TIMEOUT_MS` in `src/sandbox/supervisor.ts`), and the caller
-then receives an ordinary error while the handler may still be running in the child
+server's control group, so the server's memory limit counts the server and the child together. That is
+`MemoryMax=1G` in the systemd unit, and `mem_limit` in `docker/compose.yml`, which is 1 GB unless
+`MCP_MEM_LIMIT` sets another. Each request the host sends the child times out after 60 seconds
+(`DEFAULT_REQUEST_TIMEOUT_MS` in `src/sandbox/supervisor.ts`), and the caller then receives an ordinary
+error while the handler may still be running in the child
 ([§3.5](PLUGIN_SANDBOX_DESIGN.md#35-in-flight-calls-when-the-child-dies-and-calls-that-time-out)). A
 caller that cancels a call cancels it in the child too.
 

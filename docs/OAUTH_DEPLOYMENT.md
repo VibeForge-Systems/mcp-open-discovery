@@ -121,8 +121,10 @@ realms or identity providers in front of one instance are not supported.
 - `/.well-known/oauth-protected-resource`, also served at `/oauth-metadata`, is
   the RFC 9728 protected-resource metadata: `resource` is
   `OAUTH_RESOURCE_SERVER_URI`, `authorization_servers` holds
-  `OAUTH_AUTHORIZATION_SERVER` (empty when unset), and `scopes_supported` is
-  `OAUTH_SUPPORTED_SCOPES`. It is sent with `Cache-Control: public, max-age=3600`.
+  `OAUTH_AUTHORIZATION_SERVER` (empty when unset), `scopes_supported` is
+  `OAUTH_SUPPORTED_SCOPES`, and `resource_documentation` is the address of
+  [Connecting a client](CLIENTS.md) in this repository on GitHub. It is sent with
+  `Cache-Control: public, max-age=3600`.
 - `/.well-known/oauth-authorization-server` answers `302` to
   `<OAUTH_AUTHORIZATION_SERVER>/.well-known/oauth-authorization-server`, or `404` when that is unset.
   The server serves no `/.well-known/openid-configuration`.

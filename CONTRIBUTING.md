@@ -16,8 +16,8 @@ npm test             # builds the runtime, then the smoke and policy suites
 npm run test:ci      # full build plus every suite the merge bar runs
 ```
 
-`npm ci` installs exactly what `package-lock.json` records. In a git checkout it also arms the git
-hooks that run the [merge bar](#the-merge-bar).
+`npm ci` installs exactly what `package-lock.json` records. It does not arm the git hooks that run the
+[merge bar](#the-merge-bar); [Installing the hooks](#installing-the-hooks) does.
 
 `npm run build` runs both `build:ts` (the `src/` runtime into `dist-ts/`) and
 `build:plugins` (each package under `plugins/src/*` into its own `dist/`). The server
@@ -118,6 +118,8 @@ The pre-commit hook runs `.vibeforge/gate.sh --stage commit`, the fast subset:
 - `plugin-integrity-fresh`: each built-in plugin the commit touches still matches its committed
   bundle (see [Changing a built-in plugin](#changing-a-built-in-plugin));
 - `security-suites-wired`: every `testing/test_*.js` suite is reachable from `npm run test:ci`;
+- `license-notice`: the package declares MPL-2.0, every license `REUSE.toml` names has its text, and
+  `LICENSE` and `NOTICE` go into the package and the image;
 - `typecheck` and `lint`: `npm run typecheck` and `npm run lint`.
 
 The pre-push hook runs `.vibeforge/gate.sh`, the push stage, which is every commit-stage check plus:
@@ -127,6 +129,10 @@ The pre-push hook runs `.vibeforge/gate.sh`, the push stage, which is every comm
   smoke suites and the policy suites;
 - `no-large-files`: no tracked file over 5 MiB;
 - `secret-scan`: a gitleaks scan of the working tree;
+- `secret-scan-outgoing`: a gitleaks scan of the commits the push would publish, their merge
+  resolutions and their messages;
+- `identity-check`: every email address in those commits' authors, committers and trailers matches
+  `.vibeforge/allowed-identities`;
 - `vuln-scan`: `npm audit --audit-level=high`, which needs network access;
 - `format`: `npm run format:check`.
 

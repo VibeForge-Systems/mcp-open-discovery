@@ -91,7 +91,7 @@ Nmap network scanner — ping sweep, TCP SYN/connect/UDP port scans and service 
 
 ## `openapi-bridge`
 
-Enterprise OpenAPI-to-MCP bridge. Ingests OpenAPI 3.x specs and registers MCP tools with per-spec upstream auth and AMQP-native delivery.
+Enterprise OpenAPI-to-MCP bridge. Ingests OpenAPI 3.x specs and registers MCP tools with per-spec upstream auth.
 
 - **Version:** `0.1.0`
 - **Runs in:** the sandbox child process, by default
