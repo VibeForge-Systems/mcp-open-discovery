@@ -6,6 +6,7 @@
 // the time limit. An export goes to the configured host only, so a redirect is a failure, and a
 // configured header is sent without appearing in any message. The collector's answer is read up to a
 // limit; the status decides whether the batch was accepted, and an answer over the limit is not read on.
+// Neither that answer nor one that breaks off counts as a full acceptance.
 
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -237,6 +238,41 @@ async function onAnswer() {
         assert.ok(Date.now() - started < 4000, 'the connection stayed open until the time limit of the export');
       });
     }
+
+    const half = (res, status) => {
+      res.writeHead(status, { 'Content-Length': String(PARTIAL.length) });
+      res.write(PARTIAL.slice(0, PARTIAL.length / 2));
+    };
+    for (const [how, breakOff, options] of [
+      ['whose connection is cut', (res) => setTimeout(() => res.destroy(), 50), {}],
+      ['that does not end within the time limit', () => {}, { timeoutMs: 1000 }],
+    ]) {
+      await check(`a success answer ${how} is accepted without its details, and a failure stays one`, async () => {
+        answer = (res) => {
+          half(res, 200);
+          breakOff(res);
+        };
+        assert.deepEqual(await post(collector.url, options), {
+          kind: 'accepted-details-unread',
+          recordCount: 2,
+          message: 'the answer broke off and was not read to its end, so claims it rejects are not counted',
+        });
+        answer = (res) => {
+          half(res, 503);
+          breakOff(res);
+        };
+        const failed = await post(collector.url, options);
+        assert.equal(failed.kind, 'failed');
+        assert.equal(failed.status, 503);
+      });
+    }
+
+    await check('a complete answer that is not JSON is still a success', async () => {
+      for (const text of ['', 'accepted', PARTIAL.slice(0, -1)]) {
+        answer = (res) => res.writeHead(200).end(text);
+        assert.deepEqual(await post(collector.url), { kind: 'success', recordCount: 2 });
+      }
+    });
   } finally {
     await collector.close();
   }
