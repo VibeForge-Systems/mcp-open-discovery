@@ -109,6 +109,7 @@ rests on: the sandbox, the plugin manager, the runtime with OAuth, the installer
 The pre-commit hook runs `.vibeforge/gate.sh --stage commit`, the fast subset:
 
 - `gate-manifest-parses`: `.vibeforge/gates.yaml` itself parses;
+- `gate-summary-selftest`: the last lines of a run claim no more than the run proved;
 - `no-merge-markers` and `no-crlf`: no conflict markers in tracked files, and no CRLF line endings
   in the index;
 - `shell-syntax`: every tracked shell script and hook parses under `bash -n`;
@@ -168,7 +169,8 @@ of time.
 
 A deliberate skip is different. `vuln-scan` declares `VF_SKIP_VULN_SCAN`, so
 `VF_SKIP_VULN_SCAN=1 git push` skips that one check, for example when an advisory has no fix yet or
-the registry cannot be reached. The run reports the skip as deliberate and does not block on it.
+the registry cannot be reached. The run does not block on the skip, and ends with
+`GATE PASSED WITH DELIBERATE SKIPS` and the ids of the checks that did not run.
 
 ### Bypassing a hook
 
