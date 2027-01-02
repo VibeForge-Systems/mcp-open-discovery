@@ -709,7 +709,7 @@ what the scripts allow, not a tested configuration.
   server, and [HTTP](CLIENTS.md#http) for one that connects to a running server.
 - [Troubleshooting](TROUBLESHOOTING.md), when a step above fails.
 - [Installing A Plugin](PLUGIN_OPERATIONS.md#installing-a-plugin): installing a signed plugin from a
-  local archive or a URL, then updating and removing it. The project's hosted marketplace is not
-  serving listings yet.
+  local archive or a URL, then updating and removing it.
+  [Connect a server](../README.md#connect-a-server) covers listing and installing from a marketplace.
 - [Quick reference](QUICK_REFERENCE.md) for the start commands and checks on one page, and
   [Environment variables](ENVIRONMENT_VARIABLES.md) for every setting.

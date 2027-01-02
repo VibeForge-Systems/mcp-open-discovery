@@ -4,6 +4,7 @@ import type { Request, RequestHandler, Response } from 'express';
 import type { OAuthConfig } from '../config';
 import { isForwarded } from '../transports/core/http-request-validation';
 import { createLogger } from '../utils';
+import { APP_REPOSITORY_URL } from './metadata';
 import { introspectToken, type OAuthIntrospectionResult } from './token-introspection';
 
 const logger = createLogger('OAUTH');
@@ -254,13 +255,16 @@ function generateWWWAuthenticateHeader(config: OAuthConfig, error?: string, erro
   return challenge;
 }
 
+/** What the metadata gives a client's developer to read. The server serves no documentation itself. */
+const RESOURCE_DOCUMENTATION_URL = `${APP_REPOSITORY_URL}/blob/main/docs/CLIENTS.md`;
+
 export function getProtectedResourceMetadata(config: OAuthConfig): Record<string, unknown> {
   return {
     resource: config.resourceServerUri,
     authorization_servers: config.authorizationServer ? [config.authorizationServer] : [],
     scopes_supported: config.supportedScopes,
     bearer_methods_supported: ['header'],
-    resource_documentation: `${config.resourceServerUri}/docs`,
+    resource_documentation: RESOURCE_DOCUMENTATION_URL,
     ...(config.authorizationServer ? { authorization_server: config.authorizationServer } : {}),
   };
 }

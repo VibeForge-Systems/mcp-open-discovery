@@ -254,7 +254,8 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
       // refused for what they are, so sending them again produces the same answer. But the staged
       // batch is the only remaining record of WHAT was in it, so clearing it on a partial would
       // destroy the evidence of the half that did not land and leave the operator with a count and
-      // nothing to inspect. An accepted-with-warning IS a full acceptance, so it clears.
+      // nothing to inspect. An accepted-with-warning IS a full acceptance, so it clears. An answer
+      // whose details were not read may be a partial, so it does not.
       const fullyAccepted = outcome.kind === 'success' || outcome.kind === 'accepted-with-warning';
       //
       // ONLY WHAT WAS SENT IS REMOVED. Probes go on staging into this batch while the collector is
@@ -276,6 +277,7 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
         dropped: staged.dropped,
         ...(outcome.kind === 'partial' ? { message: outcome.message } : {}),
         ...(outcome.kind === 'accepted-with-warning' ? { message: outcome.message } : {}),
+        ...(outcome.kind === 'accepted-details-unread' ? { message: outcome.message } : {}),
         ...(outcome.kind === 'failed' ? { message: outcome.message, status: outcome.status } : {}),
         cleared,
         // Re-asserting is harmless whatever happens here: a claim id is a hash of the claim's own
@@ -292,7 +294,7 @@ export function registerDiscoveryClaimTools(server: McpServer, deps: DiscoveryCl
       const summary =
         outcome.kind === 'partial'
           ? `Collector accepted ${staged.claims.length - rejected} of ${staged.claims.length} claims and rejected ${rejected}: ${outcome.message}`
-          : outcome.kind === 'accepted-with-warning'
+          : outcome.kind === 'accepted-with-warning' || outcome.kind === 'accepted-details-unread'
             ? `Collector accepted ${staged.claims.length} claims with a warning: ${outcome.message}`
             : `Collector accepted ${staged.claims.length} claims from batch '${batchId}'.`;
       const waiting = remaining > 0 ? ` ${remaining} claims are staged in the batch now.` : '';

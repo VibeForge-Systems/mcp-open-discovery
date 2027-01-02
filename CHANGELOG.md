@@ -584,6 +584,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The OAuth metadata names documentation that exists.** `resource_documentation` in the
+  protected-resource metadata is the address of [Connecting a client](docs/CLIENTS.md) on GitHub. It was
+  `/docs` on the server, which serves no such page.
+- **The description of `openapi-bridge` no longer advertises AMQP delivery.** The plugin has none of its own.
 - **Running the installer again changes less.**
   - The compose network keeps its address range. The installer took its own network for another stack's and
     moved to the next free range, which recreated the Keycloak containers at new addresses.
@@ -605,6 +609,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Claims staged while `mcp_od_claims_assert` waits for the collector stay staged. They were removed
   with the ones that had been sent. The report says how many claims were accepted, rejected and remain.
 - A batch of discovery claims that outgrows the staging area keeps what it has. All of it was dropped.
+- `mcp_od_claims_assert` reads at most 64 KiB of the collector's answer. When an answer with a success
+  status is longer, or breaks off before its end, the outcome is `accepted-details-unread` and the batch
+  stays staged.
 - **Two processes no longer write the credential store at once after a lock is released or broken.** A
   process waiting for `mcp_creds_store.lock` took a lock released at that moment for a stale one, and
   could move aside the lock another process had just taken. A third process could then take the lock as
