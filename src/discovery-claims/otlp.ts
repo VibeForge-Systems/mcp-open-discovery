@@ -1,3 +1,4 @@
+import { readBoundedBody } from '../utils/bounded-body';
 import { CLAIM_BOUNDS, type AliasKey, type DiscoveryClaim, type DiscoveryClaimBatch } from './claims';
 
 /**
@@ -431,6 +432,8 @@ export type ExportOutcome =
   | { kind: 'success'; recordCount: number }
   | { kind: 'accepted-with-warning'; recordCount: number; message: string }
   | { kind: 'partial'; recordCount: number; rejected: number; message: string }
+  /** The status accepts the batch, and the answer was too long to learn whether it rejects records. */
+  | { kind: 'accepted-details-unread'; recordCount: number; message: string }
   | { kind: 'failed'; status: number | null; message: string };
 
 /**
@@ -479,6 +482,9 @@ export function decodeExportResponse(
   return { kind: 'success', recordCount };
 }
 
+/** The most of a collector's answer that is read. It carries a count and a message, if anything. */
+const MAX_ANSWER_BYTES = 64 * 1024;
+
 export interface ExportRequest {
   endpoint: string;
   payload: Record<string, unknown>;
@@ -520,7 +526,15 @@ export async function exportClaimBatch(request: ExportRequest): Promise<ExportOu
     });
     let body: unknown = null;
     try {
-      body = await response.json();
+      const answer = await readBoundedBody(response, MAX_ANSWER_BYTES);
+      if (!answer && response.ok) {
+        return {
+          kind: 'accepted-details-unread',
+          recordCount: request.recordCount,
+          message: `the answer is longer than ${MAX_ANSWER_BYTES} bytes and was not read, so claims it rejects are not counted`,
+        };
+      }
+      body = answer && JSON.parse(new TextDecoder().decode(answer));
     } catch {
       // A success with an unparseable or empty body is still a success: the specification lets a
       // server answer an accepted request with an empty response.

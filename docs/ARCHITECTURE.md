@@ -232,7 +232,8 @@ store.
 - `src/discovery-claims/`: the discovery-claim tools the host registers on each session server, the
   staging sink, claim validation, and the OTLP export that `CLAIMS_ENABLED` turns on.
 - `src/types/`: shared TypeScript types.
-- `src/utils/`: the logger, which writes to stderr, and pagination and response-format helpers.
+- `src/utils/`: the logger, which writes to stderr, a size-limited reader for HTTP answers, and pagination
+  and response-format helpers.
 - `src/validate-typed-plugin-manager.ts`: the script behind the `validate:typed-plugin-*` npm
   scripts. It installs a built-in plugin's bundle, signed with a throwaway key, into a throwaway
   database, and checks that what the plugin registers matches its manifest.
