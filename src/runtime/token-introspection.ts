@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import type { OAuthConfig } from '../config';
 import { createLogger } from '../utils';
+import { readBoundedBody } from '../utils/bounded-body';
 import { booleanEnv } from './boolean-env';
 
 const logger = createLogger('OAUTH');
@@ -135,20 +136,6 @@ function activeTtlSeconds(config: OAuthConfig, exp: number | undefined): number 
   return exp === undefined ? config.tokenCacheTtl : Math.min(config.tokenCacheTtl, exp - Date.now() / 1000);
 }
 
-async function readBoundedText(response: Response): Promise<string> {
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  // Leaving the loop by throwing cancels the stream, and with it the connection.
-  for await (const chunk of (response.body ?? []) as unknown as AsyncIterable<Uint8Array>) {
-    size += chunk.byteLength;
-    if (size > MAX_RESPONSE_BYTES) {
-      throw new Error(`Introspection response is larger than ${MAX_RESPONSE_BYTES} bytes`);
-    }
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
 /** Checks what the rest of the server relies on. Throws when the response is not an introspection answer. */
 function parseIntrospectionResponse(text: string): OAuthIntrospectionResult {
   let parsed: unknown;
@@ -201,7 +188,11 @@ async function askAuthorizationServer(
     await response.body?.cancel().catch(() => undefined);
     throw new Error(`Introspection endpoint returned ${response.status}`);
   }
-  return parseIntrospectionResponse(await readBoundedText(response));
+  const body = await readBoundedBody(response, MAX_RESPONSE_BYTES);
+  if (!body) {
+    throw new Error(`Introspection response is larger than ${MAX_RESPONSE_BYTES} bytes`);
+  }
+  return parseIntrospectionResponse(body.toString('utf8'));
 }
 
 /** The reason a call failed. fetch reports every network error as "fetch failed" and puts the reason in `cause`. */

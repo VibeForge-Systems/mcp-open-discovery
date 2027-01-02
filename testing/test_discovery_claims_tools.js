@@ -311,6 +311,21 @@ async function main() {
       assert.match(response.structuredContent.message, /deprecated attribute/);
     });
 
+    await check('an answer too long to read counts as accepted, says so and KEEPS the batch', async () => {
+      nextResponse = { status: 200, body: { padding: 'x'.repeat(64 * 1024) } };
+      const { server, store } = setup({ enabled: true, endpoint: base, logsEndpoint: null, exportTimeoutMs: 5000 });
+      store.stage('unread', 'mcp_od_probe', batchFor('1', 'mcp_od_probe'));
+      const response = await server.call('mcp_od_claims_assert', { batch_id: 'unread', response_format: 'json' });
+      assert.equal(response.isError, undefined);
+      assert.equal(response.structuredContent.outcome, 'accepted-details-unread');
+      assert.equal(response.structuredContent.accepted, 1);
+      assert.match(response.structuredContent.message, /longer than 65536 bytes/);
+      assert.equal(response.structuredContent.cleared, false);
+      assert.equal(store.get('unread').claims.length, 1, 'the answer may have rejected it, so it stays to look at');
+      const markdown = await server.call('mcp_od_claims_assert', { batch_id: 'unread', response_format: 'markdown' });
+      assert.match(textOf(markdown), /accepted 1 claims with a warning.*1 claims are staged/);
+    });
+
     await check('a failed export KEEPS the batch and says retrying is safe', async () => {
       nextResponse = { status: 503, body: {} };
       const { server, store } = setup({ enabled: true, endpoint: base, logsEndpoint: null, exportTimeoutMs: 5000 });

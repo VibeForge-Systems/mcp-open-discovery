@@ -1,3 +1,4 @@
+import { readBoundedBody } from '../utils/bounded-body';
 import { CLAIM_BOUNDS, type AliasKey, type DiscoveryClaim, type DiscoveryClaimBatch } from './claims';
 
 /**
@@ -431,6 +432,8 @@ export type ExportOutcome =
   | { kind: 'success'; recordCount: number }
   | { kind: 'accepted-with-warning'; recordCount: number; message: string }
   | { kind: 'partial'; recordCount: number; rejected: number; message: string }
+  /** The status accepts the batch. The answer was too long or broke off, so whether it rejects records is unknown. */
+  | { kind: 'accepted-details-unread'; recordCount: number; message: string }
   | { kind: 'failed'; status: number | null; message: string };
 
 /**
@@ -479,6 +482,9 @@ export function decodeExportResponse(
   return { kind: 'success', recordCount };
 }
 
+/** The most of a collector's answer that is read. It carries a count and a message, if anything. */
+const MAX_ANSWER_BYTES = 64 * 1024;
+
 export interface ExportRequest {
   endpoint: string;
   payload: Record<string, unknown>;
@@ -518,9 +524,23 @@ export async function exportClaimBatch(request: ExportRequest): Promise<ExportOu
       // host they named and no other. A redirect comes back as its own status and is a failure.
       redirect: 'manual',
     });
+    let answer: Buffer | null = null;
+    let unread = `is longer than ${MAX_ANSWER_BYTES} bytes and was not read`;
+    try {
+      answer = await readBoundedBody(response, MAX_ANSWER_BYTES);
+    } catch {
+      unread = 'broke off and was not read to its end';
+    }
+    if (!answer && response.ok) {
+      return {
+        kind: 'accepted-details-unread',
+        recordCount: request.recordCount,
+        message: `the answer ${unread}, so claims it rejects are not counted`,
+      };
+    }
     let body: unknown = null;
     try {
-      body = await response.json();
+      body = answer && JSON.parse(new TextDecoder().decode(answer));
     } catch {
       // A success with an unparseable or empty body is still a success: the specification lets a
       // server answer an accepted request with an empty response.

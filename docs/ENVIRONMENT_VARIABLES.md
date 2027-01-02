@@ -602,6 +602,10 @@ and nothing is sent to the address it names. An endpoint with a user or password
 by `mcp_od_claims_assert` before any request, and the refusal does not echo it; use
 `CLAIMS_OTLP_HEADERS` instead.
 
+The server reads at most 64 KiB of the collector's answer. When an answer with a success status is longer,
+or breaks off before its end, the outcome is `accepted-details-unread`: the batch counts as accepted,
+claims the answer may reject are not counted, and the batch stays staged.
+
 What the server keeps of a claim, and for how long, is fixed (`src/discovery-claims/validate.ts` and
 `sink.ts`):
 
