@@ -20,6 +20,7 @@
 #     gate you reviewed.
 #   * A DELIBERATE skip (the operator set the check's skip_env) is reported
 #     separately and does NOT block — you chose it, with the choice on screen.
+#     The closing line names it, and does not claim that every check ran.
 #   * A check declared `enforce: false` is advisory: it runs, a failure is
 #     reported WARN, and it does not block. That is shadow mode, for a check
 #     you are still tuning. It is a lie only if you forget it is on.
@@ -39,7 +40,7 @@
 
 set -uo pipefail
 
-VF_VERSION="1.1.0"
+VF_VERSION="1.1.2"
 
 # --- locate repo + manifest ---------------------------------------------------
 # SELF is resolved before any cd so --pristine can re-run this same script from
@@ -628,5 +629,24 @@ if [ "$BLOCKING_SKIP" -ne 0 ] && [ "${VF_GATE_ALLOW_SKIP:-0}" != "1" ]; then
   printf '\n%s✗ GATE INCOMPLETE%s — a check was SKIPPED, so this run is weaker than the bar you declared.\n' "$ylw" "$rst"
   printf '   Install the tool it named, or accept the gap explicitly with VF_GATE_ALLOW_SKIP=1.\n'
   exit 2
+fi
+# From here the run exits 0, but the verdict must not claim coverage the run did
+# not provide. Name every check that did not run.
+skipped_ids=(); requested_ids=()
+for i in "${!R_ID[@]}"; do
+  case "${R_VERDICT[$i]}" in SKIP) skipped_ids+=("${R_ID[$i]}") ;; skip) requested_ids+=("${R_ID[$i]}") ;; esac
+done
+skipped_list="${skipped_ids[*]:-}"; requested_list="${requested_ids[*]:-}"
+if [ "$BLOCKING_SKIP" -ne 0 ]; then
+  # Only reachable with VF_GATE_ALLOW_SKIP=1.
+  printf '\n%s⚠ GATE PASSED WITH ACCEPTED GAPS%s — %s check(s) skipped: %s\n' "$ylw" "$rst" "${#skipped_ids[@]}" "${skipped_list// /, }"
+  printf '   VF_GATE_ALLOW_SKIP=1 accepted the gap; those checks did NOT run for stage '\''%s'\''.\n' "$STAGE"
+  [ "${#requested_ids[@]}" -eq 0 ] || printf '   Also skipped on request: %s\n' "${requested_list// /, }"
+  exit 0
+fi
+if [ "${#requested_ids[@]}" -ne 0 ]; then
+  printf '\n%s⚠ GATE PASSED WITH DELIBERATE SKIPS%s — %s check(s) skipped on request: %s\n' "$ylw" "$rst" "${#requested_ids[@]}" "${requested_list// /, }"
+  printf '   Each was turned off by its skip_env; those checks did NOT run for stage '\''%s'\''.\n' "$STAGE"
+  exit 0
 fi
 printf '\n%s✓ GATE PASSED%s — every declared check for stage '\''%s'\'' ran and passed.\n' "$grn" "$rst" "$STAGE"
